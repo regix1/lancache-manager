@@ -516,7 +516,6 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
       title={t('management.themes.community.title')}
       titleAccessory={helpAccessory}
       icon={Globe}
-      count={communityThemes.length > 0 ? communityThemes.length : undefined}
       isExpanded={sectionExpanded}
       onToggle={() => setSectionExpanded((prev) => !prev)}
       badge={headerActions}
@@ -551,9 +550,7 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
 
       {/* Empty State */}
       {!loading && loadError === null && communityThemes.length === 0 && (
-        <div className="text-center py-8 text-themed-muted">
-          <p className="text-sm">{t('management.themes.community.noThemes')}</p>
-        </div>
+        <EmptyState title={t('management.themes.community.noThemes')} />
       )}
 
       {/* All Imported State */}

@@ -1898,6 +1898,21 @@ public class CorruptionDetectionService
                 CancellationToken.None);
             if (!result.Success)
             {
+                // The repair card shows the silence stop in the reader's language. A child stopped before it
+                // published fails the reopen check too; the redone step reopens nginx again.
+                if (result.Error == RustProcessHelper.SilenceStopStageKey)
+                {
+                    if (!reopenResult.Success)
+                    {
+                        _logger.LogWarning(
+                            "[CorruptionDetection] Could not reopen nginx after a log step stopped without progress: {Error}",
+                            reopenResult.ErrorMessage);
+                    }
+                    throw new ServiceUnavailableException("corruption_manager remove-logs was stopped without progress")
+                    {
+                        StageKey = RustProcessHelper.SilenceStopStageKey
+                    };
+                }
                 if (!reopenResult.Success)
                 {
                     throw new AggregateException(
@@ -2381,28 +2396,8 @@ public class CorruptionDetectionService
                     DetectionMethod: captured.DetectionMethod.ToWireString()));
     }
 
-    public OperationInfo? GetOperationStatus(Guid operationId) => _operationTracker.GetOperation(operationId);
-
     public OperationInfo? GetActiveOperation() =>
         _operationTracker.GetActiveOperations(OperationType.CorruptionDetection).FirstOrDefault();
-
-    public bool CancelDetection()
-    {
-        var activeOp = GetActiveOperation();
-        if (activeOp == null)
-        {
-            return false;
-        }
-
-        if (activeOp.Status is OperationStatus.Canceled or OperationStatus.Canceling)
-        {
-            return true;
-        }
-
-        _logger.LogInformation("[CorruptionDetection] Canceling detection operation {OperationId}", activeOp.Id);
-        _operationTracker.CancelOperation(activeOp.Id);
-        return true;
-    }
 
     internal static string SerializeCandidates(IReadOnlyList<CorruptionCandidate> candidates) =>
         JsonSerializer.Serialize(candidates, _candidateJsonOptions);

@@ -34,7 +34,9 @@ public abstract partial class PrefillDaemonServiceBase
         // host's stop ends them so the services that stop guest containers on shutdown are not held behind them.
         var recovering = _sessions.Values.Where(session => (!session.Runs.IsEmpty || session.Recovering || session.RecoveryRequested)
             && session.Status == DaemonSessionStatus.Active).ToList();
-        await Task.WhenAll(recovering.Where(session => session.NextRecoveryAtUtc <= nowUtc)
+        // A session whose 10 s check runs is read by that check; a second read here would count a second failed check.
+        await Task.WhenAll(recovering.Where(session => session.NextRecoveryAtUtc <= nowUtc
+                && Volatile.Read(ref session.RecoveryChecksRunning) == 0)
             .Select(session => RefreshRunsAsync(session.Id, cancellationToken)));
         foreach (var session in recovering)
         {
@@ -57,6 +59,7 @@ public abstract partial class PrefillDaemonServiceBase
                     _logger.LogWarning(ex, "Could not request cancellation of stalled prefill {RunId}", run.PrefillRunId);
                 }
             }
+            stalledFailed += await EndOverdueReconnectingRunsAsync(session, nowUtc);
             // A cancel the daemon has not ended within the run's own stall timeout is ended here, because no daemon
             // event will end it.
             foreach (var run in session.Runs.Values.Where(run => run.TerminalCompletedFlag == 0 && run.CancelRequested
@@ -252,4 +255,144 @@ public abstract partial class PrefillDaemonServiceBase
         => run.PrefillScheduleId.HasValue
             ? _stateService.GetScheduledPrefillConfig().StallTimeout
             : TimeSpan.FromSeconds(GetStallTimeoutSeconds());
+
+    // The deadline is set once, when the run starts reconnecting, and stays while it reconnects.
+    private void MarkRunRecovering(DaemonSession session, DaemonRun run)
+    {
+        if (!run.Recovering)
+        {
+            run.Recovering = true;
+            run.ReconnectDeadlineUtc = DateTime.UtcNow + GetRunStallTimeout(run);
+            Interlocked.Exchange(ref run.FailedRecoveryChecks, 0);
+        }
+        // A run restored at startup is flagged before its session is live, so its first failed read starts the check.
+        StartRecoveryChecks(session);
+    }
+
+    private static readonly TimeSpan _recoveryCheckInterval = TimeSpan.FromSeconds(10);
+
+    // One check per session, however many of its runs start reconnecting.
+    private void StartRecoveryChecks(DaemonSession session)
+    {
+        if (Interlocked.CompareExchange(ref session.RecoveryChecksRunning, 1, 0) == 0)
+            FireAndForgetAsync(() => CheckReconnectingRunsAsync(session), nameof(CheckReconnectingRunsAsync));
+    }
+
+    private static bool HasReconnectingRun(DaemonSession session)
+        => session.Runs.Values.Any(run => run.Recovering && run.TerminalCompletedFlag == 0);
+
+    // The sweep reads a session once a minute; a reconnecting run's checks start _recoveryCheckInterval apart and a
+    // read still waiting when the next check is due is a failed check, so RecoveryCheckLimit failed checks end the
+    // run 60-70 s after it started reconnecting, even when a stopped daemon's connect would wait 30 s.
+    private async Task CheckReconnectingRunsAsync(DaemonSession session)
+    {
+        var sessionEnded = session.CancellationTokenSource.Token;
+        try
+        {
+            var nextCheck = CacheStatusClock.GetUtcNow() + _recoveryCheckInterval;
+            while (IsSessionLive(session) && HasReconnectingRun(session))
+            {
+                var wait = nextCheck - CacheStatusClock.GetUtcNow();
+                // A check whose read used its whole interval is followed by the next one at once.
+                if (wait > TimeSpan.Zero) await Task.Delay(wait, CacheStatusClock, sessionEnded);
+                nextCheck = CacheStatusClock.GetUtcNow() + _recoveryCheckInterval;
+                await RefreshRunsAsync(session.Id, sessionEnded, _recoveryCheckInterval);
+                await EndOverdueReconnectingRunsAsync(session, DateTime.UtcNow);
+            }
+        }
+        catch (OperationCanceledException) when (sessionEnded.IsCancellationRequested)
+        {
+            // The session ended.
+            return;
+        }
+        finally
+        {
+            // A full fence: the clear is seen before the restart line reads the runs, as StartRecoveryChecks'
+            // exchange orders a marking's flag before its read of this field.
+            Interlocked.Exchange(ref session.RecoveryChecksRunning, 0);
+        }
+        // A run marked reconnecting after the loop's last look found it still running and started none.
+        if (IsSessionLive(session) && HasReconnectingRun(session)) StartRecoveryChecks(session);
+    }
+
+    // Six checks in a row, one every _recoveryCheckInterval, end a reconnecting run about a minute after it started
+    // reconnecting.
+    private const int RecoveryCheckLimit = 6;
+
+    /// <summary>
+    /// Ends a run that is still reconnecting, here and without its daemon. A run that is not reconnecting is left as
+    /// it is. The daemon is told to stop the run when it answers again (<see cref="RecoverRunsAsync"/>).
+    /// </summary>
+    internal async Task<bool> EndReconnectingRunAsync(DaemonSession session, DaemonRun run, string state, string? reason)
+    {
+        // A Start holds the run while its prefill send waits on the daemon (10 s at most, DaemonClientBase.PrefillAsync);
+        // waiting one check interval keeps the 10 s check moving, and the run is ended at a later check.
+        using (var leaseBound = new CancellationTokenSource(_recoveryCheckInterval, CacheStatusClock))
+        {
+            try
+            {
+                await run.PrefillWork.WaitAsync(leaseBound.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+        }
+        try
+        {
+            if (run.TerminalCompletedFlag != 0 || !run.Recovering) return false;
+            run.HistoryIncomplete = true;
+            await FinishRunAsync(session, run, run.Snapshot with
+            {
+                State = state,
+                Reason = reason,
+                Sequence = run.Snapshot.Sequence + 1,
+                UpdatedAt = DateTimeOffset.UtcNow
+            }, [], CancellationToken.None);
+        }
+        finally
+        {
+            run.PrefillWork.Release();
+            ReconcileIfRequested(session, run);
+        }
+        // A pass reads the daemon again, so a session whose daemon answers stops recovering and takes new prefills.
+        FireAndForgetAsync(() => RefreshRunsAsync(session.Id), nameof(RefreshRunsAsync));
+        // FinishRunAsync saves nothing for a session that is no longer live or a save the store refused.
+        return run.TerminalCompletedFlag != 0;
+    }
+
+    /// <summary>Ends a reconnecting run by hand; false when the run is still reconnecting afterwards.</summary>
+    public async Task<bool> EndReconnectingRunAsync(string sessionId, Guid runId)
+    {
+        // A run that is gone, or that a read reconciled in the meantime, has nothing left to end.
+        if (!_sessions.TryGetValue(sessionId, out var session) || !session.Runs.TryGetValue(runId, out var run))
+            return true;
+        await EndReconnectingRunAsync(session, run, "canceled", null);
+        return run.TerminalCompletedFlag != 0 || !run.Recovering;
+    }
+
+    // A run reconnects until its daemon reads it, RecoveryCheckLimit checks in a row fail, or its stall timeout
+    // from when it started reconnecting passes, whichever comes first.
+    private async Task<int> EndOverdueReconnectingRunsAsync(DaemonSession session, DateTime nowUtc)
+    {
+        var ended = 0;
+        foreach (var run in session.Runs.Values.Where(run => run.TerminalCompletedFlag == 0 && run.Recovering
+            && (run.FailedRecoveryChecks >= RecoveryCheckLimit || run.ReconnectDeadlineUtc <= nowUtc)))
+        {
+            try
+            {
+                // A recorded cancel ends as one: FinishRunAsync turns it into failed with a recorded stall, sign-out
+                // or time-limit reason, and a person's own cancel stays canceled, as the End button's does.
+                var ending = run.CancelRequested
+                    ? EndReconnectingRunAsync(session, run, "canceled", null)
+                    : EndReconnectingRunAsync(session, run, "failed", "stalled");
+                if (await ending) ended++;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not end reconnecting prefill {RunId}", run.PrefillRunId);
+            }
+        }
+        return ended;
+    }
 }

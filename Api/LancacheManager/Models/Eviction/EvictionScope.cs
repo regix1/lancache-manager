@@ -5,16 +5,17 @@ namespace LancacheManager.Models;
 /// </summary>
 public enum EvictionScope
 {
-    /// <summary>Steam game - keyed by GameAppId (long).</summary>
+    /// <summary>Steam game - keyed by SteamAppId (long).</summary>
     Steam,
 
     /// <summary>Epic Games game - keyed by EpicAppId (string).</summary>
     Epic,
 
     /// <summary>
-    /// Named (Blizzard/Riot) game - no GameAppId/EpicAppId; identified by
-    /// (Service, GameName). The eviction <c>key</c> carries the lowercased service
-    /// name and the game name travels alongside as a separate argument.
+    /// Named (Blizzard/Riot/Xbox) game - no SteamAppId/EpicAppId; identified by
+    /// the service plus the game's typed key. The eviction <c>key</c> carries the
+    /// lowercased service name and the game key travels alongside as a separate
+    /// argument, with the game name beside it.
     /// </summary>
     Named,
 

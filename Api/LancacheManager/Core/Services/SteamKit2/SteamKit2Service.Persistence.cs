@@ -172,11 +172,7 @@ public partial class SteamKit2Service
                     owners.TryAdd(depotIdUint, appIdUint);
                 }
 
-                // Rows older versions wrote can hold the "App {id}" placeholder as a name. The current
-                // writers no longer store it (PicsDataService.ImportToDatabaseAsync and
-                // PrefillCacheService.EnsureDepotMappingExistsAsync store null for a missing name), so
-                // this read exists for those rows.
-                if (!string.IsNullOrEmpty(mapping.AppName) && mapping.AppName != $"App {mapping.AppId}")
+                if (!string.IsNullOrEmpty(mapping.AppName))
                 {
                     names[appIdUint] = mapping.AppName;
                 }

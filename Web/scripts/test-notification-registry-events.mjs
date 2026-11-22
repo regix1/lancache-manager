@@ -333,7 +333,7 @@ const liftLocalCards = ({ keepVisible = false } = {}) => {
     scheduleAutoDismiss,
     commit
   });
-  const addNotification = lift('useCallback', "A generic card's id comes from its message", {
+  const addNotification = lift('useCallback', 'Every call opens its own card', {
     localRef,
     isTerminalNotificationStatus,
     scheduleAutoDismiss,
@@ -570,7 +570,7 @@ test('a toast leaves after the one popup time, and stays while Keep Notification
     mock.timers.tick(AUTO_DISMISS_DELAY_MS - 1);
     assert.equal(cards.localRef.current.length, 1);
     mock.timers.tick(1);
-    assert.deepEqual(cards.removing, ['generic_Settings_saved']);
+    assert.deepEqual(cards.removing, [cards.localRef.current[0].id]);
     mock.timers.tick(NOTIFICATION_ANIMATION_DURATION_MS);
     assert.deepEqual(cards.localRef.current, []);
 
@@ -1615,5 +1615,20 @@ test("a scheduled prefill's byte line carries the percent of those bytes in both
       expected,
       locale
     );
+  }
+});
+
+test('a Steam game removal names its app id in the starting and removed messages, in en and zh', () => {
+  const values = { gameName: 'Portal 2', steamAppId: 620, files: 1, gb: 1, logEntries: 1 };
+  for (const locale of ['en', 'zh']) {
+    const gameRemove = JSON.parse(readFileSync(`src/i18n/locales/${locale}.json`, 'utf8')).signalr
+      .gameRemove;
+    for (const stage of ['starting', 'complete']) {
+      const filled = gameRemove[stage].replace(/{{(\w+)}}/g, (token, name) =>
+        values[name] === undefined ? token : String(values[name])
+      );
+      assert.ok(filled.includes('620'), `${locale} ${stage}: ${filled}`);
+      assert.ok(!filled.includes('{{'), `${locale} ${stage}: ${filled}`);
+    }
   }
 });

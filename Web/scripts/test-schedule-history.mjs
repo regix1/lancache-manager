@@ -37,7 +37,16 @@ const [displayNames, rowToggles, platformConstants, notificationConstants] = awa
     '../src/utils/rowToggle.ts',
     '../src/components/features/management/schedules/scheduled-prefill/constants.ts',
     '../src/contexts/notifications/constants.ts'
-  ].map(async (path) => import(await compileToUrl(path)))
+  ].map(
+    async (path) =>
+      import(
+        await compileToUrl(path, {
+          '@components/features/prefill/hooks/prefillConstants': await compileToUrl(
+            '../src/components/features/prefill/hooks/prefillConstants.ts'
+          )
+        })
+      )
+  )
 );
 
 const titleKeys = await import(
@@ -945,7 +954,7 @@ test('filtered and unfiltered confirmed empty results use the matching message',
   const empty = { items: [], page: 1, pageSize: 20, totalCount: 0, totalPages: 0 };
   const unfiltered = renderHistory(empty);
   assert.equal(unfiltered.capture.emptyStates[0].title, 'No schedule runs have finished yet.');
-  assert.equal(unfiltered.capture.accordions[0].count, 0);
+  assert.equal(unfiltered.capture.accordions[0].count, undefined);
   assert.equal(unfiltered.capture.searches.length, 1);
 
   const filtered = renderHistory(empty, query({ search: 'none' }));

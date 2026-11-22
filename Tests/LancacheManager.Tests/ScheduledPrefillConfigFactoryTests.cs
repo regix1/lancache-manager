@@ -129,6 +129,99 @@ public class ScheduledPrefillConfigFactoryTests
         Assert.Same(migrated, ScheduledPrefillConfigFactory.Migrate(migrated, null));
     }
 
+    // Every daemon refuses more than 128 requests, so a schedule may not ask for more.
+    [Fact]
+    public void Validate_RefusesAFixedRequestCountAboveTheDaemonCeiling()
+    {
+        var config = ScheduledPrefillConfigFactory.CreateDefault();
+        config.Steam.Schedules.Clear();
+        config.Steam.Schedules.Add(FixedSchedule("11111111-1111-1111-1111-111111111111", "Wide", 129));
+
+        var refused = Assert.Throws<ScheduledPrefillConfigValidationException>(
+            () => ScheduledPrefillConfigFactory.Validate(config));
+
+        Assert.Contains("between 1 and 128", refused.Message);
+    }
+
+    // A value saved while the bound was 256 would otherwise fail validation, and a config that fails
+    // validation on load is replaced by the defaults, losing every schedule.
+    [Fact]
+    public void Migrate_V6Config_LowersAFixedRequestCountAboveTheDaemonCeiling_AndValidates()
+    {
+        var current = ScheduledPrefillConfigFactory.CreateDefault();
+        current.Steam.Schedules.Clear();
+        current.Steam.Schedules.AddRange(
+        [
+            FixedSchedule("11111111-1111-1111-1111-111111111111", "Wide", 256),
+            FixedSchedule("22222222-2222-2222-2222-222222222222", "Narrow", 2)
+        ]);
+        var v6 = new ScheduledPrefillConfigDto
+        {
+            Version = 6,
+            MaxServiceRuntime = current.MaxServiceRuntime,
+            StallTimeout = current.StallTimeout,
+            PersistenceMode = current.PersistenceMode,
+            Steam = current.Steam,
+            Epic = current.Epic,
+            Xbox = current.Xbox,
+            BattleNet = current.BattleNet,
+            Riot = current.Riot
+        };
+
+        var validated = ScheduledPrefillConfigFactory.Validate(ScheduledPrefillConfigFactory.Migrate(v6, null));
+
+        Assert.Equal(ScheduledPrefillConfigFactory.CurrentVersion, validated.Version);
+        Assert.Equal(["Wide", "Narrow"], validated.Steam.Schedules.Select(schedule => schedule.Name));
+        Assert.All(validated.Steam.Schedules,
+            schedule => Assert.Equal(ScheduledPrefillMaxConcurrencyMode.Fixed, schedule.MaxConcurrency.Mode));
+        Assert.Equal([128, 2], validated.Steam.Schedules.Select(schedule => schedule.MaxConcurrency.Value));
+    }
+
+    // The v5 -> v6 step stamps 6 so the v6 -> v7 step still runs; stamping the current version would let
+    // the carried 256 skip the lowering, and the whole config would be replaced by the defaults on load.
+    [Fact]
+    public void Migrate_V5Config_KeepsItsScheduleWithTheRequestCountLoweredToTheDaemonCeiling()
+    {
+        var current = ScheduledPrefillConfigFactory.CreateDefault();
+        var legacy = new ScheduledPrefillConfigDto
+        {
+            Version = 5,
+            MaxServiceRuntime = current.MaxServiceRuntime,
+            StallTimeout = current.StallTimeout,
+            PersistenceMode = current.PersistenceMode,
+            Steam = new ScheduledPrefillServiceConfigDto
+            {
+                ServiceId = PrefillPlatform.Steam,
+                Enabled = true,
+                NotificationMode = NotificationMode.Manual,
+                IntervalHours = 168,
+                Preset = ScheduledPrefillPreset.Recent,
+                OperatingSystems = [ScheduledPrefillOperatingSystem.Windows],
+                MaxConcurrency = new ScheduledPrefillMaxConcurrencyDto
+                {
+                    Mode = ScheduledPrefillMaxConcurrencyMode.Fixed,
+                    Value = 256
+                }
+            },
+            Epic = current.Epic,
+            Xbox = current.Xbox,
+            BattleNet = current.BattleNet,
+            Riot = current.Riot
+        };
+
+        var validated = ScheduledPrefillConfigFactory.Validate(ScheduledPrefillConfigFactory.Migrate(legacy, null));
+        var record = Assert.Single(validated.Steam.Schedules);
+
+        Assert.Equal(ScheduledPrefillConfigFactory.CurrentVersion, validated.Version);
+        Assert.Equal(ScheduledPrefillConfigFactory.GetDefaultScheduleId(PrefillPlatform.Steam), record.Id);
+        Assert.True(record.Enabled);
+        Assert.Equal(168, record.IntervalHours);
+        Assert.Equal(ScheduledPrefillPreset.Recent, record.Preset);
+        Assert.Equal(NotificationMode.Manual, record.NotificationMode);
+        Assert.Equal(ScheduledPrefillMaxConcurrencyMode.Fixed, record.MaxConcurrency.Mode);
+        Assert.Equal(128, record.MaxConcurrency.Value);
+    }
+
     [Fact]
     public void NamedRecords_RoundTripDailyRecentWeeklySelectedAndLinuxSavedSetup()
     {
@@ -846,6 +939,21 @@ public class ScheduledPrefillConfigFactoryTests
     /// (<c>null</c> = omitted), every other field on every service preserved. Used to exercise the
     /// required-field validation rule.
     /// </summary>
+    private static ScheduledPrefillSchedule FixedSchedule(string id, string name, int requests) => new()
+    {
+        Id = Guid.Parse(id),
+        Name = name,
+        Enabled = true,
+        IntervalHours = 24,
+        Preset = ScheduledPrefillPreset.Recent,
+        OperatingSystems = [ScheduledPrefillOperatingSystem.Windows],
+        MaxConcurrency = new ScheduledPrefillMaxConcurrencyDto
+        {
+            Mode = ScheduledPrefillMaxConcurrencyMode.Fixed,
+            Value = requests
+        }
+    };
+
     private static ScheduledPrefillConfigDto WithSteamNotificationMode(ScheduledPrefillConfigDto config, NotificationMode mode)
     {
         return new ScheduledPrefillConfigDto

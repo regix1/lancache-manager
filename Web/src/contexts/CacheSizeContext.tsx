@@ -6,6 +6,7 @@ import type { CacheSizeInfo } from '@/types';
 import { useSignalR } from './SignalRContext/useSignalR';
 import { useAuth } from '@contexts/useAuth';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
+import { useRepairEnd } from '@hooks/useRepairEnd';
 import { CacheSizeContext, type CacheSizeContextType } from './CacheSizeContext.types';
 
 interface CacheSizeProviderProps {
@@ -28,6 +29,9 @@ export const CacheSizeProvider: React.FC<CacheSizeProviderProps> = ({ children }
   // Stable handle to the latest fetch so the settle path can trigger the pending refetch without
   // widening the callback's dependency list.
   const fetchRef = useRef<(force?: boolean) => Promise<void>>(() => Promise.resolve());
+  // A read asked for while the tab is hidden is held, not dropped: the event that asked for it
+  // will not come again, so it runs when the tab is shown.
+  const readSkippedWhileHiddenRef = useRef(false);
 
   const fetchCacheSize = useCallback(async (force?: boolean) => {
     // Force refresh supersedes an in-flight read; non-force requests stay single-flight but
@@ -37,7 +41,10 @@ export const CacheSizeProvider: React.FC<CacheSizeProviderProps> = ({ children }
         pendingRefetchRef.current = true;
         return;
       }
-      if (document.hidden) return;
+      if (document.hidden) {
+        readSkippedWhileHiddenRef.current = true;
+        return;
+      }
     }
 
     // Cancel any in-flight request, then arm a fresh controller so this fetch is actually
@@ -136,13 +143,38 @@ export const CacheSizeProvider: React.FC<CacheSizeProviderProps> = ({ children }
     }
   });
 
-  // Clear cache size data (useful after cache clearing operations)
-  const clearCacheSize = useCallback(() => {
-    setCacheSize(null);
-    setHasFetched(false);
-    setError(null);
-    setDenialReason(null);
-  }, []);
+  // The server applies a clear's ending to the saved scan before the clear's Complete event (a
+  // finished Clear all deletes it), and the clear's repair can change it again when it ends. Both
+  // reads live here rather than in the cache card, which unmounts when the page changes; the read
+  // keeps the last figure on screen until the server answers. Admin-only, as above.
+  useEffect(() => {
+    const handleCacheClearingComplete = () => {
+      if (isAdmin) {
+        void fetchCacheSize();
+      }
+    };
+
+    on('CacheClearingComplete', handleCacheClearingComplete);
+    return () => off('CacheClearingComplete', handleCacheClearingComplete);
+  }, [on, off, isAdmin, fetchCacheSize]);
+
+  useRepairEnd(['cache_clearing'], () => {
+    if (isAdmin) {
+      void fetchCacheSize();
+    }
+  });
+
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (!document.hidden && readSkippedWhileHiddenRef.current) {
+        readSkippedWhileHiddenRef.current = false;
+        void fetchCacheSize();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [fetchCacheSize]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -159,8 +191,7 @@ export const CacheSizeProvider: React.FC<CacheSizeProviderProps> = ({ children }
     hasFetched,
     error,
     denialReason,
-    fetchCacheSize,
-    clearCacheSize
+    fetchCacheSize
   };
 
   return <CacheSizeContext.Provider value={contextValue}>{children}</CacheSizeContext.Provider>;

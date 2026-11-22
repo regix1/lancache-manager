@@ -33,7 +33,7 @@ const game = (overrides = {}) => ({
   key: 'steam|10.0.0.1|app:730',
   depotId: 731,
   gameName: 'Counter-Strike 2',
-  gameAppId: 730,
+  steamAppId: 730,
   service: 'steam',
   clientIp: '10.0.0.1',
   bytesPerSecond: 100,
@@ -184,7 +184,7 @@ test('same-count identity replacement and source removal bypass numeric throttli
       game({
         key: 'steam|10.0.0.1|app:440',
         gameName: 'Team Fortress 2',
-        gameAppId: 440
+        steamAppId: 440
       })
     ]
   });

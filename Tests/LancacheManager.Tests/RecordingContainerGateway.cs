@@ -90,6 +90,8 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
     public Queue<Exception> ImagePullFailures { get; } = new();
     public bool ImageExists { get; set; } = true;
     public string ResolvedImageId { get; set; } = "sha256:testimageid0000";
+    /// <summary>True answers as Docker Desktop; the default answers as a native engine.</summary>
+    public bool IsDockerDesktop { get; set; }
     public Action? OnImagePull { get; set; }
     public Action? OnImageInspect { get; set; }
     public bool HoldImageInspect { get; set; }
@@ -108,6 +110,9 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
     public TaskCompletionSource VersionEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource ReleaseVersion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public bool HoldListContainers { get; set; }
+    /// <summary>Holds every network list until <see cref="ReleaseNetworkList"/>.</summary>
+    public bool HoldNetworkList { get; set; }
+    public TaskCompletionSource ReleaseNetworkList { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public bool HoldRemoveVolume { get; set; }
     public bool HoldInspectContainer { get; set; }
     /// <summary>The inspect of this container id waits until its caller cancels.</summary>
@@ -205,18 +210,22 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
         return new Docker.DotNet.Models.VersionResponse { Version = "test-engine" };
     }
 
-    public Task<IList<NetworkResponse>> ListNetworksAsync(CancellationToken cancellationToken)
+    public async Task<IList<NetworkResponse>> ListNetworksAsync(CancellationToken cancellationToken)
     {
         EnsureConnected();
+        lock (_sync) Calls.Add("ListNetworks");
+        if (HoldNetworkList)
+        {
+            await ReleaseNetworkList.Task;
+        }
         lock (_sync)
         {
-            Calls.Add("ListNetworks");
             if (_pendingNetworkListFailure is { } listFailure)
             {
                 _pendingNetworkListFailure = null;
-                return Task.FromException<IList<NetworkResponse>>(listFailure);
+                throw listFailure;
             }
-            return Task.FromResult<IList<NetworkResponse>>(_networks.ToList());
+            return _networks.ToList();
         }
     }
 
@@ -611,7 +620,7 @@ internal sealed class FakeReconnectDaemonClient : IDaemonClient
     public event Func<CredentialChallenge, Task>? OnCredentialChallenge;
     public event Func<DaemonStatus, Task>? OnStatusUpdate;
     public event Func<SocketPrefillProgress, Task>? OnProgressUpdate;
-    public event Func<string, Task>? OnError;
+    public event Func<string, Task>? OnError { add { } remove { } }
     public event Func<Task>? OnDisconnected { add => _disconnected += value; remove => _disconnected -= value; }
 
     public Task DisconnectAsync() => _disconnected?.Invoke() ?? Task.CompletedTask;
@@ -624,9 +633,6 @@ internal sealed class FakeReconnectDaemonClient : IDaemonClient
 
     public Task RaiseProgressAsync(SocketPrefillProgress progress)
         => OnProgressUpdate?.Invoke(progress) ?? Task.CompletedTask;
-
-    public Task RaiseErrorAsync(string message)
-        => OnError?.Invoke(message) ?? Task.CompletedTask;
 
     public bool Connected { get; private set; }
     public bool Disposed { get; private set; }
@@ -691,7 +697,7 @@ internal sealed class FakeReconnectDaemonClient : IDaemonClient
         => throw new NotSupportedException();
     public Task<ClearCacheResult> GetCacheInfoAsync(CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
-    public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems = null, CancellationToken cancellationToken = default)
+    public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
     public Task<CacheStatusResult> CheckCacheStatusAsync(List<uint> appIds, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
@@ -1026,7 +1032,7 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
         => throw new NotSupportedException();
     public Task<ClearCacheResult> GetCacheInfoAsync(CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
-    public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems = null, CancellationToken cancellationToken = default)
+    public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
     public Task<CacheStatusResult> CheckCacheStatusAsync(List<uint> appIds, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
@@ -1119,7 +1125,9 @@ internal abstract class TestDaemonClientBase : IDaemonClient
         => throw new NotSupportedException();
 
     public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(
-        List<string>? operatingSystems = null,
+        List<string>? operatingSystems,
+        List<CachedAppInput> cachedApps,
+        List<CachedDepotInput> cachedDepots,
         CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
 

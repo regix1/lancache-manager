@@ -10,7 +10,7 @@ import Badge from '@components/ui/Badge';
 import { GameImage } from '../../../common/GameImage';
 import { ImageCacheContext } from '@components/common/ImageCacheContext';
 import { useAvailableGameImages } from '@hooks/useAvailableGameImages';
-import { nameKeyedImageKey } from '@utils/gameBannerSlug';
+import { bannerImageKey, normalizeBannerService } from '@utils/gameBannerKey';
 import { useCacheRemovalActive } from '@hooks/useCacheRemovalActive';
 import { useDiskObjectCapability } from '@hooks/useDiskObjectCapability';
 import { rowToggleHandlers } from '@utils/rowToggle';
@@ -29,8 +29,10 @@ interface ExpandableItemCardProps {
   isUnresolvedDepot?: boolean;
   titleClassName?: string;
   subtitle?: React.ReactNode;
-  gameAppId?: string | number;
+  steamAppId?: string | number;
   epicAppId?: string;
+  /** Battle.net product code, Riot patchline or Xbox product id that keys this game's banner. */
+  gameKey?: string | null;
   service?: string;
   stats: ExpandableItemStat[];
   datasources?: string[];
@@ -58,8 +60,9 @@ const ExpandableItemCard: React.FC<ExpandableItemCardProps> = ({
   isUnresolvedDepot,
   titleClassName,
   subtitle,
-  gameAppId,
+  steamAppId,
   epicAppId,
+  gameKey,
   service,
   stats,
   datasources,
@@ -97,14 +100,18 @@ const ExpandableItemCard: React.FC<ExpandableItemCardProps> = ({
     setImageError(false);
   }, [imageCacheVersion]);
 
-  const handleImageFinalError = (_gameAppId: string) => {
+  const handleImageFinalError = (_imageKey: string) => {
     setImageError(true);
   };
 
   const isEpic = service === 'epicgames';
-  const nameKeyed = nameKeyedImageKey(service, title);
-  const imageId = nameKeyed ? nameKeyed.slug : isEpic ? epicAppId : String(gameAppId ?? '');
-  const showImage = !!imageId && availableImages.has(imageId) && !imageError;
+  // A Blizzard, Riot or Xbox game is found only by its own key, so one with no key has no banner and
+  // its app id is never looked up in Steam's set.
+  const keyedService = normalizeBannerService(service);
+  const banner = bannerImageKey(service, gameKey);
+  const imageId = keyedService ? banner?.key : isEpic ? epicAppId : String(steamAppId ?? '');
+  const imageService = keyedService ?? (isEpic ? 'epicgames' : 'steam');
+  const showImage = !!imageId && availableImages.has(imageService, imageId) && !imageError;
   const isUnknownGame = isUnresolvedDepot === true;
   const actionTooltip = !diskObjectsAvailable
     ? (diskObjectDenialReason ?? t('management.capability.diskObjectsUnavailable'))
@@ -134,10 +141,10 @@ const ExpandableItemCard: React.FC<ExpandableItemCardProps> = ({
           <div className="game-card-titleline">
             {showImage && (
               <GameImage
-                gameAppId={nameKeyed ? undefined : gameAppId}
+                steamAppId={banner || isEpic ? undefined : steamAppId}
                 epicAppId={isEpic ? epicAppId : undefined}
-                nameKeyedService={nameKeyed ? nameKeyed.service : undefined}
-                nameKeyedSlug={nameKeyed ? nameKeyed.slug : undefined}
+                bannerService={banner ? banner.service : undefined}
+                bannerKey={banner ? banner.key : undefined}
                 alt={title}
                 className="game-card-image hidden sm:block"
                 loading="lazy"

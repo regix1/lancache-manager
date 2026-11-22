@@ -150,7 +150,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
             // Fix App 0 entries - mark them as inactive so they don't show up
             _logger.LogInformation("Checking for App 0 downloads...");
             var app0Downloads = await context.Downloads
-                .Where(d => d.GameAppId == 0)
+                .Where(d => d.SteamAppId == 0)
                 .ToListAsync(stoppingToken);
 
             _logger.LogInformation("Found {Count} App 0 downloads", app0Downloads.Count);
@@ -218,7 +218,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
 
             _logger.LogInformation("Initial database cleanup complete");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "Error during initial cleanup");
         }
@@ -301,7 +301,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
 
             return await CleanupOrphanedServicesCoreAsync(context, logServiceNames, _logger, stoppingToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "Error cleaning up orphaned services");
             return 0;
@@ -422,7 +422,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
 
             return totalUpdated;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "Error normalizing datasource mappings");
             return 0;
@@ -550,7 +550,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
         {
             return await NormalizeEmptyGameIdentitiesCoreAsync(context, _logger, stoppingToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "Error repairing empty game identity values");
             return 0;
@@ -586,8 +586,8 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
             .Where(d => d.GameName == "")
             .ExecuteUpdateAsync(s => s.SetProperty(d => d.GameName, (string?)null), stoppingToken);
 
-        // Same reasoning on the detection side. Moving a row from (GameAppId, "") to
-        // (GameAppId, null) cannot violate IX_CachedGameDetection_GameAppId_EpicAppId: the index
+        // Same reasoning on the detection side. Moving a row from (SteamAppId, "") to
+        // (SteamAppId, null) cannot violate IX_CachedGameDetection_SteamAppId_EpicAppId: the index
         // is nulls-distinct, so every repaired row lands on a key no other row can equal.
         var detectionEpicIdsCleared = await context.CachedGameDetections
             .Where(g => g.EpicAppId == "")
@@ -601,7 +601,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
         // a row that held both empty values is caught in the same pass. Rows that still carry a
         // real identity are left alone - they key correctly and the scan refills the name.
         var namelessDetectionsRemoved = await context.CachedGameDetections
-            .Where(g => g.GameName == "" && g.EpicAppId == null && g.GameAppId == 0)
+            .Where(g => g.GameName == "" && g.EpicAppId == null && g.SteamAppId == 0)
             .ExecuteDeleteAsync(stoppingToken);
 
         // An Epic CDN pattern with no app id is excluded from resolution, but it is not inert:

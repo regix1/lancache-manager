@@ -76,8 +76,8 @@ public partial class CacheManagementService
 
     public class GameCacheRemovalReport
     {
-        [JsonPropertyName("game_app_id")]
-        public long GameAppId { get; set; }
+        [JsonPropertyName("steam_app_id")]
+        public long SteamAppId { get; set; }
 
         [JsonPropertyName("game_name")]
         public string GameName { get; set; } = string.Empty;
@@ -245,5 +245,6 @@ public partial class CacheManagementService
         public Dictionary<string, long> UsedCacheSizeByMountAtScan { get; set; } = new();
         public Dictionary<string, CacheSizeResponse> RootResults { get; set; } = new();
         public DateTime ScannedAtUtc { get; set; }
+        public bool FilesRemovedSinceScan { get; set; }
     }
 }

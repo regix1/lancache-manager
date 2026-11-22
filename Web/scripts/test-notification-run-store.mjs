@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test, { mock } from 'node:test';
+import { deferred } from './login-hook-drivers.mjs';
 import {
   bindLifted,
   bulkRemovalCard,
@@ -1893,25 +1894,32 @@ const reloadRemoval = async (id, operationType, removals) => {
 test('a game removal recovered after a reload is still the only game shown busy', async () => {
   const named = await reloadRemoval('G', 'gameRemoval', {
     gameRemovals: [
-      { operationId: 'G', gameName: 'Diablo IV', entityKind: 'named', service: 'xboxlive' }
+      {
+        operationId: 'G',
+        gameName: 'Diablo IV',
+        entityKind: 'named',
+        service: 'xboxlive',
+        gameKey: '9P1'
+      }
     ]
   });
   assert.equal(named.details.service, 'xboxlive');
   assert.equal(named.details.gameName, 'Diablo IV');
+  assert.equal(named.details.gameKey, '9P1');
   for (const [identifier, busy] of [
-    [{ kind: 'namedGame', service: 'xboxlive', gameName: 'Diablo IV' }, true],
-    [{ kind: 'namedGame', service: 'blizzard', gameName: 'Diablo IV' }, false],
+    [{ kind: 'namedGame', service: 'xboxlive', gameName: 'Diablo IV', gameKey: '9P1' }, true],
+    [{ kind: 'namedGame', service: 'xboxlive', gameName: 'Diablo IV', gameKey: null }, false],
+    [{ kind: 'namedGame', service: 'blizzard', gameName: 'Diablo IV', gameKey: '9P1' }, false],
     [{ kind: 'service', service: 'xboxlive' }, false]
   ])
     assert.equal(await entityBusyFor(identifier, named.runs), busy, JSON.stringify(identifier));
 
-  // An Epic game with no Epic id: the server sends its name in the Epic id's place.
   const epic = await reloadRemoval('E', 'gameRemoval', {
     gameRemovals: [
       {
         operationId: 'E',
         entityKind: 'epic',
-        epicAppId: 'Fortnite',
+        epicAppId: 'fn',
         gameName: 'Fortnite',
         service: 'epicgames'
       }
@@ -1919,8 +1927,9 @@ test('a game removal recovered after a reload is still the only game shown busy'
   });
   assert.equal(epic.details.service, 'epicgames');
   for (const [identifier, busy] of [
-    [{ kind: 'epicGame', gameName: 'Fortnite' }, true],
-    [{ kind: 'namedGame', service: 'xboxlive', gameName: 'Fortnite' }, false],
+    [{ kind: 'epicGame', epicAppId: 'fn', gameName: 'Fortnite' }, true],
+    [{ kind: 'epicGame', gameName: 'Fortnite' }, false],
+    [{ kind: 'namedGame', service: 'xboxlive', gameName: 'Fortnite', gameKey: '9P2' }, false],
     [{ kind: 'service', service: 'epicgames' }, false]
   ])
     assert.equal(await entityBusyFor(identifier, epic.runs), busy, JSON.stringify(identifier));
@@ -1928,12 +1937,21 @@ test('a game removal recovered after a reload is still the only game shown busy'
 
 test('an evicted-data removal recovered after a reload marks only its game busy', async () => {
   const named = await reloadRemoval('V', 'evictionRemoval', {
-    evictionRemovals: [{ operationId: 'V', scope: 'named', key: 'blizzard', gameName: 'Diablo IV' }]
+    evictionRemovals: [
+      {
+        operationId: 'V',
+        scope: 'named',
+        key: 'blizzard',
+        gameName: 'Diablo IV',
+        gameKey: 'fenris'
+      }
+    ]
   });
   assert.equal(named.details.service, 'blizzard');
   for (const [identifier, busy] of [
-    [{ kind: 'namedGame', service: 'blizzard', gameName: 'Diablo IV' }, true],
-    [{ kind: 'namedGame', service: 'xboxlive', gameName: 'Diablo IV' }, false],
+    [{ kind: 'namedGame', service: 'blizzard', gameName: 'Diablo IV', gameKey: 'fenris' }, true],
+    [{ kind: 'namedGame', service: 'blizzard', gameName: 'Diablo IV', gameKey: null }, false],
+    [{ kind: 'namedGame', service: 'xboxlive', gameName: 'Diablo IV', gameKey: 'fenris' }, false],
     [{ kind: 'service', service: 'blizzard' }, false]
   ])
     assert.equal(await entityBusyFor(identifier, named.runs), busy, JSON.stringify(identifier));
@@ -1944,8 +1962,8 @@ test('an evicted-data removal recovered after a reload marks only its game busy'
   assert.equal(epic.details.service, 'epicgames');
   for (const [identifier, busy] of [
     [{ kind: 'epicGame', epicAppId: 'abc' }, true],
-    [{ kind: 'epicGame', gameName: 'Fortnite' }, true],
-    [{ kind: 'namedGame', service: 'xboxlive', gameName: 'Fortnite' }, false],
+    [{ kind: 'epicGame', gameName: 'Fortnite' }, false],
+    [{ kind: 'namedGame', service: 'xboxlive', gameName: 'Fortnite', gameKey: '9P2' }, false],
     [{ kind: 'service', service: 'epicgames' }, false]
   ])
     assert.equal(await entityBusyFor(identifier, epic.runs), busy, JSON.stringify(identifier));
@@ -1956,9 +1974,50 @@ test('an evicted-data removal recovered after a reload marks only its game busy'
   assert.equal(service.details.service, 'blizzard');
   for (const [identifier, busy] of [
     [{ kind: 'service', service: 'blizzard' }, true],
-    [{ kind: 'namedGame', service: 'blizzard', gameName: 'Diablo IV' }, false]
+    [{ kind: 'namedGame', service: 'blizzard', gameName: 'Diablo IV', gameKey: 'fenris' }, false]
   ])
     assert.equal(await entityBusyFor(identifier, service.runs), busy, JSON.stringify(identifier));
+});
+
+test('a Steam evicted-data removal recovered after a reload holds its Steam id as a number', async () => {
+  const steam = await reloadRemoval('V4', 'evictionRemoval', {
+    evictionRemovals: [{ operationId: 'V4', scope: 'steam', key: '570', gameName: 'Dota 2' }]
+  });
+  assert.equal(steam.details.steamAppId, 570);
+  assert.deepEqual(
+    Object.keys(steam.details).filter((key) => key.endsWith('AppId')),
+    ['steamAppId']
+  );
+  assert.equal(await entityBusyFor({ kind: 'steamGame', steamAppId: 570 }, steam.runs), true);
+});
+
+test('after a reload, removing one of two same-titled editions keeps only that edition busy', async () => {
+  const halo1 = { kind: 'namedGame', service: 'xboxlive', gameName: 'Halo', gameKey: '9N1' };
+  const halo2 = { kind: 'namedGame', service: 'xboxlive', gameName: 'Halo', gameKey: '9N2' };
+  const named = { operationId: 'G', gameName: 'Halo', entityKind: 'named', service: 'xboxlive' };
+  const evicted = { operationId: 'V', scope: 'named', key: 'xboxlive', gameName: 'Halo' };
+  for (const [operationType, removals] of [
+    ['gameRemoval', { gameRemovals: [{ ...named, gameKey: '9N1' }] }],
+    ['evictionRemoval', { evictionRemovals: [{ ...evicted, gameKey: '9N1' }] }]
+  ]) {
+    const id = operationType === 'gameRemoval' ? 'G' : 'V';
+    const keyed = await reloadRemoval(id, operationType, removals);
+    assert.equal(keyed.details.gameKey, '9N1', operationType);
+    assert.equal(await entityBusyFor(halo1, keyed.runs), true, operationType);
+    assert.equal(await entityBusyFor(halo2, keyed.runs), false, operationType);
+  }
+
+  // A removal started without a key matches no card: neither edition is busy.
+  for (const [operationType, removals] of [
+    ['gameRemoval', { gameRemovals: [named] }],
+    ['evictionRemoval', { evictionRemovals: [evicted] }]
+  ]) {
+    const id = operationType === 'gameRemoval' ? 'G' : 'V';
+    const keyless = await reloadRemoval(id, operationType, removals);
+    assert.equal('gameKey' in keyless.details, false, operationType);
+    assert.equal(await entityBusyFor(halo1, keyless.runs), false, operationType);
+    assert.equal(await entityBusyFor(halo2, keyless.runs), false, operationType);
+  }
 });
 
 // ── Store merge rules, one case per letter a-o ─────────────────────────
@@ -2313,17 +2372,6 @@ test('a waiter learns that a run completed with a warning', () => {
 // ── The provider's snapshot request, lifted from NotificationsContext.tsx ───
 
 const CONTEXT_PATH = 'src/contexts/notifications/NotificationsContext.tsx';
-
-/** A promise the test settles by hand. */
-const deferred = () => {
-  let resolve;
-  let reject;
-  const promise = new Promise((done, fail) => {
-    resolve = done;
-    reject = fail;
-  });
-  return { promise, resolve, reject };
-};
 
 const flush = async () => {
   for (let i = 0; i < 10; i++) await Promise.resolve();

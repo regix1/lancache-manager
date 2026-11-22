@@ -157,11 +157,6 @@ public interface IPathResolver
     string GetRustSpeedTrackerPath();
 
     /// <summary>
-    /// Gets the path to the Data Protection keys directory
-    /// </summary>
-    string GetDataProtectionKeysPath();
-
-    /// <summary>
     /// Gets the path to a settings file in the config directory
     /// </summary>
     /// <param name="settingsFileName">The name of the settings file</param>

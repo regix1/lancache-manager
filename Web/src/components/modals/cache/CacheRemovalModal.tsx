@@ -2,7 +2,9 @@ import React, { useMemo } from 'react';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
+import type { FailureAttempt } from '@utils/failureAttempt';
 import { formatBytes, formatCount } from '@utils/formatters';
+import { detectionGameKey } from '@utils/gameDetection';
 import { useHeldValue } from '@hooks/useHeldValue';
 import { useTranslation } from 'react-i18next';
 import type { GameCacheInfo, ServiceCacheInfo } from '../../../types';
@@ -35,9 +37,11 @@ interface CacheRemovalModalProps {
   /** True from the confirm click until the server answers; only Confirm shows it. */
   confirming: boolean;
   /** Why the server refused the removal; the dialog stays open to show it. */
-  error: string | null;
+  error: FailureAttempt | null;
   /** Counts again; set only while the count failed, and shown as Retry beside its line. */
   onRetry?: () => void;
+  /** True while the retried count's start is unanswered; only Retry shows it. */
+  retryBusy?: boolean;
 }
 
 const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
@@ -55,7 +59,8 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
   confirmBusy: liveConfirmBusy,
   confirming: liveConfirming,
   error: liveError,
-  onRetry: liveOnRetry
+  onRetry: liveOnRetry,
+  retryBusy: liveRetryBusy
 }) => {
   const { t } = useTranslation();
   // The dialog closes when `target` clears, and the parent resets the shared count figures when
@@ -70,7 +75,8 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
       confirmBusy: liveConfirmBusy,
       confirming: liveConfirming,
       error: liveError,
-      onRetry: liveOnRetry
+      onRetry: liveOnRetry,
+      retryBusy: liveRetryBusy
     }),
     [
       target,
@@ -81,7 +87,8 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
       liveConfirmBusy,
       liveConfirming,
       liveError,
-      liveOnRetry
+      liveOnRetry,
+      liveRetryBusy
     ]
   );
   const {
@@ -93,7 +100,8 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
     confirmBusy,
     confirming,
     error,
-    onRetry
+    onRetry,
+    retryBusy
   } = useHeldValue(target ? live : null) ?? live;
 
   const isGame = shownTarget?.type === 'game';
@@ -109,11 +117,15 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
     const filesCount = shownTarget.data.cache_files_found;
     const totalSize = shownTarget.data.total_size_bytes;
     const depotCount = isGame ? shownTarget.data.depot_ids.length : 0;
+    // Two editions of one title are told apart by their key, the same one the game card shows.
+    const gameKey = isGame ? detectionGameKey(shownTarget.data) : null;
     const modalDescription =
       descriptionOverride ??
-      (isGame
-        ? t('modals.cacheRemoval.confirmGame', { name })
-        : t('modals.cacheRemoval.confirmService', { name }));
+      (gameKey
+        ? t('modals.cacheRemoval.confirmGameKeyed', { name, gameKey })
+        : isGame
+          ? t('modals.cacheRemoval.confirmGame', { name })
+          : t('modals.cacheRemoval.confirmService', { name }));
 
     // A counted number describes exactly what the removal will delete, so it replaces the
     // detection snapshot rather than sitting beside it. Until the count returns there is no
@@ -154,7 +166,13 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
           icon={null}
           action={
             onRetry && (
-              <Button type="button" size="sm" variant="default" onClick={onRetry}>
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                onClick={onRetry}
+                loading={retryBusy}
+              >
                 {t('common.retry')}
               </Button>
             )
@@ -188,8 +206,8 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
     >
       {body}
       {error !== null && (
-        <Alert color="red">
-          <p className="text-sm">{error}</p>
+        <Alert color="red" key={error.attempt}>
+          <p className="text-sm">{error.text}</p>
         </Alert>
       )}
     </ConfirmationModal>

@@ -138,7 +138,7 @@ fn write_progress(
 
 #[derive(Debug, Serialize)]
 struct GameCacheInfo {
-    game_app_id: u32,
+    steam_app_id: u32,
     game_name: String,
     /// True for a Steam depot no owning app is mapped to; `game_name` is then a placeholder.
     is_unresolved_depot: bool,
@@ -150,10 +150,29 @@ struct GameCacheInfo {
     service: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     epic_app_id: Option<String>,
+    /// The Battle.net product code of a Blizzard game; None for other stores.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    battle_net_app_id: Option<String>,
+    /// The Riot patchline of a Riot game; None for other stores.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    riot_app_id: Option<String>,
+    /// The Xbox Store product id of an Xbox game; None for other stores.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    xbox_app_id: Option<String>,
     /// Slice sizes of the game's ranged cache files in bytes, ascending and comma separated
     /// ("1048576" or "1048576,8388608"); None when none of its files was resolved.
     #[serde(skip_serializing_if = "Option::is_none")]
     slice_sizes: Option<String>,
+}
+
+/// Stores a named game's key in the column of the store its lowercase identity service names.
+fn set_store_app_id(info: &mut GameCacheInfo, service: &str, game_key: &str) {
+    match service {
+        "riot" => info.riot_app_id = Some(game_key.to_string()),
+        "xbox" => info.xbox_app_id = Some(game_key.to_string()),
+        s if s.contains("blizzard") => info.battle_net_app_id = Some(game_key.to_string()),
+        _ => {}
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -301,7 +320,11 @@ fn scan_cache_directory(cache_dir: &Path) -> (HashMap<u128, u64>, usize) {
 /// `LateAttribution::bases` index into its `owners` list.
 enum LateOwner {
     Service { service_name: String },
-    NamedGame { service: String, game_name: String },
+    NamedGame {
+        service: String,
+        game_name: String,
+        game_key: String,
+    },
 }
 
 /// Phase 5's late-attribution inputs: md5 digest of each registered URL's unsliced key
@@ -530,11 +553,19 @@ fn detect_unmapped_services(
                     attributed_files += file_count;
                     attributed_bytes = attributed_bytes.saturating_add(size_bytes);
                 }
-                LateOwner::NamedGame { service, game_name } => {
+                LateOwner::NamedGame {
+                    service,
+                    game_name,
+                    game_key,
+                } => {
                     let row = match detected_games.iter_mut().find(|g| {
                         g.epic_app_id.is_none()
-                            && g.game_app_id == 0
-                            && g.game_name == *game_name
+                            && g.steam_app_id == 0
+                            && g.battle_net_app_id
+                                .as_deref()
+                                .or(g.riot_app_id.as_deref())
+                                .or(g.xbox_app_id.as_deref())
+                                == Some(game_key.as_str())
                             && g.service
                                 .as_deref()
                                 .is_some_and(|s| s.eq_ignore_ascii_case(service))
@@ -542,7 +573,7 @@ fn detect_unmapped_services(
                         Some(row) => row,
                         None => {
                             detected_games.push(GameCacheInfo {
-                                game_app_id: 0,
+                                steam_app_id: 0,
                                 game_name: game_name.clone(),
                                 is_unresolved_depot: false,
                                 cache_files_found: 0,
@@ -551,9 +582,14 @@ fn detect_unmapped_services(
                                 sample_urls: Vec::new(),
                                 service: Some(service.to_lowercase()),
                                 epic_app_id: None,
+                                battle_net_app_id: None,
+                                riot_app_id: None,
+                                xbox_app_id: None,
                                 slice_sizes: None,
                             });
-                            detected_games.last_mut().unwrap()
+                            let row = detected_games.last_mut().unwrap();
+                            set_store_app_id(row, service, game_key);
+                            row
                         }
                     };
                     row.cache_files_found += file_count;
@@ -1154,8 +1190,8 @@ async fn main() -> Result<()> {
         eprintln!("No Epic games found in database");
     }
 
-    // PHASE 3c: Detect name-keyed games (Blizzard/Riot) - same approach as Epic, but
-    // identity = (Service, GameName) and GameAppId stays 0 (no AppId, no EpicAppId).
+    // PHASE 3c: Detect named games (Blizzard/Riot) - same approach as Epic, but
+    // identity = (Service, GameName) and SteamAppId stays 0 (no AppId, no EpicAppId).
     // Band 75.0 -> 80.0 with per-game ticks so the Blizzard/Riot phase is as
     // visible as Steam/Epic (was a single flash inside a 1% band, 79->80).
     eprintln!("\n=== Phase 3c: Detecting Named (Blizzard/Riot) Games ===");
@@ -1180,7 +1216,7 @@ async fn main() -> Result<()> {
 
         let mut named_processed = 0;
         for named_key in named_keys {
-            let (service, game_name, service_urls) = &named_map[named_key];
+            let (service, game_name, service_urls, game_key) = &named_map[named_key];
             // Cooperative cancel: check between named game iterations
             if cancel::is_canceled() {
                 eprintln!("\nCancel requested — stopping named game scan after {}/{} games", named_processed, total_named);
@@ -1218,7 +1254,7 @@ async fn main() -> Result<()> {
             )?;
             reporter.emit_progress(named_percent, "signalr.gameDetect.named.progress", named_context);
 
-            let info = if incremental_mode {
+            let mut info = if incremental_mode {
                 detect_named_game_cache_info_incremental(
                     service,
                     game_name,
@@ -1233,6 +1269,7 @@ async fn main() -> Result<()> {
                     LateOwner::NamedGame {
                         service: service.clone(),
                         game_name: game_name.clone(),
+                        game_key: game_key.clone(),
                     },
                     service_urls,
                 );
@@ -1248,6 +1285,7 @@ async fn main() -> Result<()> {
                     &mut claimed,
                 )
             };
+            set_store_app_id(&mut info, service, game_key);
 
             if info.cache_files_found > 0 {
                 let size_gb = info.total_size_bytes as f64 / 1_073_741_824.0;
@@ -1607,13 +1645,13 @@ async fn main() -> Result<()> {
     )?;
 
     let epic_game_count = report.games.iter().filter(|g| g.epic_app_id.is_some()).count();
-    // Named (Blizzard/Riot) games: GameAppId 0, no EpicAppId, but carry a non-steam service.
+    // Named (Blizzard/Riot) games: SteamAppId 0, no EpicAppId, but carry a non-steam service.
     let named_game_count = report
         .games
         .iter()
         .filter(|g| {
             g.epic_app_id.is_none()
-                && g.game_app_id == 0
+                && g.steam_app_id == 0
                 && g.service.as_deref().map(|s| s != "steam").unwrap_or(false)
         })
         .count();
@@ -1810,44 +1848,51 @@ mod tests {
         write_cache_file(&root, 9, &format!("{base}bytes=52428800-53477375"), "slice");
         let index = HashMap::from([(9u128, 12u64)]);
 
-        let mut late = LateAttribution::default();
-        register_late_owner(
-            &mut late,
-            LateOwner::NamedGame {
-                service: "blizzard".to_string(),
-                game_name: "Overwatch".to_string(),
-            },
-            &[(
-                "blizzard".to_string(),
-                "/tpr/osi/data/aa/bb/archive".to_string(),
-                0,
-            )],
-        );
+        // A regional Blizzard service keeps its product code in the Battle.net column too.
+        for service in ["blizzard", "blizzard-eu"] {
+            let mut late = LateAttribution::default();
+            register_late_owner(
+                &mut late,
+                LateOwner::NamedGame {
+                    service: service.to_string(),
+                    game_name: "Overwatch".to_string(),
+                    game_key: "pro".to_string(),
+                },
+                &[(
+                    "blizzard".to_string(),
+                    "/tpr/osi/data/aa/bb/archive".to_string(),
+                    0,
+                )],
+            );
 
-        let mut games = Vec::new();
-        let mut services = Vec::new();
-        let bucket = detect_unmapped_services(
-            &root,
-            Some(&index),
-            &mut games,
-            &mut services,
-            &late,
-            &HashSet::new(),
-            None,
-            &ProgressReporter::new(false),
-            None,
-        )
-        .unwrap()
-        .unwrap();
+            let mut games = Vec::new();
+            let mut services = Vec::new();
+            let bucket = detect_unmapped_services(
+                &root,
+                Some(&index),
+                &mut games,
+                &mut services,
+                &late,
+                &HashSet::new(),
+                None,
+                &ProgressReporter::new(false),
+                None,
+            )
+            .unwrap()
+            .unwrap();
 
-        assert!(bucket.is_empty(), "{bucket:?}");
-        assert_eq!(games.len(), 1);
-        assert_eq!(games[0].game_app_id, 0);
-        assert_eq!(games[0].game_name, "Overwatch");
-        assert_eq!(games[0].service.as_deref(), Some("blizzard"));
-        assert!(games[0].epic_app_id.is_none());
-        assert_eq!(games[0].cache_files_found, 1);
-        assert_eq!(games[0].total_size_bytes, 12);
+            assert!(bucket.is_empty(), "{bucket:?}");
+            assert_eq!(games.len(), 1);
+            assert_eq!(games[0].steam_app_id, 0);
+            assert_eq!(games[0].game_name, "Overwatch");
+            assert_eq!(games[0].service.as_deref(), Some(service));
+            assert!(games[0].epic_app_id.is_none());
+            assert_eq!(games[0].battle_net_app_id.as_deref(), Some("pro"));
+            assert!(games[0].riot_app_id.is_none());
+            assert!(games[0].xbox_app_id.is_none());
+            assert_eq!(games[0].cache_files_found, 1);
+            assert_eq!(games[0].total_size_bytes, 12);
+        }
     }
 
     #[test]
@@ -1925,7 +1970,7 @@ mod tests {
             indexed_cache_files: Some(2),
             unreadable_cache_items: None,
             games: vec![GameCacheInfo {
-                game_app_id: 440,
+                steam_app_id: 440,
                 game_name: "Team Fortress 2".to_string(),
                 is_unresolved_depot: false,
                 cache_files_found: 2,
@@ -1934,6 +1979,9 @@ mod tests {
                 sample_urls: vec!["steam/depot/441/chunk/a".to_string()],
                 service: None,
                 epic_app_id: None,
+                battle_net_app_id: None,
+                riot_app_id: None,
+                xbox_app_id: None,
                 slice_sizes: Some("1048576,8388608".to_string()),
             }],
             services: vec![ServiceCacheInfo {
@@ -1952,7 +2000,7 @@ mod tests {
 
         let json = serde_json::to_string(&report).unwrap();
 
-        assert!(json.contains("\"game_app_id\":440"), "{json}");
+        assert!(json.contains("\"steam_app_id\":440"), "{json}");
         assert!(json.contains("\"slice_sizes\":\"1048576,8388608\""), "{json}");
         assert!(json.contains("\"depot_ids\":[441]"), "{json}");
         assert!(json.contains("\"service_name\":\"wsus\""), "{json}");

@@ -5,6 +5,7 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -22,8 +23,9 @@ namespace LancacheManager.Core.Services.BattleNet;
 /// and this re-map can never drift.
 ///
 /// Resolution for a <c>/tpr/&lt;seg&gt;/</c> segment (lowercased): products[seg] -> game;
-/// else aliases[seg] -> game; else if seg in shared -> sharedLabel; else unresolved
-/// (GameName left NULL). GameAppId is always left NULL (Blizzard has no integer app id).
+/// else aliases[seg] -> the product code of a CDN path that differs from its product slug,
+/// named by products[code]; else if seg in shared -> sharedLabel; else unresolved
+/// (GameName left NULL). SteamAppId is always left NULL (Blizzard has no integer app id).
 /// </summary>
 public class BattleNetMappingService
 {
@@ -53,7 +55,7 @@ public class BattleNetMappingService
     /// <summary>
     /// Re-maps existing Blizzard downloads with no GameName by resolving the TACT segment
     /// from LastUrl. Sets GameName (game display name or the shared label), leaves
-    /// GameAppId NULL, persists, and emits <see cref="SignalREvents.DownloadsRefresh"/> so the
+    /// SteamAppId NULL, persists, and emits <see cref="SignalREvents.DownloadsRefresh"/> so the
     /// renamed rows are re-pulled. Returns the number of downloads that were resolved.
     /// </summary>
     public async Task<int> ResolveDownloadsAsync(RunNotice notice, CancellationToken ct = default)
@@ -195,6 +197,7 @@ public class BattleNetMappingService
                 {
                     reporter.Token.ThrowIfCancellationRequested();
                     download.GameName = resolution.Name;
+                    download.BattleNetAppId = resolution.ProductCode;
                     resolvedCount++;
 
                     processed++;
@@ -213,28 +216,36 @@ public class BattleNetMappingService
                     95,
                     "signalr.battleNetMapping.saving",
                     Context());
-                await db.SaveChangesAsync(reporter.Token);
-                _lastUnmatchedScan = null;
-                await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new
+                while (true)
                 {
-                    source = "blizzard-download-resolution",
-                    resolvedCount
-                });
+                    try
+                    {
+                        await db.SaveChangesAsync(reporter.Token);
+                        break;
+                    }
+                    catch (DbUpdateConcurrencyException ex)
+                    {
+                        // The one-time download-history merge can delete a loaded row in the background.
+                        // That row stays deleted and the rest are saved again; every retry has at least
+                        // one fewer tracked row.
+                        foreach (var entry in ex.Entries)
+                        {
+                            entry.State = EntityState.Detached;
+                        }
+
+                        resolvedCount -= ex.Entries.Count;
+                        _logger.LogInformation(
+                            "Blizzard resolve: {Count} download(s) were merged or removed before the save; saving the rest",
+                            ex.Entries.Count);
+                    }
+                }
+
+                _lastUnmatchedScan = null;
+                await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new SignalRNotifications.HistoryRefresh());
+                await _notifications.NotifyAllAsync(SignalREvents.DownloadHistoryChanged);
                 await reporter.CompleteAsync(success: true, context: Context());
 
                 return resolvedCount;
-            }
-            catch (DbUpdateConcurrencyException ex)
-            {
-                // The one-time download-history merge can delete a tracked row in the background.
-                // A later pass reloads the surviving candidates after a zero-row tracked update.
-                _lastUnmatchedScan = null;
-                resolvedCount = 0;
-                _logger.LogInformation(
-                    ex,
-                    "Blizzard resolve skipped: a download it loaded was merged or removed meanwhile; the next pass resolves again");
-                await reporter.CompleteAsync(success: true, context: Context());
-                return 0;
             }
             catch (OperationCanceledException)
             {
@@ -306,23 +317,30 @@ public class BattleNetMappingService
             PropertyNameCaseInsensitive = true
         }) ?? throw new InvalidOperationException("Embedded tact_products.json is malformed");
 
-        // Aliases first, then products, so a product slug always wins on collision.
-        var games = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // Aliases first, then products, so a product slug always wins on collision. An alias maps a
+        // CDN path to the product code it belongs to; the name comes from that product.
+        var games = new Dictionary<string, (string Code, string Name)>(StringComparer.OrdinalIgnoreCase);
         if (raw.Aliases != null)
         {
             foreach (var kvp in raw.Aliases)
-                games[kvp.Key] = kvp.Value;
+            {
+                if (raw.Products == null || !raw.Products.TryGetValue(kvp.Value, out var aliasName))
+                    throw new InvalidOperationException(
+                        $"Embedded tact_products.json alias '{kvp.Key}' names no product '{kvp.Value}'");
+                games[kvp.Key] = (kvp.Value, aliasName);
+            }
         }
         if (raw.Products != null)
         {
             foreach (var kvp in raw.Products)
-                games[kvp.Key] = kvp.Value;
+                games[kvp.Key] = (kvp.Key, kvp.Value);
         }
 
         var shared = new HashSet<string>(raw.Shared ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
 
         return new TactCatalog(
             raw.SharedLabel ?? "Battle.net (shared)",
+            raw.SharedCode,
             games,
             shared,
             raw.Products?.Count ?? 0);
@@ -333,6 +351,10 @@ public class BattleNetMappingService
     {
         [JsonPropertyName("sharedLabel")]
         public string? SharedLabel { get; set; }
+
+        /// <summary>The key a shared-path download is stored with; required, so a catalog without it fails at load.</summary>
+        [JsonPropertyName("sharedCode")]
+        public required string SharedCode { get; set; }
 
         [JsonPropertyName("products")]
         public Dictionary<string, string>? Products { get; set; }
@@ -348,14 +370,16 @@ public class BattleNetMappingService
     private sealed class TactCatalog
     {
         private readonly string _sharedLabel;
-        private readonly Dictionary<string, string> _games;
+        private readonly string _sharedCode;
+        private readonly Dictionary<string, (string Code, string Name)> _games;
         private readonly HashSet<string> _shared;
 
         public int ProductCount { get; }
 
-        public TactCatalog(string sharedLabel, Dictionary<string, string> games, HashSet<string> shared, int productCount)
+        public TactCatalog(string sharedLabel, string sharedCode, Dictionary<string, (string Code, string Name)> games, HashSet<string> shared, int productCount)
         {
             _sharedLabel = sharedLabel;
+            _sharedCode = sharedCode;
             _games = games;
             _shared = shared;
             ProductCount = productCount;
@@ -363,11 +387,11 @@ public class BattleNetMappingService
 
         public TactResolution Resolve(string segment)
         {
-            if (_games.TryGetValue(segment, out var name))
-                return new TactResolution(TactResolutionKind.Game, name);
+            if (_games.TryGetValue(segment, out var game))
+                return new TactResolution(TactResolutionKind.Game, game.Name, game.Code);
             if (_shared.Contains(segment))
-                return new TactResolution(TactResolutionKind.Shared, _sharedLabel);
-            return new TactResolution(TactResolutionKind.Unknown, null);
+                return new TactResolution(TactResolutionKind.Shared, _sharedLabel, _sharedCode);
+            return new TactResolution(TactResolutionKind.Unknown, null, null);
         }
     }
 
@@ -383,10 +407,14 @@ public class BattleNetMappingService
         public TactResolutionKind Kind { get; }
         public string? Name { get; }
 
-        public TactResolution(TactResolutionKind kind, string? name)
+        /// <summary>Product code of a resolved game (the Battle.net daemon's key), the shared code for a shared path; null for unknown paths.</summary>
+        public string? ProductCode { get; }
+
+        public TactResolution(TactResolutionKind kind, string? name, string? productCode)
         {
             Kind = kind;
             Name = name;
+            ProductCode = productCode;
         }
     }
 }

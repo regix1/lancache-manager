@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  builtAppOrigin,
-  fakeHub,
-  server,
-  settle,
-  translator,
-  withBrowser
-} from './transpile-module.mjs';
+import { openUsers } from './tab-page.mjs';
+import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium at 1440 by 900 with every API answer
 // faked, signed in as the primary admin on the Users page with two guests signed in. It opens a
@@ -191,39 +185,10 @@ const answers = () => {
   };
 };
 
-/** Opens the Users page at 1440 by 900 and waits for its list. */
-const openUsers = async (browser) => {
-  const context = await browser.newContext({
-    viewport: { width: 1440, height: 900 },
-    timezoneId: 'UTC',
-    colorScheme: 'dark'
-  });
-  await context.addInitScript(() => {
-    globalThis.localStorage.setItem('lancache_language', 'en');
-  });
-  const page = await context.newPage();
-  await page.route('**/*', server(answers()));
-  await fakeHub(page);
-  await page.goto(`${builtAppOrigin}/`);
-  // The app listens for its tab links once it has mounted, so the link is sent until the page shows.
-  await page.waitForFunction(
-    () => {
-      globalThis.dispatchEvent(
-        new globalThis.CustomEvent('navigate-to-tab', { detail: { tab: 'users' } })
-      );
-      return globalThis.document.querySelector('.users-split ul.users-rows--people > li') !== null;
-    },
-    undefined,
-    { polling: 250 }
-  );
-  await page.evaluate(settle);
-  return { context, page };
-};
-
 /** The list row button titled `title`, the `nth` of those rows, in either list of the Users page. */
 const rowButton = (page, title, nth) =>
   page
-    .locator('.users-split ul.users-rows li > button', {
+    .locator('.split-view ul.list-rows li > button', {
       has: page.getByText(title, { exact: true })
     })
     .nth(nth);
@@ -233,7 +198,7 @@ const rowButton = (page, title, nth) =>
  * far that is, with the detail pane's height.
  */
 const scrollToEnd = () => {
-  const card = globalThis.document.querySelector('.users-card');
+  const card = globalThis.document.querySelector('.split-view-card');
   let scroller = card?.parentElement ?? null;
   while (scroller !== null) {
     const style = globalThis.getComputedStyle(scroller);
@@ -247,7 +212,7 @@ const scrollToEnd = () => {
   return {
     scrolled: Math.round(target.scrollTop),
     pane: Math.round(
-      globalThis.document.querySelector('.users-detail-pane').getBoundingClientRect().height
+      globalThis.document.querySelector('.split-view-detail').getBoundingClientRect().height
     )
   };
 };
@@ -266,10 +231,10 @@ const installWatch = () => {
       read[key] = [rect.left, rect.top, rect.width, rect.height].map(Math.round).join(',');
     };
     const document = globalThis.document;
-    add('tools row', document.querySelector('.users-split .users-tools'));
-    add('list', document.querySelector('.users-split .users-list-scroll'));
-    add('Create account', document.querySelector('.users-split .users-list-foot button'));
-    document.querySelectorAll('.users-split .users-rows li > button').forEach((row, index) => {
+    add('tools row', document.querySelector('.split-view .split-view-tools'));
+    add('list', document.querySelector('.split-view .split-view-list-scroll'));
+    add('Create account', document.querySelector('.split-view .split-view-list-foot button'));
+    document.querySelectorAll('.split-view .list-rows li > button').forEach((row, index) => {
       add(`row ${index + 1} "${(row.textContent ?? '').trim().slice(0, 40)}"`, row);
     });
     return read;
@@ -335,7 +300,11 @@ test(
           to: [guestTitle, 1]
         }
       ];
-      const { context, page } = await openUsers(browser);
+      const { context, page } = await openUsers(browser, {
+        width: 1440,
+        language: 'en',
+        route: server(answers())
+      });
       const changes = [];
       const scrolls = [];
       let watched = 0;

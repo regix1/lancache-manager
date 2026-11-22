@@ -10,6 +10,7 @@ import ApiService from '@services/api.service';
 import { type AuthMode } from '@services/auth.service';
 import { getServiceDisplayName } from '@utils/serviceDisplayName';
 import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useNotifications } from '@contexts/notifications';
 import { NOTIFICATION_TITLE_KEYS } from '@contexts/notifications/notificationTitleKeys';
 import { REMOVAL_TYPES } from '@contexts/notifications/constants';
@@ -177,7 +178,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
   // Read when a delete answers, to learn whether the person closed the dialog while it waited.
   const pendingLogFileDeletionRef = useRef(pendingLogFileDeletion);
   pendingLogFileDeletionRef.current = pendingLogFileDeletion;
-  const [logFileDeleteError, setLogFileDeleteError] = useState<string | null>(null);
+  const [logFileDeleteError, setLogFileDeleteError] = useState<FailureAttempt | null>(null);
   const [showMoreServices, setShowMoreServices] = useState<Record<string, boolean>>({});
   const [showBatchConfirm, setShowBatchConfirm] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -405,7 +406,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
       // confirmed; once closed, or replaced by another datasource's dialog, it is reported as a
       // notification.
       if (pendingLogFileDeletionRef.current === datasourceName) {
-        setLogFileDeleteError(getErrorMessage(err));
+        setLogFileDeleteError(failedAttempt(getErrorMessage(err)));
       } else {
         onError?.(t('management.logRemoval.errors.deleteFailed'), err);
       }
@@ -917,8 +918,12 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
         )}
 
         {logFileDeleteError !== null && (
-          <Alert color="error" title={t('management.logRemoval.errors.deleteFailed')}>
-            {logFileDeleteError}
+          <Alert
+            color="error"
+            title={t('management.logRemoval.errors.deleteFailed')}
+            key={logFileDeleteError.attempt}
+          >
+            {logFileDeleteError.text}
           </Alert>
         )}
       </ConfirmationModal>

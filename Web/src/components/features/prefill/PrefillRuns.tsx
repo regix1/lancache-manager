@@ -1,9 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AccordionSection } from '@components/ui/AccordionSection';
-import Badge from '@components/ui/Badge';
 import LoadingSpinner from '@components/common/LoadingSpinner';
-import { formatCount } from '@utils/formatters';
 import { PrefillProgressCard } from './PrefillProgressCard';
 import { getPrefillRunProgress, isPrefillRunActive, type PrefillRun } from './hooks/prefillTypes';
 import type { GameServiceId } from '@/types/gameService';
@@ -12,10 +10,6 @@ interface PrefillRunsProps {
   runs?: PrefillRun[];
   serviceId: GameServiceId;
   activeCount?: number;
-  disabled?: boolean;
-  onCancel?: (runId: string) => void;
-  cancelingRunIds?: string[];
-  runErrors?: Record<string, string>;
   emptyHelp?: string;
   children?: ReactNode;
 }
@@ -24,10 +18,6 @@ export function PrefillRuns({
   runs = [],
   serviceId,
   activeCount = 0,
-  disabled = false,
-  onCancel,
-  cancelingRunIds,
-  runErrors,
   emptyHelp,
   children
 }: PrefillRunsProps) {
@@ -42,12 +32,7 @@ export function PrefillRuns({
   return (
     <div className="prefill-runs">
       <section aria-label={t('prefill.runs.active')} className="prefill-runs__list">
-        <h4 className="prefill-runs__label">
-          {t('prefill.runs.active')}
-          <Badge variant="neutral" className="badge-count">
-            {formatCount(count)}
-          </Badge>
-        </h4>
+        <h4 className="prefill-runs__label">{t('prefill.runs.active')}</h4>
         {active.length > 0 ? (
           active.map((run) => (
             <PrefillProgressCard
@@ -55,10 +40,7 @@ export function PrefillRuns({
               run={run}
               serviceId={serviceId}
               progress={getPrefillRunProgress(run)}
-              onCancel={onCancel ? () => onCancel(run.runId) : undefined}
-              isCanceling={run.cancelRequested || Boolean(cancelingRunIds?.includes(run.runId))}
-              error={runErrors?.[run.runId]}
-              disabled={disabled}
+              isCanceling={run.cancelRequested}
             />
           ))
         ) : children ? (
@@ -77,7 +59,6 @@ export function PrefillRuns({
       </section>
       <AccordionSection
         title={t('prefill.runs.history')}
-        count={history.length}
         surface="well"
         isExpanded={historyOpen}
         onToggle={() => setHistoryOpen((open) => !open)}

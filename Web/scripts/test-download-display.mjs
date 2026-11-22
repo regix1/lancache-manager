@@ -19,6 +19,7 @@ const liveNames = await import(
 const downloadGrouping = await import(
   await compileTree('../src/components/features/downloads/downloadGrouping.ts')
 );
+const gameDetection = await import(await compileTree('../src/utils/gameDetection.ts'));
 
 class MemoryStorage {
   constructor(entries = []) {
@@ -238,7 +239,7 @@ test('a live preview takes its resolved state and title from the tracker flag', 
     depotId: 0,
     gameName: 'Epic Games',
     gameNameResolved,
-    gameAppId: null,
+    steamAppId: null,
     service: 'epic',
     clientIp: '10.0.0.9',
     bytesPerSecond: 1_000,
@@ -295,12 +296,13 @@ test('event grouping executes the shipped name expression without changing group
   );
   const groupDownloadsByGame = bindLifted(groupSource, {
     getServiceFilterKey: serviceNames.getServiceFilterKey,
-    getGameDisplayName: liveNames.getGameDisplayName
+    getGameDisplayName: liveNames.getGameDisplayName,
+    downloadGameKey: gameDetection.downloadGameKey
   });
   const rows = [
     { service: 'wsus', gameName: 'Windows Update', totalBytes: 10 },
     { service: 'wsus', gameName: 'Windows Update', totalBytes: 20 },
-    { service: 'xboxlive', gameName: 'Forza Horizon 5', totalBytes: 30 }
+    { service: 'xboxlive', gameName: 'Forza Horizon 5', xboxAppId: '9N1', totalBytes: 30 }
   ];
   const groups = groupDownloadsByGame(rows, 'Unknown');
 
@@ -447,7 +449,8 @@ test('dashboard title expressions execute the shared decision for active, recent
     t: translate,
     getGameDisplayName: liveNames.getGameDisplayName,
     getServiceDisplayName: serviceNames.getServiceDisplayName,
-    formatServiceLabel: serviceNames.formatServiceLabel
+    formatServiceLabel: serviceNames.formatServiceLabel,
+    downloadGameKey: gameDetection.downloadGameKey
   });
   assert.equal(groupedDisplay.name, 'wsus');
 });
@@ -513,7 +516,7 @@ test('Retro rendered, alt, and measurement expressions produce the same title', 
     titlesFor({
       gameName: 'Unknown/Other',
       service: 'steam',
-      gameAppId: null,
+      steamAppId: null,
       hasRealGameName: false
     }),
     ['未知/其他', '未知/其他', '未知/其他']
@@ -522,7 +525,7 @@ test('Retro rendered, alt, and measurement expressions produce the same title', 
     titlesFor({
       gameName: 'Unknown/Other',
       service: 'wsus',
-      gameAppId: null,
+      steamAppId: null,
       hasRealGameName: true
     }),
     ['Unknown/Other', 'Unknown/Other', 'Unknown/Other']

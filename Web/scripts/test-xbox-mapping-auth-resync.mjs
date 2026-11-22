@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compileToUrl } from './transpile-module.mjs';
+import { createComponent, reactUrl } from './component-hooks.mjs';
+import { compileToUrl, moduleUrl } from './transpile-module.mjs';
 
 /**
  * Xbox mapping login is a device code flow: the backend polls Microsoft after the browser's own
@@ -10,87 +11,12 @@ import { compileToUrl } from './transpile-module.mjs';
  * that matters: login started, socket dropped, approved server-side, socket back.
  */
 
-const toUrl = (source) => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
-
-/**
- * The smallest React that can run this hook: ordered slots for `useState`, `useRef` and
- * `useCallback`, dependency comparison, and a post-render flush for `useEffect`.
- */
-const reactStubSource = `
-let slots = null;
-let cursor = 0;
-let pendingEffects = [];
-
-export const useRef = (initial) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { current: initial };
-  }
-  return slots[cursor++];
-};
-
-export const useState = (initial) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { value: typeof initial === 'function' ? initial() : initial };
-  }
-  const slot = slots[cursor++];
-  const set = (next) => {
-    slot.value = typeof next === 'function' ? next(slot.value) : next;
-  };
-  return [slot.value, set];
-};
-
-export const useCallback = (fn, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { fn, deps };
-  }
-  const slot = slots[cursor++];
-  if (deps.some((value, index) => !Object.is(value, slot.deps[index]))) {
-    slot.fn = fn;
-    slot.deps = deps;
-  }
-  return slot.fn;
-};
-
-export const useEffect = (run, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { deps: null, ran: false };
-  }
-  const slot = slots[cursor++];
-  const changed = !slot.ran || deps.some((value, index) => !Object.is(value, slot.deps[index]));
-  slot.ran = true;
-  slot.deps = deps;
-  if (changed) {
-    pendingEffects.push(() => { slot.cleanup?.(); slot.cleanup = run(); });
-  }
-};
-
-export const createComponent = () => {
-  const componentSlots = [];
-  return {
-    render(body) {
-      slots = componentSlots;
-      cursor = 0;
-      pendingEffects = [];
-      const result = body();
-      const effects = pendingEffects;
-      pendingEffects = [];
-      slots = null;
-      effects.forEach((run) => run());
-      return result;
-    }
-  };
-};
-`;
-
-const reactStubUrl = toUrl(reactStubSource);
-const { createComponent } = await import(reactStubUrl);
-
 /**
  * What auth-status currently answers, how many times it has been asked, and whether it can. Like the
  * server, it returns the ending of the attempt it is asked about, and the REST answer leaves out
  * every null field (Program.cs DefaultIgnoreCondition = WhenWritingNull).
  */
-const apiStubUrl = toUrl(`
+const apiStubUrl = moduleUrl(`
 export default {
   getXboxMappingAuthStatus: async (attemptId) => {
     globalThis.__server.requests += 1;
@@ -130,7 +56,7 @@ export default {
 `);
 
 /** One hub object across renders, so only the flag the hook reads changes. */
-const signalRStubUrl = toUrl(`
+const signalRStubUrl = moduleUrl(`
 const handlers = new Map();
 globalThis.__resetHub = () => handlers.clear();
 const hub = {
@@ -152,17 +78,17 @@ export const useSignalR = () => {
 `);
 
 /** Stable identities, so the subscription effect runs once and no handler is registered twice. */
-const i18nStubUrl = toUrl(`
+const i18nStubUrl = moduleUrl(`
 const translation = { t: (key) => key };
 export const useTranslation = () => translation;
 `);
 
-const notificationsStubUrl = toUrl(`
+const notificationsStubUrl = moduleUrl(`
 const notifications = { addNotification: () => {} };
 export const useNotifications = () => notifications;
 `);
 
-const errorHandlerStubUrl = toUrl(`
+const errorHandlerStubUrl = moduleUrl(`
 const handler = {
   notifyError: (message) => {
     globalThis.__reported.push(message);
@@ -171,27 +97,27 @@ const handler = {
 export const useErrorHandler = () => handler;
 `);
 
-const errorUtilStubUrl = toUrl(`export const getErrorMessage = (error) => String(error);`);
+const errorUtilStubUrl = moduleUrl(`export const getErrorMessage = (error) => String(error);`);
 
 const reconnectUrl = await compileToUrl('../src/hooks/useReconnectRefetch.ts', {
-  react: reactStubUrl
+  react: reactUrl
 });
 
 const { useXboxMappingAuth } = await import(
   await compileToUrl('../src/hooks/useXboxMappingAuth.ts', {
-    react: reactStubUrl,
+    react: reactUrl,
     'react-i18next': i18nStubUrl,
     '@contexts/SignalRContext/useSignalR': signalRStubUrl,
     '@services/api.service': apiStubUrl,
     '@contexts/notifications': notificationsStubUrl,
     './useErrorHandler': errorHandlerStubUrl,
     './useReconnectRefetch': reconnectUrl,
-    '@contexts/useAuth': toUrl(
+    '@contexts/useAuth': moduleUrl(
       "export const useAuth = () => ({authenticationEnabled:true,authMode:'authenticated',accountId:'a',sessionId:'a',isLoading:false});"
     ),
-    '@services/apiError': toUrl('export class ApiError extends Error {}'),
-    '@utils/uuid': toUrl("export const createUuid = () => 'attempt-a';"),
-    '../types': toUrl(
+    '@services/apiError': moduleUrl('export class ApiError extends Error {}'),
+    '@utils/uuid': moduleUrl("export const createUuid = () => 'attempt-a';"),
+    '../types': moduleUrl(
       "export const integrationReasonKeys = {}; export const getIntegrationReasonKey = reason => { throw new Error('Unrecognized integration reason: ' + reason); };"
     ),
     '@utils/error': errorUtilStubUrl

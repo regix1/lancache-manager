@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import typescript from 'typescript';
+import { deferred } from './login-hook-drivers.mjs';
 import {
   MemoryStorage,
   bindLifted,
@@ -12,6 +13,7 @@ import {
   liftHookCallback,
   parseSource
 } from './transpile-module.mjs';
+import { failedAttempt, shownText, slot } from './failure-attempt.mjs';
 
 /**
  * A field stays editable while its form saves, so a change can land between the click and the
@@ -19,28 +21,8 @@ import {
  * while it waits, and check the change is neither dropped nor reported as saved.
  */
 
-/** A promise the test settles by hand, standing in for a request that is still on the wire. */
-const deferred = () => {
-  let resolve;
-  let reject;
-  const promise = new Promise((done, fail) => {
-    resolve = done;
-    reject = fail;
-  });
-  return { promise, resolve, reject };
-};
-
 /** Lets every pending `.then`/`await` continuation run. */
 const settle = () => new Promise((done) => setTimeout(done, 0));
-
-/** A React state slot whose setter takes a value or an updater, as `useState`'s does. */
-const slot = (initial) => {
-  const box = { value: initial };
-  box.set = (next) => {
-    box.value = typeof next === 'function' ? next(box.value) : next;
-  };
-  return box;
-};
 
 /** The persistent prefill settings Save, opened on 2 days with 3 typed and its write held open. */
 const settingsSaveHarness = () => {
@@ -133,45 +115,34 @@ test('persistent prefill settings: a clear switched on during the save keeps the
   assert.equal(settings.calls.closed, 0, 'the clear choice made during the save was never run');
 });
 
-const clientGroupModal = 'src/components/modals/ClientGroupModal.tsx';
+const paneFile = 'src/components/features/management/sections/ClientPane.tsx';
 
-test('client nickname: addresses changed during the save keep the dialog open, each shown once', async () => {
+test('client nickname: addresses changed during the save stay unsaved in the pane, each shown once', async () => {
   const members = deferred();
-  const calls = { closed: 0, success: 0 };
+  const calls = { moved: 0 };
   const removed = slot([]);
   const chosen = slot(new Set(['10.0.0.3']));
-  const chosenSet = chosen.value;
-  const editsRef = {
-    current: {
-      nickname: 'Den',
-      description: '',
-      separateMemberRows: false,
-      removedIps: removed.value,
-      chosen: chosenSet
-    }
-  };
-  const handleSubmit = bindLifted(
-    liftHookCallback(clientGroupModal, 'useCallback', 'updateClientGroup(savedGroupId'),
-    {
-      t: (key) => key,
-      nickname: 'Den',
-      description: '',
-      separateMemberRows: false,
-      pendingMemberIps: ['10.0.0.1', '10.0.0.2', '10.0.0.3'],
-      currentMemberIps: ['10.0.0.1', '10.0.0.2'],
-      removedIps: removed.value,
-      chosenList: ['10.0.0.3'],
-      chosen: { selected: chosenSet },
-      group: { id: 7, memberIps: ['10.0.0.1', '10.0.0.2'] },
-      savedGroupId: 7,
-      editsRef,
-      expectedUpdatedAtRef: { current: 'a' },
-      updateClientGroup: async () => ({ status: 'ok', updatedAtUtc: 'b' }),
-      setMembers: () => members.promise,
-      createClientGroup: async () => {
-        throw new Error('not a create');
-      },
-      setChosenMany: (ips, selected) =>
+  const editsRef = { current: { removedIps: [], chosen: ['10.0.0.3'] } };
+  const handleSave = bindLifted(liftConstArrow(paneFile, 'handleSave'), {
+    t: (key) => key,
+    mockMode: false,
+    savingRef: { current: false },
+    reviewNeeded: false,
+    nickname: 'Den',
+    description: '',
+    separateMemberRows: false,
+    groupDirty: true,
+    savedGroupId: 7,
+    createdGroupId: null,
+    isNew: false,
+    group: { id: 7, memberIps: ['10.0.0.1', '10.0.0.2'] },
+    baseIps: ['10.0.0.1', '10.0.0.2'],
+    pendingIps: ['10.0.0.1', '10.0.0.2', '10.0.0.3'],
+    removedIps: [],
+    chosenList: ['10.0.0.3'],
+    chosen: {
+      clear: () => chosen.set(new Set()),
+      setMany: (ips, selected) =>
         chosen.set((previous) => {
           const next = new Set(previous);
           for (const ip of ips) {
@@ -179,32 +150,44 @@ test('client nickname: addresses changed during the save keep the dialog open, e
             else next.delete(ip);
           }
           return next;
-        }),
-      clearChosen: () => chosen.set(new Set()),
-      setRemovedIps: removed.set,
-      setCreatedGroupId: () => undefined,
-      reseedFromServerCopy: () => undefined,
-      setError: () => undefined,
-      setRejectedIps: () => undefined,
-      setSaving: () => undefined,
-      console,
-      getErrorMessage: (error) => String(error),
-      onSuccess: () => {
-        calls.success += 1;
-      },
-      onClose: () => {
-        calls.closed += 1;
-      }
+        })
+    },
+    editsRef,
+    expectedUpdatedAtRef: { current: 'a' },
+    updateClientGroup: async () => ({ status: 'saved', updatedAtUtc: 'b' }),
+    setMembers: () => members.promise,
+    createClientGroup: async () => {
+      throw new Error('not a create');
+    },
+    setCreatedGroupId: () => undefined,
+    setWritten: () => undefined,
+    reseedFromServerCopy: () => undefined,
+    setRemovedIps: removed.set,
+    setFailure: () => undefined,
+    setSaving: () => undefined,
+    // No rule change rides on this save.
+    ruleListChanged: () => false,
+    ruleChangesFor: () => [],
+    drafts: {},
+    pickedMode: null,
+    saveRules: async () => {
+      throw new Error('no rule change was made');
+    },
+    setDrafts: () => undefined,
+    setPickedMode: () => undefined,
+    getErrorMessage: (error) => String(error),
+    onSaved: () => {
+      calls.moved += 1;
     }
-  );
-  const running = handleSubmit({ preventDefault: () => undefined });
+  });
+  const running = handleSave();
   await settle();
   // While the membership request waits: the new chip is taken back off and .1 is marked removed.
-  editsRef.current = { ...editsRef.current, removedIps: ['10.0.0.1'], chosen: new Set() };
-  members.resolve({ status: 'ok', group: { updatedAtUtc: 'c' }, rejectedIps: [] });
+  editsRef.current = { removedIps: ['10.0.0.1'], chosen: [] };
+  members.resolve({ status: 'saved', group: { updatedAtUtc: 'c' }, rejectedIps: [] });
   await running;
 
-  assert.equal(calls.closed, 0, 'the dialog must not close over an unsaved edit');
+  assert.equal(calls.moved, 0, 'an existing nickname keeps its pane');
   // The server now holds .1 .2 .3; the person wants only .2.
   assert.deepEqual([...removed.value].sort(), ['10.0.0.1', '10.0.0.3']);
   assert.deepEqual([...chosen.value], []);
@@ -309,7 +292,8 @@ test('access setup: a field changed while Save runs keeps the page on the form w
     busy: false,
     modeBlocked: false,
     apiKey: 'key',
-    setError: (message) => calls.errors.push(message),
+    setError: (update) => calls.errors.push(shownText(update)),
+    failedAttempt,
     setWipeError: () => undefined,
     setWipeCount: () => undefined,
     t: (key) => key,
@@ -1450,7 +1434,8 @@ for (const [label, contains, request, setOpen, setError, failedKey] of [
       setResetting: () => undefined,
       setRunningAll: () => undefined,
       [setOpen]: (value) => opened.push(value),
-      [setError]: (value) => errors.push(value)
+      [setError]: (update) => errors.push(shownText(update)),
+      failedAttempt
     });
     await handler();
 
@@ -1475,14 +1460,18 @@ const depotHarness = (status) => {
       state.selectedMethod = value;
       bindings.selectedMethodRef.current = value;
     },
+    // The step keeps its failure with an attempt count; the cases read the text it shows.
     setError: (value) => {
-      state.error = typeof value === 'function' ? value(state.error) : value;
+      state.failure = typeof value === 'function' ? value(state.failure) : value;
+      state.error = state.failure === null ? null : state.failure.text;
     },
+    failedAttempt,
     setDownloadStatus: (value) => {
       state.downloadStatus = value;
     },
     selectedMethodRef: { current: null },
     importRequestRef: { current: false },
+    importFailedRef: { current: false },
     ApiService: {
       downloadPrecreatedDepotData: () => post.promise,
       getPicsStatus: async () => status
@@ -1558,6 +1547,7 @@ test('database recovery form: a key or password edited during the request is kep
       isSaving: false,
       setIsSaving: () => undefined,
       setFailureMessage: () => undefined,
+      failedAttempt,
       setSavedMessage: () => undefined,
       fetch: () => response.promise,
       API_BASE: '/api',

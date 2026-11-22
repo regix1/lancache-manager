@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 
 namespace LancacheManager.Core.Services;
 
@@ -150,6 +151,14 @@ internal sealed class LogPurgeRunner
                     {
                         _logger.LogWarning(
                             "[LogPurge] Could not reopen nginx after a canceled log step: {Error}",
+                            failedReopen.ErrorMessage);
+                        throw;
+                    }
+                    // A child the repair's silence limit stopped never published either; its key reaches the card.
+                    if (error is ApiException { StageKey: RustProcessHelper.SilenceStopStageKey })
+                    {
+                        _logger.LogWarning(
+                            "[LogPurge] Could not reopen nginx after a log step stopped without progress: {Error}",
                             failedReopen.ErrorMessage);
                         throw;
                     }

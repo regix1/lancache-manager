@@ -1,5 +1,6 @@
 import type { Download, GameSpeedInfo } from '../../../types';
 import { getServiceFilterKey } from '../../../utils/serviceDisplayName.ts';
+import { downloadGameKey } from '../../../utils/gameDetection.ts';
 
 /**
  * Presentation model for current traffic that has no recorded Download row for the same inferred
@@ -14,7 +15,8 @@ export interface LiveDownloadPreview {
   gameName: string | null | undefined;
   displayNameKey: string | null;
   hasResolvedGame: boolean;
-  gameAppId: number | null;
+  steamAppId: number | null;
+  storeKey: string | null;
   depotId: number | null;
   datasources: string[];
   firstSeenUtc: string;
@@ -25,8 +27,6 @@ export interface LiveDownloadPreview {
   cacheHitPercent: number;
   status: 'in-progress';
 }
-
-const STEAM_APP_PLACEHOLDER = /^Steam App \d+$/;
 
 const SERVICE_FALLBACK_LABELS: Record<string, string> = {
   epic: 'Epic Games',
@@ -69,9 +69,9 @@ const normalizeService = (service: string | null | undefined): string =>
 const normalizeTitle = (title: string | null | undefined): string =>
   (title ?? '').trim().toLowerCase();
 
-// Download rows written by older versions can carry the Steam placeholder or a service's own label
-// as their game name, so Download rows are still read by text here. The current speed tracker
-// sends gameNameResolved on each GameSpeedInfo instead.
+// A Download row's game name can be its service's own label, because the live tracker and the Epic
+// catalog send that label as a name, so Download rows are still read by text here. The current speed
+// tracker sends gameNameResolved on each GameSpeedInfo instead.
 export const isResolvedGameName = (
   gameName: string | null | undefined,
   service: string | null | undefined
@@ -83,7 +83,6 @@ export const isResolvedGameName = (
   if (normalized === raw) return false;
   const fallback = SERVICE_FALLBACK_LABELS[raw];
   if (fallback && normalized === fallback.toLowerCase()) return false;
-  if (STEAM_APP_PLACEHOLDER.test(name)) return false;
   return true;
 };
 
@@ -97,7 +96,6 @@ export const getGameDisplayName = (
   const serviceKey = getServiceFilterKey(raw);
 
   if (SERVICE_LABEL_KEYS[raw]) return normalizedName ? gameName! : emptyName;
-  if (normalizedName && STEAM_APP_PLACEHOLDER.test(gameName!.trim())) return gameName!;
 
   if (!normalizedName) {
     if (!raw) return emptyName;
@@ -117,7 +115,7 @@ export const getGameDisplayName = (
 };
 
 const previewGameAppId = (game: GameSpeedInfo): number | null =>
-  game.gameAppId != null && game.gameAppId > 0 ? game.gameAppId : null;
+  game.steamAppId != null && game.steamAppId > 0 ? game.steamAppId : null;
 
 const previewDepotId = (game: GameSpeedInfo): number | null =>
   previewGameAppId(game) === null && game.depotId > 0 ? game.depotId : null;
@@ -160,25 +158,24 @@ const servicesCompatibleForNamedMatch = (left: string, right: string): boolean =
 const matchesPreview = (preview: LiveDownloadPreview, download: Download): boolean => {
   if (download.clientIp.trim() !== preview.clientIp) return false;
   const downloadService = normalizeService(download.service);
-  if (preview.gameAppId !== null) {
+  if (preview.steamAppId !== null) {
     return (
-      download.gameAppId === preview.gameAppId &&
+      download.steamAppId === preview.steamAppId &&
       servicesCompatibleForNamedMatch(preview.service, downloadService)
     );
   }
   if (preview.depotId !== null) {
     return download.depotId === preview.depotId && downloadService === preview.service;
   }
-  // The log processor leaves a row's name empty when no title resolved (the Riot and Blizzard
-  // arms of rust-processor/src/log_processor.rs), and only rows newer than the preview reach
-  // here, so whether the row has a name is the test, not how the name reads.
-  if (preview.hasResolvedGame) {
+  if (preview.storeKey !== null) {
     return (
-      normalizeTitle(download.gameName) !== '' &&
-      normalizeTitle(download.gameName) === normalizeTitle(preview.gameName) &&
+      downloadGameKey(download) === preview.storeKey &&
       servicesCompatibleForNamedMatch(preview.service, downloadService)
     );
   }
+  // The log processor leaves a row's name empty when no title resolved (the Riot and Blizzard
+  // arms of rust-processor/src/log_processor.rs), and only rows newer than the preview reach
+  // here, so whether the row has a name is the test, not how the name reads.
   return downloadService === preview.service && normalizeTitle(download.gameName) === '';
 };
 
@@ -206,7 +203,8 @@ const toPreview = (game: GameSpeedInfo, windowSeconds: number): LiveDownloadPrev
     gameName: game.gameName,
     displayNameKey: display.displayNameKey,
     hasResolvedGame: game.gameNameResolved,
-    gameAppId: previewGameAppId(game),
+    steamAppId: previewGameAppId(game),
+    storeKey: downloadGameKey(game),
     depotId: previewDepotId(game),
     datasources: Array.from(
       new Set(game.sources.flatMap((source) => source.datasources.map((name) => name.trim())))
@@ -293,7 +291,7 @@ export const filterLivePreviews = (
         preview.service.includes(query) ||
         preview.clientIp.toLowerCase().includes(query) ||
         (preview.depotId !== null && String(preview.depotId).includes(query)) ||
-        (preview.gameAppId !== null && String(preview.gameAppId).includes(query));
+        (preview.steamAppId !== null && String(preview.steamAppId).includes(query));
       if (!matchesQuery) return false;
     }
 

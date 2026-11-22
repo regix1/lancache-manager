@@ -1,6 +1,6 @@
 # Client Hostnames { #client-hostnames }
 
-**Management → Clients** has a **Client Hostnames** setting. Turn on **Show client hostnames** and, wherever the page would show a raw address like `172.16.2.111`, it shows a name instead, if your network's DNS server can supply one.
+**Management → Clients** has a **Hostname lookup** row above the search box, beside the **Prefill traffic** row. Select it to open the **Hostname lookup** pane, turn on **Show client hostnames** and, wherever the page would show a raw address like `172.16.2.111`, it shows a name instead, if your network's DNS server can supply one.
 
 This page explains what the setting asks for, why a DNS rewrite alone usually isn't enough to satisfy it, and how to make your DNS server answer the question it's asking.
 
@@ -16,7 +16,7 @@ On a very large network, only the most recently active clients are looked up at 
 
 Say you added a rewrite in your DNS server that points `test.lan` at `172.16.2.111`. That rewrite answers the question "what address does `test.lan` point to?" It's a **forward** record.
 
-The Client Hostnames setting asks the opposite question: "what name belongs to `172.16.2.111`?" That's a **reverse** record, also called a **PTR record** (PTR is short for "pointer"). A forward record and a reverse record are two separate pieces of data. Creating one does not create the other. Most DNS servers, including the `lancache-dns` container itself, only ever create forward records unless you specifically ask for a reverse one.
+Hostname lookup asks the opposite question: "what name belongs to `172.16.2.111`?" That's a **reverse** record, also called a **PTR record** (PTR is short for "pointer"). A forward record and a reverse record are two separate pieces of data. Creating one does not create the other. Most DNS servers, including the `lancache-dns` container itself, only ever create forward records unless you specifically ask for a reverse one.
 
 So a working `test.lan → 172.16.2.111` rewrite, on its own, does nothing for this setting. You need a PTR record for `172.16.2.111` that points back to `test.lan`.
 
@@ -101,10 +101,10 @@ The app builds a short list of DNS servers and asks them in order, at most eight
 
 It keeps going after a "name does not exist" answer, so a cache-only DNS server with no reverse records does not hide the server that has them, and a server that returns a real name is asked first next time. Only private and loopback addresses are ever asked, so these lookups never reach public DNS, and nothing beyond that list is contacted - the client subnets are never scanned.
 
-Steps 5 and 6 can each be switched off on the Clients page. **Ask Docker for DNS servers** covers step 4 and 5, and turning it off keeps client name lookups away from the Docker socket entirely. **Ask the router on each client subnet** covers step 6, the only addresses the app works out for itself; turning it off leaves the app talking only to DNS servers someone configured.
+Steps 5 and 6 can each be switched off in the **Hostname lookup** pane. **Ask Docker for DNS servers** covers step 4 and 5, and turning it off keeps client name lookups away from the Docker socket entirely. **Ask the router on each client subnet** covers step 6, the only addresses the app works out for itself; turning it off leaves the app talking only to DNS servers someone configured.
 
 Client names are not shown to guest sessions unless **Show client names to guests** is turned on. It is off by default: a guest is given a view of the cache, not a list of the machines on your network. With it off a guest sees raw addresses everywhere: the server answers a guest as though the lookup were switched off, and never tells one which DNS servers the app was configured to ask.
 
-If **nothing** shows a name, the usual cause is that none of those servers hold reverse records. Routers that run dnsmasq already name every device they hand an address to over DHCP, but that has to be switched on, and the records still have to be reachable through one of the servers above. If you know which server holds them and the app is not finding it, put its address in **DNS server to ask** on the Clients page and it will be asked first.
+If **nothing** shows a name, the usual cause is that none of those servers hold reverse records. Routers that run dnsmasq already name every device they hand an address to over DHCP, but that has to be switched on, and the records still have to be reachable through one of the servers above. If you know which server holds them and the app is not finding it, put its address in **DNS server to ask** in the **Hostname lookup** pane, click the pane's **Save**, and it will be asked first.
 
 Some devices don't answer a name query by any method at all. If a machine has no reverse record and also doesn't respond to a direct name query, there's no way for anything to discover its name automatically, and giving it a manual nickname is the only option.

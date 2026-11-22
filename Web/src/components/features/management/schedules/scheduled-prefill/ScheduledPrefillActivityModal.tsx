@@ -6,7 +6,6 @@ import { useReaderClock } from '@hooks/useReaderClock';
 import { Modal } from '@components/ui/Modal';
 import { Button } from '@components/ui/Button';
 import { Alert } from '@components/ui/Alert';
-import Badge from '@components/ui/Badge';
 import { CollapsibleRegion } from '@components/ui/CollapsibleRegion';
 import { CustomScrollbar } from '@components/ui/CustomScrollbar';
 import { EnhancedDropdown } from '@components/ui/EnhancedDropdown';
@@ -29,7 +28,7 @@ import ApiService from '@services/api.service';
 import { ApiError } from '@services/apiError';
 import { getErrorMessage } from '@utils/error';
 import { formatTimestamp } from '@utils/dateTimeFormat';
-import { formatBytes, formatCount, formatSpeed } from '@utils/formatters';
+import { formatBytes, formatSpeed } from '@utils/formatters';
 import { SCHEDULED_PREFILL_SERVICE_RUN_ORDER } from './constants';
 import {
   SCHEDULED_PREFILL_PLATFORM_UI,
@@ -73,10 +72,13 @@ function ScheduledPrefillRecentRun({ run, serviceKey }: ScheduledPrefillRecentRu
   const reasonKey = getPrefillRunReasonKey(snapshot.reason, serviceKey);
   // FinishRunAsync turns a completed run with failed games into `failed` and keeps the daemon's
   // (empty) reason, so a failed run without a reason finished with only some games failed.
+  // The status then carries the failed count, so the games text leaves it out.
+  const failedInStatus =
+    snapshot.state !== 'canceled' && snapshot.failedApps > 0 && !snapshot.reason;
   const result =
     snapshot.state === 'canceled'
       ? { label: t(`${baseKey}.activity.canceled`), tone: 'idle' as const }
-      : snapshot.failedApps > 0 && !snapshot.reason
+      : failedInStatus
         ? {
             label: t(`${baseKey}.activity.finishedWithFailures`, { count: snapshot.failedApps }),
             tone: 'warning' as const
@@ -89,7 +91,7 @@ function ScheduledPrefillRecentRun({ run, serviceKey }: ScheduledPrefillRecentRu
     ...(snapshot.cachedApps > 0
       ? [t(`${baseKey}.activity.cached`, { count: snapshot.cachedApps })]
       : []),
-    ...(snapshot.failedApps > 0
+    ...(snapshot.failedApps > 0 && !failedInStatus
       ? [t(`${baseKey}.activity.failed`, { count: snapshot.failedApps })]
       : [])
   ].join(' · ');
@@ -208,9 +210,6 @@ function ScheduledPrefillRecentRun({ run, serviceKey }: ScheduledPrefillRecentRu
                 <dt>{t('prefill.runs.selectionLabel')}</dt>
                 <dd className="prefill-run-selection">
                   {t('prefill.runs.selectionValue', { selection: run.options.selection })}
-                  <Badge variant="neutral" className="badge-count">
-                    {formatCount(snapshot.totalApps)}
-                  </Badge>
                 </dd>
               </div>
               {run.options.operatingSystems.length > 0 && (
@@ -342,15 +341,15 @@ export function ScheduledPrefillActivityModal({
               {containers.persistentContainers !== null &&
                 containers.persistentError &&
                 !connectionLost && (
-                  <Alert color="red">
-                    {t(`${baseKey}.summaryError`, { error: containers.persistentError })}
+                  <Alert key={containers.persistentError.attempt} color="red">
+                    {t(`${baseKey}.summaryError`, { error: containers.persistentError.text })}
                   </Alert>
                 )}
               {containers.persistentContainers === null ? (
                 containers.persistentError !== null ? (
                   <ErrorBlock
                     title={t(`${baseKey}.serviceStatus.loadFailed`)}
-                    message={containers.persistentError}
+                    message={containers.persistentError.text}
                     retryLabel={t('common.retry')}
                     onRetry={() => containers.loadPersistentContainers()}
                   />
@@ -362,9 +361,6 @@ export function ScheduledPrefillActivityModal({
                   <section className="flex flex-col gap-3">
                     <h3 className="flex items-center gap-2 font-semibold text-themed-primary">
                       {t(`${baseKey}.activity.runningNow`)}
-                      <Badge variant="neutral" className="badge-count">
-                        {formatCount(activeRuns.length)}
-                      </Badge>
                     </h3>
                     {activeRuns.length === 0 ? (
                       <p className="text-sm text-themed-muted">
@@ -505,23 +501,44 @@ export function ScheduledPrefillActivityModal({
                                   {numbers.join(' · ')}
                                 </p>
                               )}
-                              {runError && <Alert color="red">{runError}</Alert>}
-                              <Button
-                                type="button"
-                                variant="filled"
-                                color="stop"
-                                className="scheduled-prefill-activity-runs__cancel"
-                                onClick={() =>
-                                  void containers.handleCancelPersistentDownload(
-                                    serviceKey,
-                                    run.runId
-                                  )
-                                }
-                                disabled={disabled || canceling}
-                                aria-label={t('prefill.runs.cancel', { name })}
-                              >
-                                {t('common.cancel')}
-                              </Button>
+                              {runError && (
+                                <Alert key={runError.attempt} color="red">
+                                  {runError.text}
+                                </Alert>
+                              )}
+                              {run.recovering ? (
+                                <Button
+                                  type="button"
+                                  variant="filled"
+                                  color="stop"
+                                  className="scheduled-prefill-activity-runs__cancel"
+                                  onClick={() =>
+                                    void containers.handleEndReconnectingRun(serviceKey, run.runId)
+                                  }
+                                  loading={containers.endingRunIds.includes(run.runId)}
+                                  disabled={disabled}
+                                  aria-label={t('prefill.runs.endRun', { name })}
+                                >
+                                  {t('prefill.runs.end')}
+                                </Button>
+                              ) : (
+                                <Button
+                                  type="button"
+                                  variant="filled"
+                                  color="stop"
+                                  className="scheduled-prefill-activity-runs__cancel"
+                                  onClick={() =>
+                                    void containers.handleCancelPersistentDownload(
+                                      serviceKey,
+                                      run.runId
+                                    )
+                                  }
+                                  disabled={disabled || canceling}
+                                  aria-label={t('prefill.runs.cancel', { name })}
+                                >
+                                  {t('common.cancel')}
+                                </Button>
+                              )}
                             </li>
                           );
                         })}
@@ -531,9 +548,6 @@ export function ScheduledPrefillActivityModal({
                   <section className="flex flex-col gap-3">
                     <h3 className="flex items-center gap-2 font-semibold text-themed-primary">
                       {t(`${baseKey}.activity.recentRuns`)}
-                      <Badge variant="neutral" className="badge-count">
-                        {formatCount(recentRuns.length)}
-                      </Badge>
                     </h3>
                     {recentRuns.length === 0 ? (
                       <p className="text-sm text-themed-muted">

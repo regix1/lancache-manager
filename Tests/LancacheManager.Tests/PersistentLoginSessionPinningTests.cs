@@ -322,15 +322,8 @@ public class PersistentLoginSessionPinningTests
     {
         var (controller, _, activeClient) = CreateControllerWithActiveSession(activeSessionId: "session-B");
 
-        var request = new PersistentProvideCredentialRequest
-        {
-            Service = PrefillPlatform.Steam,
-            SessionId = "session-A",
-            Challenge = new CredentialChallenge { ChallengeId = "c1", CredentialType = "2fa", ServerPublicKey = "k" },
-            Credential = "123456"
-        };
-
-        var result = await controller.ProvideCredentialAsync(request, CancellationToken.None);
+        var result = await ProvideAsync(controller, "session-A",
+            new CredentialChallenge { ChallengeId = "c1", CredentialType = "2fa", ServerPublicKey = "k" }, "123456");
 
         var conflict = Assert.IsType<ConflictObjectResult>(result.Result);
         var body = Assert.IsType<PersistentLoginConflictResponse>(conflict.Value);
@@ -632,15 +625,8 @@ public class PersistentLoginSessionPinningTests
         var (controller, _, activeClient) = CreateControllerWithActiveSession(activeSessionId: "session-B");
         activeClient.RejectCredential = true;
 
-        var request = new PersistentProvideCredentialRequest
-        {
-            Service = PrefillPlatform.Steam,
-            SessionId = "session-B",
-            Challenge = new CredentialChallenge { ChallengeId = "c1", CredentialType = "2fa", ServerPublicKey = "k" },
-            Credential = "123456"
-        };
-
-        var result = await controller.ProvideCredentialAsync(request, CancellationToken.None);
+        var result = await ProvideAsync(controller, "session-B",
+            new CredentialChallenge { ChallengeId = "c1", CredentialType = "2fa", ServerPublicKey = "k" }, "123456");
 
         var conflict = Assert.IsType<ConflictObjectResult>(result.Result);
         var body = Assert.IsType<PersistentLoginConflictResponse>(conflict.Value);
@@ -654,15 +640,8 @@ public class PersistentLoginSessionPinningTests
     {
         var (controller, _, activeClient) = CreateControllerWithActiveSession(activeSessionId: "session-B");
 
-        var request = new PersistentProvideCredentialRequest
-        {
-            Service = PrefillPlatform.Steam,
-            SessionId = "session-B",
-            Challenge = new CredentialChallenge { ChallengeId = "c1", CredentialType = "2fa", ServerPublicKey = "k" },
-            Credential = "123456"
-        };
-
-        var result = await controller.ProvideCredentialAsync(request, CancellationToken.None);
+        var result = await ProvideAsync(controller, "session-B",
+            new CredentialChallenge { ChallengeId = "c1", CredentialType = "2fa", ServerPublicKey = "k" }, "123456");
 
         Assert.IsType<OkObjectResult>(result.Result);
         Assert.Contains(nameof(IDaemonClient.ProvideCredentialAsync), activeClient.InvokedMethods);
@@ -1200,7 +1179,7 @@ public class PersistentLoginSessionPinningTests
 
     // ---- Fixtures -------------------------------------------------------------------------------
 
-    private static (PersistentPrefillController Controller, TestableSteamDaemonService Daemon, RecordingDaemonClientProxy ActiveClient)
+    internal static (PersistentPrefillController Controller, TestableSteamDaemonService Daemon, RecordingDaemonClientProxy ActiveClient)
         CreateControllerWithActiveSession(
             string activeSessionId,
             Guid? accountId = null,
@@ -1253,6 +1232,22 @@ public class PersistentLoginSessionPinningTests
 
         return (controller, daemon, recorder);
     }
+
+    internal static async Task<CredentialChallenge> ReadChallengeAsync(PersistentPrefillController controller, string sessionId)
+    {
+        var read = await controller.GetChallengeAsync(PrefillPlatform.Steam, sessionId: sessionId);
+        return Assert.IsType<CredentialChallenge>(Assert.IsType<OkObjectResult>(read.Result).Value);
+    }
+
+    internal static Task<ActionResult<MessageOnlyResponse>> ProvideAsync(
+        PersistentPrefillController controller, string sessionId, CredentialChallenge challenge, string credential) =>
+        controller.ProvideCredentialAsync(new PersistentProvideCredentialRequest
+        {
+            Service = PrefillPlatform.Steam,
+            SessionId = sessionId,
+            Challenge = challenge,
+            Credential = credential
+        }, CancellationToken.None);
 
     private static TestableSteamDaemonService CreateDaemon(TimeProvider? cacheStatusClock = null)
     {
@@ -1308,7 +1303,9 @@ public class PersistentLoginSessionPinningTests
         return daemon;
     }
 
-    private sealed class TestableSteamDaemonService : SteamDaemonService
+    // The shared daemon seam with this file's saved-login and cache-status doubles on top. Its cache-status answer takes
+    // no arguments, unlike the shared one, so it keeps its own and hides the shared pair.
+    internal sealed class TestableSteamDaemonService : global::LancacheManager.Tests.TestableSteamDaemonService
     {
         public TestableSteamDaemonService(
             Microsoft.Extensions.Logging.ILogger<SteamDaemonService> logger,
@@ -1321,15 +1318,12 @@ public class PersistentLoginSessionPinningTests
             IOptionsMonitor<PrefillNetworkOptions> networkOptions,
             TimeProvider? cacheStatusClock = null)
             : base(logger, notifications, configuration, pathResolver, stateService, sessionService, cacheService,
-                networkOptions, new TestLancacheServerLocator(), new UnavailableContainerGatewayFactory(),
-                cacheStatusClock: cacheStatusClock)
+                networkOptions, cacheStatusClock)
         {
         }
 
-        public void InjectSession(DaemonSession session) => _sessions[session.Id] = session;
-
-        public Func<Task<CacheStatusResult>>? CacheStatus { get; set; }
-        public DateTimeOffset? CacheStatusExpiresAtUtc { get; private set; }
+        public new Func<Task<CacheStatusResult>>? CacheStatus { get; set; }
+        public new DateTimeOffset? CacheStatusExpiresAtUtc { get; private set; }
 
         public override Task<CacheStatusResult> GetCacheStatusAsync(string sessionId, List<string> appIds,
             DateTimeOffset expiresAtUtc,
@@ -1405,9 +1399,6 @@ public class PersistentLoginSessionPinningTests
             if (caller.AuthenticationEnabled && caller.AccountId is null) IntegrationLease.Refuse("account-required");
             return Task.FromResult(new IntegrationLease(this, 0, caller, () => { }, () => { }));
         }
-
-        public Task InvokeOnCredentialChallengeAsync(DaemonSession session, CredentialChallenge challenge)
-            => OnCredentialChallengeAsync(session, challenge);
     }
 
     /// <summary>
@@ -1433,7 +1424,7 @@ public class PersistentLoginSessionPinningTests
     // Not sealed: DispatchProxy.Create returns an instance that is both IDaemonClient and this proxy,
     // and the (RecordingDaemonClientProxy)client cast a test uses is only legal when the target class
     // is not sealed (a sealed class the interface does not declare yields CS0030).
-    private class RecordingDaemonClientProxy : DispatchProxy
+    internal class RecordingDaemonClientProxy : DispatchProxy
     {
         public List<string> InvokedMethods { get; } = new();
         public bool RejectCredential { get; set; }
@@ -1452,6 +1443,7 @@ public class PersistentLoginSessionPinningTests
         public Func<CancellationToken, Task<LogoutOutcome>>? Logout { get; set; }
         public Func<Task>? CancelPrefill { get; set; }
         public Func<Task<DaemonStatus?>>? StatusRead { get; set; }
+        public Func<CredentialChallenge, Task>? ProvideCredential { get; set; }
         private Func<DaemonStatus, Task>? StatusChanged { get; set; }
         public int StatusSubscribers => StatusChanged?.GetInvocationList().Length ?? 0;
 
@@ -1481,6 +1473,11 @@ public class PersistentLoginSessionPinningTests
             if (RejectCredential && targetMethod?.Name == nameof(IDaemonClient.ProvideCredentialAsync))
             {
                 throw new DaemonCredentialRejectedException("No matching login challenge is pending for this credential");
+            }
+
+            if (targetMethod?.Name == nameof(IDaemonClient.ProvideCredentialAsync) && ProvideCredential is not null)
+            {
+                return ProvideCredential((CredentialChallenge)args![0]!);
             }
 
             if (targetMethod?.Name == nameof(IDaemonClient.StartLoginWithDispatchAsync))
@@ -1540,7 +1537,7 @@ public class PersistentLoginSessionPinningTests
         }
     }
 
-    private sealed class InMemoryDbContextFactory : IDbContextFactory<AppDbContext>
+    internal sealed class InMemoryDbContextFactory : IDbContextFactory<AppDbContext>
     {
         private readonly DbContextOptions<AppDbContext> _options;
 

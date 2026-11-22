@@ -10,32 +10,41 @@ import ApiService from '@services/api.service';
 const STALE_AFTER_MS = 30_000;
 
 /**
- * The id set every row checks with `.has()` before it renders a banner, carrying the version each
- * image's bytes were stored at. A banner's URL is built from its own version, so replacing one
- * game's artwork changes one URL and leaves every other banner in the browser's cache.
+ * The ids every row checks with `.has()` before it renders a banner, grouped by service, carrying
+ * the version each image's bytes were stored at. A banner's URL is built from its own version, so
+ * replacing one game's artwork changes one URL and leaves every other banner in the browser's cache.
  */
-class AvailableGameImages extends Set<string> {
-  /** Keyed by lower-cased id. See the case note on `has`. */
-  private readonly versions: Record<string, number>;
+class AvailableGameImages {
+  /** How many ids the set holds across every service; 0 after a failed or empty load. */
+  readonly size: number;
+  /** Keyed by service as sent, then by lower-cased id. See the case note on `has`. */
+  private readonly versions: Record<string, Record<string, number>>;
 
-  constructor(versions: Record<string, number>) {
-    super(Object.keys(versions));
+  constructor(versions: Record<string, Record<string, number>>) {
     this.versions = {};
-    for (const [id, version] of Object.entries(versions)) {
-      this.versions[id.toLowerCase()] = version;
+    let size = 0;
+    for (const [service, ids] of Object.entries(versions)) {
+      const own: Record<string, number> = {};
+      for (const [id, version] of Object.entries(ids)) {
+        own[id.toLowerCase()] = version;
+      }
+      this.versions[service] = own;
+      size += Object.keys(own).length;
     }
+    this.size = size;
   }
 
   /**
-   * Matched without regard to case. An Epic id keeps whatever case Epic gave it, so a download row
-   * asks for "Fortnite" while the same game can be advertised as "fortnite", and a case-sensitive
-   * check answered no and hid a banner whose bytes the server was serving perfectly well. Games with
-   * a hex-string id were unaffected, which is what made this look like it only struck some titles.
-   * Ids are unique without case in every namespace here: Steam's are digits, Epic's never differ by
-   * case alone, and name-keyed slugs are already lower-cased.
+   * Matched without regard to case within one service. An Epic id keeps whatever case Epic gave it,
+   * so a download row asks for "Fortnite" while the same game can be advertised as "fortnite", and a
+   * case-sensitive check answered no and hid a banner whose bytes the server was serving perfectly
+   * well. Within one service ids never differ by case alone: Steam's are digits, Epic's never differ
+   * by case alone, Blizzard product codes and Riot patchlines are lower case, and Xbox product ids
+   * are Store ids. The same id in two services is two entries, so one service's id never answers
+   * for another's.
    */
-  override has(id: string): boolean {
-    return super.has(id) || this.versions[id.toLowerCase()] !== undefined;
+  has(service: string, id: string): boolean {
+    return this.versions[service]?.[id.toLowerCase()] !== undefined;
   }
 
   /**
@@ -43,8 +52,28 @@ class AvailableGameImages extends Set<string> {
    * cleared and the next response landing. No image is ever stored at second 0, so the URL it builds
    * is answered with the current bytes and is never kept.
    */
-  versionOf(id: string): number {
-    return this.versions[id.toLowerCase()] ?? 0;
+  versionOf(service: string, id: string): number {
+    return this.versions[service]?.[id.toLowerCase()] ?? 0;
+  }
+
+  /** True when both hold the same services, the same ids in each, and the same versions. */
+  sameAs(other: AvailableGameImages): boolean {
+    const services = Object.keys(this.versions);
+    if (services.length !== Object.keys(other.versions).length) {
+      return false;
+    }
+    return services.every((service: string): boolean => {
+      const own = this.versions[service];
+      const theirs = other.versions[service];
+      if (theirs === undefined) {
+        return false;
+      }
+      const ids = Object.keys(own);
+      return (
+        ids.length === Object.keys(theirs).length &&
+        ids.every((id: string): boolean => theirs[id] === own[id])
+      );
+    });
   }
 }
 
@@ -66,16 +95,18 @@ export function resetAvailableGameImages(): void {
 
 function fetchAvailableIds(cacheBuster: number): Promise<void> {
   const forced = lastCacheBuster !== cacheBuster;
-  if (!forced && available.size > 0 && Date.now() - loadedAt < STALE_AFTER_MS) {
-    return Promise.resolve();
-  }
+  // Joined before the freshness check: while a request is out, the loaded set is the one it
+  // replaces, so a component mounting then would keep the older set until its next mount.
   if (fetchPromise && !forced) {
     return fetchPromise;
+  }
+  if (!forced && available.size > 0 && Date.now() - loadedAt < STALE_AFTER_MS) {
+    return Promise.resolve();
   }
   lastCacheBuster = cacheBuster;
   const issuedFor = cacheBuster;
   fetchPromise = ApiService.getAvailableGameImages()
-    .then((versions: Record<string, number>) => new AvailableGameImages(versions))
+    .then((versions: Record<string, Record<string, number>>) => new AvailableGameImages(versions))
     .catch((err: unknown) => {
       // Module-scope helper (no hook context available) - background image-availability check,
       // only affects whether game icons show a fallback. Log for debugging and degrade to "no
@@ -108,19 +139,7 @@ export function useAvailableGameImages(): AvailableGameImages {
         // A refetch that found the same artwork must not publish a new object, or every row on the
         // page re-renders each time the set goes stale. A moved version counts as different, or a
         // replaced banner would keep the URL it was already showing.
-        if (prev.size === available.size) {
-          let identical = true;
-          for (const id of available) {
-            if (!prev.has(id) || prev.versionOf(id) !== available.versionOf(id)) {
-              identical = false;
-              break;
-            }
-          }
-          if (identical) {
-            return prev;
-          }
-        }
-        return available;
+        return prev.sameAs(available) ? prev : available;
       });
     });
   }, [cacheBuster]);

@@ -44,6 +44,7 @@ public partial class OperationStateService
     private TaskCompletionSource<bool> _workChanged =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Task? _recoveryTask;
+    private IReadOnlyList<OperationRepair> _droppedKeylessRepairs = [];
 
     /// <summary>
     /// The runs the conflict checker holds, as steps; a force-stopped run stays listed until its own code ends. The
@@ -291,7 +292,7 @@ public partial class OperationStateService
 
         var stoppingToken = _applicationLifetime.ApplicationStopping;
         await WaitForRecoveryOwnershipAsync(stoppingToken);
-        return await RecordOutcomeAsync(
+        var ownerSaved = await RecordOutcomeAsync(
             operationId,
             success: false,
             canceled: true,
@@ -299,7 +300,28 @@ public partial class OperationStateService
             update: null,
             forceStop: true,
             stoppingToken);
+        // The force stop completes the card before the owner's own run end, so the Cache Size cards read the
+        // stopped run's scan rule on that Complete event; an owner that already saved applies it itself.
+        // A record the stop finished (its work never started) deleted nothing.
+        if (!ownerSaved
+            && _repairs.TryGetValue(operationId, out var stopped)
+            && stopped.Phase != OperationRepairPhase.Completed
+            && ScansCacheAtRepair(stopped.Type))
+        {
+            await using var scope = _scopes.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<CacheManagementService>()
+                .UpdateCachedScanAfterRunAsync(operationId);
+        }
+        return ownerSaved;
     }
+
+    // The jobs whose cache step deletes cache files: their repair scans the cache, and their run end applies the
+    // Cache Size scan rule.
+    private static bool ScansCacheAtRepair(OperationType type) =>
+        type is OperationType.CacheClearing
+            or OperationType.GameRemoval
+            or OperationType.ServiceRemoval
+            or OperationType.CorruptionRemoval;
 
     // X while a job's run goes on after its outcome save (an eviction scan's remove step) is saved at once, so an app
     // stop before the job's last save still restores the canceled card. Any other X is the owner's to record.
@@ -462,6 +484,8 @@ public partial class OperationStateService
                                     ? OperationStatus.Canceled
                                     : OperationStatus.Failed;
                             next.Error = error;
+                            // The system clock, since the cache-size scan's save time it is compared with reads it.
+                            next.RunEndedAt = DateTime.UtcNow;
                         }
                         next.Phase = nextPhase;
                         if (nextPhase == OperationRepairPhase.Completed)
@@ -701,6 +725,18 @@ public partial class OperationStateService
                 return false;
             }
 
+            // A clear's repair deletes every prefill cached record, so a run going now would record games afterwards
+            // whose files the clear deleted. Once claimed, the repair holds back new prefill starts itself.
+            if (repair.Type == OperationType.CacheClearing)
+            {
+                using var scope = _scopes.CreateScope();
+                if (PrefillDaemonServiceBase.ResolveAllDaemons(scope.ServiceProvider).Any(daemon => daemon.HasActiveRun()))
+                    throw new ConflictException("Another operation is touching the same cache files. Wait for it to finish.")
+                    {
+                        StageKey = "errors.conflict.overlappingEntity"
+                    };
+            }
+
             _repairFailures.TryRemove(operationId, out _);
             _operationTracker.BeginRepair(operationId);
             _ = ClaimRepairTask(operationId, _startupRepairs.ContainsKey(operationId));
@@ -714,9 +750,11 @@ public partial class OperationStateService
 
     // The user-chosen limit: with one wait of _repairRetryDelay between attempts, a failing repair
     // holds the queue for about two minutes before it fails out.
+    private const int RepairAttemptLimit = 3;
+
     private bool HasFailedOut(Guid operationId)
     {
-        return _repairFailures.TryGetValue(operationId, out var failures) && failures >= 3;
+        return _repairFailures.TryGetValue(operationId, out var failures) && failures >= RepairAttemptLimit;
     }
 
     public bool OwnsRepair(Guid operationId)
@@ -738,12 +776,66 @@ public partial class OperationStateService
             try
             {
                 List<OperationRepair> loaded;
+                var changed = false;
                 try
                 {
                     loaded = _stateService.LoadOperationRepairs().Select(CopyRepair).ToList();
                     foreach (var repair in loaded)
                     {
                         ValidateStoredRepair(repair);
+                    }
+
+                    var keyless = loaded.Where(SavedWithoutGameKey).ToList();
+                    if (keyless.Count > 0)
+                    {
+                        // A finished one is forgotten; an unfinished one cannot tell which game to finish, so each
+                        // datasource it touched gets a full repair, and every other record still resumes on its own.
+                        var touched = keyless
+                            .Where(repair => repair.Phase != OperationRepairPhase.Completed)
+                            .SelectMany(repair => repair.Sources)
+                            .Select(source => source.Datasource)
+                            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                        // A saved full repair that has not reset its log positions yet still redoes everything a
+                        // new one would.
+                        touched.ExceptWith(loaded
+                            .Where(repair => repair.CacheClearing is { FullRepair: true }
+                                && repair.Phase != OperationRepairPhase.Completed)
+                            .SelectMany(repair => repair.Sources)
+                            .Where(LogStepUnfinished)
+                            .Select(source => source.Datasource));
+                        await using var scope = _scopes.CreateAsyncScope();
+                        var capabilityService = scope.ServiceProvider.GetRequiredService<DatasourceCapabilityService>();
+                        var fullRepairs = scope.ServiceProvider.GetRequiredService<DatasourceService>().GetDatasources()
+                            .Where(datasource => touched.Contains(datasource.Name))
+                            .Select(datasource => NewFullRepair(datasource, capabilityService))
+                            .ToList();
+
+                        foreach (var repair in keyless.Where(repair => repair.Phase != OperationRepairPhase.Completed))
+                        {
+                            // The full repair removes no game, so this line names the game that has to be removed again.
+                            _logger.LogWarning(
+                                "Dropped unfinished removal {OperationId} ({Name}) saved without its game key; the game stays listed until it is removed again",
+                                repair.Id,
+                                repair.Name);
+                        }
+
+                        // Each one stays in the file as finished until recovery has removed its root receipt and
+                        // scan checkpoint, so a restart before then still cleans them and queues no second repair.
+                        foreach (var repair in keyless.Where(repair => repair.Phase != OperationRepairPhase.Completed))
+                        {
+                            if (!repair.Outcome.HasValue)
+                            {
+                                repair.Outcome = OperationStatus.Failed;
+                                repair.Error = InterruptedByRestartError;
+                            }
+                            repair.Phase = OperationRepairPhase.Completed;
+                            repair.CompletedAt = UtcNow;
+                            repair.RetryAtUtc = null;
+                        }
+
+                        _droppedKeylessRepairs = keyless;
+                        loaded = loaded.Except(keyless).Concat(fullRepairs).ToList();
+                        changed = true;
                     }
                 }
                 catch (Exception ex) when (ex is InvalidDataException or JsonException)
@@ -758,50 +850,11 @@ public partial class OperationStateService
                     await using var scope = _scopes.CreateAsyncScope();
                     var capabilityService = scope.ServiceProvider.GetRequiredService<DatasourceCapabilityService>();
                     loaded = scope.ServiceProvider.GetRequiredService<DatasourceService>().GetDatasources()
-                        .Select(datasource =>
-                        {
-                            var capabilities = capabilityService.GetCapabilities(datasource);
-                            return new OperationRepair
-                            {
-                                Id = Guid.NewGuid(),
-                                Type = OperationType.CacheClearing,
-                                Name = "Full cache repair",
-                                StartedAt = UtcNow,
-                                Phase = OperationRepairPhase.Repairing,
-                                Outcome = OperationStatus.Canceled,
-                                Sources =
-                                [
-                                    new OperationRepairSource
-                                    {
-                                        Datasource = datasource.Name,
-                                        LogRoot = datasource.LogPath,
-                                        CacheRoot = datasource.CachePath,
-                                        // A datasource that cannot map cache files is not scanned,
-                                        // but still gets its detection and corruption refresh.
-                                        KeyScheme = capabilities.CanMapLogicalObjects
-                                            ? DatasourceCapabilityService.GetSchemeWireValue(capabilities)
-                                            : null,
-                                        NativeLaunchAuthorized = true,
-                                        LogRewriteStarted = true,
-                                        ResetLogPositions = true,
-                                        RefreshDownloads = true,
-                                        ReconcileCache = true,
-                                        RefreshDetection = true,
-                                        InvalidateCorruption = true
-                                    }
-                                ],
-                                CacheClearing = new CacheClearingRepair
-                                {
-                                    EntityKey = datasource.Name,
-                                    FullRepair = true
-                                }
-                            };
-                        })
+                        .Select(datasource => NewFullRepair(datasource, capabilityService))
                         .ToList();
                 }
 
                 var replacements = new List<OperationRepair>(loaded.Count);
-                var changed = false;
                 foreach (var repair in loaded)
                 {
                     if (repair.Phase != OperationRepairPhase.Completed)
@@ -812,6 +865,8 @@ public partial class OperationStateService
                             repair.Outcome = OperationStatus.Failed;
                             repair.Error = InterruptedByRestartError;
                         }
+                        // No run goes on across a restart, so a record that saved no end ended by now.
+                        repair.RunEndedAt ??= DateTime.UtcNow;
                         if (repair.Phase != OperationRepairPhase.Repairing)
                         {
                             repair.Phase = OperationRepairPhase.Repairing;
@@ -824,7 +879,7 @@ public partial class OperationStateService
 
                 if (changed)
                 {
-                    _stateService.SaveOperationRepairs(replacements);
+                    _stateService.SaveOperationRepairs(replacements.Concat(_droppedKeylessRepairs).ToList());
                 }
 
                 var forgotten = replacements
@@ -839,7 +894,7 @@ public partial class OperationStateService
                         .ToList();
                     try
                     {
-                        _stateService.SaveOperationRepairs(trimmed);
+                        _stateService.SaveOperationRepairs(trimmed.Concat(_droppedKeylessRepairs).ToList());
                         retained = trimmed;
                         foreach (var repair in forgotten)
                         {
@@ -872,6 +927,46 @@ public partial class OperationStateService
         }
     }
 
+    private OperationRepair NewFullRepair(ResolvedDatasource datasource, DatasourceCapabilityService capabilityService)
+    {
+        var capabilities = capabilityService.GetCapabilities(datasource);
+        return new OperationRepair
+        {
+            Id = Guid.NewGuid(),
+            Type = OperationType.CacheClearing,
+            Name = "Full cache repair",
+            StartedAt = UtcNow,
+            Phase = OperationRepairPhase.Repairing,
+            Outcome = OperationStatus.Canceled,
+            Sources =
+            [
+                new OperationRepairSource
+                {
+                    Datasource = datasource.Name,
+                    LogRoot = datasource.LogPath,
+                    CacheRoot = datasource.CachePath,
+                    // A datasource that cannot map cache files is not scanned,
+                    // but still gets its detection and corruption refresh.
+                    KeyScheme = capabilities.CanMapLogicalObjects
+                        ? DatasourceCapabilityService.GetSchemeWireValue(capabilities)
+                        : null,
+                    NativeLaunchAuthorized = true,
+                    LogRewriteStarted = true,
+                    ResetLogPositions = true,
+                    RefreshDownloads = true,
+                    ReconcileCache = true,
+                    RefreshDetection = true,
+                    InvalidateCorruption = true
+                }
+            ],
+            CacheClearing = new CacheClearingRepair
+            {
+                EntityKey = datasource.Name,
+                FullRepair = true
+            }
+        };
+    }
+
     private void StartRecovery(CancellationToken stoppingToken)
     {
         _recoveryTask ??= RecoverAfterSetupAsync(stoppingToken);
@@ -882,6 +977,73 @@ public partial class OperationStateService
     {
         await _stateService.WaitForSetupCompletedAsync(stoppingToken);
         await ClearOrphanedCorruptionPresentationAsync(stoppingToken);
+
+        var cleaned = new HashSet<Guid>();
+        foreach (var repair in _droppedKeylessRepairs)
+        {
+            if (CleanupCompletedRepairReceipts(repair))
+            {
+                cleaned.Add(repair.Id);
+            }
+        }
+
+        var scanIds = _droppedKeylessRepairs
+            .Where(repair => repair.EvictionScanId.HasValue)
+            .Select(repair => repair.EvictionScanId!.Value)
+            .ToHashSet();
+        var checkpointsDeleted = scanIds.Count == 0;
+        if (scanIds.Count > 0)
+        {
+            // A record dropped during its repair scan left an unfinalized checkpoint, which the retention
+            // prune never removes. No record names that scan any more, so a failure here stops no repair.
+            try
+            {
+                await using var scope = _scopes.CreateAsyncScope();
+                var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var checkpoints = await context.EvictionScanCheckpoints
+                    .Where(checkpoint => scanIds.Contains(checkpoint.OperationId))
+                    .ToListAsync(stoppingToken);
+                context.EvictionScanCheckpoints.RemoveRange(checkpoints);
+                await context.SaveChangesAsync(stoppingToken);
+                checkpointsDeleted = true;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Could not delete the scan checkpoints of dropped removals {OperationIds}",
+                    string.Join(", ", _droppedKeylessRepairs.Select(repair => repair.Id)));
+            }
+        }
+
+        if (!checkpointsDeleted)
+        {
+            cleaned.RemoveWhere(operationId => _droppedKeylessRepairs
+                .Any(repair => repair.Id == operationId && repair.EvictionScanId.HasValue));
+        }
+        if (cleaned.Count > 0)
+        {
+            // A record whose cleanup is still pending stays in the file, so the next start tries again.
+            await _repairStateGate.WaitAsync(stoppingToken);
+            try
+            {
+                _droppedKeylessRepairs = _droppedKeylessRepairs
+                    .Where(repair => !cleaned.Contains(repair.Id))
+                    .ToList();
+                PersistRepairsWithout([]);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Could not remove the cleaned dropped removals {OperationIds} from the repair file",
+                    string.Join(", ", cleaned));
+            }
+            finally
+            {
+                _repairStateGate.Release();
+            }
+        }
 
         var repairs = _repairs.Values
             .Where(repair => _startupRepairs.ContainsKey(repair.Id))
@@ -1031,8 +1193,9 @@ public partial class OperationStateService
                         _logger.LogError(
                             "Repair for operation {OperationId} failed out and waits for a retry",
                             operationId);
-                        // A refusal's key reaches the card, which shows it in the reader's language.
-                        failure = ex is ApiException { StageKey: { } refusalKey } ? refusalKey : ex.Message;
+                        // A refusal's key reaches the card, which shows it in the reader's language; any
+                        // other failure's own text is in the log above, and the card names only that.
+                        failure = ex is ApiException { StageKey: { } refusalKey } ? refusalKey : "errors.operations.repairFailed";
                         return;
                     }
 
@@ -1450,6 +1613,7 @@ public partial class OperationStateService
         var snapshot = _repairs.Values
             .Where(repair => repair.Id != replacement.Id)
             .Append(replacement)
+            .Concat(_droppedKeylessRepairs)
             .OrderBy(repair => repair.StartedAt)
             .Select(CopyRepair)
             .ToList();
@@ -1460,6 +1624,7 @@ public partial class OperationStateService
     {
         var snapshot = _repairs.Values
             .Where(repair => !operationIds.Contains(repair.Id))
+            .Concat(_droppedKeylessRepairs)
             .OrderBy(repair => repair.StartedAt)
             .Select(CopyRepair)
             .ToList();
@@ -1796,8 +1961,7 @@ public partial class OperationStateService
             // The Steam removal stores its safe depot set once, after its native step reports it.
             ({ } first, { } second) => first.SteamAppId == second.SteamAppId
                 && (first.SteamDepotIds.Count == 0 || first.SteamDepotIds.SequenceEqual(second.SteamDepotIds))
-                && string.Equals(first.EpicGame, second.EpicGame, StringComparison.Ordinal)
-                && string.Equals(first.GameName, second.GameName, StringComparison.Ordinal)
+                && string.Equals(first.GameKey, second.GameKey, StringComparison.Ordinal)
                 && string.Equals(first.Service, second.Service, StringComparison.Ordinal),
             _ => false
         };
@@ -1834,7 +1998,7 @@ public partial class OperationStateService
     {
         return string.Equals(left.Scope, right.Scope, StringComparison.Ordinal)
             && string.Equals(left.Key, right.Key, StringComparison.Ordinal)
-            && string.Equals(left.GameName, right.GameName, StringComparison.Ordinal);
+            && string.Equals(left.GameKey, right.GameKey, StringComparison.Ordinal);
     }
 
     private static bool NoticeEqual(RunNotice? left, RunNotice? right)
@@ -2178,11 +2342,7 @@ public partial class OperationStateService
         }
 
         // Only sources with a key scheme can be scanned (ReconcileRepairAsync drops the rest).
-        var scansCache = applied.Type is (OperationType.CacheClearing
-                or OperationType.GameRemoval
-                or OperationType.ServiceRemoval
-                or OperationType.CorruptionRemoval)
-            && !skipsCacheScan;
+        var scansCache = ScansCacheAtRepair(applied.Type) && !skipsCacheScan;
         var scannedSources = scansCache
             ? launchedSources.Where(source => source.ReconcileCache && source.KeyScheme is not null).ToList()
             : [];
@@ -2227,16 +2387,18 @@ public partial class OperationStateService
                 .RefreshDiskSummaryAndInvalidateAsync(stoppingToken);
             if (applied.Type != OperationType.GameDetection)
             {
-                services.GetRequiredService<CacheManagementService>().InvalidateCachedScan();
+                await services.GetRequiredService<CacheManagementService>().UpdateCachedScanAfterRepairAsync(applied);
             }
             projectionsChanged = true;
         }
 
-        // The dashboard and download views refetch once after the repair changed what they show.
-        if (projectionsChanged || NeedsDownloadsRefresh(applied))
+        // The dashboard and download views refetch once after the repair changed what they show. A cache scan
+        // moves eviction flags. The rows changed after the run's Complete event, so every range's cached batch
+        // expires here, before the repair's end is published.
+        if (projectionsChanged || scannedSources.Count > 0 || NeedsDownloadsRefresh(applied))
         {
             await services.GetRequiredService<ISignalRNotificationService>()
-                .NotifyAllAsync(SignalREvents.DownloadsRefresh);
+                .NotifyAllAsync(SignalREvents.DownloadsRefresh, new SignalRNotifications.HistoryRefresh());
         }
     }
 
@@ -2250,6 +2412,16 @@ public partial class OperationStateService
         || source.NativeCompletionAccepted
             && !source.LogRewriteStarted
             && repair.Outcome != OperationStatus.Canceled;
+
+    // 1.10.7 saved an Epic or named game selection by its title alone, which selects no game, so the repair
+    // load replaces such a record instead of resuming it.
+    internal static bool SavedWithoutGameKey(OperationRepair repair) =>
+        repair.Type == OperationType.GameRemoval
+            && repair.Target is { SteamAppId: null }
+            && string.IsNullOrWhiteSpace(repair.Target.GameKey)
+        || repair.Type == OperationType.EvictionRemoval
+            && repair.EvictionRemoval?.Selection is { GameKey: null } selection
+            && string.Equals(selection.Scope, nameof(EvictionScope.Named), StringComparison.OrdinalIgnoreCase);
 
     private static bool IsDownloadsRefreshOnly(OperationRepair repair)
     {

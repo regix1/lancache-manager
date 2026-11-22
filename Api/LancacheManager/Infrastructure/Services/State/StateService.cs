@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Infrastructure.Services.Scheduling;
 using LancacheManager.Middleware;
@@ -1521,14 +1522,6 @@ public class StateService : IStateService
         return GetState().HasDataLoaded;
     }
 
-    public void SetDataLoaded(bool loaded, int mappingCount = 0)
-    {
-        UpdateState(state =>
-        {
-            state.HasDataLoaded = loaded;
-        });
-    }
-
     // Has Processed Logs Methods
     public bool HasProcessedLogs()
     {
@@ -1564,11 +1557,6 @@ public class StateService : IStateService
     public DateTime? GetLastPicsCrawl()
     {
         return GetState().LastPicsCrawl;
-    }
-
-    public void SetLastPicsCrawl(DateTime crawlTime)
-    {
-        UpdateState(state => state.LastPicsCrawl = crawlTime);
     }
 
     public DateTime? GetLastFullPicsCrawl()
@@ -2584,7 +2572,6 @@ public class StateService : IStateService
         state.AllowedTimeFormats ??= new List<string>(TimeFormats.All);
         state.DefaultPrefillOperatingSystems ??= new List<string> { "windows", "linux", "macos" };
         state.DefaultPrefillMaxConcurrency ??= "default";
-        state.EpicDefaultPrefillMaxConcurrency ??= "default";
         state.ExcludedClientIps ??= new List<string>();
         state.ExcludedClientRules = ResolveExcludedClientRules(state);
         state.DatasourceCacheSizeOverrides = NormalizeDatasourceCacheSizeOverrides(state.DatasourceCacheSizeOverrides);
@@ -2598,6 +2585,7 @@ public class StateService : IStateService
             GetLegacyScheduledPrefillInterval(state.ServiceIntervals));
         state.ScheduledPrefillServiceLastRunUtc ??= new Dictionary<string, DateTime>();
         state.ScheduledPrefillServiceLastActualRunUtc ??= new Dictionary<string, DateTime>();
+        state.PrefillMarkingCursorsUtc ??= new Dictionary<string, DateTime>();
         MigrateScheduledPrefillKeys(state);
 
         // LEGACY: decrypt the migrated-away Steam auth token (present only in a pre-migration file)
@@ -2653,7 +2641,6 @@ public class StateService : IStateService
         };
         wire.DefaultPrefillOperatingSystems = state.DefaultPrefillOperatingSystems ?? new List<string> { "windows", "linux", "macos" };
         wire.DefaultPrefillMaxConcurrency = state.DefaultPrefillMaxConcurrency ?? "default";
-        wire.EpicDefaultPrefillMaxConcurrency = state.EpicDefaultPrefillMaxConcurrency ?? "default";
         wire.ExcludedClientIps = BuildExcludedIpList(state.ExcludedClientRules, state.ExcludedClientIps);
         wire.ExcludedClientRules = state.ExcludedClientRules ?? new List<ClientExclusionRule>();
         wire.DatasourceCacheSizeOverrides = NormalizeDatasourceCacheSizeOverrides(state.DatasourceCacheSizeOverrides);
@@ -2759,26 +2746,9 @@ public class StateService : IStateService
         return _steamAuthStorage.GetAuthData().Username;
     }
 
-    public void SetSteamUsername(string? username)
-    {
-        _steamAuthStorage.UpdateAuthData(data => data.Username = username);
-    }
-
     public string? GetSteamRefreshToken()
     {
         return _steamAuthStorage.GetAuthData().RefreshToken;
-    }
-
-    public void SetSteamRefreshToken(string? token)
-    {
-        _steamAuthStorage.UpdateAuthData(data =>
-        {
-            data.RefreshToken = token;
-            if (token != null)
-            {
-                data.LastAuthenticated = DateTime.UtcNow;
-            }
-        });
     }
 
     // NOTE: GuardData methods removed - modern Steam auth uses refresh tokens only
@@ -2933,8 +2903,6 @@ public class StateService : IStateService
     {
         UpdateState(state =>
         {
-            // Read before the switch is cleared: an upgraded install keeps its marking start.
-            var switchSince = state.SeparatePrefillTraffic ? state.SeparatePrefillTrafficSinceUtc : null;
             // The incoming list is stored as sent, never resolved: resolving it while the old switch
             // is still on would put back a migrated rule the user just deleted.
             var normalized = rules.Count == 0
@@ -2943,11 +2911,6 @@ public class StateService : IStateService
             state.ExcludedClientRules = normalized;
             state.ExcludedClientIps = normalized.Select(rule => rule.Ip).ToList();
             state.SeparatePrefillTraffic = false;
-            // Cleared when the last prefill rule goes, so a rule added later starts a new window
-            // instead of marking every run from the gap.
-            state.PrefillMarkingSinceUtc = normalized.Any(rule => rule.Traffic == ClientExclusionTraffic.Prefill)
-                ? state.PrefillMarkingSinceUtc ?? switchSince ?? DateTime.UtcNow
-                : null;
         });
     }
 
@@ -2977,10 +2940,29 @@ public class StateService : IStateService
             .ToList();
     }
 
-    public DateTime? GetPrefillMarkingSinceUtc()
+    public DateTime? GetPrefillMarkingCursorUtc(string datasource)
     {
-        var state = GetState();
-        return state.PrefillMarkingSinceUtc ?? (state.SeparatePrefillTraffic ? state.SeparatePrefillTrafficSinceUtc : null);
+        // Read under _lock like the scheduled-prefill last-run map: its writers replace it under _lock.
+        lock (_lock)
+        {
+            return GetState().PrefillMarkingCursorsUtc.TryGetValue(datasource, out var value)
+                ? value
+                : null;
+        }
+    }
+
+    public void SetPrefillMarkingCursorUtc(string datasource, DateTime value)
+    {
+        UpdateState(state =>
+        {
+            state.PrefillMarkingCursorsUtc = new(state.PrefillMarkingCursorsUtc, state.PrefillMarkingCursorsUtc.Comparer);
+            state.PrefillMarkingCursorsUtc[datasource] = value;
+        });
+    }
+
+    public void ClearPrefillMarkingCursors()
+    {
+        UpdateState(state => state.PrefillMarkingCursorsUtc = new());
     }
 
     public string GetEvictedDataMode()
@@ -3253,8 +3235,9 @@ public class StateService : IStateService
 
         if (int.TryParse(normalized, out var numericValue) && numericValue > 0)
         {
-            // Cap at UI max (these are HTTP connections, not CPU threads)
-            var capped = Math.Min(numericValue, 256);
+            // Cap at the request ceiling (these are HTTP connections, not CPU threads); every daemon
+            // refuses more than DaemonStatus.RequestCeiling, so every thread limit in this file uses it.
+            var capped = Math.Min(numericValue, DaemonStatus.RequestCeiling);
             UpdateState(state => state.DefaultPrefillMaxConcurrency = capped.ToString());
             return;
         }
@@ -3274,7 +3257,7 @@ public class StateService : IStateService
         if (value.HasValue)
         {
             if (value.Value < 1) value = 1;
-            value = Math.Min(value.Value, 256);
+            value = Math.Min(value.Value, DaemonStatus.RequestCeiling);
         }
         UpdateState(state => state.DefaultGuestMaxThreadCount = value);
     }
@@ -3389,7 +3372,7 @@ public class StateService : IStateService
         if (value.HasValue)
         {
             if (value.Value < 1) value = 1;
-            value = Math.Min(value.Value, 256);
+            value = Math.Min(value.Value, DaemonStatus.RequestCeiling);
         }
         UpdateState(state => state.XboxDefaultGuestMaxThreadCount = value);
     }
@@ -3404,7 +3387,7 @@ public class StateService : IStateService
         if (value.HasValue)
         {
             if (value.Value < 1) value = 1;
-            value = Math.Min(value.Value, 256);
+            value = Math.Min(value.Value, DaemonStatus.RequestCeiling);
         }
         UpdateState(state => state.BattleNetDefaultGuestMaxThreadCount = value);
     }
@@ -3419,7 +3402,7 @@ public class StateService : IStateService
         if (value.HasValue)
         {
             if (value.Value < 1) value = 1;
-            value = Math.Min(value.Value, 256);
+            value = Math.Min(value.Value, DaemonStatus.RequestCeiling);
         }
         UpdateState(state => state.RiotDefaultGuestMaxThreadCount = value);
     }
@@ -3434,33 +3417,8 @@ public class StateService : IStateService
         if (value.HasValue)
         {
             if (value.Value < 1) value = 1;
-            value = Math.Min(value.Value, 256);
+            value = Math.Min(value.Value, DaemonStatus.RequestCeiling);
         }
         UpdateState(state => state.EpicDefaultGuestMaxThreadCount = value);
-    }
-
-    public void SetEpicDefaultPrefillMaxConcurrency(string maxConcurrency)
-    {
-        var normalized = maxConcurrency?.Trim().ToLowerInvariant() ?? "auto";
-
-        // Migrate legacy "default" to "auto"
-        if (normalized == "default") normalized = "auto";
-
-        if (normalized == "auto" || normalized == "max")
-        {
-            UpdateState(state => state.EpicDefaultPrefillMaxConcurrency = normalized);
-            return;
-        }
-
-        if (int.TryParse(normalized, out var numericValue) && numericValue > 0)
-        {
-            // Cap at UI max (these are HTTP connections, not CPU threads)
-            var capped = Math.Min(numericValue, 256);
-            UpdateState(state => state.EpicDefaultPrefillMaxConcurrency = capped.ToString());
-            return;
-        }
-
-        // Invalid value - fall back to auto
-        UpdateState(state => state.EpicDefaultPrefillMaxConcurrency = "auto");
     }
 }

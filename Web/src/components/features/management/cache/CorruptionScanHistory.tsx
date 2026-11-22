@@ -373,7 +373,6 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
         title={t('management.corruption.history.title')}
         titleAccessory={helpAccessory}
         icon={History}
-        count={entries?.length}
         isExpanded={expanded}
         onToggle={() => setExpanded((current) => !current)}
         surface="well"

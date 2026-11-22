@@ -1,5 +1,5 @@
 import type { CachedDetectionResponse } from '../contexts/DashboardDataContext/types';
-import type { GameDetectionSummary } from '../types';
+import type { GameCacheInfo, GameDetectionSummary } from '../types';
 
 export const EMPTY_CACHED_DETECTION: CachedDetectionResponse = {
   hasCachedResults: false,
@@ -33,14 +33,14 @@ export function getChartGames(
 
 export function buildDetectionLookupMaps(detection: CachedDetectionResponse | null | undefined): {
   byAppId: Map<number, GameDetectionSummary>;
-  byName: Map<string, GameDetectionSummary>;
+  byKey: Map<string, GameDetectionSummary>;
   byService: Map<
     string,
     { service_name: string; cache_files_found: number; total_size_bytes: number }
   >;
 } {
   const byAppId = new Map<number, GameDetectionSummary>();
-  const byName = new Map<string, GameDetectionSummary>();
+  const byKey = new Map<string, GameDetectionSummary>();
   const byService = new Map<
     string,
     { service_name: string; cache_files_found: number; total_size_bytes: number }
@@ -48,11 +48,15 @@ export function buildDetectionLookupMaps(detection: CachedDetectionResponse | nu
 
   if (detection?.games) {
     for (const game of detection.games) {
-      if (game.game_app_id) {
-        byAppId.set(game.game_app_id, game);
+      if (game.steam_app_id) {
+        byAppId.set(game.steam_app_id, game);
+        continue;
       }
-      if (game.game_name) {
-        byName.set(game.game_name.toLowerCase(), game);
+      // Two editions can share a title, so a game without an app id is found by its store key
+      // within its service.
+      const key = game.epic_app_id ?? detectionGameKey(game);
+      if (key && game.service) {
+        byKey.set(`${game.service.toLowerCase()}:${key}`, game);
       }
     }
   }
@@ -65,7 +69,29 @@ export function buildDetectionLookupMaps(detection: CachedDetectionResponse | nu
     }
   }
 
-  return { byAppId, byName, byService };
+  return { byAppId, byKey, byService };
+}
+
+/** The store key a download's detection row is found by when it has no Steam app id. */
+export function downloadGameKey(
+  download: Partial<
+    Record<'epicAppId' | 'battleNetAppId' | 'riotAppId' | 'xboxAppId', string | null>
+  >
+): string | null {
+  return (
+    download.epicAppId ??
+    download.battleNetAppId ??
+    download.riotAppId ??
+    download.xboxAppId ??
+    null
+  );
+}
+
+/** The Blizzard, Riot or Xbox key of a detected game. */
+export function detectionGameKey(
+  game: Pick<GameCacheInfo, 'battle_net_app_id' | 'riot_app_id' | 'xbox_app_id'>
+): string | null {
+  return game.battle_net_app_id ?? game.riot_app_id ?? game.xbox_app_id ?? null;
 }
 
 /** Returns true when the game has NOT been evicted and occupies disk space. */
@@ -118,26 +144,26 @@ interface DetectionResult {
 
 /**
  * Resolves detection info using a three-tier lookup:
- * 1. Primary: by numeric gameAppId (reliable for Steam)
- * 2. Fallback: by gameName (works for all services: Epic, Xbox, Blizzard, etc.)
+ * 1. Primary: by numeric steamAppId (reliable for Steam)
+ * 2. Fallback: by key within the service (Epic app id, Blizzard product code, Riot patchline, Xbox product id)
  * 3. Service fallback: by service name (aggregate service-level disk usage)
  */
 export function resolveGameDetection(
-  gameAppId: number | undefined | null,
-  gameName: string | undefined | null,
+  steamAppId: number | undefined | null,
+  gameKey: string | undefined | null,
   detectionLookup: Map<number, GameDetectionSummary> | null | undefined,
-  detectionByName: Map<string, GameDetectionSummary> | null | undefined,
+  detectionByKey: Map<string, GameDetectionSummary> | null | undefined,
   service?: string | null,
   detectionByService?: Map<string, DetectionResult> | null
 ): DetectionResult | undefined {
-  if (gameAppId && detectionLookup) {
-    const byId = detectionLookup.get(gameAppId);
+  if (steamAppId && detectionLookup) {
+    const byId = detectionLookup.get(steamAppId);
     if (byId) return byId;
   }
 
-  if (gameName && detectionByName) {
-    const byName = detectionByName.get(gameName.toLowerCase());
-    if (byName) return byName;
+  if (gameKey && service && detectionByKey) {
+    const byKey = detectionByKey.get(`${service.toLowerCase()}:${gameKey}`);
+    if (byKey) return byKey;
   }
 
   if (service && detectionByService) {

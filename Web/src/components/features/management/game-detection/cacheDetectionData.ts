@@ -1,5 +1,6 @@
 import i18n from '@/i18n';
 import ApiService from '@services/api.service';
+import { detectionGameKey } from '@utils/gameDetection';
 import type { GameCacheInfo, ServiceCacheInfo, UnmappedService } from '../../../../types';
 
 interface CachedDetectionSnapshot {
@@ -16,10 +17,11 @@ interface CachedDetectionSnapshot {
 }
 
 export interface CacheRemovalTarget {
-  gameAppId?: number;
-  gameName?: string;
+  steamAppId?: number;
   epicAppId?: string;
   serviceName?: string;
+  // The Blizzard, Riot or Xbox game key; two Xbox editions can share a title and differ only here.
+  gameKey?: string;
 }
 
 export const CACHED_DETECTION_RELOAD_DELAY_MS = 500;
@@ -66,7 +68,7 @@ export const pruneGamesByRemovalTarget = (
   }
 
   const nextGames = games.filter((game) => {
-    if (typeof target.gameAppId === 'number' && game.game_app_id === target.gameAppId) {
+    if (typeof target.steamAppId === 'number' && game.steam_app_id === target.steamAppId) {
       return false;
     }
 
@@ -74,12 +76,8 @@ export const pruneGamesByRemovalTarget = (
       return false;
     }
 
-    if (target.serviceName && target.gameName) {
-      return !(game.service === target.serviceName && game.game_name === target.gameName);
-    }
-
-    if (target.gameName && game.game_name === target.gameName) {
-      return false;
+    if (target.serviceName && target.gameKey) {
+      return !(game.service === target.serviceName && detectionGameKey(game) === target.gameKey);
     }
 
     return true;
@@ -92,7 +90,8 @@ export const pruneServicesByRemovalTarget = (
   services: ServiceCacheInfo[],
   target: CacheRemovalTarget | null
 ): ServiceCacheInfo[] => {
-  if (!target?.serviceName) {
+  // A target with a game key is one game of that service, not the service.
+  if (!target?.serviceName || target.gameKey) {
     return services;
   }
 

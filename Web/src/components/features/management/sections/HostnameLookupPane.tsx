@@ -1,0 +1,302 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import PaneHeader from '@components/common/PaneHeader';
+import PaneSection from '@components/common/PaneSection';
+import PaneSettingRow from '@components/common/PaneSettingRow';
+import SaveBar from '@components/common/SaveBar';
+import { Alert } from '@components/ui/Alert';
+import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HelpPopover } from '@components/ui/HelpPopover';
+import { TextInput } from '@components/ui/TextInput';
+import { ToggleSwitch } from '@components/ui/ToggleSwitch';
+import { getOnOffOptions } from '@components/features/user/onOffOptions';
+import { useClientHostnames } from '@contexts/useClientHostnames';
+import { noAutofill } from '@utils/autofill';
+import { getClientHostnameReasonKey } from '@utils/clientHostnameReason';
+import { getErrorMessage } from '@utils/error';
+import { failedWith } from '@utils/failureAttempt';
+
+// Everything in the pane is written by its one Save button, so the controls hold their own state
+// until then and the bar is the single place a save is reported.
+interface HostnameForm {
+  enabled: boolean;
+  guestAccess: boolean;
+  routerLookup: boolean;
+  dockerLookup: boolean;
+  resolver: string;
+}
+
+// The form field each switch writes, and the key prefix of the strings that name it on screen.
+const HOSTNAME_SWITCHES = [
+  { key: 'enabled', label: 'toggle' },
+  { key: 'guestAccess', label: 'guestAccess' },
+  { key: 'routerLookup', label: 'routerLookup' },
+  { key: 'dockerLookup', label: 'dockerLookup' }
+] as const;
+
+interface HostnameLookupPaneProps {
+  mockMode: boolean;
+  /** Addresses without a nickname, and how many of them a lookup has named. */
+  unnamedCount: number;
+  namedCount: number;
+  onSuccess: (message: string) => void;
+}
+
+/** Hostname lookup for the whole install: on or off, where to look, and who sees the names. */
+const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
+  mockMode,
+  unnamedCount,
+  namedCount,
+  onSuccess
+}) => {
+  const { t } = useTranslation();
+  const {
+    enabled: hostnamesEnabled,
+    loading: hostnamesLoading,
+    error: hostnamesError,
+    refreshHostnames,
+    setEnabled: setHostnamesEnabled,
+    reason: hostnamesReason,
+    settings: hostnameSettings,
+    setSettings: setHostnameSettings
+  } = useClientHostnames();
+  const hostnamesReasonKey = getClientHostnameReasonKey(hostnamesReason);
+
+  const [savingHostnames, setSavingHostnames] = useState(false);
+  const savingHostnamesRef = useRef(false);
+  // The i18n key of the part the last save did not write, or null.
+  const [saveFailure, setSaveFailure] = useState<{
+    key: string;
+    detail: string | null;
+    attempt: number;
+  } | null>(null);
+  const [hostnameForm, setHostnameForm] = useState<HostnameForm>({
+    enabled: false,
+    guestAccess: false,
+    routerLookup: true,
+    dockerLookup: true,
+    resolver: ''
+  });
+  // The stored values the form was last seeded from. It starts as the form's own first state, so
+  // every field still matches it and the first stored values fill the whole form.
+  const seededHostnamesRef = useRef<HostnameForm>(hostnameForm);
+
+  // The stored values arrive after the first render, so the form is seeded once they do and
+  // follows any later change, including one made from another browser. Only a field the user has
+  // not edited moves: typing survives the push, and an untouched field takes the new value instead
+  // of Save writing the old one back, since Save sends every field.
+  useEffect(() => {
+    const stored: HostnameForm = {
+      enabled: hostnamesEnabled,
+      guestAccess: hostnameSettings.guestAccess,
+      routerLookup: hostnameSettings.routerLookup,
+      dockerLookup: hostnameSettings.dockerLookup,
+      resolver: hostnameSettings.resolver ?? ''
+    };
+    const seeded = seededHostnamesRef.current;
+    seededHostnamesRef.current = stored;
+    setHostnameForm((form) => ({
+      enabled: form.enabled === seeded.enabled ? stored.enabled : form.enabled,
+      guestAccess: form.guestAccess === seeded.guestAccess ? stored.guestAccess : form.guestAccess,
+      routerLookup:
+        form.routerLookup === seeded.routerLookup ? stored.routerLookup : form.routerLookup,
+      dockerLookup:
+        form.dockerLookup === seeded.dockerLookup ? stored.dockerLookup : form.dockerLookup,
+      resolver: form.resolver === seeded.resolver ? stored.resolver : form.resolver
+    }));
+  }, [hostnamesEnabled, hostnameSettings]);
+
+  // Nothing is written until Save, so the pane needs to know whether anything is waiting.
+  const hostnamesChanged =
+    hostnameForm.enabled !== hostnamesEnabled ||
+    hostnameForm.guestAccess !== hostnameSettings.guestAccess ||
+    hostnameForm.routerLookup !== hostnameSettings.routerLookup ||
+    hostnameForm.dockerLookup !== hostnameSettings.dockerLookup ||
+    hostnameForm.resolver.trim() !== (hostnameSettings.resolver ?? '');
+
+  // Written on demand rather than on every keystroke: the address is only usable once it is whole,
+  // and each save clears every remembered name and re-asks the network.
+  const handleHostnamesSave = useCallback(async () => {
+    if (mockMode || savingHostnamesRef.current) return;
+    savingHostnamesRef.current = true;
+    setSavingHostnames(true);
+    let settingsWritten = false;
+    try {
+      // The servers to ask are written before the lookup is switched on, so the first queries the
+      // toggle sets off already go where the admin just said they should.
+      settingsWritten = await setHostnameSettings({
+        resolver: hostnameForm.resolver.trim(),
+        guestAccess: hostnameForm.guestAccess,
+        routerLookup: hostnameForm.routerLookup,
+        dockerLookup: hostnameForm.dockerLookup
+      });
+      // Mock mode turned on while the save ran refuses the write still to come, so the form is not
+      // all saved and the save says which part was not.
+      let saved = settingsWritten;
+      if (saved && hostnameForm.enabled !== hostnamesEnabled) {
+        saved = await setHostnamesEnabled(hostnameForm.enabled);
+      }
+      if (saved) {
+        // The last failure stayed on screen until this save answered.
+        setSaveFailure(null);
+        onSuccess(t('management.sections.clients.hostnames.settingsSaved'));
+      } else if (settingsWritten) {
+        setSaveFailure(
+          failedWith({
+            key: 'management.sections.clients.hostnames.switchNotSaved',
+            detail: null
+          })
+        );
+      } else {
+        setSaveFailure(
+          failedWith({ key: 'management.sections.clients.hostnames.saveFailed', detail: null })
+        );
+      }
+    } catch (err: unknown) {
+      setSaveFailure(
+        failedWith({
+          key: settingsWritten
+            ? 'management.sections.clients.hostnames.switchNotSaved'
+            : 'management.sections.clients.hostnames.saveFailed',
+          detail: getErrorMessage(err)
+        })
+      );
+    } finally {
+      savingHostnamesRef.current = false;
+      setSavingHostnames(false);
+    }
+  }, [
+    mockMode,
+    setHostnameSettings,
+    setHostnamesEnabled,
+    hostnameForm,
+    hostnamesEnabled,
+    onSuccess,
+    t
+  ]);
+
+  return (
+    <>
+      <PaneHeader
+        title={t('management.sections.clients.list.hostnameLookup')}
+        lines={[t('management.sections.clients.hostnames.subtitle')]}
+      />
+      <div className="pane-body">
+        {hostnamesError ? (
+          // The form starts at default values until a read succeeds, so the box takes its place
+          // rather than sitting above switches that may not match the server.
+          <ErrorBlock
+            title={t('management.sections.clients.hostnames.loadFailed')}
+            message={hostnamesError}
+            retryLabel={t('common.retry')}
+            onRetry={() => refreshHostnames()}
+            retrying={hostnamesLoading}
+          />
+        ) : (
+          <>
+            <p className="flex items-center gap-2 text-sm text-themed-secondary">
+              <span>
+                {t('management.sections.clients.hostnames.status', {
+                  count: namedCount,
+                  total: unnamedCount
+                })}
+              </span>
+              <HelpPopover
+                position="left"
+                width={320}
+                aria-label={t('management.sections.clients.hostnames.statusHelpLabel')}
+              >
+                <p>{t('management.sections.clients.hostnames.statusHelp')}</p>
+              </HelpPopover>
+            </p>
+            {hostnamesReasonKey ? (
+              <Alert color="yellow" className="max-w-md">
+                {t(hostnamesReasonKey)}
+              </Alert>
+            ) : null}
+            <PaneSection title={t('management.sections.clients.hostnames.lookupTitle')}>
+              {HOSTNAME_SWITCHES.map(({ key, label }) => (
+                <div key={key}>
+                  <PaneSettingRow
+                    label={t(`management.sections.clients.hostnames.${label}Label`)}
+                    help={
+                      <HelpPopover
+                        position="left"
+                        width={320}
+                        aria-label={t(`management.sections.clients.hostnames.${label}Label`)}
+                      >
+                        <p>{t(`management.sections.clients.hostnames.${label}Help`)}</p>
+                      </HelpPopover>
+                    }
+                  >
+                    <ToggleSwitch
+                      size="md"
+                      options={getOnOffOptions(t)}
+                      value={hostnameForm[key] ? 'on' : 'off'}
+                      onChange={(value: string) =>
+                        setHostnameForm((previous) => ({ ...previous, [key]: value === 'on' }))
+                      }
+                    />
+                  </PaneSettingRow>
+                  <p className="mt-2 text-sm text-themed-muted">
+                    {t(`management.sections.clients.hostnames.${label}Description`)}
+                  </p>
+                </div>
+              ))}
+              <div>
+                <PaneSettingRow
+                  label={t('management.sections.clients.hostnames.resolverLabel')}
+                  help={
+                    <HelpPopover
+                      position="left"
+                      width={320}
+                      aria-label={t('management.sections.clients.hostnames.resolverLabel')}
+                    >
+                      <p>{t('management.sections.clients.hostnames.resolverHelp')}</p>
+                    </HelpPopover>
+                  }
+                >
+                  <TextInput
+                    {...noAutofill}
+                    size="md"
+                    className="clients-field max-w-md"
+                    value={hostnameForm.resolver}
+                    onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                      setHostnameForm((previous) => ({
+                        ...previous,
+                        resolver: event.target.value
+                      }))
+                    }
+                    placeholder={t(
+                      'management.sections.clients.hostnames.resolverPlaceholderShort'
+                    )}
+                    aria-label={t('management.sections.clients.hostnames.resolverLabel')}
+                  />
+                </PaneSettingRow>
+                <p className="mt-2 text-sm text-themed-muted">
+                  {t('management.sections.clients.hostnames.resolverDescription')}
+                </p>
+              </div>
+            </PaneSection>
+          </>
+        )}
+
+        <SaveBar
+          dirty={(hostnamesChanged || saveFailure !== null) && !mockMode}
+          saving={savingHostnames}
+          failure={
+            saveFailure === null ? null : (
+              <Alert color="error" title={t(saveFailure.key)} key={saveFailure.attempt}>
+                {saveFailure.detail !== null && <p className="text-sm">{saveFailure.detail}</p>}
+              </Alert>
+            )
+          }
+          label={saveFailure === null ? t('common.save') : t('common.retry')}
+          onSave={() => void handleHostnamesSave()}
+        />
+      </div>
+    </>
+  );
+};
+
+export default HostnameLookupPane;

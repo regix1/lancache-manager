@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
-import { compileToUrl, make, moduleUrl, parseSource } from './transpile-module.mjs';
+import { hookStore, quietConsole, turn } from './component-hooks.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
+import { compileToUrl, make, moduleUrl } from './transpile-module.mjs';
 
 /**
  * When the dashboard's services section fails, the Service analytics card shows an error block
@@ -20,79 +21,7 @@ const DASHBOARD_STATE = 'src/contexts/DashboardDataContext/index.tsx';
 const CHART = 'src/components/features/dashboard/ServiceAnalyticsChart/ServiceAnalyticsChart.tsx';
 const ERROR_BLOCK = 'src/components/ui/ErrorBlock.tsx';
 
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-/** Every name `path` imports, so a stub stands in for any the test does not bind itself. */
-const importedNames = (path) =>
-  parseSource(path)
-    .statements.filter(typescript.isImportDeclaration)
-    .flatMap((declaration) => {
-      const clause = declaration.importClause;
-      if (!clause || clause.isTypeOnly) return [];
-      const names = clause.name ? [clause.name.text] : [];
-      const bindings = clause.namedBindings;
-      if (bindings && typescript.isNamedImports(bindings))
-        names.push(
-          ...bindings.elements
-            .filter((element) => !element.isTypeOnly)
-            .map((element) => element.name.text)
-        );
-      return names;
-    });
-
-/**
- * One component's hooks; `draw` starts a render. A memo is rebuilt on every render, so a value
- * built from state is never older than that state. No effect runs: the test starts every read.
- */
-const hookStore = () => {
-  const slots = [];
-  let cursor = 0;
-  const hooks = {
-    useState: (initial) => {
-      const index = cursor++;
-      const slot = (slots[index] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => {
-      const index = cursor++;
-      return (slots[index] ??= { current: initial });
-    },
-    useMemo: (build) => {
-      cursor++;
-      return build();
-    },
-    useCallback: (callback) => {
-      cursor++;
-      return callback;
-    },
-    useEffect: () => {
-      cursor++;
-    },
-    useLayoutEffect: () => {
-      cursor++;
-    }
-  };
-  const draw = () => {
-    cursor = 0;
-  };
-  return { hooks, draw };
-};
-
 const Button = stub('Button');
-
-const turn = () => new Promise((resolve) => setImmediate(resolve));
 
 /** A batch whose services sub-query failed and every other section answered. */
 const SERVICES_FAILED = {
@@ -146,9 +75,10 @@ const mountDashboard = () => {
   const newest = () => out.filter((read) => !read.aborted).at(-1);
 
   let reconnect = () => undefined;
-  const stateStore = hookStore();
+  // No effect runs on these stores: the test starts every read.
+  const stateStore = hookStore({ effects: false });
   const DashboardState = make(DASHBOARD_STATE, 'DashboardDataProvider', {
-    ...Object.fromEntries(importedNames(DASHBOARD_STATE).map((name) => [name, stub(name)])),
+    ...withStubs(DASHBOARD_STATE, {}),
     React: { ...React, ...stateStore.hooks },
     ...stateStore.hooks,
     i18n: { t: (key) => key },
@@ -181,17 +111,17 @@ const mountDashboard = () => {
     DownloadFilterFetchContext: { Provider: stub('DownloadFilterFetchProvider') }
   });
 
-  const blockStore = hookStore();
+  const blockStore = hookStore({ effects: false });
   const ErrorBlock = make(ERROR_BLOCK, 'ErrorBlock', {
-    ...Object.fromEntries(importedNames(ERROR_BLOCK).map((name) => [name, stub(name)])),
+    ...withStubs(ERROR_BLOCK, {}),
     React: { ...React, ...blockStore.hooks },
     ...blockStore.hooks,
     useConnectionLost: () => false,
     Button
   });
-  const chartStore = hookStore();
+  const chartStore = hookStore({ effects: false });
   const ServiceAnalyticsChart = make(CHART, 'ServiceAnalyticsChart', {
-    ...Object.fromEntries(importedNames(CHART).map((name) => [name, stub(name)])),
+    ...withStubs(CHART, {}),
     React: { ...React, ...chartStore.hooks },
     ...chartStore.hooks,
     useTranslation: () => ({ t: (key) => key }),
@@ -213,9 +143,7 @@ const mountDashboard = () => {
 
   /** Draws the provider, then the card under it, and returns the card's Retry buttons. */
   const retryButtons = () => {
-    stateStore.draw();
-    box.value = DashboardState({ children: null }).props.value;
-    chartStore.draw();
+    box.value = stateStore.draw(() => DashboardState({ children: null })).props.value;
     const found = [];
     const walk = (node) => {
       if (Array.isArray(node)) {
@@ -224,14 +152,13 @@ const mountDashboard = () => {
       }
       if (!React.isValidElement(node)) return;
       if (node.type === ErrorBlock) {
-        blockStore.draw();
-        walk(ErrorBlock(node.props));
+        walk(blockStore.draw(() => ErrorBlock(node.props)));
         return;
       }
       if (node.type === Button && node.props.children === 'common.retry') found.push(node.props);
       Object.values(node.props).forEach(walk);
     };
-    walk(ServiceAnalyticsChart.type({ serviceStats: [], loading: false }));
+    walk(chartStore.draw(() => ServiceAnalyticsChart.type({ serviceStats: [], loading: false })));
     return found;
   };
   return { retryButtons, newest, reconnect: () => reconnect() };
@@ -239,9 +166,7 @@ const mountDashboard = () => {
 
 for (const order of ['the click, then the forced batch', 'the forced batch, then the click']) {
   test(`a Service analytics Retry shows busy until the newest batch lands when ${order} come in that order`, async () => {
-    const originalWarn = console.warn;
-    console.warn = () => undefined;
-    try {
+    await quietConsole(async () => {
       const dashboard = mountDashboard();
       dashboard.retryButtons();
       void box.value.refreshData(true);
@@ -282,8 +207,6 @@ for (const order of ['the click, then the forced batch', 'the forced batch, then
       const [again] = dashboard.retryButtons();
       assert.ok(again, 'a batch that failed the services section again draws no Retry button');
       assert.ok(!again.loading, 'Retry still shows busy after the newest batch landed');
-    } finally {
-      console.warn = originalWarn;
-    }
+    });
   });
 }

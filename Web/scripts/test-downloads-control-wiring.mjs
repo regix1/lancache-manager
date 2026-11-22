@@ -385,7 +385,7 @@ test('the header time range reaches the query', async () => {
   assert.equal(retro.get('endTime'), '1738368000');
 });
 
-test('the tagged event reaches the query', async () => {
+test('the picked event reaches the query', async () => {
   const settings = savedSettings();
   assert.equal((await groupedQuery(settings, { retroEventId: 12 })).get('eventId'), '12');
   assert.equal((await retroQuery(settings, { retroEventId: 12 })).get('eventId'), '12');
@@ -519,7 +519,7 @@ const exportCall = findSoleNode(
 // A hundred thousand rows is two hundred sequential requests. Leaving the Downloads page has to
 // stop them, and the only way to stop them is the signal the fourth argument carries.
 test('the export walk is handed something that can stop it', () => {
-  assert.equal(exportCall.arguments.length, 4, 'the range, the tagged event and the abort signal');
+  assert.equal(exportCall.arguments.length, 4, 'the range, the picked event and the abort signal');
   assert.match(exportCall.arguments[3].getText(downloadsTab), /signal/);
 });
 

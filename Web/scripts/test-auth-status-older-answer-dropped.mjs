@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
-import { compileToUrl, make, moduleUrl, parseSource } from './transpile-module.mjs';
+import { turn } from './component-hooks.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
+import { compileToUrl, make, moduleUrl } from './transpile-module.mjs';
 
 /**
  * A sign-in in this tab can end the session the browser held, so a request still on the wire with
@@ -28,30 +29,6 @@ const AUTH_STATE_CHANGED = 'auth-state-changed';
 const OLD_SESSION = 'old-session';
 const NEW_SESSION = 'new-session';
 
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-/** Every name the provider imports, so a stub stands in for any the test does not bind itself. */
-const importedNames = parseSource(AUTH_CONTEXT)
-  .statements.filter(typescript.isImportDeclaration)
-  .flatMap((declaration) => {
-    const clause = declaration.importClause;
-    if (!clause || clause.isTypeOnly) return [];
-    const names = clause.name ? [clause.name.text] : [];
-    const bindings = clause.namedBindings;
-    if (bindings && typescript.isNamedImports(bindings))
-      names.push(
-        ...bindings.elements
-          .filter((element) => !element.isTypeOnly)
-          .map((element) => element.name.text)
-      );
-    return names;
-  });
-
 /** The shipped auth service, with only its browser and translation edges replaced. */
 const { default: authService, isAccountHolder } = await import(
   await compileToUrl('../src/services/auth.service.ts', {
@@ -70,7 +47,6 @@ const { default: authService, isAccountHolder } = await import(
   })
 );
 
-const turn = () => new Promise((resolve) => setImmediate(resolve));
 const settle = async () => {
   for (let step = 0; step < 6; step += 1) await turn();
 };
@@ -195,7 +171,7 @@ const mountAuth = async (browser) => {
     }
   };
   const AuthState = make(AUTH_CONTEXT, 'AuthProvider', {
-    ...Object.fromEntries(importedNames.map((name) => [name, stub(name)])),
+    ...withStubs(AUTH_CONTEXT, {}),
     React: { ...React, ...hooks },
     ...hooks,
     authService,

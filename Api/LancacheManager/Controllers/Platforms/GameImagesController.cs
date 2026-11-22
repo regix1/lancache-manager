@@ -121,36 +121,36 @@ public class GameImagesController : ControllerBase
     }
 
     /// <summary>
-    /// Returns the cached banner image for a name-keyed service.
+    /// Returns the cached banner image for a keyed service.
     /// </summary>
     /// <remarks>
-    /// Applies to services (Blizzard/Riot) whose games are identified only by GameName. The slug
-    /// is the normalized GameName produced by NameKeyedBannerSource.Slug, and the service is the
-    /// canonical "blizzard"/"riot" key. Returns 404 if no image is stored for this (slug, service).
-    /// The optional trailing version is the one /available reported for this slug; see ImageResponse
-    /// for what it changes.
+    /// Applies to services (Blizzard/Riot/Xbox) whose games carry no Steam appId. The game key is
+    /// the Battle.net product code, Riot patchline or Xbox Store product id, and the service is the
+    /// canonical "blizzard"/"riot"/"xbox" key. Returns 404 if no image is stored for this
+    /// (game key, service). The optional trailing version is the one /available reported for this
+    /// key; see ImageResponse for what it changes.
     /// </remarks>
-    [HttpGet("name/{service}/{slug}/header")]
-    [HttpGet("name/{service}/{slug}/header/{version:long}")]
+    [HttpGet("key/{service}/{gameKey}/header")]
+    [HttpGet("key/{service}/{gameKey}/header/{version:long}")]
     [AllowAnonymous]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetNameKeyedHeaderImageAsync(
+    public async Task<IActionResult> GetKeyedHeaderImageAsync(
         string service,
-        string slug,
+        string gameKey,
         long? version = null,
         CancellationToken cancellationToken = default)
     {
-        var canonicalService = NameKeyedBannerSource.NormalizeService(service);
+        var canonicalService = BannerSource.NormalizeService(service);
         if (canonicalService == null)
         {
-            return NotFound(new GameImageErrorResponse { Error = $"Unsupported name-keyed service '{service}'" });
+            return NotFound(new GameImageErrorResponse { Error = $"Unsupported service '{service}'" });
         }
 
-        // Steam-first: if this name-keyed game maps to a Steam appId AND a Steam header has been
+        // Steam-first: if this keyed game maps to a Steam appId AND a Steam header has been
         // fetched for it, serve Steam's header.jpg. Falls through to the curated embedded banner
         // (below) until the Steam fetch lands, or permanently if it never does. A game listed in the
         // Steam map shows Steam's art even when a banner for it ships too.
-        var steamAppId = NameKeyedSteamAppIds.TryGetSteamAppIdBySlug(canonicalService, slug);
+        var steamAppId = SteamAppIds.TryGetSteamAppId(canonicalService, gameKey);
         if (steamAppId != null)
         {
             var (steamImageData, steamContentType, steamStoredAtUtc) = await _imageCacheService.GetImageAsync(
@@ -165,27 +165,27 @@ public class GameImagesController : ControllerBase
         }
 
         // Curated embedded banners (Blizzard/Riot) live in the assembly, so they are served straight
-        // from it, before any stored row for the slug. A stored row is only a copy of the file that
+        // from it, before any stored row for the key. A stored row is only a copy of the file that
         // shipped when it was written, and after a deploy that replaces the file it would keep
         // answering with the old art. Serving from the assembly also makes a curated banner appear
         // the moment its game card renders - no fetch, detection scan, or 30-min wait.
-        if (NameKeyedBannerSource.TryGetEmbeddedBytesForSlug(canonicalService, slug, out var embeddedBytes, out var embeddedContentType))
+        if (BannerSource.TryGetEmbeddedBytesForKey(canonicalService, gameKey, out var embeddedBytes, out var embeddedContentType))
         {
             return ImageResponse(
-                embeddedBytes, embeddedContentType, $"{canonicalService}-{slug}", EmbeddedBannerVersion, version);
+                embeddedBytes, embeddedContentType, $"{canonicalService}-{gameKey}", EmbeddedBannerVersion, version);
         }
 
         var (imageData, contentType, storedAtUtc) = await _imageCacheService.GetImageAsync(
-            slug, canonicalService, cancellationToken) ?? default;
+            gameKey, canonicalService, cancellationToken) ?? default;
 
         if (imageData != null)
         {
             return ImageResponse(
-                imageData, contentType ?? "image/jpeg", $"{canonicalService}-{slug}",
+                imageData, contentType ?? "image/jpeg", $"{canonicalService}-{gameKey}",
                 ImageVersion(storedAtUtc), version);
         }
 
-        return NotFound(new GameImageErrorResponse { Error = $"Game image not available for {canonicalService} '{slug}'" });
+        return NotFound(new GameImageErrorResponse { Error = $"Game image not available for {canonicalService} '{gameKey}'" });
     }
 
     /// <summary>
@@ -200,11 +200,13 @@ public class GameImagesController : ControllerBase
     public ActionResult<GameImageCacheVersionResponse> GetCacheVersion() => Ok(new GameImageCacheVersionResponse { Version = CacheGeneration });
 
     /// <summary>
-    /// Returns the app IDs that have cached game images, each with the version its bytes were stored at.
+    /// Returns the ids that have cached game images, grouped by service, each with the version its
+    /// bytes were stored at.
     /// </summary>
     /// <remarks>
-    /// The frontend uses this to skip rendering image components for apps without images, and puts
-    /// each version in that image's URL so one game's new artwork re-fetches one banner.
+    /// The frontend uses this to skip rendering image components for games without images, and puts
+    /// each version in that image's URL so one game's new artwork re-fetches one banner. An id only
+    /// means something with its store, so a game is looked up in its own service's set.
     /// </remarks>
     [HttpGet("available")]
     [ProducesResponseType(typeof(AvailableGameImagesResponse), StatusCodes.Status200OK)]
@@ -226,56 +228,65 @@ public class GameImagesController : ControllerBase
             }
         }
 
-        var images = new Dictionary<string, long>(StringComparer.Ordinal);
+        // Ids are grouped by the stored service: an Epic app id can equal a Blizzard product code, a
+        // Riot patchline or an Xbox product id, and each game's banner is looked up in its own set.
+        var images = new Dictionary<string, Dictionary<string, long>>(StringComparer.Ordinal);
+        Dictionary<string, long> ServiceSet(string service)
+        {
+            if (!images.TryGetValue(service, out var set))
+            {
+                set = new Dictionary<string, long>(StringComparer.Ordinal);
+                images[service] = set;
+            }
+
+            return set;
+        }
+
         foreach (var image in stored)
         {
-            // The header route never serves a stored row for a slug whose banner ships in the
+            // The header route never serves a stored row for a key whose banner ships in the
             // assembly, so that row's stored-at second is not the version of anything it serves.
-            // The curated loop below versions the slug instead.
-            if (NameKeyedBannerSource.HasEmbeddedBanner(image.Service, image.AppId))
+            // The curated loop below versions the key instead.
+            if (BannerSource.HasEmbeddedBanner(image.Service, image.AppId))
             {
                 continue;
             }
 
-            images[image.AppId] = SteamFirstVersion(image.Service, image.AppId, steamVersions)
+            ServiceSet(image.Service)[image.AppId] = SteamFirstVersion(image.Service, image.AppId, steamVersions)
                 ?? ImageVersion(image.UpdatedAtUtc ?? image.FetchedAtUtc);
         }
 
-        // Also advertise curated embedded name-keyed banners (Blizzard/Riot). Their JPEG bytes live
-        // in the assembly and are served on-demand by GetNameKeyedHeaderImageAsync, so they are
+        // Also advertise curated embedded keyed banners (Blizzard/Riot). Their JPEG bytes live
+        // in the assembly and are served on-demand by GetKeyedHeaderImageAsync, so they are
         // "available" the instant a curated game's card renders - no fetched GameImage row required.
-        // A row another service stored under the same slug keeps its entry, because the header route
-        // serves that row for that service; the curated slug's own rows were skipped above. This
-        // response is keyed by slug alone, so the service has to be recovered before asking whether
-        // the slug is one of the Steam-first ones.
-        foreach (var slug in NameKeyedBannerSource.EmbeddedBannerSlugs())
+        // Each key enters its own service's set, versioned Steam-first for that service only.
+        foreach (var (service, gameKey) in BannerSource.EmbeddedBannerKeys())
         {
-            if (images.ContainsKey(slug))
+            var set = ServiceSet(service);
+            if (set.ContainsKey(gameKey))
             {
                 continue;
             }
 
-            images[slug] = _nameKeyedServices
-                .Select(service => SteamFirstVersion(service, slug, steamVersions))
-                .FirstOrDefault(version => version != null) ?? EmbeddedBannerVersion;
+            set[gameKey] = SteamFirstVersion(service, gameKey, steamVersions) ?? EmbeddedBannerVersion;
         }
 
-        // Also advertise a curated slug the serve route answers Steam-first. Those games have no row
+        // Also advertise a curated key the serve route answers Steam-first. Those games have no row
         // of their own and no embedded banner, so neither loop above reaches them, yet the route
-        // returns Steam's header for them. The row deciding whether to draw a banner asks by slug, so
-        // a slug missing here reads as "no artwork" for a game whose banner the server would serve
+        // returns Steam's header for them. The row deciding whether to draw a banner asks by key, so
+        // a key missing here reads as "no artwork" for a game whose banner the server would serve
         // perfectly well - which is what left Minecraft Dungeons blank while its Steam id was
-        // advertised all along. Only slugs whose Steam header is actually stored qualify.
-        foreach (var (service, slug, steamAppId) in NameKeyedSteamAppIds.SteamBackedSlugs())
+        // advertised all along. Only keys whose Steam header is actually stored qualify.
+        foreach (var (service, gameKey, steamAppId) in SteamAppIds.SteamBackedKeys())
         {
-            if (images.ContainsKey(slug))
+            if (images.TryGetValue(service, out var existing) && existing.ContainsKey(gameKey))
             {
                 continue;
             }
 
             if (steamVersions.TryGetValue(steamAppId.ToString(), out var steamVersion))
             {
-                images[slug] = steamVersion;
+                ServiceSet(service)[gameKey] = steamVersion;
             }
         }
 
@@ -377,12 +388,12 @@ public class GameImagesController : ControllerBase
     }
 
     /// <summary>
-    /// The version of the row GetNameKeyedHeaderImageAsync will actually serve for this slug, or null
-    /// when that route serves the slug's own row or its embedded bytes instead.
+    /// The version of the row GetKeyedHeaderImageAsync will actually serve for this game key, or
+    /// null when that route serves the key's own row or its embedded bytes instead.
     /// </summary>
     /// <remarks>
     /// That route is Steam-first: a curated game that also exists on Steam is served Steam's
-    /// header.jpg once one has been fetched. Advertising the slug's own version there would put a
+    /// header.jpg once one has been fetched. Advertising the key's own version there would put a
     /// number in the URL that the served bytes never had, and two rows' timestamps landing in the
     /// same second would then be read as "this URL is current" and cached for a year holding art
     /// that was never behind it. Reporting the served row's version keeps one clock per URL, so the
@@ -390,26 +401,15 @@ public class GameImagesController : ControllerBase
     /// </remarks>
     private static long? SteamFirstVersion(
         string? service,
-        string slug,
+        string gameKey,
         Dictionary<string, long> steamVersions)
     {
-        var steamAppId = NameKeyedSteamAppIds.TryGetSteamAppIdBySlug(service, slug);
+        var steamAppId = SteamAppIds.TryGetSteamAppId(service, gameKey);
 
         return steamAppId != null && steamVersions.TryGetValue(steamAppId.Value.ToString(), out var version)
             ? version
             : null;
     }
-
-    /// <summary>
-    /// The services a name-keyed slug can belong to, for the curated embedded banners that have no
-    /// stored row to read a service from.
-    /// </summary>
-    private static readonly string[] _nameKeyedServices =
-    [
-        NameKeyedBannerSource.BlizzardService,
-        NameKeyedBannerSource.RiotService,
-        NameKeyedBannerSource.XboxService
-    ];
 
     /// <summary>
     /// The version of an image's bytes: the second they were stored. It moves only when the bytes are

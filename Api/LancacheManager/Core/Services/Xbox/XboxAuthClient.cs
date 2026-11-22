@@ -191,12 +191,10 @@ public class XboxAuthClient
     #region Catalog harvest (XBL/XSTS chain -> titlehub -> packagespc fragments)
 
     /// <summary>
-    /// Runs the full XBL/XSTS token chain with the MSA access token + device signer, enumerates the
-    /// account's owned titles via titlehub, and resolves each title to its per-file CDN fragments via
-    /// DisplayCatalog + the signed GetBasePackage call. Returns the <see cref="CdnInfo"/> list to feed
-    /// into <c>MergeDaemonCatalogAsync</c>, plus the gamertag and xuid for the auth-status surface.
+    /// Runs the full XBL/XSTS token chain with the MSA access token + device signer and reads the account's
+    /// xuid and gamertag. Every account refusal (an XErr) is thrown here, before any title is read.
     /// </summary>
-    internal async Task<XboxHarvestResult> HarvestCatalogAsync(string msaAccessToken, XblRequestSigner signer, CancellationToken ct = default)
+    internal async Task<XboxAccountTokens> AuthenticateAccountAsync(string msaAccessToken, XblRequestSigner signer, CancellationToken ct = default)
     {
         var userToken = await AuthenticateUserAsync(msaAccessToken, ct);
         var deviceToken = await AuthenticateDeviceAsync(signer, ct);
@@ -219,67 +217,89 @@ public class XboxAuthClient
 
         // Best-effort gamertag for the UI; never blocks the harvest.
         var displayName = await TryGetGamertagAsync(xuid, titleHubHeader, ct);
+        return new XboxAccountTokens(xuid, displayName, titleHubHeader, updateHeader);
+    }
 
-        var titles = await GetOwnedTitlesAsync(xuid, titleHubHeader, ct);
+    /// <summary>
+    /// Enumerates the account's owned titles via titlehub and resolves each title to its per-file CDN
+    /// fragments via DisplayCatalog + the signed GetBasePackage call. Returns the <see cref="CdnInfo"/> list
+    /// to feed into <c>MergeDaemonCatalogAsync</c>. <paramref name="onProgress"/> gets (titles read, titles
+    /// owned) after every title, skipped ones included.
+    /// </summary>
+    internal async Task<List<CdnInfo>> HarvestTitlesAsync(
+        XboxAccountTokens account, XblRequestSigner signer, Func<int, int, Task> onProgress, CancellationToken ct = default)
+    {
+        var titles = await GetOwnedTitlesAsync(account.Xuid, account.TitleHubHeader, ct);
         _logger.LogInformation("Xbox titlehub returned {Count} prefillable owned title(s)", titles.Count);
 
         var cdnInfos = new List<CdnInfo>();
+        var processed = 0;
         foreach (var title in titles)
         {
             ct.ThrowIfCancellationRequested();
-            if (string.IsNullOrEmpty(title.ProductId))
+            if (!string.IsNullOrEmpty(title.ProductId)
+                && await ResolveTitleAsync(title, title.ProductId, account.UpdateHeader, signer, ct) is { } resolved)
             {
-                continue;
+                cdnInfos.Add(resolved);
             }
 
-            try
-            {
-                var contentIds = await GetContentIdsAsync(title.ProductId, ct);
-                if (contentIds.Count == 0)
-                {
-                    continue;
-                }
-
-                var allFiles = new List<XboxPackageFile>();
-                foreach (var contentId in contentIds)
-                {
-                    var package = await GetBasePackageAsync(contentId, updateHeader, signer, ct);
-                    if (package.PackageFound && package.PackageFiles != null)
-                    {
-                        allFiles.AddRange(package.PackageFiles);
-                    }
-                }
-
-                var fragments = CollectFilePathFragments(allFiles, out var cdnHost);
-                if (fragments.Count == 0)
-                {
-                    continue;
-                }
-
-                cdnInfos.Add(new CdnInfo
-                {
-                    AppId = title.ProductId,
-                    Name = string.IsNullOrWhiteSpace(title.Name) ? title.ProductId : title.Name,
-                    CdnHost = cdnHost ?? "assets1.xboxlive.com",
-                    FilePathFragments = fragments
-                });
-
-                // Gentle pacing between titles, mirroring EpicApiDirectClient's catalog loop.
-                await Task.Delay(100, ct);
-            }
-            // An HttpClient timeout is a canceled task with an inner TimeoutException: a slow request, not a cancel, so the warning below skips it.
-            catch (OperationCanceledException ex) when (ex.InnerException is not TimeoutException)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to resolve Xbox package for product {ProductId} ({Title})", title.ProductId, title.Name);
-            }
+            processed++;
+            await onProgress(processed, titles.Count);
         }
 
         _logger.LogInformation("Xbox catalog harvest produced CDN fragments for {Count} title(s)", cdnInfos.Count);
-        return new XboxHarvestResult { CdnInfos = cdnInfos, DisplayName = displayName, Xuid = xuid };
+        return cdnInfos;
+    }
+
+    private async Task<CdnInfo?> ResolveTitleAsync(
+        XboxTitleHubTitle title, string productId, string updateHeader, XblRequestSigner signer, CancellationToken ct)
+    {
+        try
+        {
+            var contentIds = await GetContentIdsAsync(productId, ct);
+            if (contentIds.Count == 0)
+            {
+                return null;
+            }
+
+            var allFiles = new List<XboxPackageFile>();
+            foreach (var contentId in contentIds)
+            {
+                var package = await GetBasePackageAsync(contentId, updateHeader, signer, ct);
+                if (package.PackageFound && package.PackageFiles != null)
+                {
+                    allFiles.AddRange(package.PackageFiles);
+                }
+            }
+
+            var fragments = CollectFilePathFragments(allFiles, out var cdnHost);
+            if (fragments.Count == 0)
+            {
+                return null;
+            }
+
+            var resolved = new CdnInfo
+            {
+                AppId = productId,
+                Name = string.IsNullOrWhiteSpace(title.Name) ? productId : title.Name,
+                CdnHost = cdnHost ?? "assets1.xboxlive.com",
+                FilePathFragments = fragments
+            };
+
+            // Gentle pacing between titles, mirroring EpicApiDirectClient's catalog loop.
+            await Task.Delay(100, ct);
+            return resolved;
+        }
+        // An HttpClient timeout is a canceled task with an inner TimeoutException: a slow request, not a cancel, so the warning below skips it.
+        catch (OperationCanceledException ex) when (ex.InnerException is not TimeoutException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to resolve Xbox package for product {ProductId} ({Title})", productId, title.Name);
+            return null;
+        }
     }
 
     private async Task<string> AuthenticateUserAsync(string accessToken, CancellationToken ct)

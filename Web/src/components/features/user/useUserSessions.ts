@@ -10,6 +10,11 @@ import ApiService from '@services/api.service';
 import { useAuth } from '@contexts/useAuth';
 import { useMockMode } from '@contexts/useMockMode';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
+import {
+  failedResetIncludes,
+  type DatabaseResetProgressEvent,
+  type DatabaseResetTableId
+} from '@contexts/SignalRContext/types';
 import { useActivityStatus } from '@contexts/ActivityContext/useActivityStatus';
 import { useUserPresence } from '@contexts/UserPresenceContext/useUserPresence';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
@@ -52,6 +57,9 @@ const RELOAD_EVENTS = [
   'GuestRefreshRateUpdated',
   'AccountsChanged'
 ] as const;
+
+// A failed reset of these tables reads the list again: the rows carry each session's preferences.
+const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['UserPreferences'];
 
 type SessionStatus = NonNullable<ComponentProps<typeof StatusDot>['state']>;
 
@@ -266,16 +274,24 @@ export const useUserSessions = (): UserSessionsState => {
   useEffect(() => {
     void loadSessions(true);
 
+    // A reset can fail after its delete was committed, and then UserPreferencesReset never goes out.
+    const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
+      if (!failedResetIncludes(event, SHOWN_TABLES)) return;
+      handleSessionsStale();
+    };
+
     RELOAD_EVENTS.forEach((eventName: string) => on(eventName, handleSessionsStale));
     on('UserSessionDeleted', handleSessionDeleted);
     on('SessionLastSeenUpdated', handleSessionLastSeenUpdated);
     on('GuestPrefillPermissionChanged', handlePrefillPermissionChanged);
+    on('DatabaseResetProgress', handleDatabaseResetProgress);
 
     return () => {
       RELOAD_EVENTS.forEach((eventName: string) => off(eventName, handleSessionsStale));
       off('UserSessionDeleted', handleSessionDeleted);
       off('SessionLastSeenUpdated', handleSessionLastSeenUpdated);
       off('GuestPrefillPermissionChanged', handlePrefillPermissionChanged);
+      off('DatabaseResetProgress', handleDatabaseResetProgress);
     };
   }, [
     loadSessions,

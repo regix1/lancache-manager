@@ -12,6 +12,7 @@ import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { API_BASE } from '../utils/constants';
 import { getErrorMessage } from '../utils/error';
+import { failedAttempt, type FailureAttempt } from '../utils/failureAttempt';
 import { setServerTimezone } from '../utils/timezone';
 
 interface ConfigProviderProps {
@@ -58,7 +59,7 @@ const PostgresPasswordRecovery: React.FC<PostgresPasswordRecoveryProps> = ({ onS
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [isSaving, setIsSaving] = useState(false);
-  const [failureMessage, setFailureMessage] = useState<string | null>(null);
+  const [failureMessage, setFailureMessage] = useState<FailureAttempt | null>(null);
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
 
   const canSubmit = apiKey.trim().length > 0 && password.length >= MIN_PASSWORD_LENGTH;
@@ -69,8 +70,6 @@ const PostgresPasswordRecovery: React.FC<PostgresPasswordRecoveryProps> = ({ onS
     }
 
     setIsSaving(true);
-    setFailureMessage(null);
-    setSavedMessage(null);
 
     try {
       const response = await fetch(
@@ -86,10 +85,12 @@ const PostgresPasswordRecovery: React.FC<PostgresPasswordRecoveryProps> = ({ onS
       // A key or password retyped while the request ran stays in its box.
       setApiKey((current) => (current === apiKey ? '' : current));
       setPassword((current) => (current === password ? '' : current));
+      setFailureMessage(null);
       setSavedMessage(t('app.configError.recovery.saved'));
       onSaved();
     } catch (err: unknown) {
-      setFailureMessage(getErrorMessage(err));
+      setSavedMessage(null);
+      setFailureMessage(failedAttempt(getErrorMessage(err)));
     } finally {
       setIsSaving(false);
     }
@@ -173,8 +174,8 @@ const PostgresPasswordRecovery: React.FC<PostgresPasswordRecoveryProps> = ({ onS
         </div>
 
         {failureMessage && (
-          <p className="config-error-recovery-note" role="alert">
-            {failureMessage}
+          <p key={failureMessage.attempt} className="config-error-recovery-note" role="alert">
+            {failureMessage.text}
           </p>
         )}
         {savedMessage && (
@@ -203,6 +204,7 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
   const { isConnected } = useSignalR();
   const [config, setConfig] = useState<Config | null>(null);
   const [error, setError] = useState<ConfigLoadError | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
   const configRef = useRef<Config | null>(null);
   const configRequestRef = useRef(0);
   configRef.current = config;
@@ -211,8 +213,10 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
     async (options?: { isRefresh?: boolean }): Promise<void> => {
       const isRefresh = options?.isRefresh ?? false;
       const request = ++configRequestRef.current;
+      // The failure card stays up while this read runs, with its Retry busy; the answer replaces
+      // it. Swapping it for the spinner unmounted the recovery form and lost what was typed there.
       if (!isRefresh) {
-        setError(null);
+        setIsLoading(true);
       }
 
       const controller = new AbortController();
@@ -232,6 +236,7 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
         // browser's zone and correct it a render later.
         setServerTimezone(data.timeZone);
         setConfig(data);
+        setError(null);
       } catch (err: unknown) {
         if (request !== configRequestRef.current) return;
         if (isRefresh && configRef.current) {
@@ -253,6 +258,9 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
         }
       } finally {
         window.clearTimeout(timeoutId);
+        if (request === configRequestRef.current) {
+          setIsLoading(false);
+        }
       }
     },
     [t]
@@ -289,6 +297,7 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
         title={t('app.configError.failedTitle')}
         message={error.message}
         onRetry={() => void loadConfig()}
+        retrying={isLoading}
       >
         {shouldOfferPasswordRecovery(error) && (
           <PostgresPasswordRecovery onSaved={() => void loadConfig()} />

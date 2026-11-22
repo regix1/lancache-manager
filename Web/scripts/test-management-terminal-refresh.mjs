@@ -39,6 +39,7 @@ const compiled = ts.transpileModule(
         setHistoryRefreshKey,
         detectionMethod,
         ${guardName},
+        cachedReadRef,
         ApiService,
         applyCachedScan,
         setCachedLoadError,
@@ -80,6 +81,7 @@ const createScope = () => {
     },
     detectionMethod: 'structural',
     [guardName]: guard,
+    cachedReadRef: { current: 0 },
     ApiService: {
       getCachedCorruptionDetection: async (method) => {
         calls.loads.push(method);

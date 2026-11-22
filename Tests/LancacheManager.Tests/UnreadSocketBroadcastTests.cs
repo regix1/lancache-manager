@@ -1,8 +1,10 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -186,6 +188,7 @@ public sealed class UnreadSocketBroadcastTests(ITestOutputHelper output)
                 $"in bursts of {Burst}, " +
                 (heldAt is null ? "none held" : $"send {heldAt} held over {HeldSend.TotalSeconds} s") +
                 (readerBehindAt is null ? string.Empty : $", the reading browser never read send {readerBehindAt}") +
+                $", the reading browser's loop: {reading.ReadingEnd}" +
                 (times.Count == 0
                     ? string.Empty
                     : $"; per send median {times[times.Count / 2]:F3} ms, 99th {times[(int)(times.Count * 0.99)]:F3} ms, " +
@@ -235,8 +238,9 @@ public sealed class UnreadSocketBroadcastTests(ITestOutputHelper output)
 
     /// <summary>
     /// A browser's download hub connection over a raw socket: the WebSocket upgrade with the session cookie and
-    /// the SignalR handshake, then reads only when told to. Frames from the server are not masked, so a marker
-    /// in a text message shows up as its own bytes in what is read.
+    /// the SignalR handshake, then reads only when told to. <see cref="ReadUntilAsync"/> matches the bytes read:
+    /// the HTTP reply is not framed, and the ready marker is sent again until it is read, so a frame header that
+    /// splits one copy only delays the match to a later copy.
     /// </summary>
     private sealed class RawHubSocket : IDisposable
     {
@@ -244,6 +248,7 @@ public sealed class UnreadSocketBroadcastTests(ITestOutputHelper output)
         private readonly NetworkStream _stream;
         private readonly StringBuilder _read = new();
         private readonly ConcurrentDictionary<string, TaskCompletionSource> _waiting = new();
+        private volatile string _readingEnd = "it is still reading";
 
         private RawHubSocket(TcpClient client)
         {
@@ -297,39 +302,73 @@ public sealed class UnreadSocketBroadcastTests(ITestOutputHelper output)
             }
         }
 
-        /// <summary>Reads everything the server sends from now on, as a browser that keeps up does.</summary>
+        /// <summary>
+        /// Reads everything the server sends from now on, as a browser that keeps up does, and matches the
+        /// markers against each whole message. The server can send one message as several frames, so a frame
+        /// header can sit inside a marker in the bytes read.
+        /// </summary>
         public void KeepReading() => _ = Task.Run(async () =>
         {
             var buffer = new byte[65536];
+            var unparsed = new List<byte>();
+            var message = new List<byte>();
             try
             {
                 int count;
                 while ((count = await _stream.ReadAsync(buffer)) > 0)
                 {
-                    string text;
-                    lock (_read)
+                    unparsed.AddRange(new ArraySegment<byte>(buffer, 0, count));
+                    var frames = CollectionsMarshal.AsSpan(unparsed);
+                    var taken = 0;
+                    while (frames.Length - taken >= 2)
                     {
-                        _read.Append(Encoding.Latin1.GetString(buffer, 0, count));
-                        // Only the tail can still hold a marker cut across two reads.
-                        if (_read.Length > 8192) _read.Remove(0, _read.Length - 8192);
-                        text = _read.ToString();
+                        // A server frame is not masked: two header bytes, then a 16-bit or 64-bit length when
+                        // the 7-bit one reads 126 or 127, then the body.
+                        var frame = frames[taken..];
+                        var shortLength = frame[1] & 0x7F;
+                        var header = shortLength switch { 126 => 4, 127 => 10, _ => 2 };
+                        if (frame.Length < header) break;
+                        var bodyLength = shortLength switch
+                        {
+                            126 => BinaryPrimitives.ReadUInt16BigEndian(frame[2..]),
+                            127 => (int)BinaryPrimitives.ReadUInt64BigEndian(frame[2..]),
+                            _ => shortLength
+                        };
+                        if (frame.Length < header + bodyLength) break;
+                        taken += header + bodyLength;
+
+                        // Ping, pong and close frames can arrive between the frames of one message.
+                        if ((frame[0] & 0x0F) >= 0x8) continue;
+                        message.AddRange(frame.Slice(header, bodyLength));
+                        if ((frame[0] & 0x80) == 0) continue;
+
+                        var text = Encoding.UTF8.GetString(CollectionsMarshal.AsSpan(message));
+                        message.Clear();
+                        foreach (var (marker, waiter) in _waiting)
+                        {
+                            if (text.Contains(marker, StringComparison.Ordinal)) waiter.TrySetResult();
+                        }
                     }
 
-                    foreach (var (marker, waiter) in _waiting)
-                    {
-                        if (text.Contains(marker, StringComparison.Ordinal)) waiter.TrySetResult();
-                    }
+                    unparsed.RemoveRange(0, taken);
                 }
+
+                _readingEnd = "the server closed the connection";
             }
-            catch (IOException)
+            catch (IOException exception)
             {
-                // The test closed the socket.
+                // The test closed the socket, or the connection broke.
+                _readingEnd = $"its read failed: {exception.Message}";
             }
             catch (ObjectDisposedException)
             {
                 // The test closed the socket.
+                _readingEnd = "the test closed the socket";
             }
         });
+
+        /// <summary>How the reading loop of <see cref="KeepReading"/> ended, or that it still reads.</summary>
+        public string ReadingEnd => _readingEnd;
 
         /// <summary>Completes when the reading loop of <see cref="KeepReading"/> has read <paramref name="marker"/>.</summary>
         public Task WaitForAsync(string marker) =>

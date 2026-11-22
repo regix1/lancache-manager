@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { turn as settle } from './component-hooks.mjs';
 import {
   bindLifted,
   liftConstArrow,
@@ -30,8 +31,6 @@ const heldReads = () => {
     });
   return { reads, start };
 };
-
-const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 test('an older default guest preferences read that fails last leaves the card in place', async () => {
   const state = { current: {}, preferences: [], errors: [], loading: [] };

@@ -1,112 +1,220 @@
-/* ClientsSection — the two client lists and the exclusion controls inside AccordionSection
-   bodies. Control heights come from the shared .control-h-md / .btn-icon-square--sm classes,
-   so nothing here restates one. */
+/* ClientsSection: the list of clients beside the picked client's pane, on the shared split-view
+   frame. Control heights come from the shared .control-h-md / .btn-icon-square--sm classes, so
+   nothing here restates one. */
 
-/* Unnamed-client rows carry only a checkbox and a mono address, so they run denser
-   than the default 3rem management row to keep a full page scannable. */
-.clients-unnamed-row {
-  min-height: 2.5rem;
-  padding-top: 0.25rem;
-  padding-bottom: 0.25rem;
+/* The Management header and tab bar sit about 7.5rem lower than the Users page's, so the split
+   takes that much less of the window and a pane's Save bar stays above a 900px fold. */
+@media (min-width: 1024px) {
+  .clients-split {
+    height: clamp(30rem, calc(100dvh - 17rem), 50rem);
+  }
+
+  /* A short pane still ends on its Save bar: the body grows to fill the pane above it. */
+  .clients-pane-flow {
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+  }
+
+  .clients-pane-flow > .pane-body {
+    flex: 1 0 auto;
+  }
+
+  .clients-pane-flow > .pane-body > .save-bar:last-child {
+    margin-top: auto;
+  }
 }
 
-/* The row is a label, so the pointer has to say that its whole width toggles the checkbox. */
-label.clients-unnamed-row {
+/* The two pinned settings rows read on one line, name left and value right, so they take less
+   height than the Users page's two-line pinned rows and leave room for one more client. */
+.clients-split .list-row--quiet {
+  min-height: 2.75rem;
+}
+
+/* The word at a row's right edge (its rule, or a pinned row's value) reads at the line size. */
+.clients-split .list-row__title-line > .ml-auto {
+  font-size: var(--font-size-base);
+}
+
+/* A long name wraps to two lines, then cuts. */
+.clients-split .list-rows--items .mgmt-row__title {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* The row checkbox: the 16px box in a 24px hit area; .pointer-target-44 widens it on a phone. */
+.clients-check {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
   cursor: pointer;
 }
 
-/* One naming action for the whole selection sits above the list; the button keeps its own
-   end of the bar so a growing count never pushes it out of reach. */
-.clients-unnamed-toolbar {
+/* Management cards lift on hover. This one holds the list and the pane, so a lift would shift
+   both under the pointer, and below 1024px its transform would pin the fixed Save bar to the card
+   instead of the screen. */
+.management-section .themed-card.split-view-card:hover {
+  transform: none;
+}
+
+/* Management cards take a 12px frame on a phone. This one's panes run to its edges and keep their
+   own padding, so the pane ends on its Save bar, as on the Users page. */
+.management-section .themed-card.split-view-card {
+  padding: 0;
+}
+
+/* A text box under its label runs to the pane's right edge; the nickname box alone is sized for a
+   name. */
+.user-settings-field-row:has(.clients-field) {
+  align-items: stretch;
+}
+
+.clients-field {
+  width: 100%;
+}
+
+/* A traffic row: its title line, its mode control, the muted line saying what the mode does, then
+   a prefill row's services. Rows are split by the divided-list hairline, so each takes space above
+   and below it. */
+.clients-exclusion-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-block: 0.75rem;
+}
+
+.clients-traffic-rows > .clients-exclusion-row:first-child {
+  padding-top: 0;
+}
+
+/* Every part of a rule spans one field column, the nickname box's width, so the title line, the
+   mode control, its line and the services picker share both edges. */
+.clients-exclusion-row > * {
+  max-width: 28rem;
+}
+
+/* The services picker and "Per-address settings" are the next settings after the mode's line, so they sit
+   16px down, as setting rows do, and the line reads as the mode control's. */
+.clients-exclusion-row > p + * {
+  margin-top: 0.5rem;
+}
+
+/* Each address under "Per-address settings", its control on the same two edges as the row's own
+   mode control. Addresses sit 16px apart, twice the room between an address and its own
+   control, as the settings rows do. */
+.clients-address-modes {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.clients-address-modes .user-settings-field-row {
+  align-items: stretch;
+}
+
+/* ---- Address picker ----
+   The shared .mgmt-list surface around a CustomScrollbar viewport (the house scrollbar). The
+   viewport cap is set on the component so 8 rows are visible, which is the only thing bounding
+   the list. The scrollbar wrapper becomes the list's only direct child, so the row dividers live
+   on .clientgroup-ip-rows. */
+
+/* Pick-list rows are plain <button>s wearing .mgmt-row; strip the user-agent button chrome and
+   give the words the same room from the row's fill as the client list's rows. */
+.clientgroup-ip-picker .clientgroup-ip-row {
+  min-height: 2.75rem;
+  padding: var(--list-row-inset);
+  justify-content: space-between;
+  background: none;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+/* The arrow-key cursor. It has to read as "here" while focus may sit in the search box, so it
+   carries the selected surface rather than only the focus ring. */
+.clientgroup-ip-picker .clientgroup-ip-row--active {
+  background-color: var(--theme-selected-bg);
+}
+
+/* Empty, no-match and everything-chosen all render inside the picker box, so they share its
+   inset and keep the box from collapsing to a hairline. */
+.clientgroup-ip-picker__state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.75rem;
+}
+
+/* Select-all and Clear sit on one 32px line above the search box. */
+.clientgroup-picker-toolbar {
+  display: flex;
   align-items: center;
-  gap: 0.75rem;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 2rem;
+  margin-bottom: 0.5rem;
 }
 
-.clients-unnamed-toolbar__action {
-  margin-left: auto;
+/* "Add all N matching" is hit anywhere on its label, which is one 20px text line: the label takes
+   the 24px pointer floor, and the 44px touch floor where the rows above take it. */
+.clientgroup-picker-toolbar > label {
+  min-height: 1.5rem;
 }
 
-/* The two row squares each carry a 44px pointer overlay, so they sit a full overlay width
-   apart and the overlays meet in the gap instead of reaching into each other. */
-.clients-nickname-row .mgmt-row__actions {
-  column-gap: 0.75rem;
+@media (pointer: coarse), (max-width: 639.98px) {
+  .clientgroup-picker-toolbar > label {
+    min-height: 2.75rem;
+  }
 }
 
-/* The segmented mode toggle and the remove button sit in one action cluster;
-   give them more air than the default row-action gap so they read as two
-   separate controls. */
-.clients-exclusion-row .mgmt-row__actions {
-  column-gap: 1rem;
-}
-
-/* The services picker shares the row with two compact segmented controls, so it takes their
-   32px height and 12px label instead of the picker's default 40px trigger. The min-height undoes
-   the phone touch floor dropdowns.css gives every picker, which the h-8 segmented controls beside
-   it do not get either. */
-.clients-exclusion-row .msd-trigger {
+.clientgroup-picker-clear {
   height: 2rem;
-  min-height: 0;
-  font-size: var(--font-size-sm);
+  padding: 0 0.5rem;
+  border: 0;
+  background: none;
+  color: var(--theme-text-muted);
+  cursor: pointer;
+  transition: color 0.15s ease;
 }
 
-/* Below the desktop breakpoint the title and the controls stop fitting one line, so the title keeps
-   line 1 and the controls, remove button included, move together to line 2. The row rule is
-   compounded with .mgmt-row so it outranks the shared row layout in the built bundle, which drops
-   the layer that would order them. */
-@media (max-width: 1023.98px) {
-  .mgmt-row.clients-exclusion-row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 0.5rem;
-  }
-
-  .clients-exclusion-row .mgmt-row__actions {
-    align-self: flex-start;
+@media (hover: hover) {
+  .clientgroup-picker-clear:hover:not(:disabled) {
+    color: var(--theme-text-primary);
   }
 }
 
-/* Below a tablet's width the controls no longer fit one line either, so they form a compact grid:
-   the services picker and the traffic control span both columns, and the mode control shares the
-   last line with the remove button, so the button always sits beside a control of its own rule.
-   The cap keeps the segments from stretching across a wide phone held sideways. */
-@media (max-width: 767.98px) {
-  .clients-exclusion-row .mgmt-row__actions {
-    align-self: stretch;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 0.5rem 0.75rem;
-    max-width: 24rem;
-    flex-shrink: 1;
-  }
-
-  .clients-exclusion-row .mgmt-row__actions > * {
-    width: auto;
-    min-width: 0;
-  }
-
-  .clients-exclusion-row .mgmt-row__actions > :nth-last-child(n + 3) {
-    grid-column: 1 / -1;
-  }
-
-  /* Equal segments across the full control; a segment with a tooltip sits in a trigger wrapper,
-     so the split goes on the wrapper and the button fills it. */
-  .clients-exclusion-row .segmented-control-container {
-    width: 100%;
-  }
-
-  .clients-exclusion-row .segmented-control-container > *,
-  .clients-exclusion-row .segmented-control-slot > .segmented-control-button {
-    flex: 1 1 0%;
+@media (pointer: coarse) {
+  .clientgroup-picker-clear {
+    min-height: 2.75rem;
   }
 }
 
-/* The neutral square keeps destructive weight out of the list and only its hover reads red.
-   The shared .delete-hover rule and the button's own hover utility carry equal weight, and
-   the built bundle drops the layer that would break that tie, so the destructive hover is
-   restated here at a weight that always wins. */
-.clients-exclusion-row .delete-hover:hover:not(:disabled) {
-  background-color: var(--theme-icon-red-subtle);
-  color: var(--theme-icon-red);
+/* The name lookup sits between the search box and the picker, on the same left edge as both, so
+   the box reads as the thing it acts on. */
+.clientgroup-lookup {
+  display: flex;
+  margin-bottom: 0.5rem;
+}
+
+/* What the lookup came to, and the line naming a typed address another client holds. One line,
+   wrapping rather than truncating: it names addresses and the client that holds them, and a
+   cut-off half of that is misleading. */
+.clientgroup-lookup-note {
+  margin-bottom: 0.5rem;
+  font-size: var(--font-size-xs);
+  line-height: 1.4;
+}
+
+/* Addresses the lookup found but could not take. Its own line under the ones it did take,
+   because they are two different outcomes of the same lookup. */
+.clientgroup-lookup-note__clash {
+  display: block;
+  margin-top: 0.125rem;
 }

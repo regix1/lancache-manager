@@ -225,22 +225,8 @@ public partial class EpicMappingService
             ["errorDetail"] = errorDetail,
         };
 
-    // Reports at most 20 times per loop, spread from fromPercent to toPercent, and always on the last asset.
-    private Func<int, int, Task> ProgressReport(MappingOperationReporter reporter, string stageKey, double fromPercent, double toPercent)
-    {
-        var lastReportedBucket = -1;
-        return async (done, total) =>
-        {
-            var bucket = done * 20 / total;
-            if (bucket <= lastReportedBucket && done != total) return;
-
-            lastReportedBucket = bucket;
-            var context = CreateEpicContext();
-            context["done"] = done;
-            context["total"] = total;
-            await reporter.ReportAsync(fromPercent + (toPercent - fromPercent) * done / total, stageKey, context);
-        };
-    }
+    private Func<int, int, Task> ProgressReport(MappingOperationReporter reporter, string stageKey, double fromPercent, double toPercent) =>
+        reporter.ProgressReport(stageKey, fromPercent, toPercent, () => CreateEpicContext());
 
     private async Task WaitForAutoReconnectAsync(CancellationToken stoppingToken)
     {

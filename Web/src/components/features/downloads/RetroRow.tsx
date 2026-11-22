@@ -166,7 +166,7 @@ interface RetroRowProps {
   showDatasourceColumn: boolean;
   /** Mobile-only inline datasource badge (desktop uses the dedicated column). */
   showDatasourceBadge: boolean;
-  onImageError: (gameAppId: string) => void;
+  onImageError: (imageKey: string) => void;
   /** Virtualization attributes - present only when the list is virtualized. */
   dataIndex?: number;
   measureRef?: (el: Element | null) => void;
@@ -197,8 +197,8 @@ const RetroRow: React.FC<RetroRowProps> = memo(
       hitPercent,
       timeLines,
       hasGameImage,
-      nameKeyedService,
-      nameKeyedSlug,
+      bannerService,
+      bannerKey,
       onDiskSizeBytes,
       events
     } = data;
@@ -210,14 +210,14 @@ const RetroRow: React.FC<RetroRowProps> = memo(
     // Steam content with no resolved name and no app id is unidentified; the wire name for it is
     // not text to draw, so the label comes from the reader's locale.
     const title =
-      data.gameAppId && !data.hasRealGameName
-        ? t('downloads.tab.groups.steamApp', { appId: data.gameAppId })
+      data.steamAppId && !data.hasRealGameName
+        ? t('downloads.tab.groups.steamApp', { appId: data.steamAppId })
         : data.service.toLowerCase() === 'steam' && !data.hasRealGameName
           ? t('downloads.tab.groups.unknownOther')
           : getGameDisplayName(data.gameName, data.service, getServiceDisplayName(data.service));
     const imageTitle =
-      data.gameAppId && !data.hasRealGameName
-        ? t('downloads.tab.groups.steamApp', { appId: data.gameAppId })
+      data.steamAppId && !data.hasRealGameName
+        ? t('downloads.tab.groups.steamApp', { appId: data.steamAppId })
         : data.service.toLowerCase() === 'steam' && !data.hasRealGameName
           ? t('downloads.tab.groups.unknownOther')
           : getGameDisplayName(data.gameName, data.service, t('downloads.tab.retro.gameFallback'));
@@ -257,12 +257,12 @@ const RetroRow: React.FC<RetroRowProps> = memo(
               {/* Banner - dedicated column for game artwork */}
               {showBannerColumn && (
                 <div className="px-2 min-w-0 flex items-center justify-center" data-cell>
-                  {hasGameImage && (data.gameAppId || data.epicAppId || nameKeyedSlug) ? (
+                  {hasGameImage && (data.steamAppId || data.epicAppId || bannerKey) ? (
                     <GameImage
-                      gameAppId={nameKeyedSlug ? undefined : data.epicAppId || data.gameAppId!}
+                      steamAppId={bannerKey || data.epicAppId ? undefined : data.steamAppId!}
                       epicAppId={data.epicAppId || undefined}
-                      nameKeyedService={nameKeyedService || undefined}
-                      nameKeyedSlug={nameKeyedSlug || undefined}
+                      bannerService={bannerService || undefined}
+                      bannerKey={bannerKey || undefined}
                       alt={imageTitle}
                       className="retro-banner-img"
                       onError={onImageError}
@@ -388,12 +388,12 @@ const RetroRow: React.FC<RetroRowProps> = memo(
               {/* App image and name */}
               <div className="flex items-center gap-3 w-full min-w-0">
                 {showBannerColumn &&
-                  (hasGameImage && (data.gameAppId || data.epicAppId || nameKeyedSlug) ? (
+                  (hasGameImage && (data.steamAppId || data.epicAppId || bannerKey) ? (
                     <GameImage
-                      gameAppId={nameKeyedSlug ? undefined : data.epicAppId || data.gameAppId!}
+                      steamAppId={bannerKey || data.epicAppId ? undefined : data.steamAppId!}
                       epicAppId={data.epicAppId || undefined}
-                      nameKeyedService={nameKeyedService || undefined}
-                      nameKeyedSlug={nameKeyedSlug || undefined}
+                      bannerService={bannerService || undefined}
+                      bannerKey={bannerKey || undefined}
                       alt={imageTitle}
                       className="retro-banner-img flex-shrink-0"
                       onError={onImageError}

@@ -42,7 +42,7 @@ public class GameCacheInfoMergeHelperTests
     {
         var existing = new GameCacheInfo
         {
-            GameAppId = 730,
+            SteamAppId = 730,
             GameName = "Counter-Strike 2",
             Service = "steam",
             CacheFilesFound = 3,
@@ -52,7 +52,7 @@ public class GameCacheInfoMergeHelperTests
 
         var incoming = new GameCacheInfo
         {
-            GameAppId = 730,
+            SteamAppId = 730,
             GameName = "Counter-Strike 2",
             Service = "steam",
             CacheFilesFound = 3,
@@ -77,8 +77,8 @@ public class GameCacheInfoMergeHelperTests
     [InlineData(null, null, null)]
     public void MergeGame_TwoDatasources_KeepsTheUnionOfSliceSizes(string? first, string? second, string? expected)
     {
-        var existing = new GameCacheInfo { GameAppId = 730, SliceSizes = first };
-        var incoming = new GameCacheInfo { GameAppId = 730, SliceSizes = second };
+        var existing = new GameCacheInfo { SteamAppId = 730, SliceSizes = first };
+        var incoming = new GameCacheInfo { SteamAppId = 730, SliceSizes = second };
 
         GameCacheInfoMergeHelper.MergeGame(existing, incoming);
 

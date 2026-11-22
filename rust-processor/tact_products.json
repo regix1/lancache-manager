@@ -1,6 +1,7 @@
 {
-  "_comment": "SINGLE-SOURCE Blizzard/Battle.net TACT catalog. Consumed by BOTH the Rust log_processor (include_str! in src/tact_products.rs) AND the C# BattleNetMappingService (embedded resource linked in LancacheManager.csproj). Do NOT duplicate this data anywhere else. Resolution for a /tpr/<seg>/ segment (lowercased): products[seg] -> game; else aliases[seg] -> game; else if seg in shared -> sharedLabel; else unresolved (NULL GameName).",
+  "_comment": "SINGLE-SOURCE Blizzard/Battle.net TACT catalog. Consumed by BOTH the Rust log_processor (include_str! in src/tact_products.rs) AND the C# BattleNetMappingService (embedded resource linked in LancacheManager.csproj). Do NOT duplicate this data anywhere else. Resolution for a /tpr/<seg>/ segment (lowercased): products[seg] -> game; else aliases[seg] -> the product code of a CDN path that differs from its product slug, named by products[code]; else if seg in shared -> sharedLabel, keyed by sharedCode; else unresolved (NULL GameName).",
   "sharedLabel": "Battle.net (shared)",
+  "sharedCode": "shared",
   "products": {
     "rtro": "Blizzard Arcade Collection",
     "drtl": "Diablo",
@@ -38,18 +39,18 @@
     "malb": "Cyberpunk 2077"
   },
   "aliases": {
-    "diablo3": "Diablo III",
-    "hs": "Hearthstone",
-    "hero-live-a": "Heroes of the Storm",
-    "sc1live": "StarCraft: Remastered",
-    "sc2": "StarCraft II",
-    "ovw": "Overwatch",
-    "w1r-live": "Warcraft I: Remastered",
-    "w2r-live": "Warcraft II: Remastered",
-    "war3": "Warcraft III: Reforged",
-    "b04": "Call of Duty: Black Ops 4",
-    "cortez": "Call of Duty: Black Ops 6",
-    "wallaby": "Crash Bandicoot 4"
+    "diablo3": "d3",
+    "hs": "hsb",
+    "hero-live-a": "hero",
+    "sc1live": "s1",
+    "sc2": "s2",
+    "ovw": "pro",
+    "w1r-live": "w1r",
+    "w2r-live": "w2r",
+    "war3": "w3",
+    "b04": "viper",
+    "cortez": "btlr",
+    "wallaby": "wlby"
   },
   "shared": [
     "configs",

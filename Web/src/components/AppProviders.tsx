@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Rocket } from 'lucide-react';
 import { NotificationsProvider } from '@contexts/notifications';
@@ -33,6 +33,11 @@ import { SessionPreferencesProvider } from '@contexts/SessionPreferencesContext'
 import { DockerSocketProvider } from '@contexts/DockerSocketContext';
 import { GameServiceProvider } from '@contexts/GameServiceContext';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
+import {
+  failedResetIncludes,
+  type DatabaseResetProgressEvent,
+  type DatabaseResetTableId
+} from '@contexts/SignalRContext/types';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { MODAL_EXIT_MS, useExitPresence } from '@hooks/useExitPresence';
 import { useHeldValue } from '@hooks/useHeldValue';
@@ -69,6 +74,9 @@ const EventProviderWithMockMode: React.FC<{ children: React.ReactNode }> = ({ ch
   return <EventProvider mockMode={mockMode}>{children}</EventProvider>;
 };
 
+/** The reset table whose rows the banners are; a failed reset of it reads them again. */
+const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['GameImages'];
+
 // The image cache version spans the whole app: the Downloads page renders banners and the
 // Management page's game detection bumps the version, and each used to own its own provider with a
 // value the other could not compare against. One provider here means GameImagesUpdated is still
@@ -76,6 +84,8 @@ const EventProviderWithMockMode: React.FC<{ children: React.ReactNode }> = ({ ch
 const ImageCacheProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { on, off, isConnected } = useSignalR();
   const [imageCacheVersion, setImageCacheVersion] = useState(0);
+  /** Whether the reset running now has reported the artwork table cleared. */
+  const gameImagesCleared = useRef(false);
   const invalidateImageCache = useCallback(() => {
     setImageCacheVersion((prev) => prev + 1);
   }, []);
@@ -95,9 +105,27 @@ const ImageCacheProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const handleGameImagesUpdated = () => {
       setImageCacheVersion((prev) => prev + 1);
     };
+    // A reset that clears the artwork table sends no GameImagesUpdated. Its cleared report comes
+    // before the commit, so the banners are read again only at the reset's end; a failed reset
+    // can still have committed its delete.
+    const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
+      if (event.stageKey === 'signalr.dbReset.clearedTable') {
+        if (event.context?.tableName === 'GameImages') gameImagesCleared.current = true;
+        return;
+      }
+      if (event.status !== 'completed' && event.status !== 'failed' && event.status !== 'canceled')
+        return;
+      const cleared = gameImagesCleared.current;
+      gameImagesCleared.current = false;
+      if ((event.status === 'completed' && cleared) || failedResetIncludes(event, SHOWN_TABLES)) {
+        setImageCacheVersion((prev) => prev + 1);
+      }
+    };
     on('GameImagesUpdated', handleGameImagesUpdated);
+    on('DatabaseResetProgress', handleDatabaseResetProgress);
     return () => {
       off('GameImagesUpdated', handleGameImagesUpdated);
+      off('DatabaseResetProgress', handleDatabaseResetProgress);
     };
   }, [on, off]);
 
@@ -133,6 +161,9 @@ const AppSetup: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     error: setupError,
     refreshSetupStatus
   } = useSetupStatus();
+  // A refresh never raises the context's loading flag, so the card stays drawn while its Retry
+  // runs; this flag is what shows that Retry as busy.
+  const [retryingStatus, setRetryingStatus] = useState(false);
 
   const loading = checkingAuth || (checkingSetup && !isSetupStatusKnown);
   // No setup read has answered, so the access-setup screen or the wizard would open on a
@@ -190,7 +221,11 @@ const AppSetup: React.FC<{ children: React.ReactNode }> = ({ children }) => {
         <StartupErrorCard
           title={t('initialization.errors.statusCheckFailed')}
           message={setupError}
-          onRetry={() => void refreshSetupStatus()}
+          onRetry={() => {
+            setRetryingStatus(true);
+            void refreshSetupStatus().then(() => setRetryingStatus(false));
+          }}
+          retrying={retryingStatus}
         />
       </>
     );

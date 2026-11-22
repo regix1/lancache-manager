@@ -4,6 +4,7 @@ import type { CredentialChallenge } from './usePrefillSteamAuth';
 import type { EpicAuthActions, EpicAuthState } from './useEpicMappingAuth';
 import {
   getPersistentLoginStartRequest,
+  resetPersistentLoginAttempt,
   setPersistentLoginStartRequest
 } from '@components/features/management/schedules/scheduled-prefill/persistentLoginStore';
 
@@ -27,7 +28,9 @@ export function usePersistentEpicAuth(options: UsePersistentEpicAuthOptions = {}
 
   const startLogin = useCallback(async (): Promise<CredentialChallenge | null> => {
     const requestedStart = getPersistentLoginStartRequest('Epic');
-    coreActions.resetAuthForm();
+    // The last attempt's failure stays on screen until this start answers.
+    coreActions.setAuthorizationCode('');
+    resetPersistentLoginAttempt('Epic');
     if (requestedStart) {
       setPersistentLoginStartRequest('Epic', requestedStart);
     }

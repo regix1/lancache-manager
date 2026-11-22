@@ -108,6 +108,15 @@ fn classify_record(
     // wins over a filename hint. (An http-detailed record can never match its regex.)
     if let Some(entry) = parser.parse_line(line) {
         if service_utils::should_skip_url(&entry.url) {
+            if let Some(token) = parser
+                .extract_host_and_user_agent(line)
+                .and_then(|(_, user_agent)| service_utils::prefill_run_token(&user_agent))
+            {
+                return ParseOutcome::PrefillProbe(PrefillProbeHit {
+                    token,
+                    client_ip: entry.client_ip,
+                });
+            }
             return ParseOutcome::RecognizedIgnored(IgnoredReason::Heartbeat);
         }
         return ParseOutcome::Parsed(entry);
@@ -117,6 +126,15 @@ fn classify_record(
         SourceKind::Service(service) => {
             if let Some(entry) = detailed_parser.parse_line(line, service) {
                 if service_utils::should_skip_url(&entry.url) {
+                    if let Some(token) = detailed_parser
+                        .extract_host_and_user_agent(line)
+                        .and_then(|(_, user_agent)| service_utils::prefill_run_token(&user_agent))
+                    {
+                        return ParseOutcome::PrefillProbe(PrefillProbeHit {
+                            token,
+                            client_ip: entry.client_ip,
+                        });
+                    }
                     return ParseOutcome::RecognizedIgnored(IgnoredReason::Heartbeat);
                 }
                 return ParseOutcome::Parsed(entry);
@@ -408,7 +426,7 @@ struct Processor {
     /// Xbox CDN fragment -> (title, product_id), longest fragment first. Xbox content arrives as
     /// lancache-tagged `wsus` traffic over opaque /filestreamingservice/files/<GUID> URLs;
     /// a stored XboxCdnPattern.UrlFragment match canonicalizes the Download to Service='xbox'
-    /// + GameName=title + XboxProductId=id at ingest. Reloaded periodically (the tables fill as
+    /// + GameName=title + XboxAppId=id at ingest. Reloaded periodically (the tables fill as
     ///   daemons contribute fragments). Empty until the first wsus line triggers a load.
     xbox_patterns: Vec<(String, String, String)>,
     /// Last time `xbox_patterns` was loaded; throttles reloads to once per `XBOX_PATTERN_RELOAD`.
@@ -1608,6 +1626,22 @@ impl Processor {
                 ParseOutcome::RecognizedIgnored(_) => {
                     self.recognized_ignored_lines += 1;
                 }
+                ParseOutcome::PrefillProbe(hit) => {
+                    self.recognized_ignored_lines += 1;
+                    // One row per prefill run, written outside the batch because the line is
+                    // never a log entry. Idempotent, so a line read again after a cancel or a
+                    // reprocess writes nothing new.
+                    sqlx::query(
+                        r#"INSERT INTO "PrefillAddressProbes" ("Token", "ClientIp", "Datasource")
+                           VALUES ($1::uuid, $2, $3)
+                           ON CONFLICT ("Token") DO NOTHING"#,
+                    )
+                    .bind(hit.token.to_string())
+                    .bind(&hit.client_ip)
+                    .bind(&self.datasource_name)
+                    .execute(&self.pool)
+                    .await?;
+                }
                 ParseOutcome::InvalidEncoding => {
                     self.invalid_encoding_lines += 1;
                 }
@@ -1680,19 +1714,19 @@ impl Processor {
             .execute(&mut *tx)
             .await?;
 
-        // Pre-resolve the Xbox title for each entry (aligned by index) so the grouping loop below
-        // can key matched Xbox traffic per-title without holding a mutable borrow of `self`.
+        // Pre-resolve the Xbox product id for each entry (aligned by index) so the grouping loop below
+        // can key matched Xbox traffic per product without holding a mutable borrow of `self`.
         // wsus/xboxlive entries that match no Xbox fragment resolve to None and stay generic.
-        let mut entry_xbox_titles: Vec<Option<String>> = Vec::with_capacity(entries.len());
+        let mut entry_xbox_ids: Vec<Option<String>> = Vec::with_capacity(entries.len());
         for entry in entries {
             if Self::is_xbox_cache_service(&entry.service) {
-                entry_xbox_titles.push(
+                entry_xbox_ids.push(
                     self.lookup_xbox_game(&entry.url)
                         .await
-                        .map(|(title, _pid)| title),
+                        .map(|(_title, pid)| pid),
                 );
             } else {
-                entry_xbox_titles.push(None);
+                entry_xbox_ids.push(None);
             }
         }
 
@@ -1700,15 +1734,15 @@ impl Processor {
         // For Epic services without a depot_id, use the URL path prefix as a discriminator
         // so different Epic games get separate sessions instead of being merged into one
         let mut grouped: HashMap<String, Vec<&LogEntry>> = HashMap::new();
-        for (entry, xbox_title) in entries.iter().zip(entry_xbox_titles.iter()) {
+        for (entry, xbox_id) in entries.iter().zip(entry_xbox_ids.iter()) {
             let depot_suffix = if let Some(id) = entry.depot_id {
                 format!("_{}", id)
-            } else if let Some(title) = xbox_title {
+            } else if let Some(pid) = xbox_id {
                 // Xbox content is tagged `wsus` (DO-client) or `xboxlive` (prefill, assets1) over
-                // opaque CDN URLs; key the session on the resolved title so distinct Xbox games (and
-                // distinct from generic Windows Update / Xbox Live, which keep `_nodepot`) get
-                // distinct sessions.
-                format!("_xboxgame:{}", title)
+                // opaque CDN URLs; key the session on the resolved product id so distinct Xbox games,
+                // editions sharing one title included (and distinct from generic Windows Update /
+                // Xbox Live, which keep `_nodepot`), get distinct sessions.
+                format!("_xboxgame:{}", pid)
             } else if entry.service.to_lowercase().contains("epic") {
                 // For Epic entries, use the CDN path prefix (e.g., /Builds/Org/o-xxx/hash/default)
                 // as the session discriminator to keep different games in separate sessions
@@ -1716,15 +1750,17 @@ impl Processor {
                     .map(|prefix| format!("_epic:{}", prefix))
                     .unwrap_or_else(|| "_nodepot".to_string())
             } else if let Some(product) = entry.tact_product.as_deref() {
-                // For Blizzard entries, key the session on the RESOLVED game so a
-                // title's multiple CDN paths (e.g. configs + data) canonicalize into
+                // For Blizzard entries, key the session on the RESOLVED product code so
+                // a game's multiple CDN paths (product slug and aliases) canonicalize into
                 // ONE session instead of splitting into several `_tact:<raw-seg>`
                 // sessions. Shared product-agnostic paths collapse together under the
-                // shared label; genuinely unknown segments keep the raw segment so
+                // shared code; genuinely unknown segments keep the raw segment so
                 // distinct unknown games still get distinct sessions.
                 match tact_products::resolve_tact_segment(product) {
-                    tact_products::TactResolution::Game(name) => format!("_tactgame:{}", name),
-                    tact_products::TactResolution::Shared(label) => format!("_tactgame:{}", label),
+                    tact_products::TactResolution::Game { code, .. }
+                    | tact_products::TactResolution::Shared { code, .. } => {
+                        format!("_tactgame:{}", code)
+                    }
                     tact_products::TactResolution::Unknown => format!("_tact:{}", product),
                 }
             } else if let Some(host) = entry.cdn_host.as_deref() {
@@ -1732,11 +1768,11 @@ impl Processor {
                 // game's bundle URL shares the identical path
                 // (/channels/public/bundles/<hash>.bundle) — only the host subdomain
                 // (lol/valorant/bacon) distinguishes the games. Keying on the resolved
-                // game name keeps a title's traffic in ONE session; unknown hosts keep
+                // patchline keeps a game's traffic in ONE session; unknown hosts keep
                 // the raw host so distinct unknown Riot products still get distinct
                 // sessions instead of collapsing together.
                 match riot_hosts::resolve_riot_host(host) {
-                    Some(name) => format!("_riotgame:{}", name),
+                    Some(game) => format!("_riotgame:{}", game.patchline),
                     None => format!("_riot:{}", host),
                 }
             } else {
@@ -2177,15 +2213,20 @@ impl Processor {
         // `wsus` (the cache-hash service). Every Downloads lookup and write below keys on
         // `download_service`. Unmatched `wsus` stays generic Windows Update. When a later process
         // learns the pattern, the adoption lookup rejoins the row from its owned LogEntries.
-        let (download_service_owned, xbox_game_name, xbox_product_id) = self
+        let (download_service_owned, xbox_game_name, xbox_app_id) = self
             .resolve_xbox_canonicalization(service, &new_entries)
             .await;
         let download_service: &str = &download_service_owned;
 
+        // The daemon's key for a Blizzard or Riot game, stored beside its name so the cache match
+        // compares keys, never names.
+        let mut battle_net_app_id: Option<String> = None;
+        let mut riot_app_id: Option<&'static str> = None;
+
         // Lookup depot mappings during log processing (auto_map_depots = true)
-        // This ensures Downloads have GameAppId/GameName set immediately, avoiding "Unknown Game" in UI
-        let (game_app_id, game_name) = if let Some(ref title) = xbox_game_name {
-            // Matched Xbox content: GameAppId stays None (named-style identity, like Blizzard/Riot),
+        // This ensures Downloads have SteamAppId/GameName set immediately, avoiding "Unknown Game" in UI
+        let (steam_app_id, game_name) = if let Some(ref title) = xbox_game_name {
+            // Matched Xbox content: SteamAppId stays None (named-style identity, like Blizzard/Riot),
             // GameName = the resolved title. The Download was already canonicalized to Service='xbox'
             // via `download_service`. Unmatched wsus never reaches here (xbox_game_name is None).
             (None, Some(title.clone()))
@@ -2212,24 +2253,26 @@ impl Processor {
         } else if self.auto_map_depots && service.to_lowercase() == "blizzard" {
             // Blizzard has no integer app id; resolve the TACT CDN-path / product
             // segment -> game name (products/aliases) or the shared label (shared
-            // product-agnostic paths like configs/agent/catalogs). GameAppId stays
+            // product-agnostic paths like configs/agent/catalogs). SteamAppId stays
             // None (only GameName is set). Genuinely unknown segments leave GameName
             // NULL (mirroring an unmapped depot) and are LOGGED once per run so a
             // 1-line aliases/shared entry can close the gap later.
             if let Some(product) = primary_tact_product.as_deref() {
                 match tact_products::resolve_tact_segment(product) {
-                    tact_products::TactResolution::Game(name) => {
+                    tact_products::TactResolution::Game { code, name } => {
                         if !self.logged_tact_products.contains(product) {
                             eprintln!("Mapped Blizzard product {} -> {}", product, name);
                             self.logged_tact_products.insert(product.to_string());
                         }
+                        battle_net_app_id = Some(code);
                         (None, Some(name))
                     }
-                    tact_products::TactResolution::Shared(label) => {
+                    tact_products::TactResolution::Shared { code, name: label } => {
                         if !self.logged_tact_products.contains(product) {
                             eprintln!("Mapped Blizzard shared path {} -> {}", product, label);
                             self.logged_tact_products.insert(product.to_string());
                         }
+                        battle_net_app_id = Some(code);
                         (None, Some(label))
                     }
                     tact_products::TactResolution::Unknown => {
@@ -2252,7 +2295,7 @@ impl Processor {
             }
         } else if self.auto_map_depots && service.to_lowercase() == "riot" {
             // Riot has no integer app id and no product slug in the URL path; resolve
-            // the CDN host subdomain (lol/valorant/bacon) -> game name. GameAppId stays
+            // the CDN host subdomain (lol/valorant/bacon) -> game name. SteamAppId stays
             // None (only GameName is set). Unknown hosts leave GameName NULL (mirroring
             // an unmapped depot) and are LOGGED once per run so a 1-line host entry can
             // close the gap later.
@@ -2263,6 +2306,7 @@ impl Processor {
                         if observation.first_observation {
                             eprintln!("Mapped Riot host {} -> {}", host, name);
                         }
+                        riot_app_id = observation.patchline;
                         (None, Some(name.to_string()))
                     }
                     None => {
@@ -2292,25 +2336,25 @@ impl Processor {
         // A process has no in-memory session history from earlier passes. The symmetric log-time
         // window rejoins a partial replay without joining old traffic to a current download. The
         // update only widens the row, and evicted rows never receive new traffic.
-        let download_id_opt: Option<i64> = if let Some(ref xbox_title) = xbox_game_name {
-            let by_title = sqlx::query("SELECT \"Id\" FROM \"Downloads\" WHERE \"ClientIp\" = $1 AND \"Service\" = $2 AND \"DepotId\" IS NULL AND (\"GameName\" = $3 OR \"GameName\" IS NULL) AND \"StartTimeUtc\" <= $4 AND \"EndTimeUtc\" >= $5 AND \"IsEvicted\" = false AND \"Datasource\" = $6 ORDER BY (\"GameName\" = $3) DESC, \"StartTimeUtc\" DESC LIMIT 1")
+        let download_id_opt: Option<i64> = if let Some(ref xbox_id) = xbox_app_id {
+            let by_key = sqlx::query("SELECT \"Id\" FROM \"Downloads\" WHERE \"ClientIp\" = $1 AND \"Service\" = $2 AND \"DepotId\" IS NULL AND (\"XboxAppId\" = $3 OR \"GameName\" IS NULL) AND \"StartTimeUtc\" <= $4 AND \"EndTimeUtc\" >= $5 AND \"IsEvicted\" = false AND \"Datasource\" = $6 ORDER BY (\"XboxAppId\" = $3) DESC, \"StartTimeUtc\" DESC LIMIT 1")
                 .persistent(false)
                 .bind(client_ip)
                 .bind(download_service)
-                .bind(xbox_title)
+                .bind(xbox_id)
                 .bind(window_end)
                 .bind(window_start)
                 .bind(&self.datasource_name)
                 .fetch_optional(&mut **tx)
                 .await?
                 .map(|row| row.get::<i64, _>("Id"));
-            if by_title.is_some() {
-                by_title
+            if by_key.is_some() {
+                by_key
             } else {
                 let fragments: Vec<String> = self
                     .xbox_patterns
                     .iter()
-                    .filter(|(_, title, _)| title == xbox_title)
+                    .filter(|(_, _, pid)| pid == xbox_id)
                     .map(|(fragment, _, _)| fragment.to_ascii_lowercase())
                     .collect();
                 if fragments.is_empty() {
@@ -2369,27 +2413,24 @@ impl Processor {
                     .await?
                     .map(|row| row.get::<i64, _>("Id"))
             }
-        } else if service.to_lowercase() == "riot" && game_name.is_some() {
-            let resolved_name = game_name
-                .as_deref()
-                .ok_or_else(|| anyhow::anyhow!("riot game_name expected but was None"))?;
-            sqlx::query("SELECT \"Id\" FROM \"Downloads\" WHERE \"ClientIp\" = $1 AND \"Service\" = $2 AND \"DepotId\" IS NULL AND (\"GameName\" = $3 OR \"GameName\" IS NULL) AND \"StartTimeUtc\" <= $4 AND \"EndTimeUtc\" >= $5 AND \"IsEvicted\" = false AND \"Datasource\" = $6 ORDER BY (\"GameName\" = $3) DESC, \"StartTimeUtc\" DESC LIMIT 1")
+        } else if let Some(patchline) = riot_app_id {
+            sqlx::query("SELECT \"Id\" FROM \"Downloads\" WHERE \"ClientIp\" = $1 AND \"Service\" = $2 AND \"DepotId\" IS NULL AND (\"RiotAppId\" = $3 OR \"GameName\" IS NULL) AND \"StartTimeUtc\" <= $4 AND \"EndTimeUtc\" >= $5 AND \"IsEvicted\" = false AND \"Datasource\" = $6 ORDER BY (\"RiotAppId\" = $3) DESC, \"StartTimeUtc\" DESC LIMIT 1")
                 .persistent(false)
                 .bind(client_ip)
                 .bind(service)
-                .bind(resolved_name)
+                .bind(patchline)
                 .bind(window_end)
                 .bind(window_start)
                 .bind(&self.datasource_name)
                 .fetch_optional(&mut **tx)
                 .await?
                 .map(|row| row.get::<i64, _>("Id"))
-        } else if let Some(resolved_name) = game_name.as_deref() {
-            sqlx::query("SELECT \"Id\" FROM \"Downloads\" WHERE \"ClientIp\" = $1 AND \"Service\" = $2 AND \"DepotId\" IS NULL AND \"GameName\" = $3 AND \"StartTimeUtc\" <= $4 AND \"EndTimeUtc\" >= $5 AND \"IsEvicted\" = false AND \"Datasource\" = $6 ORDER BY \"StartTimeUtc\" DESC LIMIT 1")
+        } else if let Some(code) = battle_net_app_id.as_deref() {
+            sqlx::query("SELECT \"Id\" FROM \"Downloads\" WHERE \"ClientIp\" = $1 AND \"Service\" = $2 AND \"DepotId\" IS NULL AND \"BattleNetAppId\" = $3 AND \"StartTimeUtc\" <= $4 AND \"EndTimeUtc\" >= $5 AND \"IsEvicted\" = false AND \"Datasource\" = $6 ORDER BY \"StartTimeUtc\" DESC LIMIT 1")
                 .persistent(false)
                 .bind(client_ip)
                 .bind(service)
-                .bind(resolved_name)
+                .bind(code)
                 .bind(window_end)
                 .bind(window_start)
                 .bind(&self.datasource_name)
@@ -2439,20 +2480,22 @@ impl Processor {
             // that already named the row also keeps its chosen identity service. The row can be
             // marked evicted between the select above and this update; an evicted row must not
             // absorb new bytes, so a missed update takes the insert below.
-            let updated = sqlx::query("UPDATE \"Downloads\" SET \"StartTimeUtc\" = LEAST(\"StartTimeUtc\", $12), \"EndTimeUtc\" = GREATEST(\"EndTimeUtc\", $1), \"CacheHitBytes\" = \"CacheHitBytes\" + $2, \"CacheMissBytes\" = \"CacheMissBytes\" + $3, \"LastUrl\" = CASE WHEN $1 > \"EndTimeUtc\" THEN $4 ELSE \"LastUrl\" END, \"IsActive\" = (\"IsActive\" OR $1 > \"EndTimeUtc\"), \"Service\" = CASE WHEN \"GameName\" IS NULL THEN $13 ELSE \"Service\" END, \"DepotId\" = COALESCE($5, \"DepotId\"), \"GameAppId\" = COALESCE($6, \"GameAppId\"), \"GameName\" = COALESCE($7, \"GameName\"), \"GameImageUrl\" = COALESCE($8, \"GameImageUrl\"), \"XboxProductId\" = COALESCE($9, \"XboxProductId\") WHERE \"Id\" = $10 AND \"Datasource\" = $11 AND \"IsEvicted\" = false")
+            let updated = sqlx::query("UPDATE \"Downloads\" SET \"StartTimeUtc\" = LEAST(\"StartTimeUtc\", $12), \"EndTimeUtc\" = GREATEST(\"EndTimeUtc\", $1), \"CacheHitBytes\" = \"CacheHitBytes\" + $2, \"CacheMissBytes\" = \"CacheMissBytes\" + $3, \"LastUrl\" = CASE WHEN $1 > \"EndTimeUtc\" THEN $4 ELSE \"LastUrl\" END, \"IsActive\" = (\"IsActive\" OR $1 > \"EndTimeUtc\"), \"Service\" = CASE WHEN \"GameName\" IS NULL THEN $13 ELSE \"Service\" END, \"DepotId\" = COALESCE($5, \"DepotId\"), \"SteamAppId\" = COALESCE($6, \"SteamAppId\"), \"GameName\" = COALESCE($7, \"GameName\"), \"GameImageUrl\" = COALESCE($8, \"GameImageUrl\"), \"XboxAppId\" = COALESCE($9, \"XboxAppId\"), \"BattleNetAppId\" = COALESCE($14, \"BattleNetAppId\"), \"RiotAppId\" = COALESCE($15, \"RiotAppId\") WHERE \"Id\" = $10 AND \"Datasource\" = $11 AND \"IsEvicted\" = false")
                 .bind(last_utc_dt)
                 .bind(total_hit_bytes)
                 .bind(total_miss_bytes)
                 .bind(last_url)
                 .bind(primary_depot_id.map(|depot| depot as i64))
-                .bind(game_app_id.map(|id| id as i64))
+                .bind(steam_app_id.map(|id| id as i64))
                 .bind(&game_name)
                 .bind(&game_image_url)
-                .bind(&xbox_product_id)
+                .bind(&xbox_app_id)
                 .bind(download_id)
                 .bind(&self.datasource_name)
                 .bind(first_utc_dt)
                 .bind(download_service)
+                .bind(&battle_net_app_id)
+                .bind(riot_app_id)
                 .execute(&mut **tx)
                 .await?;
             (updated.rows_affected() > 0).then_some(download_id)
@@ -2462,20 +2505,22 @@ impl Processor {
         let download_id = if let Some(download_id) = download_id {
             download_id
         } else {
-            let row = sqlx::query("INSERT INTO \"Downloads\" (\"ClientIp\", \"Service\", \"StartTimeUtc\", \"EndTimeUtc\", \"CacheHitBytes\", \"CacheMissBytes\", \"IsActive\", \"GameAppId\", \"GameName\", \"GameImageUrl\", \"LastUrl\", \"DepotId\", \"Datasource\", \"XboxProductId\") VALUES ($1, $2, $3, $4, $5, $6, true, $7, $8, $9, $10, $11, $12, $13) RETURNING \"Id\"")
+            let row = sqlx::query("INSERT INTO \"Downloads\" (\"ClientIp\", \"Service\", \"StartTimeUtc\", \"EndTimeUtc\", \"CacheHitBytes\", \"CacheMissBytes\", \"IsActive\", \"SteamAppId\", \"GameName\", \"GameImageUrl\", \"LastUrl\", \"DepotId\", \"Datasource\", \"XboxAppId\", \"BattleNetAppId\", \"RiotAppId\") VALUES ($1, $2, $3, $4, $5, $6, true, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING \"Id\"")
                 .bind(client_ip)
                 .bind(download_service)
                 .bind(first_utc_dt)
                 .bind(last_utc_dt)
                 .bind(total_hit_bytes)
                 .bind(total_miss_bytes)
-                .bind(game_app_id.map(|id| id as i64))
+                .bind(steam_app_id.map(|id| id as i64))
                 .bind(&game_name)
                 .bind(&game_image_url)
                 .bind(last_url)
                 .bind(primary_depot_id.map(|depot| depot as i64))
                 .bind(&self.datasource_name)
-                .bind(&xbox_product_id)
+                .bind(&xbox_app_id)
+                .bind(&battle_net_app_id)
+                .bind(riot_app_id)
                 .fetch_one(&mut **tx)
                 .await?;
             row.get::<i64, _>("Id")
@@ -2917,6 +2962,350 @@ mod classification_tests {
         ));
     }
 
+    const PREFILL_RUN_TOKEN: &str = "11111111-2222-3333-4444-555555555555";
+
+    fn prefill_heartbeat_line(remote: &str, forwarded: &str, user_agent: &str) -> String {
+        format!(
+            "[steam] {remote} / {forwarded} - - [16/Nov/2026:10:00:00 +0000] \"GET /lancache-heartbeat HTTP/1.1\" 204 0 \"-\" \"{user_agent}\" \"-\" \"lancache.steamcontent.com\" \"-\"\n"
+        )
+    }
+
+    fn expect_prefill_probe(outcome: ParseOutcome) -> PrefillProbeHit {
+        match outcome {
+            ParseOutcome::PrefillProbe(hit) => {
+                assert_eq!(hit.token.to_string(), PREFILL_RUN_TOKEN);
+                hit
+            }
+            other => panic!("expected PrefillProbe, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tagged_heartbeat_records_the_logged_address_in_host_and_bridge_modes() {
+        let user_agent = format!("lancache-prefill-run/{PREFILL_RUN_TOKEN}");
+        // Host mode logs the LANCACHE_IP alias; bridge mode logs the container's own address
+        // (cache in host mode) or the network gateway (cache on another bridge network).
+        for address in ["172.16.2.104", "172.21.0.2", "172.22.0.1"] {
+            let line = prefill_heartbeat_line(address, "-", &user_agent);
+            for kind in [
+                SourceKind::Monolithic,
+                SourceKind::Service("steam".to_string()),
+            ] {
+                let hit = expect_prefill_probe(classify(line.as_bytes(), true, &kind));
+                assert_eq!(hit.client_ip, address);
+            }
+        }
+    }
+
+    #[test]
+    fn tagged_heartbeat_behind_a_proxy_records_the_forwarded_address() {
+        let user_agent = format!("lancache-prefill-run/{PREFILL_RUN_TOKEN}");
+        let line = prefill_heartbeat_line("127.0.0.1", "172.21.0.2", &user_agent);
+        let download = "[steam] 127.0.0.1 / 172.21.0.2 - - [16/Nov/2026:10:00:01 +0000] \"GET /depot/123/chunk/ab HTTP/1.1\" 200 1024 \"-\" \"Valve/Steam\" \"HIT\" \"lancache.steamcontent.com\" \"-\"";
+        let (parser, _) = parsers();
+        let download_ip = parser
+            .parse_line(download)
+            .expect("parse download line")
+            .client_ip;
+
+        let hit = expect_prefill_probe(classify(line.as_bytes(), true, &SourceKind::Monolithic));
+        assert_eq!(hit.client_ip, download_ip);
+        assert_eq!(hit.client_ip, "172.21.0.2");
+    }
+
+    #[test]
+    fn tagged_heartbeat_is_a_prefill_probe_in_json_and_http_detailed_formats() {
+        let user_agent = format!("lancache-prefill-run/{PREFILL_RUN_TOKEN}");
+        let json = serde_json::json!({
+            "cache_identifier": "steam",
+            "remote_addr": "172.16.2.104",
+            "time_local": "16/Nov/2026:10:00:00 +0000",
+            "method": "GET",
+            "path": "/lancache-heartbeat",
+            "status": "204",
+            "bytes_sent": 0,
+            "user_agent": user_agent,
+            "upstream_cache_status": "-",
+            "host": "lancache.steamcontent.com",
+            "http_range": "-"
+        })
+        .to_string();
+        let hit = expect_prefill_probe(classify(json.as_bytes(), true, &SourceKind::Monolithic));
+        assert_eq!(hit.client_ip, "172.16.2.104");
+
+        let detailed = format!(
+            "[16/Nov/2026:10:00:00 +0000] 172.21.0.2 GET \"/lancache-heartbeat\" - HTTP/1.1 204 \"-\" 128 0 0 0.000 - - lancache.steamcontent.com - - \"{user_agent}\"\n"
+        );
+        let hit = expect_prefill_probe(classify(
+            detailed.as_bytes(),
+            true,
+            &SourceKind::Service("steam".to_string()),
+        ));
+        assert_eq!(hit.client_ip, "172.21.0.2");
+    }
+
+    #[test]
+    fn heartbeat_without_a_valid_run_token_stays_ignored() {
+        let bad_token = prefill_heartbeat_line("172.16.2.104", "-", "lancache-prefill-run/not-a-uuid");
+        assert!(matches!(
+            classify(bad_token.as_bytes(), true, &SourceKind::Monolithic),
+            ParseOutcome::RecognizedIgnored(IgnoredReason::Heartbeat)
+        ));
+        let plain = prefill_heartbeat_line("172.16.2.104", "-", "curl/8.0");
+        assert!(matches!(
+            classify(plain.as_bytes(), true, &SourceKind::Monolithic),
+            ParseOutcome::RecognizedIgnored(IgnoredReason::Heartbeat)
+        ));
+        let status_check = prefill_heartbeat_line(
+            "172.16.2.104",
+            "-",
+            "lancache-manager-status-check/1.0",
+        );
+        assert!(matches!(
+            classify(status_check.as_bytes(), true, &SourceKind::Monolithic),
+            ParseOutcome::RecognizedIgnored(IgnoredReason::Probe)
+        ));
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn tagged_heartbeat_writes_one_probe_row_and_no_log_entry(pool: PgPool) {
+        create_test_schema(&pool).await;
+
+        let directory = tempfile::tempdir().expect("create fixture directory");
+        let tagged = prefill_heartbeat_line(
+            "172.16.2.104",
+            "-",
+            &format!("lancache-prefill-run/{PREFILL_RUN_TOKEN}"),
+        );
+        let download = "[steam] 172.16.2.104 / - - - [16/Nov/2026:10:00:01 +0000] \"GET /depot/123/chunk/ab HTTP/1.1\" 200 1024 \"-\" \"Valve/Steam\" \"HIT\" \"lancache.steamcontent.com\" \"-\"\n";
+        std::fs::write(
+            directory.path().join("access.log"),
+            format!("{tagged}{download}"),
+        )
+        .expect("write access log");
+
+        let mut first = live_processor(&pool, directory.path(), HashMap::new(), "first");
+        assert_eq!(
+            first.process().await.expect("process tagged log"),
+            ProcessingOutcome::Completed
+        );
+        let probes = sqlx::query(
+            r#"SELECT "Token"::text AS "Token", "ClientIp", "Datasource" FROM "PrefillAddressProbes""#,
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("read probe rows");
+        assert_eq!(probes.len(), 1);
+        assert_eq!(probes[0].get::<String, _>("Token"), PREFILL_RUN_TOKEN);
+        assert_eq!(probes[0].get::<String, _>("ClientIp"), "172.16.2.104");
+        assert_eq!(probes[0].get::<String, _>("Datasource"), "format-fixture");
+
+        let urls: Vec<String> = sqlx::query_scalar(r#"SELECT "Url" FROM "LogEntries""#)
+            .fetch_all(&pool)
+            .await
+            .expect("read log entry urls");
+        assert_eq!(urls, vec!["/depot/123/chunk/ab".to_string()]);
+        let heartbeat_downloads: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "Downloads" WHERE "LastUrl" LIKE '%lancache-heartbeat%'"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("count heartbeat downloads");
+        assert_eq!(heartbeat_downloads, 0);
+        assert_eq!(stored_counts(&pool).await.0, 1);
+
+        let mut again = live_processor(&pool, directory.path(), HashMap::new(), "again");
+        assert_eq!(
+            again.process().await.expect("process tagged log again"),
+            ProcessingOutcome::Completed
+        );
+        let probe_rows: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "PrefillAddressProbes""#)
+            .fetch_one(&pool)
+            .await
+            .expect("count probe rows");
+        assert_eq!(probe_rows, 1);
+        assert_eq!(stored_counts(&pool).await.0, 1);
+    }
+
+    /// Ingests one access-log line with name mapping on and returns the stored download's
+    /// (GameName, BattleNetAppId, RiotAppId).
+    async fn ingest_keyed_line(
+        pool: &PgPool,
+        line: &str,
+    ) -> (Option<String>, Option<String>, Option<String>) {
+        let rows = ingest_beside_stored_rows(pool, "", line).await;
+        assert_eq!(rows.len(), 1, "one line stores one download");
+        let (game_name, _, battle_net_app_id, riot_app_id, _) = rows[0].clone();
+        (game_name, battle_net_app_id, riot_app_id)
+    }
+
+    fn blizzard_line(path: &str) -> String {
+        format!("[blizzard] 10.0.0.7 / - - - [16/Nov/2026:10:00:00 +0000] \"GET {path} HTTP/1.1\" 200 1024 \"-\" \"Battle.net\" \"HIT\" \"level3.blizzard.com\" \"-\"")
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn blizzard_product_path_stores_its_product_code(pool: PgPool) {
+        let stored = ingest_keyed_line(&pool, &blizzard_line("/tpr/wow/data/ab/cd/abcdef")).await;
+        assert_eq!(
+            stored,
+            (
+                Some("World of Warcraft".to_string()),
+                Some("wow".to_string()),
+                None
+            )
+        );
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn blizzard_alias_path_stores_the_product_code_it_names(pool: PgPool) {
+        let stored = ingest_keyed_line(&pool, &blizzard_line("/tpr/hs/data/ab/cd/abcdef")).await;
+        assert_eq!(
+            stored,
+            (Some("Hearthstone".to_string()), Some("hsb".to_string()), None)
+        );
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn blizzard_shared_path_stores_the_shared_code(pool: PgPool) {
+        let stored =
+            ingest_keyed_line(&pool, &blizzard_line("/tpr/configs/data/ab/cd/abcdef")).await;
+        assert_eq!(
+            stored,
+            (
+                Some("Battle.net (shared)".to_string()),
+                Some("shared".to_string()),
+                None
+            )
+        );
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn riot_host_stores_its_patchline(pool: PgPool) {
+        let line = "[riot] 10.0.0.8 / - - - [16/Nov/2026:10:00:00 +0000] \"GET /channels/public/bundles/ABCDEF.bundle HTTP/1.1\" 200 1024 \"-\" \"RiotClient\" \"HIT\" \"lol.dyn.riotcdn.net\" \"-\"";
+        let stored = ingest_keyed_line(&pool, line).await;
+        assert_eq!(
+            stored,
+            (
+                Some("League of Legends".to_string()),
+                None,
+                Some("league_of_legends".to_string())
+            )
+        );
+    }
+
+    /// One stored download row: (GameName, XboxAppId, BattleNetAppId, RiotAppId, CacheHitBytes).
+    type KeyedRow = (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        i64,
+    );
+
+    /// Runs `seed` (when not empty) on a fresh schema, ingests one access-log line with name mapping
+    /// on, and returns every stored download in insertion order.
+    async fn ingest_beside_stored_rows(pool: &PgPool, seed: &str, line: &str) -> Vec<KeyedRow> {
+        create_test_schema(pool).await;
+        if !seed.is_empty() {
+            sqlx::raw_sql(seed)
+                .execute(pool)
+                .await
+                .expect("seed stored rows");
+        }
+        let directory = tempfile::tempdir().expect("create fixture directory");
+        std::fs::write(directory.path().join("access.log"), format!("{line}\n"))
+            .expect("write access log");
+        let mut processor = Processor::new(
+            pool.clone(),
+            directory.path().to_path_buf(),
+            directory.path().join("beside.json"),
+            true,
+            "format-fixture".to_string(),
+            HashMap::new(),
+            "beside".to_string(),
+        );
+        assert_eq!(
+            processor
+                .process()
+                .await
+                .expect("process line beside stored rows"),
+            ProcessingOutcome::Completed
+        );
+        sqlx::query_as::<_, KeyedRow>(
+            r#"SELECT "GameName", "XboxAppId", "BattleNetAppId", "RiotAppId", "CacheHitBytes" FROM "Downloads" ORDER BY "Id""#,
+        )
+        .fetch_all(pool)
+        .await
+        .expect("read stored downloads")
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn later_xbox_line_joins_its_own_edition_row_not_the_newest_one_with_its_title(
+        pool: PgPool,
+    ) {
+        let seed = r#"
+            INSERT INTO "XboxCdnPatterns" ("UrlFragment", "Title", "ProductId") VALUES
+                ('/filestreamingservice/files/11111111-90ab-cdef-1234-567890abcdef', 'Game X', 'GAME-X-STD'),
+                ('/filestreamingservice/files/22222222-90ab-cdef-1234-567890abcdef', 'Game X', 'GAME-X-DLX');
+            INSERT INTO "Downloads" ("Service", "ClientIp", "StartTimeUtc", "EndTimeUtc", "CacheHitBytes", "CacheMissBytes", "IsActive", "GameName", "XboxAppId", "Datasource") VALUES
+                ('xbox', '10.0.0.9', '2026-11-16T10:00:00Z', '2026-11-16T10:00:00Z', 10, 0, true, 'Game X', 'GAME-X-STD', 'format-fixture'),
+                ('xbox', '10.0.0.9', '2026-11-16T10:00:01Z', '2026-11-16T10:00:01Z', 20, 0, true, 'Game X', 'GAME-X-DLX', 'format-fixture');
+        "#;
+        let line = "[wsus] 10.0.0.9 / - - - [16/Nov/2026:10:01:00 +0000] \"GET /filestreamingservice/files/11111111-90ab-cdef-1234-567890abcdef/game.bin HTTP/1.1\" 200 40 \"-\" \"Microsoft-Delivery-Optimization\" \"HIT\" \"assets1.xboxlive.com\" \"-\"";
+        let rows = ingest_beside_stored_rows(&pool, seed, line).await;
+        let game = Some("Game X".to_string());
+        assert_eq!(
+            rows,
+            vec![
+                (game.clone(), Some("GAME-X-STD".to_string()), None, None, 50),
+                (game, Some("GAME-X-DLX".to_string()), None, None, 20),
+            ]
+        );
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn blizzard_line_never_joins_a_row_of_another_product_code_with_its_name(pool: PgPool) {
+        let seed = r#"
+            INSERT INTO "Downloads" ("Service", "ClientIp", "StartTimeUtc", "EndTimeUtc", "CacheHitBytes", "CacheMissBytes", "IsActive", "GameName", "BattleNetAppId", "Datasource") VALUES
+                ('blizzard', '10.0.0.7', '2026-11-16T10:00:00Z', '2026-11-16T10:00:00Z', 0, 0, true, 'World of Warcraft', 'wow-other', 'format-fixture');
+        "#;
+        let rows =
+            ingest_beside_stored_rows(&pool, seed, &blizzard_line("/tpr/wow/data/ab/cd/abcdef"))
+                .await;
+        let game = Some("World of Warcraft".to_string());
+        assert_eq!(
+            rows,
+            vec![
+                (game.clone(), None, Some("wow-other".to_string()), None, 0),
+                (game, None, Some("wow".to_string()), None, 1024),
+            ]
+        );
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn riot_line_never_joins_a_row_of_another_patchline_with_its_name(pool: PgPool) {
+        let seed = r#"
+            INSERT INTO "Downloads" ("Service", "ClientIp", "StartTimeUtc", "EndTimeUtc", "CacheHitBytes", "CacheMissBytes", "IsActive", "GameName", "RiotAppId", "Datasource") VALUES
+                ('riot', '10.0.0.8', '2026-11-16T10:00:00Z', '2026-11-16T10:00:00Z', 0, 0, true, 'Valorant', 'valorant-other', 'format-fixture');
+        "#;
+        let line = "[riot] 10.0.0.8 / - - - [16/Nov/2026:10:00:00 +0000] \"GET /channels/public/bundles/ABCDEF.bundle HTTP/1.1\" 200 1024 \"-\" \"RiotClient\" \"HIT\" \"valorant.dyn.riotcdn.net\" \"-\"";
+        let rows = ingest_beside_stored_rows(&pool, seed, line).await;
+        let game = Some("Valorant".to_string());
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    game.clone(),
+                    None,
+                    None,
+                    Some("valorant-other".to_string()),
+                    0
+                ),
+                (game, None, None, Some("valorant".to_string()), 1024),
+            ]
+        );
+    }
+
     fn live_processor(
         pool: &PgPool,
         directory: &Path,
@@ -2969,13 +3358,16 @@ mod classification_tests {
                 "IsActive" boolean NOT NULL,
                 "LastUrl" text,
                 "DepotId" bigint,
-                "GameAppId" bigint,
+                "SteamAppId" bigint,
                 "GameName" text,
                 "GameImageUrl" text,
-                "XboxProductId" text,
+                "XboxAppId" text,
+                "BattleNetAppId" text,
+                "RiotAppId" text,
                 "EpicAppId" text,
                 "Datasource" text NOT NULL,
-                "IsEvicted" boolean NOT NULL DEFAULT false
+                "IsEvicted" boolean NOT NULL DEFAULT false,
+                "EvictedAtUtc" timestamptz NULL
             );
             CREATE TABLE "LogEntries" (
                 "Id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
@@ -2991,6 +3383,11 @@ mod classification_tests {
                 "DepotId" bigint,
                 "DownloadId" bigint NOT NULL REFERENCES "Downloads"("Id"),
                 "CreatedAt" timestamptz NOT NULL,
+                "Datasource" text NOT NULL
+            );
+            CREATE TABLE "PrefillAddressProbes" (
+                "Token" uuid PRIMARY KEY,
+                "ClientIp" text NOT NULL,
                 "Datasource" text NOT NULL
             );
             CREATE INDEX "IX_LogEntries_DownloadId" ON "LogEntries" ("DownloadId");
@@ -7538,7 +7935,7 @@ mod session_continuity_tests {
         })
         .collect();
         let downloads = sqlx::query(
-            r#"SELECT "Service", "ClientIp", "StartTimeUtc", "EndTimeUtc", "CacheHitBytes", "CacheMissBytes", "IsActive", "LastUrl", "DepotId", "GameAppId", "GameName", "GameImageUrl", "Datasource", "XboxProductId", "IsEvicted" FROM "Downloads" ORDER BY "StartTimeUtc", "ClientIp", "Service", COALESCE("DepotId", 0)"#,
+            r#"SELECT "Service", "ClientIp", "StartTimeUtc", "EndTimeUtc", "CacheHitBytes", "CacheMissBytes", "IsActive", "LastUrl", "DepotId", "SteamAppId", "GameName", "GameImageUrl", "Datasource", "XboxAppId", "BattleNetAppId", "RiotAppId", "IsEvicted" FROM "Downloads" ORDER BY "StartTimeUtc", "ClientIp", "Service", COALESCE("DepotId", 0)"#,
         )
         .fetch_all(pool)
         .await
@@ -7546,7 +7943,7 @@ mod session_continuity_tests {
         .into_iter()
         .map(|row| {
             format!(
-                "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+                "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
                 row.get::<String, _>("Service"),
                 row.get::<String, _>("ClientIp"),
                 row.get::<chrono::DateTime<Utc>, _>("StartTimeUtc"),
@@ -7556,11 +7953,13 @@ mod session_continuity_tests {
                 row.get::<bool, _>("IsActive"),
                 row.get::<Option<String>, _>("LastUrl"),
                 row.get::<Option<i64>, _>("DepotId"),
-                row.get::<Option<i64>, _>("GameAppId"),
+                row.get::<Option<i64>, _>("SteamAppId"),
                 row.get::<Option<String>, _>("GameName"),
                 row.get::<Option<String>, _>("GameImageUrl"),
                 row.get::<String, _>("Datasource"),
-                row.get::<Option<String>, _>("XboxProductId"),
+                row.get::<Option<String>, _>("XboxAppId"),
+                row.get::<Option<String>, _>("BattleNetAppId"),
+                row.get::<Option<String>, _>("RiotAppId"),
                 row.get::<bool, _>("IsEvicted")
             )
         })

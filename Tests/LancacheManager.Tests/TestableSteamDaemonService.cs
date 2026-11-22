@@ -7,7 +7,7 @@ using Microsoft.Extensions.Options;
 
 namespace LancacheManager.Tests;
 
-internal sealed class TestableSteamDaemonService : SteamDaemonService
+internal class TestableSteamDaemonService : SteamDaemonService
 {
     public TestableSteamDaemonService(
         Microsoft.Extensions.Logging.ILogger<SteamDaemonService> logger,
@@ -22,9 +22,22 @@ internal sealed class TestableSteamDaemonService : SteamDaemonService
         IUnifiedOperationTracker? operationTracker = null)
         : base(logger, notifications, configuration, pathResolver, stateService, sessionService, cacheService, networkOptions, new TestLancacheServerLocator(), new UnavailableContainerGatewayFactory(), operationTracker: operationTracker, cacheStatusClock: cacheStatusClock)
     {
+        Notifications = notifications;
     }
 
+    /// <summary>The notification service the daemon was built with, so a test reads what it recorded.</summary>
+    public ISignalRNotificationService Notifications { get; }
+
     public void InjectSession(DaemonSession session) => _sessions[session.Id] = session;
+
+    /// <summary>Delivers a daemon's credential challenge for <paramref name="session"/>, as its socket client does.</summary>
+    public Task InvokeOnCredentialChallengeAsync(DaemonSession session, CredentialChallenge challenge)
+        => OnCredentialChallengeAsync(session, challenge);
+
+    public Task InvokeNotifyAuthStateChangeAsync(DaemonSession session) => NotifyAuthStateChangeAsync(session);
+
+    public Task<CredentialChallenge?> InvokeFailLoginFastAsync(DaemonSession session, string sessionId, string failureMessage)
+        => FailLoginFastAsync(session, sessionId, failureMessage);
 
     public Func<List<string>, DateTimeOffset, CancellationToken, Task<CacheStatusResult>>? CacheStatus { get; set; }
     public DateTimeOffset? CacheStatusExpiresAtUtc { get; private set; }

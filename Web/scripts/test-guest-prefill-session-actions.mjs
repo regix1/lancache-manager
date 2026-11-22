@@ -374,6 +374,8 @@ const headerCount = (titleKey, bindings) => {
   const count = section.attributes.properties.find(
     (attribute) => ts.isJsxAttribute(attribute) && attribute.name.getText(source) === 'count'
   );
+  // Persistent Sessions and Session History carry no count prop at all.
+  if (count === undefined) return undefined;
   return bindLifted(`() => (${count.initializer.expression.getText(source)})`, bindings)();
 };
 
@@ -409,7 +411,7 @@ test('a section header shows no count until its list has been read once', () => 
   };
   assert.deepEqual(
     SECTION_TITLES.map((titleKey) => headerCount(titleKey, read)),
-    [2, 1, 7, 3]
+    [2, undefined, undefined, 3]
   );
 });
 

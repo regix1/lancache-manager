@@ -316,7 +316,7 @@ public sealed class DashboardRecentGroupingTests(ITestOutputHelper output)
             seed.Downloads.Add(epicTwo);
 
             var xbox = Row("xboxlive", "10.0.0.1", Anchor.AddMinutes(-4));
-            xbox.XboxProductId = "9NBLGGH4R315";
+            xbox.XboxAppId = "9NBLGGH4R315";
             seed.Downloads.Add(xbox);
 
             await seed.SaveChangesAsync();
@@ -369,22 +369,6 @@ public sealed class DashboardRecentGroupingTests(ITestOutputHelper output)
         Assert.Equal(70, spread.ClientIps.Count);
         Assert.Equal(70, spread.Count);
         Assert.Contains(groups, g => g.Id == "service-epicgames");
-    }
-
-    [Fact]
-    public async Task ASteamPlaceholderNameLandsInTheServiceBucket()
-    {
-        var options = NewDatabase();
-        await using (var seed = new AppDbContext(options))
-        {
-            seed.Downloads.Add(NamedGame("steam", "10.0.0.1", Anchor, 731, 730, "Steam App 730"));
-            await seed.SaveChangesAsync();
-        }
-
-        var group = Assert.Single(GroupsOf(await RecentSectionAsync(options)));
-
-        Assert.Equal("service-steam", group.Id);
-        Assert.False(group.HasRealGameName);
     }
 
     /// <summary>
@@ -498,6 +482,45 @@ public sealed class DashboardRecentGroupingTests(ITestOutputHelper output)
         Assert.False(cleaned.IsEvicted);
         Assert.False(cleaned.IsPartiallyEvicted);
         Assert.All(RowsOf(section), r => Assert.False(r.IsEvicted));
+    }
+
+    /// <summary>
+    /// The browser matches a finished live download to its recorded row by store id, so each
+    /// recent row sends the Xbox, Blizzard and Riot id it was recorded with.
+    /// </summary>
+    [Fact]
+    public async Task RecentRowsCarryTheirStoreIds()
+    {
+        var options = NewDatabase();
+        await using (var seed = new AppDbContext(options))
+        {
+            var xbox = Row("xboxlive", "10.0.0.1", Anchor);
+            xbox.XboxAppId = "9N1";
+            var blizzard = Row("blizzard", "10.0.0.1", Anchor.AddMinutes(-1));
+            blizzard.BattleNetAppId = "pro";
+            var riot = Row("riot", "10.0.0.1", Anchor.AddMinutes(-2));
+            riot.RiotAppId = "valorant";
+            // Running rows reach the section's rows however long ago they started.
+            foreach (var row in new[] { xbox, blizzard, riot })
+            {
+                row.IsActive = true;
+            }
+            seed.Downloads.AddRange(xbox, blizzard, riot);
+            await seed.SaveChangesAsync();
+        }
+
+        var rows = RowsOf(await RecentSectionAsync(options));
+        using var json = JsonDocument.Parse(
+            JsonSerializer.Serialize(rows, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        var byService = json.RootElement.EnumerateArray()
+            .ToDictionary(row => row.GetProperty("service").GetString()!, StringComparer.Ordinal);
+
+        Assert.True(byService["xboxlive"].TryGetProperty("xboxAppId", out var xboxAppId));
+        Assert.Equal("9N1", xboxAppId.GetString());
+        Assert.True(byService["blizzard"].TryGetProperty("battleNetAppId", out var battleNetAppId));
+        Assert.Equal("pro", battleNetAppId.GetString());
+        Assert.True(byService["riot"].TryGetProperty("riotAppId", out var riotAppId));
+        Assert.Equal("valorant", riotAppId.GetString());
     }
 
     /// <summary>
@@ -627,10 +650,10 @@ public sealed class DashboardRecentGroupingTests(ITestOutputHelper output)
             Name = "Call of Duty",
             Service = "steam",
             HasRealGameName = true,
-            GameAppId = 730
+            SteamAppId = 730
         };
-        var seen = new DashboardBatchService.GroupMemberKey(
-            null, null, 741, null, null, "steam", "10.0.0.1");
+        var seen = DashboardBatchService.GroupMemberKey.Of(
+            new Download { DepotId = 741, Service = "steam", ClientIp = "10.0.0.1" });
         var identitiesByKey = new Dictionary<string, HashSet<DashboardBatchService.GroupMemberKey>>(StringComparer.Ordinal)
         {
             ["game-appid-730"] = [seen]
@@ -647,9 +670,9 @@ public sealed class DashboardRecentGroupingTests(ITestOutputHelper output)
         var expanded = (List<DashboardBatchService.GroupMemberKey>)expand.Invoke(
             null, [new List<DashboardBatchService.DashboardGameGroup> { listed }, identitiesByKey, owned])!;
 
-        Assert.Contains(expanded, k => k.GameAppId == 730 && k.DepotId == null);
-        Assert.Contains(expanded, k => k.GameAppId == null && k.DepotId == 741);
-        Assert.Contains(expanded, k => k.GameAppId == null && k.DepotId == 742);
+        Assert.Contains(expanded, k => k.SteamAppId == 730 && k.DepotId == null);
+        Assert.Contains(expanded, k => k.SteamAppId == null && k.DepotId == 741);
+        Assert.Contains(expanded, k => k.SteamAppId == null && k.DepotId == 742);
         // A depot owned by another app is not this game's, so it stays out of the filter.
         Assert.DoesNotContain(expanded, k => k.DepotId == 999);
         // The columns it does not set come from an identity the game already has, so the key adds
@@ -678,11 +701,11 @@ public sealed class DashboardRecentGroupingTests(ITestOutputHelper output)
 
     private static Download NamedGame(
         string service, string clientIp, DateTime start,
-        long? depotId, long? gameAppId, string gameName)
+        long? depotId, long? steamAppId, string gameName)
     {
         var row = Row(service, clientIp, start);
         row.DepotId = depotId;
-        row.GameAppId = gameAppId;
+        row.SteamAppId = steamAppId;
         row.GameName = gameName;
         return row;
     }
@@ -702,7 +725,7 @@ public sealed class DashboardRecentGroupingTests(ITestOutputHelper output)
 
         return await (Task<object>)method.Invoke(
             service,
-            [startTime, null, new List<long>(), null, new List<string>(), evictedMode, new List<ClientExclusionRule>(), null, null, CancellationToken.None])!;
+            [startTime, null, new List<long>(), new List<string>(),evictedMode, new List<ClientExclusionRule>(), null, null, CancellationToken.None])!;
     }
 
     private static List<DashboardBatchService.DashboardGameGroup> GroupsOf(object section) =>
@@ -754,7 +777,7 @@ public sealed class DashboardRecentQueryTranslationTests
         var groupBy = sql[sql.IndexOf("GROUP BY", StringComparison.OrdinalIgnoreCase)..];
         foreach (var column in new[]
                  {
-                     "GameAppId", "GameName", "DepotId", "EpicAppId", "XboxProductId",
+                     "SteamAppId", "DepotId", "EpicAppId", "XboxAppId",
                      "Service", "ClientIp"
                  })
         {
@@ -783,10 +806,10 @@ public sealed class DashboardRecentQueryTranslationTests
             .GetMethod("BuildGroupMemberQuery", BindingFlags.NonPublic | BindingFlags.Static)!;
         DashboardBatchService.GroupMemberKey[] identities =
         [
-            new(730, "Call of Duty", 731, null, null, "steam", "10.0.0.1"),
-            new(null, null, null, "fortnite", null, "epicgames", "10.0.0.2"),
-            new(null, null, null, null, "9NBLGGH4R315", "xboxlive", "10.0.0.3"),
-            new(null, null, null, null, null, "wsus", "10.0.0.4")
+            DashboardBatchService.GroupMemberKey.Of(new Download { SteamAppId = 730, DepotId = 731, GameName = "Call of Duty", Service = "steam", ClientIp = "10.0.0.1" }),
+            DashboardBatchService.GroupMemberKey.Of(new Download { EpicAppId = "fortnite", Service = "epicgames", ClientIp = "10.0.0.2" }),
+            DashboardBatchService.GroupMemberKey.Of(new Download { XboxAppId = "9NBLGGH4R315", Service = "xboxlive", ClientIp = "10.0.0.3" }),
+            DashboardBatchService.GroupMemberKey.Of(new Download { Service = "wsus", ClientIp = "10.0.0.4" })
         ];
         var query = (IQueryable<DashboardBatchService.IdentityMembers>)buildMemberQuery.Invoke(
             null, [context.Downloads.AsNoTracking(), identities, 500])!;
@@ -797,14 +820,14 @@ public sealed class DashboardRecentQueryTranslationTests
         Assert.Contains("ROW_NUMBER() OVER(PARTITION BY", sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("ORDER BY d0.\"StartTimeUtc\" DESC)", sql, StringComparison.Ordinal);
 
-        // The window partitions on the same seven columns the aggregate groups on. A partition
+        // The window partitions on the same nine columns the aggregate groups on. A partition
         // narrower than the group key would hand one group several windows of five hundred.
         var partition = sql[sql.IndexOf("PARTITION BY", StringComparison.Ordinal)..];
         partition = partition[..partition.IndexOf("ORDER BY", StringComparison.Ordinal)];
         foreach (var column in new[]
                  {
-                     "GameAppId", "GameName", "DepotId", "EpicAppId", "XboxProductId",
-                     "Service", "ClientIp"
+                     "SteamAppId", "DepotId", "EpicAppId", "XboxAppId",
+                     "BattleNetAppId", "RiotAppId", "Service", "ClientIp"
                  })
         {
             Assert.Contains(column, partition, StringComparison.Ordinal);
@@ -858,10 +881,10 @@ public sealed class DashboardRecentQueryTranslationTests
 
         DashboardBatchService.GroupMemberKey[] identities =
         [
-            new(730, "Call of Duty", 731, null, null, "steam", "10.0.0.1"),
-            new(null, null, null, "fortnite", null, "epicgames", "10.0.0.2"),
-            new(null, null, null, null, "9NBLGGH4R315", "xboxlive", "10.0.0.3"),
-            new(null, null, null, null, null, "wsus", "10.0.0.4")
+            DashboardBatchService.GroupMemberKey.Of(new Download { SteamAppId = 730, DepotId = 731, GameName = "Call of Duty", Service = "steam", ClientIp = "10.0.0.1" }),
+            DashboardBatchService.GroupMemberKey.Of(new Download { EpicAppId = "fortnite", Service = "epicgames", ClientIp = "10.0.0.2" }),
+            DashboardBatchService.GroupMemberKey.Of(new Download { XboxAppId = "9NBLGGH4R315", Service = "xboxlive", ClientIp = "10.0.0.3" }),
+            DashboardBatchService.GroupMemberKey.Of(new Download { Service = "wsus", ClientIp = "10.0.0.4" })
         ];
 
         var applyIdentityFilter = typeof(DashboardBatchService)

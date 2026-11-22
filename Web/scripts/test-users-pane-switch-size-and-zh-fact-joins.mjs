@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  builtAppOrigin,
-  fakeHub,
-  server,
-  settle,
-  translator,
-  withBrowser
-} from './transpile-module.mjs';
+import { openUsers, showList } from './tab-page.mjs';
+import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, signed
 // in as the primary admin on the Users page with sign-in on, metrics security saved from the app
@@ -205,54 +199,21 @@ const answers = () => {
   };
 };
 
-/** Opens the Users page in `language` at `width` by 900 (390 by 844 on a phone). */
-const openUsers = async (browser, width, language) => {
-  const context = await browser.newContext({
-    viewport: { width, height: width < 640 ? 844 : 900 },
-    timezoneId: 'UTC',
-    colorScheme: 'dark'
-  });
-  await context.addInitScript((chosen) => {
-    globalThis.localStorage.setItem('lancache_language', chosen);
-  }, language);
-  const page = await context.newPage();
-  await page.route('**/*', server(answers()));
-  await fakeHub(page);
-  await page.goto(`${builtAppOrigin}/`);
-  // The app listens for its tab links once it has mounted, so the link is sent until the page shows.
-  await page.waitForFunction(
-    () => {
-      globalThis.dispatchEvent(
-        new globalThis.CustomEvent('navigate-to-tab', { detail: { tab: 'users' } })
-      );
-      return globalThis.document.querySelector('.users-split ul.users-rows--people > li') !== null;
-    },
-    undefined,
-    { polling: 250 }
-  );
-  await page.evaluate(settle);
-  return { context, page };
-};
-
 /**
  * Picks the list row whose title is `title`, after choosing the list filter labeled `filterKey`
  * when one is given; on a phone it first goes back from the pane that covers the list.
  */
 const openPane = async (page, translate, title, filterKey) => {
-  const back = page.getByRole('button', { name: translate('user.panes.list.back'), exact: true });
-  if (await back.isVisible()) {
-    await back.click();
-    await page.evaluate(settle);
-  }
+  await showList(page, translate);
   if (filterKey !== null) {
     await page
-      .locator('.users-split .segmented-control-button', { hasText: translate(filterKey) })
+      .locator('.split-view .segmented-control-button', { hasText: translate(filterKey) })
       .first()
       .click();
     await page.evaluate(settle);
   }
   await page
-    .locator('.users-split li > button', { has: page.getByText(title, { exact: true }) })
+    .locator('.split-view li > button', { has: page.getByText(title, { exact: true }) })
     .first()
     .click();
   await page.evaluate(settle);
@@ -264,7 +225,7 @@ const openPane = async (page, translate, title, filterKey) => {
  * positioned `::before` or `::after` overlay may grow past the button's own box.
  */
 const measureControls = () =>
-  [...globalThis.document.querySelectorAll('.users-detail-pane .users-pane-body button')]
+  [...globalThis.document.querySelectorAll('.split-view-detail .pane-body button')]
     .filter((button) => button.getClientRects().length > 0)
     .map((button) => {
       const box = button.getBoundingClientRect();
@@ -299,7 +260,11 @@ test(
       for (const language of ['en', 'zh']) {
         const translate = translator(language);
         for (const width of [1440, 390]) {
-          const { context, page } = await openUsers(browser, width, language);
+          const { context, page } = await openUsers(browser, {
+            width,
+            language,
+            route: server(answers())
+          });
           try {
             for (const { pane, title, filterKey } of settingsPanes(translate)) {
               await openPane(page, translate, title, filterKey);
@@ -335,7 +300,7 @@ test(
 const factLines = () =>
   [
     ...globalThis.document.querySelectorAll(
-      '.users-detail-pane .users-pane-head__line, .users-detail-pane .users-fact, .users-split .users-row__line'
+      '.split-view-detail .pane-head__line, .split-view-detail .users-fact, .split-view .list-row__line'
     )
   ]
     .filter((line) => line.getClientRects().length > 0)
@@ -359,7 +324,11 @@ test(
   () =>
     withBrowser(async (browser) => {
       const translate = translator('zh');
-      const { context, page } = await openUsers(browser, 1440, 'zh');
+      const { context, page } = await openUsers(browser, {
+        width: 1440,
+        language: 'zh',
+        route: server(answers())
+      });
       const read = [];
       const english = [];
       try {

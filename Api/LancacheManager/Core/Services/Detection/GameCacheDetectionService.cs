@@ -1,5 +1,6 @@
 using System.Text.Json;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Services;
 using LancacheManager.Hubs;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Utilities;
@@ -29,6 +30,7 @@ public partial class GameCacheDetectionService : IDisposable
     private readonly CacheScanGate _cacheScanGate;
     private readonly IStateService _stateService;
     private readonly IOperationConflictChecker _conflictChecker;
+    private readonly BattleNetMappingStartupResolveService _battleNetStartupPass;
     private readonly SemaphoreSlim _startLock = new(1, 1);
     private CancellationTokenSource? _cancellationTokenSource;
     private Guid? _currentTrackerOperationId;
@@ -104,7 +106,8 @@ public partial class GameCacheDetectionService : IDisposable
         IUnifiedOperationTracker operationTracker,
         CacheScanGate cacheScanGate,
         IStateService stateService,
-        IOperationConflictChecker conflictChecker)
+        IOperationConflictChecker conflictChecker,
+        BattleNetMappingStartupResolveService battleNetStartupPass)
     {
         _logger = logger;
         _pathResolver = pathResolver;
@@ -121,6 +124,7 @@ public partial class GameCacheDetectionService : IDisposable
         _cacheScanGate = cacheScanGate;
         _stateService = stateService;
         _conflictChecker = conflictChecker;
+        _battleNetStartupPass = battleNetStartupPass;
 
         _logger.LogInformation("GameCacheDetectionService initialized with {Count} datasource(s)", _datasourceService.DatasourceCount);
     }
@@ -293,6 +297,9 @@ public partial class GameCacheDetectionService : IDisposable
                     {
                         try
                         {
+                            // Every scan passes here, so one asked at boot reads the Blizzard downloads the
+                            // start-up naming pass names, and the request that started it is not held.
+                            await _battleNetStartupPass.WaitForFirstPassAsync(cancellationToken);
                             await RunDetectionAsync(
                                 operationId,
                                 incremental,
@@ -333,7 +340,7 @@ public partial class GameCacheDetectionService : IDisposable
         {
             await using var dbContext = await _dbContextFactory.CreateDbContextAsync();
 
-            // Get unknown games from cache (depot IDs stored as game_app_id for unknowns)
+            // Get unknown games from cache (depot IDs stored as steam_app_id for unknowns)
             var unknownGames = await GetUnknownGamesCachedAsync(dbContext);
 
             if (unknownGames.Count == 0)
@@ -342,7 +349,7 @@ public partial class GameCacheDetectionService : IDisposable
             }
 
             var unknownDepotIds = unknownGames
-                .Select(g => g.GameAppId) // For unknown games, depot ID is stored as game_app_id
+                .Select(g => g.SteamAppId) // For unknown games, depot ID is stored as steam_app_id
                 .ToHashSet();
 
             // Check how many of these depot IDs now have mappings in SteamDepotMappings.
@@ -515,7 +522,7 @@ public partial class GameCacheDetectionService : IDisposable
                     {
                         // Convert database records to GameCacheInfo
                         existingGames = cachedGames.Select(_detectionDataService.ToGameCacheInfo).ToList();
-                        var excludedGameIds = existingGames.Select(g => g.GameAppId).ToList();
+                        var excludedGameIds = existingGames.Select(g => g.SteamAppId).ToList();
 
                         excludedIdsPath = Path.Combine(operationsDir, $"excluded_game_ids_{operationId}.json");
                         var excludedIdsJson = JsonSerializer.Serialize(excludedGameIds);
@@ -553,9 +560,9 @@ public partial class GameCacheDetectionService : IDisposable
             var skipServiceScan = incremental && existingServices is { Count: > 0 };
 
             // Aggregate results from all datasources.
-            // Games are deduplicated by IDENTITY, not by GameAppId alone: Steam games use GameAppId,
+            // Games are deduplicated by IDENTITY, not by SteamAppId alone: Steam games use SteamAppId,
             // Epic games use EpicAppId, and named (Blizzard/Riot) games use (Service, GameName) because
-            // they ALL share GameAppId=0. Keying on GameAppId alone collapsed every named game into a
+            // they ALL share SteamAppId=0. Keying on SteamAppId alone collapsed every named game into a
             // single row. This identity mirrors SaveGamesAsync's persistence buckets exactly.
             var gameIdentityMap = new Dictionary<string, GameCacheInfo>(StringComparer.Ordinal); // identity -> aggregated game
             var serviceNameSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase); // Track unique services
@@ -750,7 +757,7 @@ public partial class GameCacheDetectionService : IDisposable
 
                 unreadableCacheItems += detectionResult.UnreadableCacheItems ?? 0;
 
-                // Aggregate games (deduplicate by GameAppId)
+                // Aggregate games (deduplicate by SteamAppId)
                 // Progress range for game aggregation: from current progress to next datasource's base
                 var totalGamesInResult = detectionResult.Games.Count;
                 var gameIndex = 0;
@@ -1262,33 +1269,6 @@ public partial class GameCacheDetectionService : IDisposable
     }
 
     /// <summary>
-    /// Cancel the currently running detection operation.
-    /// Delegates to UnifiedOperationTracker for centralized cancellation.
-    /// </summary>
-    /// <remarks>
-    /// This method exists for backward compatibility with GamesController.
-    /// Prefer using OperationsController.CancelOperation with operationId for new code.
-    /// </remarks>
-    public void CancelDetection()
-    {
-        if (_currentTrackerOperationId.HasValue)
-        {
-            _logger.LogInformation("[GameDetection] Canceling detection via UnifiedOperationTracker: {OperationId}", _currentTrackerOperationId);
-            _operationTracker.CancelOperation(_currentTrackerOperationId.Value);
-        }
-        else
-        {
-            // Fallback: Cancel directly if tracker ID not available
-            var activeOp = _operationTracker.GetActiveOperations(OperationType.GameDetection).FirstOrDefault();
-            if (activeOp != null)
-            {
-                _logger.LogInformation("[GameDetection] Canceling detection operation {OperationId} directly", activeOp.Id);
-                _cancellationTokenSource?.Cancel();
-            }
-        }
-    }
-
-    /// <summary>
     /// Runs recovery, self-healing, and cleanup operations on cached detection data.
     /// Called once on startup by GameDetectionService - NOT on every dashboard load.
     /// </summary>
@@ -1345,19 +1325,19 @@ public partial class GameCacheDetectionService : IDisposable
                 "[ServiceDetection] Service self-heal failed on startup - proceeding with stale data");
         }
 
-        // A named Xbox/Blizzard/Riot row is stored with GameAppId=0 and EpicAppId=null too - what
+        // A named Xbox/Blizzard/Riot row is stored with SteamAppId=0 and EpicAppId=null too - what
         // separates it from a legacy leftover is the title in GameName, which is how it is addressed
         // and the only thing a scan could rebuild it from. The GameName == "" term is therefore what
         // keeps this from deleting every named game on every boot, and it matches the scheduled pass
         // in DownloadCleanupService that drops the same nameless rows.
         var legacyZeroEntries = await dbContext.CachedGameDetections
-            .Where(g => g.GameAppId == 0 && g.EpicAppId == null && g.GameName == "")
+            .Where(g => g.SteamAppId == 0 && g.EpicAppId == null && g.GameName == "")
             .ToListAsync();
         if (legacyZeroEntries.Count > 0)
         {
             dbContext.CachedGameDetections.RemoveRange(legacyZeroEntries);
             await dbContext.SaveChangesAsync();
-            _logger.LogInformation("[GameDetection] Cleaned up {Count} legacy GameAppId=0 entries from cache on startup", legacyZeroEntries.Count);
+            _logger.LogInformation("[GameDetection] Cleaned up {Count} legacy SteamAppId=0 entries from cache on startup", legacyZeroEntries.Count);
         }
 
         await _detectionDataService.RefreshDiskSummaryAsync();
@@ -1562,7 +1542,7 @@ public partial class GameCacheDetectionService : IDisposable
     /// services (wsus, xboxlive, blizzard-only traffic, etc.) that have evicted Downloads
     /// but no matching CachedServiceDetection row, and inserts an IsEvicted=true detection
     /// row so the Evicted Items UI can display them without waiting for a full cache scan.
-    /// A "service Downloads row" is one with both GameAppId and EpicAppId set to null.
+    /// A "service Downloads row" is one with both SteamAppId and EpicAppId set to null.
     /// </summary>
     public Task<int> RecoverEvictedServicesAsync(CancellationToken cancellationToken = default) =>
         _detectionDataService.RecoverEvictedServicesAsync(cancellationToken);
@@ -1584,15 +1564,15 @@ public partial class GameCacheDetectionService : IDisposable
     /// Stable cross-datasource dedup identity for a detected game. Forwards to
     /// <see cref="GamesOnDiskCalculator.GetGameKey"/> so the rule lives in one place:
     /// <list type="bullet">
-    /// <item>Epic games: keyed by <c>EpicAppId</c> (GameAppId is a synthetic non-zero id).</item>
-    /// <item>Named (Blizzard/Riot/Xbox) games: GameAppId is always 0 and EpicAppId is null, so
-    /// they are keyed by <c>(Service, GameName)</c>. Keying on GameAppId alone collapsed all of
+    /// <item>Epic games: keyed by <c>EpicAppId</c> (their <c>SteamAppId</c> is 0).</item>
+    /// <item>Named (Blizzard/Riot/Xbox) games: SteamAppId is always 0 and EpicAppId is null, so
+    /// they are keyed by <c>(Service, GameName)</c>. Keying on SteamAppId alone collapsed all of
     /// them into one row.</item>
-    /// <item>Steam games: keyed by <c>GameAppId</c> (unique per game).</item>
+    /// <item>Steam games: keyed by <c>SteamAppId</c> (unique per game).</item>
     /// </list>
     /// A hand-written second copy of those branches drifted here: it read any non-null
     /// <c>EpicAppId</c> as an Epic identity, so an empty-string one keyed as <c>epic:</c> in this
-    /// method and on its GameAppId in the shared version.
+    /// method and on its SteamAppId in the shared version.
     /// The <c></c> separator cannot appear in a service or game name, matching the Rust
     /// composite-key separator, so named keys can never ambiguously collide.
     /// </summary>

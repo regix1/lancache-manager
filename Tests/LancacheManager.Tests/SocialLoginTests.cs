@@ -1087,7 +1087,8 @@ public sealed class SocialLoginTests : IDisposable
                 .BuildServiceProvider(),
             access,
             contexts,
-            sessions);
+            sessions,
+            NullLogger<ExternalSignInService>.Instance);
 
     private static string NewAppleKey()
     {

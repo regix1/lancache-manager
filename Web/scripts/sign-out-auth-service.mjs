@@ -52,6 +52,17 @@ export const bareAnswer = (status) => ({
   text: async () => `<html><body>${status}</body></html>`
 });
 
+/** A JSON answer the way `fetch` resolves one. */
+export const reply = (status, body) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  statusText: '',
+  headers: new Headers({ 'content-type': 'application/json' }),
+  json: async () => body,
+  text: async () => JSON.stringify(body),
+  clone: () => reply(status, body)
+});
+
 /** What `fetch` does when the request gets no answer at all. */
 export const noAnswer = () => {
   throw new TypeError('Failed to fetch');

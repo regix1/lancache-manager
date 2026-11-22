@@ -20,6 +20,61 @@ export const inert = (name) => {
   return component;
 };
 
+/** Draws its children in a plain `div`, for a frame or box whose own markup a test does not read. */
+export const passThrough = ({ children }) => React.createElement('div', null, children);
+
+/**
+ * Every name `file` imports draws nothing unless `bindings` gives it. `standIn(name)` gives what an
+ * imported name the bindings leave out reads instead, when a test needs another stand-in.
+ */
+export const withStubs = (file, bindings, standIn = inert) => ({
+  ...Object.fromEntries(importsOf(file).map(({ local }) => [local, standIn(local)])),
+  ...bindings
+});
+
+/**
+ * Every element in a drawn tree, children and other element props included. Given `field`, a
+ * render-prop child (`children` that is a function, as `FormField` takes) is called with it and
+ * what it returns is walked too; left out, such a child is skipped.
+ */
+export const elementsIn = (node, field = undefined) => {
+  const found = [];
+  const walk = (value) => {
+    if (Array.isArray(value)) value.forEach(walk);
+    else if (React.isValidElement(value)) {
+      found.push(value);
+      for (const [prop, child] of Object.entries(value.props)) {
+        if (prop === 'children' && typeof child === 'function' && field !== undefined)
+          walk(child(field));
+        else walk(child);
+      }
+    }
+  };
+  walk(node);
+  return found;
+};
+
+/** The texts of every string child in a drawn tree. */
+export const textsIn = (tree) =>
+  elementsIn(tree).flatMap((element) =>
+    [element.props.children].flat().filter((child) => typeof child === 'string')
+  );
+
+/** The colors the shared `Alert` draws a failure in (`Alert.tsx`). */
+export const ERROR_COLORS = ['error', 'red'];
+
+/** The shared `Alert` boxes of a drawn tree that are drawn in an error color. */
+export const errorAlertsIn = (tree) =>
+  elementsIn(tree).filter(
+    (element) => element.type?.name === 'Alert' && ERROR_COLORS.includes(element.props.color)
+  );
+
+/** The drawn `Button` whose label is `label` (with `t` stood in by the key), or undefined. */
+export const buttonLabeled = (tree, label) =>
+  elementsIn(tree).find(
+    (element) => element.type.name === 'Button' && [element.props.children].flat().includes(label)
+  );
+
 /** The app file an import names, relative to `Web/`, or null for a package. */
 const appFile = (from, importer) => {
   let base = null;

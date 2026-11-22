@@ -53,9 +53,9 @@ public class DatabaseService
         "IdentityAuditEntries",
         "ScheduleExecutions",
         "Events",
-        "EventDownloads",
         "PrefillSessions",
         "PrefillRuns",
+        "PrefillAddressProbes",
         "PrefillHistoryEntries",
         "PrefillCachedDepots",
         "PrefillCachedApps",
@@ -327,6 +327,8 @@ public class DatabaseService
         var terminalOutcome = OperationStatus.Failed;
         // The sessions whose delete committed; null until it does, so an ending before the commit tells no window.
         IReadOnlyCollection<Guid>? deletedSessionIds = null;
+        // The tables this reset clears; null until they are known, so a failure before then names none.
+        List<string>? resetTables = null;
         using var scope = _scopes.CreateScope();
 
         try
@@ -369,6 +371,8 @@ public class DatabaseService
                 _operationTracker.CompleteOperation(operationId, success: false, error: "signalr.dbReset.noTablesSelected");
                 return;
             }
+
+            resetTables = tablesToClear;
 
             // Count total rows for progress calculation - wrap in transaction for consistent snapshot
             int totalRows = 0;
@@ -524,7 +528,7 @@ public class DatabaseService
                     // locks, so a crawl that starts during the reset waits on the reset and never the reverse.
                     if (tablesToClear.Contains("SteamDepotMappings"))
                     {
-                        await context.Database.ExecuteSqlInterpolatedAsync(
+                        await context.Database.TakeAdvisoryLockAsync(
                             $"SELECT pg_advisory_xact_lock({PrefillCacheService.DepotOwnerLockKey})",
                             cancellationToken);
                     }
@@ -545,24 +549,22 @@ public class DatabaseService
                 // 2. UserPreferences - Must be deleted before UserSessions FK cascade
                 // 3. PrefillHistoryEntries - FK dependency on PrefillSessions
                 // 4. PrefillSessions - Must be after PrefillHistoryEntries
-                // 5. EventDownloads - FK dependency from Events and Downloads
-                // 6. LogEntries - Must be deleted before Downloads FK
-                // 7. Downloads - Has FK dependency on LogEntries
-                // 8. Events - EventDownloads depend on this
-                // 9. ClientGroupMembers - FK dependency on ClientGroups
-                // 10. ClientGroups - Must be after ClientGroupMembers
-                // 11. All others - No dependencies
+                // 5. LogEntries - Must be deleted before Downloads FK
+                // 6. Downloads - Has FK dependency on LogEntries
+                // 7. Events
+                // 8. ClientGroupMembers - FK dependency on ClientGroups
+                // 9. ClientGroups - Must be after ClientGroupMembers
+                // 10. All others - No dependencies
                 var orderedTables = tablesToClear.OrderBy(t =>
                     t == "UserSessions" ? 0 :           // HIGHEST PRIORITY - invalidate sessions first
                     t == "UserPreferences" ? 1 :        // Second - FK dependency on UserSessions
                     t == "PrefillHistoryEntries" ? 2 :  // Third - FK dependency on PrefillSessions
                     t == "PrefillSessions" ? 3 :        // Fourth - must be after PrefillHistoryEntries
-                    t == "EventDownloads" ? 4 :         // Fifth - FK dependency from Events and Downloads
-                    t == "LogEntries" ? 5 :             // Sixth - FK dependency from Downloads
-                    t == "Downloads" ? 6 :              // Seventh - depends on LogEntries
-                    t == "Events" ? 7 :                 // Eighth - EventDownloads depend on this
-                    t == "ClientGroups" ? 8 :           // Ninth - ClientGroupMembers FK dependency (cascade will handle)
-                    9).ToList();
+                    t == "LogEntries" ? 4 :             // Fifth - FK dependency from Downloads
+                    t == "Downloads" ? 5 :              // Sixth - depends on LogEntries
+                    t == "Events" ? 6 :                 // Seventh
+                    t == "ClientGroups" ? 7 :           // Eighth - ClientGroupMembers FK dependency (cascade will handle)
+                    8).ToList();
 
                 // Special case: If deleting Downloads but NOT LogEntries, we must null out the foreign keys first
                 if (tablesToClear.Contains("Downloads") && !tablesToClear.Contains("LogEntries"))
@@ -677,13 +679,13 @@ public class DatabaseService
                             // Also clear game information from the Steam downloads (since depot mappings are gone).
                             // Only Steam traffic carries a DepotId, and Xbox, Blizzard, Riot and Epic rows keep
                             // their identity in GameName, so wiping them here leaves those games unnamed for good.
-                            _logger.LogInformation("Clearing game information from Steam downloads (GameName, GameImageUrl, GameAppId)");
+                            _logger.LogInformation("Clearing game information from Steam downloads (GameName, GameImageUrl, SteamAppId)");
                             await context.Downloads
                                 .Where(d => d.DepotId != null)
                                 .ExecuteUpdateAsync(s => s
                                     .SetProperty(d => d.GameName, (string?)null)
                                     .SetProperty(d => d.GameImageUrl, (string?)null)
-                                    .SetProperty(d => d.GameAppId, (uint?)null), cancellationToken);
+                                    .SetProperty(d => d.SteamAppId, (uint?)null), cancellationToken);
                             _logger.LogInformation("Cleared game information from Steam downloads");
 
                             // CRITICAL: Also delete the PICS JSON file to prevent re-import on next scan
@@ -774,33 +776,13 @@ public class DatabaseService
 
                         case "Events":
                             // Use ExecuteDeleteAsync for direct deletion
-                            // Note: EventDownloads will be cascade deleted due to FK constraint
                             var eventsCount = await context.Events.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {eventsCount:N0} events (and associated event downloads via cascade)");
+                            _logger.LogInformation($"Cleared {eventsCount:N0} events");
                             deletedRows += eventsCount;
 
                             await ReportClearedTableAsync(operationId,
                                 Math.Min(currentProgress + progressPerTable, 85.0),
                                 "Events", eventsCount, $"Cleared events ({eventsCount:N0} rows)");
-
-                            // Notify frontend to clear event cache
-                            await _notifications.NotifyAllAsync(SignalREvents.EventsCleared, new
-                            {
-                                message = "All events have been cleared",
-                                timestamp = DateTime.UtcNow
-                            });
-                            break;
-
-                        case "EventDownloads":
-                            // Use ExecuteDeleteAsync for direct deletion
-                            var eventDownloadsCount = await context.EventDownloads.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {eventDownloadsCount:N0} event download associations");
-                            deletedRows += eventDownloadsCount;
-
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "EventDownloads", eventDownloadsCount,
-                                $"Cleared event download links ({eventDownloadsCount:N0} rows)");
                             break;
 
                         case CachedCorruptionDetectionsTable:
@@ -836,13 +818,6 @@ public class DatabaseService
                                 Math.Min(currentProgress + progressPerTable, 85.0),
                                 "ClientGroups", clientGroupsCount,
                                 $"Cleared client groups ({clientGroupsCount:N0} rows)");
-
-                            // Notify frontend to clear client groups cache
-                            await _notifications.NotifyAllAsync(SignalREvents.ClientGroupsCleared, new
-                            {
-                                message = "All client groups have been cleared",
-                                timestamp = DateTime.UtcNow
-                            });
                             break;
 
                         case "PrefillSessions":
@@ -929,9 +904,6 @@ public class DatabaseService
                                 Math.Min(currentProgress + progressPerTable, 85.0),
                                 "PrefillCachedDepots", prefillCachedDepotsCount,
                                 $"Cleared prefill cache status ({prefillCachedDepotsCount:N0} rows)");
-
-                            // Open game pickers are holding the cached app ids this table produced.
-                            await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
                             break;
 
                         case "PrefillCachedApps":
@@ -941,10 +913,15 @@ public class DatabaseService
                                 Math.Min(currentProgress + progressPerTable, 85.0),
                                 "PrefillCachedApps", prefillCachedAppsCount,
                                 $"Cleared prefill cached apps ({prefillCachedAppsCount:N0} rows)");
-                            if (prefillCachedAppsCount > 0)
-                            {
-                                await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
-                            }
+                            break;
+
+                        case "PrefillAddressProbes":
+                            var prefillAddressProbesCount = await context.PrefillAddressProbes.ExecuteDeleteAsync(cancellationToken);
+                            deletedRows += prefillAddressProbesCount;
+                            await ReportClearedTableAsync(operationId,
+                                Math.Min(currentProgress + progressPerTable, 85.0),
+                                "PrefillAddressProbes", prefillAddressProbesCount,
+                                $"Cleared prefill address probes ({prefillAddressProbesCount:N0} rows)");
                             break;
 
                         case "CacheSnapshots":
@@ -1011,9 +988,9 @@ public class DatabaseService
 
                             _logger.LogInformation("Clearing Xbox product ID from Downloads table");
                             await context.Downloads
-                                .Where(d => d.XboxProductId != null)
+                                .Where(d => d.XboxAppId != null)
                                 .ExecuteUpdateAsync(s => s
-                                    .SetProperty(d => d.XboxProductId, (string?)null), cancellationToken);
+                                    .SetProperty(d => d.XboxAppId, (string?)null), cancellationToken);
                             _logger.LogInformation("Cleared Xbox product ID from all downloads");
 
                             await ReportClearedTableAsync(operationId,
@@ -1207,7 +1184,7 @@ public class DatabaseService
                     _stateRepository.ClearLogProcessingPositions();
                     // The import starts again from the first line and brings back rows of runs that
                     // ended long ago, so the next marking pass reads the whole window.
-                    scope.ServiceProvider.GetRequiredService<PrefillSessionService>().ResetMarkingPass();
+                    scope.ServiceProvider.GetRequiredService<PrefillSessionService>().ResetMarkingPass(_stateRepository);
                 }
             }
             finally
@@ -1215,6 +1192,32 @@ public class DatabaseService
                 // The delete is committed, so the steps below run even when the state file could not be
                 // written above: the rows are gone either way, and a deleted guest's prefill would otherwise
                 // keep running with no page that can reach it.
+
+                // The open pages refetch on these, so they go out only now: sent before the commit, a refetch
+                // reads the rows back, and a cancel or failure rolls the delete back after the pages dropped them.
+                if (tablesToClear.Contains("Events"))
+                {
+                    await _notifications.NotifyAllAsync(SignalREvents.EventsCleared, new
+                    {
+                        message = "All events have been cleared",
+                        timestamp = DateTime.UtcNow
+                    });
+                }
+
+                if (tablesToClear.Contains("ClientGroups"))
+                {
+                    await _notifications.NotifyAllAsync(SignalREvents.ClientGroupsCleared, new
+                    {
+                        message = "All client groups have been cleared",
+                        timestamp = DateTime.UtcNow
+                    });
+                }
+
+                // Open game pickers are holding the cached app ids these tables produced.
+                if (tablesToClear.Contains("PrefillCachedDepots") || tablesToClear.Contains("PrefillCachedApps"))
+                {
+                    await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
+                }
 
                 // The rows and positions are settled and nothing below touches them, so the import resumes
                 // before the waits on run sweeps and container kills; the using declaration still releases
@@ -1336,20 +1339,29 @@ public class DatabaseService
             terminalOutcome = OperationStatus.Failed;
             _logger.LogError(ex, "Error during selective database reset");
 
+            // A held lock is a known reason with its own line in every language; any other failure
+            // carries the exception text.
+            var busy = ex is LockBusyException;
+            var failureKey = busy ? "signalr.dbReset.writeBusy" : "signalr.dbReset.failed";
+            var failureContext = busy
+                ? new Dictionary<string, object?>()
+                : new Dictionary<string, object?> { ["errorDetail"] = ex.Message };
+
             var current = Volatile.Read(ref _currentResetProgress);
             await ReportProgressAsync(
                 operationId,
                 false,
                 current?.Snapshot.PercentComplete ?? 0,
                 OperationStatus.Failed,
-                "signalr.dbReset.failed",
-                new Dictionary<string, object?> { ["errorDetail"] = ex.Message },
-                $"Database reset failed: {ex.Message}");
+                failureKey,
+                failureContext,
+                $"Database reset failed: {ex.Message}",
+                resetTables: resetTables);
 
-            _operationTracker.CompleteOperation(operationId, success: false, error: "signalr.dbReset.failed",
+            _operationTracker.CompleteOperation(operationId, success: false, error: failureKey,
                 onCompleting: operation => operation.FailureReason = new RunWarning(
-                    "signalr.dbReset.failed",
-                    new Dictionary<string, object?> { ["errorDetail"] = ex.Message }));
+                    failureKey,
+                    new Dictionary<string, object?>(failureContext)));
         }
         finally
         {
@@ -1433,7 +1445,8 @@ public class DatabaseService
         string message,
         int? tablesCleared = null,
         int? totalTables = null,
-        int? filesDeleted = null)
+        int? filesDeleted = null,
+        IReadOnlyList<string>? resetTables = null)
     {
         var snapshot = OperationProgressSnapshot.Create(
             stageKey,
@@ -1473,7 +1486,8 @@ public class DatabaseService
                 TotalTables: totalTables,
                 FilesDeleted: filesDeleted,
                 Timestamp: DateTime.UtcNow,
-                Context: snapshot.Context));
+                Context: snapshot.Context,
+                ResetTables: resetTables));
 
         if (isProcessing)
         {
@@ -1582,11 +1596,11 @@ public class DatabaseService
             "IdentityAuditEntries" => await context.IdentityAuditEntries.CountAsync(cancellationToken),
             "ScheduleExecutions" => await context.ScheduleExecutions.CountAsync(cancellationToken),
             "Events" => await context.Events.CountAsync(cancellationToken),
-            "EventDownloads" => await context.EventDownloads.CountAsync(cancellationToken),
             "PrefillSessions" => await context.PrefillSessions.CountAsync(cancellationToken),
             "PrefillHistoryEntries" => await context.PrefillHistoryEntries.CountAsync(cancellationToken),
             "PrefillCachedDepots" => await context.PrefillCachedDepots.CountAsync(cancellationToken),
             "PrefillCachedApps" => await context.PrefillCachedApps.CountAsync(cancellationToken),
+            "PrefillAddressProbes" => await context.PrefillAddressProbes.CountAsync(cancellationToken),
             "BannedPrefillUsers" => await context.BannedPrefillUsers.CountAsync(cancellationToken),
             "CacheSnapshots" => await context.CacheSnapshots.CountAsync(cancellationToken),
             "EvictionScanCheckpoints" => await context.EvictionScanCheckpoints.CountAsync(cancellationToken),

@@ -41,6 +41,19 @@ public static class SteamLoginResponseMapper
             throw new InvalidOperationException("Steam authentication returned an outcome without a message.");
         }
 
+        // A code Steam refused asks for a code again with its reason, in the shape that keeps the attempt and names the
+        // reason by key, as the mobile-confirmation answer below does.
+        if (result.RequiresTwoFactor && result.StageKey is not null)
+        {
+            return new BadRequestObjectResult(new SteamAuthChallengeResponse
+            {
+                Error = result.Message,
+                StageKey = result.StageKey,
+                AttemptId = result.AttemptId,
+                ExpiresAtUtc = result.ExpiresAtUtc
+            });
+        }
+
         // Prefer the service's own wording, the way the SessionExpired branch below already does: it
         // knows whether this is the first prompt or a code Steam just rejected, and those two need to
         // read differently or the user retypes the same failing code.

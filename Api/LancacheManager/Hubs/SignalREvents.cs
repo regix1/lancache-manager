@@ -18,15 +18,20 @@ public static class SignalREvents
     // Prefill traffic separation turned on or off
     public const string PrefillTrafficSettingChanged = "PrefillTrafficSettingChanged";
 
+    // Evicted display mode saved; carries the mode so every open page applies it
+    public const string EvictionSettingsChanged = "EvictionSettingsChanged";
+
     // Events
     public const string EventCreated = "EventCreated";
     public const string EventUpdated = "EventUpdated";
     public const string EventDeleted = "EventDeleted";
-    public const string DownloadTagged = "DownloadTagged";
     public const string EventsCleared = "EventsCleared";
 
     // Downloads
     public const string DownloadsRefresh = "DownloadsRefresh";
+    // Sent once after a reset, removal or rename of rows of any age, so every range refetches;
+    // DownloadsRefresh alone reaches only the live range.
+    public const string DownloadHistoryChanged = "DownloadHistoryChanged";
     // Sent once when the one-time download-history merge finishes so every range refetches.
     public const string DownloadHistoryMergeComplete = "DownloadHistoryMergeComplete";
     /// <summary>

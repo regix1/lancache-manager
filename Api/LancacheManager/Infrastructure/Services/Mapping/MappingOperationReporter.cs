@@ -67,6 +67,24 @@ public sealed class MappingOperationReporter : IAsyncDisposable
             ? Task.CompletedTask
             : _inner.ReportAsync(percent, stageKey, context, status);
 
+    // Reports at most 20 times per loop, spread from fromPercent to toPercent, and always on the last item.
+    public Func<int, int, Task> ProgressReport(
+        string stageKey, double fromPercent, double toPercent, Func<Dictionary<string, object?>> context)
+    {
+        var lastReportedBucket = -1;
+        return async (done, total) =>
+        {
+            var bucket = done * 20 / total;
+            if (bucket <= lastReportedBucket && done != total) return;
+
+            lastReportedBucket = bucket;
+            var reported = context();
+            reported["done"] = done;
+            reported["total"] = total;
+            await ReportAsync(fromPercent + (toPercent - fromPercent) * done / total, stageKey, reported);
+        };
+    }
+
     /// <summary>
     /// Terminal for a run that did nothing. Reports success (nothing went wrong) with the skipped
     /// flag the wait queue and the notification card read, so the run says it changed nothing instead

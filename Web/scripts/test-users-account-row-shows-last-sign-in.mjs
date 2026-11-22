@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  builtAppOrigin,
-  fakeHub,
-  server,
-  settle,
-  translator,
-  withBrowser
-} from './transpile-module.mjs';
+import { openUsers } from './tab-page.mjs';
+import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, signed
 // in as the primary admin on the Users page with sign-in on, and opens the Accounts list on an
@@ -240,45 +234,25 @@ test(
         ['sessionCreated', 'preferencesStored'],
         ['preferencesStored', 'sessionCreated']
       ]) {
-        const context = await browser.newContext({
-          viewport: { width: 1440, height: 900 },
-          timezoneId: 'UTC',
-          colorScheme: 'dark'
+        const answers = answersBefore();
+        const { context, page, hub } = await openUsers(browser, {
+          width: 1440,
+          language: 'en',
+          route: server(answers)
         });
         try {
-          await context.addInitScript(() => {
-            globalThis.localStorage.setItem('lancache_language', 'en');
-          });
-          const page = await context.newPage();
-          const answers = answersBefore();
-          await page.route('**/*', server(answers));
-          const hub = await fakeHub(page);
-          await page.goto(`${builtAppOrigin}/`);
-          await page.waitForFunction(
-            () => {
-              globalThis.dispatchEvent(
-                new globalThis.CustomEvent('navigate-to-tab', { detail: { tab: 'users' } })
-              );
-              return (
-                globalThis.document.querySelector('.users-split ul.users-rows--people > li') !==
-                null
-              );
-            },
-            undefined,
-            { polling: 250 }
-          );
           await hub.handshakesReach(1);
           await page.evaluate(settle);
 
           await page
-            .locator('.users-split .segmented-control-button', {
+            .locator('.split-view .segmented-control-button', {
               hasText: translate('activeSessions.accountFilter')
             })
             .first()
             .click();
           await page.evaluate(settle);
           const row = page
-            .locator('.users-split li > button', {
+            .locator('.split-view li > button', {
               has: page.getByText(newName, { exact: true })
             })
             .first();
@@ -303,7 +277,7 @@ test(
           await page
             .waitForFunction(
               ({ name, text }) =>
-                [...globalThis.document.querySelectorAll('.users-split li > button')].some(
+                [...globalThis.document.querySelectorAll('.split-view li > button')].some(
                   (button) => button.textContent.includes(name) && button.textContent.includes(text)
                 ),
               { name: newName, text: lastSignedIn },

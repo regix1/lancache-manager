@@ -108,7 +108,6 @@ public class AppState
     public bool EpicGuestPrefillEnabledByDefault { get; set; } = false;
     public int EpicGuestPrefillDurationHours { get; set; } = 2;
     public int? EpicDefaultGuestMaxThreadCount { get; set; } = null;
-    public string EpicDefaultPrefillMaxConcurrency { get; set; } = "default";
 
     // Battle.net prefill settings (anonymous service - default-grant flag only gates feature access)
     public bool BattleNetGuestPrefillEnabledByDefault { get; set; } = false;
@@ -156,13 +155,9 @@ public class AppState
     // numbers. Older installs wrote it; it is read once to migrate into a prefill rule.
     public bool SeparatePrefillTraffic { get; set; } = false;
 
-    // When the prefill separation was last turned on. Older installs wrote it; the migration
-    // keeps it as the marking start.
-    public DateTime? SeparatePrefillTrafficSinceUtc { get; set; }
-
-    // When the current prefill marking window started. Only runs started after this are marked;
-    // null while no prefill rule exists.
-    public DateTime? PrefillMarkingSinceUtc { get; set; }
+    // Per datasource name, the ingest start time of the last log pass whose prefill marking finished.
+    // A run that ended before it was marked then, so a restart does not read it again.
+    public Dictionary<string, DateTime> PrefillMarkingCursorsUtc { get; set; } = new();
 
     // The cache slice size in bytes. Null means Auto (taken from the detected slices).
     public long? CacheSliceSizeBytes { get; set; }

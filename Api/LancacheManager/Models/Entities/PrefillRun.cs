@@ -22,6 +22,11 @@ public sealed class PrefillRun
     public required string SnapshotJson { get; set; }
     /// <summary>JSON array of the addresses the cache logs for this run's container.</summary>
     public string? ClientAddressesJson { get; set; }
+    /// <summary>
+    /// The most an Auto run may get, stored so a manager restart keeps the run on Auto. Null for a run on a
+    /// picked value and for rows written before this column.
+    /// </summary>
+    public int? AutoConcurrencyCap { get; set; }
     public DateTime StartedAtUtc { get; set; }
     public DateTime? CompletedAtUtc { get; set; }
     [MaxLength(32)]

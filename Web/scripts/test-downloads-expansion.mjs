@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import ts from 'typescript';
+import { failedAttempt, shownText } from './failure-attempt.mjs';
+import { deferred } from './login-hook-drivers.mjs';
 import {
   bindLifted,
   compileToUrl,
@@ -210,16 +212,6 @@ test('refresh keeps explicit choices and seeds only newly seen IPs', () => {
 
 const memberEffect = liftHookCallback(DOWNLOADS_TAB, 'useEffect', 'ApiService.getDownloadsByIds');
 
-const deferred = () => {
-  let resolve;
-  let reject;
-  const promise = new Promise((accept, fail) => {
-    resolve = accept;
-    reject = fail;
-  });
-  return { promise, reject, resolve };
-};
-
 const flushPromises = async () => {
   await Promise.resolve();
   await Promise.resolve();
@@ -234,7 +226,8 @@ const runMemberEffect = ({ expandedItem, expandRequestRef, pending, rows, state,
     setExpandedMembers: (value) => {
       state.members = typeof value === 'function' ? value(state.members) : value;
     },
-    setExpandError: (value) => calls.errors.push(value),
+    setExpandError: (value) => calls.errors.push(shownText(value)),
+    failedAttempt,
     ApiService: {
       getDownloadsByIds: (ids, signal) => {
         calls.requests.push({ ids, signal });
@@ -352,8 +345,42 @@ test('the active member failure reports once and collapses only its own group', 
   await flushPromises();
 
   assert.equal(calls.notifications.length, 1);
-  assert.deepEqual(calls.errors, [null, 'member failure']);
+  assert.deepEqual(calls.errors, ['member failure']);
   assert.equal(state.expandedItem, null);
+});
+
+test('a guest sees the last expand failure until the next expand answers', async () => {
+  const answered = { errors: [], notifications: [], requests: [] };
+  const sessions = deferred();
+  runMemberEffect({
+    expandedItem: 'A',
+    expandRequestRef: { current: 0 },
+    pending: sessions,
+    rows: [row('A', 1)],
+    state: { expandedItem: 'A', members: null },
+    calls: answered
+  });
+  await flushPromises();
+  assert.deepEqual(answered.errors, [], 'the failure is not cleared before the expand answers');
+  sessions.resolve([member(1, '10.0.0.1')]);
+  await flushPromises();
+  assert.deepEqual(answered.errors, [null], 'an expand that answers clears the failure');
+
+  const failedAgain = { errors: [], notifications: [], requests: [] };
+  const refused = deferred();
+  runMemberEffect({
+    expandedItem: 'A',
+    expandRequestRef: { current: 0 },
+    pending: refused,
+    rows: [row('A', 1)],
+    state: { expandedItem: 'A', members: null },
+    calls: failedAgain
+  });
+  await flushPromises();
+  assert.deepEqual(failedAgain.errors, []);
+  refused.reject(new Error('member failure'));
+  await flushPromises();
+  assert.deepEqual(failedAgain.errors, ['member failure'], 'no empty value between');
 });
 
 test('a closing group clears only its own retained confirmed members', () => {

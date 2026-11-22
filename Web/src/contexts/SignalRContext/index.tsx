@@ -109,7 +109,8 @@ export const SignalRProvider: React.FC<SignalRProviderProps> = ({ children }) =>
       return;
     }
 
-    // Prevent concurrent setup attempts (happens during React Strict Mode double mount)
+    // Refuse a second setup while one is still under way: a sign-in update or the page coming back
+    // into view can call this during the first handshake.
     if (isSettingUpRef.current) {
       return;
     }

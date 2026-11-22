@@ -10,6 +10,11 @@ use crate::parser::parse_cachelog_json;
 #[allow(dead_code)]
 pub const MANAGER_PROBE_USER_AGENT: &str = "lancache-manager-status-check";
 
+/// User-Agent prefix of the one heartbeat request a prefill daemon sends at run start; the run's
+/// operation id follows it. Must stay in sync with RunProbeUserAgentPrefix in the C# side's
+/// LancacheIpResolver.
+pub const PREFILL_RUN_USER_AGENT_PREFIX: &str = "lancache-prefill-run/";
+
 /// Check if a URL should be skipped from processing
 /// Returns true for health check/heartbeat endpoints that legitimately have no cache status.
 /// Deliberately NO URL-shape heuristics beyond these fixed endpoints: the manager must never
@@ -25,6 +30,14 @@ pub fn should_skip_url(url: &str) -> bool {
 #[allow(dead_code)]
 pub fn is_manager_probe(rest_fields: &str) -> bool {
     rest_fields.contains(MANAGER_PROBE_USER_AGENT)
+}
+
+/// Run token of a prefill daemon's tagged start request. The daemons tag the one request they
+/// send at run start; the manager records the client address the cache logged for it as that
+/// run's prefill address. None for any other User-Agent, a malformed token included.
+pub fn prefill_run_token(user_agent: &str) -> Option<uuid::Uuid> {
+    let token = user_agent.strip_prefix(PREFILL_RUN_USER_AGENT_PREFIX)?;
+    uuid::Uuid::parse_str(token).ok()
 }
 
 /// Normalize service names to ensure consistency

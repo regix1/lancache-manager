@@ -49,6 +49,19 @@ export const PermissionsCheckStep: React.FC<PermissionsCheckStepProps> = ({ onCo
     reload
   } = useDirectoryPermissions();
   const [showForceContinue, setShowForceContinue] = React.useState(false);
+  // Counts the checks that have ended, moved in the draw that sees one end (as useHeldValue holds
+  // its value) so the count is current before anything is shown. The cards read "checking" only
+  // until the first check ends; after that a Recheck keeps the last results and their message
+  // drawn until the new ones land. The failure box is keyed on it, so a Recheck that fails with
+  // the same text is a new alert and is announced again.
+  const [checkEnds, setCheckEnds] = React.useState({ checking: checkingPermissions, ended: 0 });
+  if (checkEnds.checking !== checkingPermissions) {
+    setCheckEnds({
+      checking: checkingPermissions,
+      ended: checkingPermissions ? checkEnds.ended : checkEnds.ended + 1
+    });
+  }
+  const hasResults = checkEnds.ended > 0;
 
   React.useEffect(() => {
     if (!checkingPermissions) {
@@ -92,7 +105,7 @@ export const PermissionsCheckStep: React.FC<PermissionsCheckStepProps> = ({ onCo
   };
 
   const buildChecks = (): PermissionCheck[] => {
-    if (checkingPermissions) {
+    if (!hasResults) {
       return [
         {
           id: 'cache',
@@ -192,6 +205,7 @@ export const PermissionsCheckStep: React.FC<PermissionsCheckStepProps> = ({ onCo
       size="sm"
       className="pointer-target-44"
       onClick={reload}
+      loading={isChecking}
     >
       {t('initialization.permissionsCheck.recheck')}
     </Button>
@@ -268,13 +282,13 @@ export const PermissionsCheckStep: React.FC<PermissionsCheckStepProps> = ({ onCo
 
       {/* Error message */}
       {error && !timedOut && (
-        <Alert color="error" action={recheckAction}>
+        <Alert color="error" key={checkEnds.ended} action={recheckAction}>
           {error}
         </Alert>
       )}
 
       {/* Summary Banner */}
-      {!isChecking && !error && (
+      {hasResults && !error && (
         <Alert
           color={allSuccess ? 'success' : hasErrors ? 'error' : 'warning'}
           action={recheckAction}

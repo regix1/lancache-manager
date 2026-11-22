@@ -374,7 +374,7 @@ public sealed class RepairOrderStressTests(ITestOutputHelper output)
     /// </summary>
     private sealed class RemovalRun(Random random, EventLog events)
     {
-        private const long GameAppId = 570;
+        private const long SteamAppId = 570;
         private static readonly string[] Datasources = ["alpha", "beta"];
 
         private readonly string _root = Path.Combine(
@@ -454,11 +454,11 @@ public sealed class RepairOrderStressTests(ITestOutputHelper output)
             {
                 foreach (var row in _targets)
                 {
-                    AddRow(seed, row.Datasource, "steam", GameAppId, row.DepotId, row.Url);
+                    AddRow(seed, row.Datasource, "steam", SteamAppId, row.DepotId, row.Url);
                 }
                 foreach (var datasource in Datasources)
                 {
-                    AddRow(seed, datasource, "epicgames", gameAppId: null, depotId: null, "/other/" + datasource);
+                    AddRow(seed, datasource, "epicgames", steamAppId: null, depotId: null, "/other/" + datasource);
                     _otherRows++;
                 }
                 await seed.SaveChangesAsync();
@@ -723,7 +723,7 @@ public sealed class RepairOrderStressTests(ITestOutputHelper output)
             if (_type == OperationType.GameRemoval)
             {
                 var game = await _harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     Progress,
                     operationId);
@@ -806,7 +806,7 @@ public sealed class RepairOrderStressTests(ITestOutputHelper output)
                 Interlocked.Increment(ref _insertsStarted);
                 await using (var context = _harness.Rust.Contexts.CreateDbContext())
                 {
-                    AddRow(context, datasource, "epicgames", gameAppId: null, depotId: null, $"/live/{datasource}/{pass}");
+                    AddRow(context, datasource, "epicgames", steamAppId: null, depotId: null, $"/live/{datasource}/{pass}");
                     await context.SaveChangesAsync();
                 }
                 Interlocked.Increment(ref _insertsDone);
@@ -839,7 +839,7 @@ public sealed class RepairOrderStressTests(ITestOutputHelper output)
             AppDbContext context,
             string datasource,
             string service,
-            long? gameAppId,
+            long? steamAppId,
             long? depotId,
             string url)
         {
@@ -849,7 +849,7 @@ public sealed class RepairOrderStressTests(ITestOutputHelper output)
                 Service = service,
                 ClientIp = "10.0.0.5",
                 Datasource = datasource,
-                GameAppId = gameAppId,
+                SteamAppId = steamAppId,
                 DepotId = depotId,
                 StartTimeUtc = now.AddMinutes(-1),
                 EndTimeUtc = now

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import ApiService from '@services/api.service';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
@@ -48,13 +48,18 @@ export function useCacheScanBlocked(): CacheScanGate {
   const { on, off, isConnected } = useSignalR();
   const [answer, setAnswer] = useState<CacheScanAnswer>('checking');
   const [blockedReason, setBlockedReason] = useState('');
+  // The mount, a push and a reconnect can overlap; only the newest read writes the gate.
+  const scanRequestRef = useRef(0);
 
   const refresh = useCallback(async () => {
+    const request = ++scanRequestRef.current;
     try {
       const result = await ApiService.getCacheScanBlocked();
+      if (request !== scanRequestRef.current) return;
       setAnswer(result.blocked ? 'blocked' : 'clear');
       setBlockedReason(result.reason ?? '');
     } catch (err: unknown) {
+      if (request !== scanRequestRef.current) return;
       // A failed read must not claim a download is running: the server still refuses on click.
       if (!isAbortError(err)) {
         setAnswer('clear');

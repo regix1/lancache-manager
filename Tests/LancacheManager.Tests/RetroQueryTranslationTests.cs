@@ -20,7 +20,7 @@ public class RetroQueryTranslationTests
     /// here instead of returning a 500 at runtime, which no in-memory-provider test can see.
     /// <para>
     /// It invokes the controller's own method rather than restating the query. The copy this
-    /// replaced had already drifted: it was missing XboxProductId and the EvictedCount conditional
+    /// replaced had already drifted: it was missing XboxAppId and the EvictedCount conditional
     /// sum, which is exactly the shape it existed to protect.
     /// </para>
     /// </summary>

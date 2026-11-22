@@ -46,6 +46,7 @@ const panelState = (sessionType) => ({
   selectedOS: [],
   maxConcurrency: 'auto',
   maxThreadLimit: null,
+  autoMaxConcurrency: null,
   serviceConfig: { prefillCommands: ['prefill'], supportedOperatingSystems: [] },
   cachedAppIds: [],
   estimatedSize: { bytes: 0, loading: false },

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
-import { featureTree, inert } from './component-tree.mjs';
+import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import { translator } from './transpile-module.mjs';
 
 /**
@@ -39,20 +39,6 @@ const access = (requiresAuthentication, source) => ({
   envVarValue: false
 });
 
-/** The elements in a drawn tree that `matches` accepts. */
-const elementsIn = (node, matches) => {
-  const found = [];
-  const walk = (value) => {
-    if (Array.isArray(value)) value.forEach(walk);
-    else if (React.isValidElement(value)) {
-      if (matches(value)) found.push(value);
-      Object.values(value.props).forEach(walk);
-    }
-  };
-  walk(node);
-  return found;
-};
-
 const mountHost = async ({ file, name }) => {
   const server = { security: access(false, 'default') };
   const saves = [];
@@ -76,7 +62,7 @@ const mountHost = async ({ file, name }) => {
     Button,
     EnhancedDropdown: inert('EnhancedDropdown'),
     AccordionSection: passthrough,
-    UserSettingRow: passthrough,
+    PaneSettingRow: passthrough,
     useTranslation: () => ({ t: translate }),
     useAuth: () => ({ isAdmin: true }),
     useErrorHandler: () => ({ notifyError: () => undefined }),
@@ -109,7 +95,7 @@ const mountHost = async ({ file, name }) => {
     }
   };
   const toggle = () => {
-    const switches = elementsIn(tree(), (element) => element.type === ToggleSwitch);
+    const switches = elementsIn(tree()).filter((element) => element.type === ToggleSwitch);
     assert.equal(switches.length, 1, `${name} drew ${switches.length} switches`);
     return switches[0].props;
   };

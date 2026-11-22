@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
-import { featureTree, inert } from './component-tree.mjs';
+import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import { translator } from './transpile-module.mjs';
 
 /**
@@ -25,20 +25,6 @@ const security = (requiresAuthentication) => ({
   canToggle: true,
   envVarValue: false
 });
-
-/** The elements in a drawn tree that `matches` accepts. */
-const elementsIn = (node, matches) => {
-  const found = [];
-  const walk = (value) => {
-    if (Array.isArray(value)) value.forEach(walk);
-    else if (React.isValidElement(value)) {
-      if (matches(value)) found.push(value);
-      Object.values(value.props).forEach(walk);
-    }
-  };
-  walk(node);
-  return found;
-};
 
 const mountCard = async () => {
   const server = { security: security(true), interval: 15, gameLimit: 50 };
@@ -109,11 +95,11 @@ const mountCard = async () => {
   };
   const shown = () => {
     const drawn = tree();
-    const switches = elementsIn(drawn, (element) => element.type === ToggleSwitch);
+    const switches = elementsIn(drawn).filter((element) => element.type === ToggleSwitch);
     assert.equal(switches.length, 1, `the card drew ${switches.length} switches`);
-    const dropdownValues = elementsIn(drawn, (element) => element.type === EnhancedDropdown).map(
-      (element) => element.props.value
-    );
+    const dropdownValues = elementsIn(drawn)
+      .filter((element) => element.type === EnhancedDropdown)
+      .map((element) => element.props.value);
     return { access: switches[0].props.value, dropdownValues };
   };
   return {

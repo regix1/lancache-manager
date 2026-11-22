@@ -12,9 +12,9 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// Coverage for the Xbox = NAMED-style service identity (brief §2) and the §12 Q2 evicted-named
 /// recovery fix. Xbox rides the EXISTING Blizzard/Riot named-game machinery with NO new identity
-/// bucket: a matched Xbox download is <c>Service='xbox'</c>, <c>GameAppId=NULL</c>,
+/// bucket: a matched Xbox download is <c>Service='xbox'</c>, <c>SteamAppId=NULL</c>,
 /// <c>EpicAppId=NULL</c>, <c>GameName=&lt;title&gt;</c> (the detection row carries
-/// <c>GameAppId=0</c>, never null). These tests therefore parameterize over xbox/blizzard/riot to
+/// <c>SteamAppId=0</c>, never null). These tests therefore parameterize over xbox/blizzard/riot to
 /// prove the code contains NO per-service hardcoding - Xbox is correct exactly because it is
 /// indistinguishable from the already-shipped named services.
 ///
@@ -49,9 +49,9 @@ public class XboxNamedDetectionEvictionTests
             NullLogger<GameCacheDetectionDataService>.Instance);
 
     /// <summary>
-    /// A named-game Download in the EVICTED state: GameAppId/EpicAppId null, Service set,
-    /// GameName populated, IsEvicted=true. This is the row shape a matched Xbox (or Blizzard/Riot)
-    /// download takes after its cache is evicted.
+    /// A named-game Download in the EVICTED state: SteamAppId/EpicAppId null, Service set,
+    /// GameName populated, the game's key in its service's key column, IsEvicted=true. This is the
+    /// row shape a matched Xbox (or Blizzard/Riot) download takes after its cache is evicted.
     /// </summary>
     private static Download EvictedNamedDownload(string service, string gameName)
         => new Download
@@ -64,23 +64,29 @@ public class XboxNamedDetectionEvictionTests
             CacheMissBytes = 1,
             IsActive = false,
             IsEvicted = true,
-            GameAppId = null,
+            SteamAppId = null,
             EpicAppId = null,
             GameName = gameName,
+            BattleNetAppId = service == "blizzard" ? "9N1" : null,
+            RiotAppId = service == "riot" ? "9N1" : null,
+            XboxAppId = service == "xbox" ? "9N1" : null,
             Datasource = "default"
         };
 
     /// <summary>
-    /// An ACTIVE named-game detection row (GameAppId=0, EpicAppId=null, Service+GameName set),
+    /// An ACTIVE named-game detection row (SteamAppId=0, EpicAppId=null, Service+GameName set),
     /// the shape that shows in the Game Cache Detection grid and that named-game removal must delete.
     /// </summary>
-    private static CachedGameDetection NamedDetectionRow(string service, string gameName)
+    private static CachedGameDetection NamedDetectionRow(string service, string gameName, string? gameKey = null)
         => new CachedGameDetection
         {
-            GameAppId = 0,
+            SteamAppId = 0,
             EpicAppId = null,
             Service = service,
             GameName = gameName,
+            BattleNetAppId = service == "blizzard" ? gameKey : null,
+            RiotAppId = service == "riot" ? gameKey : null,
+            XboxAppId = service == "xbox" ? gameKey : null,
             CacheFilesFound = 1,
             TotalSizeBytes = 1,
             IsEvicted = false,
@@ -92,7 +98,7 @@ public class XboxNamedDetectionEvictionTests
     // Identity key. Xbox flows through the named arm of GamesOnDiskCalculator.GetGameKey
     // (the public twin of the private GameCacheDetectionService.BuildGameIdentityKey, per its
     // docstring) producing `named:xbox<sep><name>` with NO new `xbox:` arm - byte-identical in shape
-    // to Blizzard/Riot. No synthetic appId: a non-zero GameAppId would route to `steam:`.
+    // to Blizzard/Riot. No synthetic appId: a non-zero SteamAppId would route to `steam:`.
     // -----------------------------------------------------------------------------------------
 
     [Theory]
@@ -103,7 +109,7 @@ public class XboxNamedDetectionEvictionTests
     {
         var game = new GameCacheInfo
         {
-            GameAppId = 0, // named detection sentinel
+            SteamAppId = 0, // named detection sentinel
             Service = service,
             GameName = gameName,
             EpicAppId = null
@@ -123,7 +129,7 @@ public class XboxNamedDetectionEvictionTests
     {
         string Key(string svc) => GamesOnDiskCalculator.GetGameKey(new GameCacheInfo
         {
-            GameAppId = 0,
+            SteamAppId = 0,
             Service = svc,
             GameName = "Same Title"
         });
@@ -165,9 +171,9 @@ public class XboxNamedDetectionEvictionTests
 
         await using var assert = new AppDbContext(options);
 
-        // Part B: the named game recovered as a (GameAppId=0, Service, GameName) detection row.
+        // Part B: the named game recovered as a (SteamAppId=0, Service, GameName) detection row.
         var gameRow = await assert.CachedGameDetections.SingleOrDefaultAsync(
-            g => g.GameAppId == 0 && g.Service == service && g.GameName == gameName);
+            g => g.SteamAppId == 0 && g.Service == service && g.GameName == gameName);
         Assert.NotNull(gameRow);
         Assert.True(gameRow!.IsEvicted);
         Assert.Null(gameRow.EpicAppId);
@@ -181,7 +187,7 @@ public class XboxNamedDetectionEvictionTests
     }
 
     /// <summary>
-    /// §12 Q2 dedup: recovery keys on (GameAppId==0, Service, GameName), NOT the NULLS-DISTINCT
+    /// §12 Q2 dedup: recovery keys on (SteamAppId==0, Service, GameKey), NOT the NULLS-DISTINCT
     /// unique index (all named rows share (0, NULL) so the index never dedups them). A second
     /// reconciliation pass must NOT create a duplicate detection row.
     /// </summary>
@@ -206,7 +212,7 @@ public class XboxNamedDetectionEvictionTests
 
         await using var assert = new AppDbContext(options);
         var count = await assert.CachedGameDetections
-            .CountAsync(g => g.GameAppId == 0 && g.Service == "xbox" && g.GameName == "Forza Horizon 5");
+            .CountAsync(g => g.SteamAppId == 0 && g.Service == "xbox" && g.GameName == "Forza Horizon 5");
         Assert.Equal(1, count);
     }
 
@@ -226,9 +232,10 @@ public class XboxNamedDetectionEvictionTests
             // The named detection row is already present, so games-recovery would be a no-op.
             seed.CachedGameDetections.Add(new CachedGameDetection
             {
-                GameAppId = 0,
+                SteamAppId = 0,
                 GameName = "Sea of Thieves",
                 Service = "xbox",
+                XboxAppId = "9N1",
                 EpicAppId = null,
                 CacheFilesFound = 0,
                 TotalSizeBytes = 0,
@@ -271,7 +278,7 @@ public class XboxNamedDetectionEvictionTests
                 CacheMissBytes = 1,
                 IsActive = false,
                 IsEvicted = true,
-                GameAppId = null,
+                SteamAppId = null,
                 EpicAppId = null,
                 GameName = null, // bare service download, not a named game
                 Datasource = "default"
@@ -371,8 +378,8 @@ public class XboxNamedDetectionEvictionTests
     // Active named-game REMOVAL detection-row cleanup. Regression guard for the bug where removing
     // an Xbox named game (e.g. "Minecraft for Windows") succeeded on disk/DB but the detection row
     // survived, so the game kept showing in the Game Cache Detection grid after the frontend refetch.
-    // The Steam removal deleted its row by GameAppId; the named removal was missing the equivalent
-    // (Service, GameName) cleanup. Parameterized to prove the fix is service-agnostic.
+    // The Steam removal deleted its row by SteamAppId; the named removal was missing the equivalent
+    // (Service, GameKey) cleanup. Parameterized to prove the fix is service-agnostic.
     // -----------------------------------------------------------------------------------------
 
     [Theory]
@@ -386,13 +393,13 @@ public class XboxNamedDetectionEvictionTests
 
         await using (var seed = new AppDbContext(options))
         {
-            seed.CachedGameDetections.Add(NamedDetectionRow(service, gameName));                 // target
-            seed.CachedGameDetections.Add(NamedDetectionRow(service, "Some Other Game"));         // same service, other game
-            seed.CachedGameDetections.Add(NamedDetectionRow(otherNamedService, gameName));        // same name, other service
+            seed.CachedGameDetections.Add(NamedDetectionRow(service, gameName, "target"));               // target
+            seed.CachedGameDetections.Add(NamedDetectionRow(service, "Some Other Game", "other"));      // same service, other game
+            seed.CachedGameDetections.Add(NamedDetectionRow(otherNamedService, gameName, "target"));    // same name and key, other service
             // Steam + Epic rows that happen to share the name must survive (identity differs).
             seed.CachedGameDetections.Add(new CachedGameDetection
             {
-                GameAppId = 730,
+                SteamAppId = 730,
                 EpicAppId = null,
                 Service = "steam",
                 GameName = gameName,
@@ -401,7 +408,7 @@ public class XboxNamedDetectionEvictionTests
             });
             seed.CachedGameDetections.Add(new CachedGameDetection
             {
-                GameAppId = 0,
+                SteamAppId = 0,
                 EpicAppId = "epic-123",
                 Service = "epicgames",
                 GameName = gameName,
@@ -413,21 +420,21 @@ public class XboxNamedDetectionEvictionTests
 
         var dataService = NewDataService(options);
 
-        await dataService.RemoveNamedGameFromCacheAsync(service, gameName);
+        await dataService.RemoveNamedGameFromCacheAsync(service, "target");
 
         await using var assert = new AppDbContext(options);
 
         // Target named row is gone.
         Assert.False(await assert.CachedGameDetections.AnyAsync(
-            g => g.GameAppId == 0 && g.EpicAppId == null && g.Service == service && g.GameName == gameName));
+            g => g.SteamAppId == 0 && g.EpicAppId == null && g.Service == service && g.GameName == gameName));
         // Same-service, different-game survives.
         Assert.True(await assert.CachedGameDetections.AnyAsync(
             g => g.Service == service && g.GameName == "Some Other Game"));
         // Same-name, different named service survives.
         Assert.True(await assert.CachedGameDetections.AnyAsync(
-            g => g.GameAppId == 0 && g.EpicAppId == null && g.Service == otherNamedService && g.GameName == gameName));
+            g => g.SteamAppId == 0 && g.EpicAppId == null && g.Service == otherNamedService && g.GameName == gameName));
         // Steam + Epic decoys survive.
-        Assert.True(await assert.CachedGameDetections.AnyAsync(g => g.GameAppId == 730));
+        Assert.True(await assert.CachedGameDetections.AnyAsync(g => g.SteamAppId == 730));
         Assert.True(await assert.CachedGameDetections.AnyAsync(g => g.EpicAppId == "epic-123"));
     }
 
@@ -439,14 +446,14 @@ public class XboxNamedDetectionEvictionTests
         await using (var seed = new AppDbContext(options))
         {
             // Stored lowercase, as the Xbox cache-split writes it.
-            seed.CachedGameDetections.Add(NamedDetectionRow("xbox", "Forza Horizon 5"));
+            seed.CachedGameDetections.Add(NamedDetectionRow("xbox", "Forza Horizon 5", "9NFORZA5"));
             await seed.SaveChangesAsync();
         }
 
         var dataService = NewDataService(options);
 
         // Caller passes mixed case; the stored row is lowercase.
-        await dataService.RemoveNamedGameFromCacheAsync("Xbox", "Forza Horizon 5");
+        await dataService.RemoveNamedGameFromCacheAsync("Xbox", "9NFORZA5");
 
         await using var assert = new AppDbContext(options);
         Assert.Empty(assert.CachedGameDetections);
@@ -459,13 +466,13 @@ public class XboxNamedDetectionEvictionTests
 
         await using (var seed = new AppDbContext(options))
         {
-            seed.CachedGameDetections.Add(NamedDetectionRow("xbox", "Halo Infinite"));
+            seed.CachedGameDetections.Add(NamedDetectionRow("xbox", "Halo Infinite", "9NHALOINF"));
             await seed.SaveChangesAsync();
         }
 
         var dataService = NewDataService(options);
 
-        await dataService.RemoveNamedGameFromCacheAsync("xbox", "Not Present");
+        await dataService.RemoveNamedGameFromCacheAsync("xbox", "9NNOTPRESENT");
 
         await using var assert = new AppDbContext(options);
         Assert.Equal(1, await assert.CachedGameDetections.CountAsync());
@@ -474,7 +481,7 @@ public class XboxNamedDetectionEvictionTests
     // -----------------------------------------------------------------------------------------
     // Startup reconciliation. ReconcileDetectionDataAsync ends with a cleanup that drops rows no
     // identity can address. Its predicate has to spare the named identity, which is the SAME
-    // (GameAppId=0, EpicAppId=null) shape - the difference is that a named row carries a title in
+    // (SteamAppId=0, EpicAppId=null) shape - the difference is that a named row carries a title in
     // GameName. Without that distinction every Xbox/Blizzard/Riot row is deleted on every boot, and
     // nothing restores it: the startup rescan is skipped while any Steam row survives, and a named
     // detection row has no product id to re-resolve from.
@@ -498,7 +505,7 @@ public class XboxNamedDetectionEvictionTests
             // rescan is skipped whenever any detection row survives.
             seed.CachedGameDetections.Add(new CachedGameDetection
             {
-                GameAppId = 730,
+                SteamAppId = 730,
                 EpicAppId = null,
                 Service = "steam",
                 GameName = "Counter-Strike 2",
@@ -510,7 +517,7 @@ public class XboxNamedDetectionEvictionTests
             // address it and no scan can refill it.
             seed.CachedGameDetections.Add(new CachedGameDetection
             {
-                GameAppId = 0,
+                SteamAppId = 0,
                 EpicAppId = null,
                 Service = service,
                 GameName = "",
@@ -535,8 +542,8 @@ public class XboxNamedDetectionEvictionTests
         await using var assert = new AppDbContext(options);
 
         Assert.True(await assert.CachedGameDetections.AnyAsync(
-            g => g.GameAppId == 0 && g.EpicAppId == null && g.Service == service && g.GameName == gameName));
-        Assert.True(await assert.CachedGameDetections.AnyAsync(g => g.GameAppId == 730));
+            g => g.SteamAppId == 0 && g.EpicAppId == null && g.Service == service && g.GameName == gameName));
+        Assert.True(await assert.CachedGameDetections.AnyAsync(g => g.SteamAppId == 730));
         Assert.False(await assert.CachedGameDetections.AnyAsync(g => g.GameName == ""));
     }
 
@@ -570,7 +577,14 @@ public class XboxNamedDetectionEvictionTests
             operationTracker: null!,
             CacheScanGateHarness.Idle(),
             new LancacheManager.Infrastructure.Services.StateService(NullLogger<LancacheManager.Infrastructure.Services.StateService>.Instance, pathResolver, null!, null!),
-            conflictChecker: null!);
+            conflictChecker: null!,
+            battleNetStartupPass: new LancacheManager.Infrastructure.Services.BattleNetMappingStartupResolveService(
+                new LancacheManager.Core.Services.BattleNet.BattleNetMappingService(
+                    dbContextFactory,
+                    notifications: null!,
+                    operationTracker: null!,
+                    NullLogger<LancacheManager.Core.Services.BattleNet.BattleNetMappingService>.Instance),
+                NullLogger<LancacheManager.Infrastructure.Services.BattleNetMappingStartupResolveService>.Instance));
     }
 
     private sealed class TempDirPathResolver : PathResolverBase

@@ -221,7 +221,7 @@ impl HttpDetailedParser {
     /// for a DNS check; the produced `LogEntry` only carries `cdn_host` for the riot service.
     /// Returns None when the line is not an http-detailed record.
     #[allow(dead_code)] // used by the content scan in log_service_manager; other binaries share this module
-    pub(crate) fn extract_host_and_user_agent(&self, line: &str) -> Option<(String, String)> {
+    pub fn extract_host_and_user_agent(&self, line: &str) -> Option<(String, String)> {
         let record = self.capture(line)?;
         Some((record.host.to_string(), record.user_agent.to_string()))
     }

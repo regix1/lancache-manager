@@ -41,6 +41,7 @@ export interface SignalRProviderProps {
 export const SIGNALR_EVENTS = [
   // Downloads
   'DownloadsRefresh',
+  'DownloadHistoryChanged',
   'DownloadHistoryMergeComplete',
   'DownloadSpeedUpdate',
   'CacheScanBlockedChanged',
@@ -110,12 +111,14 @@ export const SIGNALR_EVENTS = [
   // Prefill traffic separation turned on or off
   'PrefillTrafficSettingChanged',
 
+  // Evicted display mode saved
+  'EvictionSettingsChanged',
+
   // Events
   'EventCreated',
   'EventUpdated',
   'EventDeleted',
   'EventsCleared',
-  'DownloadTagged',
 
   // Sessions
   'UserSessionCreated',
@@ -331,8 +334,14 @@ export const SIGNALR_REFRESH_EVENTS = [
   // User action completions
   // The one-time download-history merge deletes rows that every range may list.
   'DownloadHistoryMergeComplete',
+  // A reset, removal or rename of rows of any age.
+  'DownloadHistoryChanged',
+  // An event's dates decide which downloads it covers.
+  'EventUpdated',
   // The prefill setting changes which rows count in every range and which the lists show.
   'PrefillTrafficSettingChanged',
+  // The evicted display mode changes which rows every range shows.
+  'EvictionSettingsChanged',
   'DepotMappingComplete',
   'LogRemovalComplete',
   'CorruptionRemovalComplete',
@@ -442,19 +451,23 @@ export interface LogRemovalCompleteEvent {
 }
 
 export interface GameRemovalStartedEvent extends OperationEvent {
-  gameAppId: number | null;
+  steamAppId: number | null;
   epicAppId: string | null;
   gameName: string;
   service: string | null;
+  // The Blizzard, Riot or Xbox game key; null for other games and for a removal sent without one.
+  gameKey?: string | null;
   stageKey: string;
   timestamp: string;
 }
 export interface GameRemovalProgressEvent extends OperationEvent {
   percentComplete: number;
-  gameAppId: number | null;
+  steamAppId: number | null;
   epicAppId: string | null;
   gameName: string;
   service: string | null;
+  // The Blizzard, Riot or Xbox game key; null for other games and for a removal sent without one.
+  gameKey?: string | null;
   /** @deprecated use stageKey instead */
   message?: string;
   filesDeleted?: number;
@@ -468,7 +481,7 @@ export interface GameRemovalCompleteEvent extends OperationEvent {
   canceled?: boolean;
   /** The run completed but a failed datasource still holds the files, so the entry stays listed. */
   entityKept?: boolean;
-  gameAppId: number | null;
+  steamAppId: number | null;
   epicAppId: string | null;
   gameName?: string;
   filesDeleted?: number;
@@ -648,7 +661,38 @@ export interface DatabaseResetProgressEvent extends OperationEvent {
   status: OperationStatus;
   /** @deprecated use stageKey instead */
   message?: string;
+  /**
+   * The table keys the reset clears, sent on its failed ending once they are known (null on every
+   * other report). Plain strings: the server sends every key it resolved, some of which
+   * `DatabaseResetTableId` has no label for.
+   */
+  resetTables: string[] | null;
 }
+/** Reset table keys a page reads rows of, or a progress report names as cleared. */
+export type DatabaseResetTableId =
+  | 'BannedPrefillUsers'
+  | 'CachedDetectionSummaries'
+  | 'CachedGameDetections'
+  | 'CachedServiceDetections'
+  | 'CacheSnapshots'
+  | 'ClientGroupMembers'
+  | 'ClientGroups'
+  | 'CorruptionEvidence'
+  | 'EpicCdnPatterns'
+  | 'EpicGameMappings'
+  | 'Events'
+  | 'EvictionScanCheckpoints'
+  | 'GameImages'
+  | 'IdentityAuditEntries'
+  | 'PrefillAddressProbes'
+  | 'PrefillCachedApps'
+  | 'PrefillCachedDepots'
+  | 'PrefillHistoryEntries'
+  | 'PrefillSessions'
+  | 'ScheduleExecutions'
+  | 'UserPreferences'
+  | 'XboxCdnPatterns'
+  | 'XboxGameMappings';
 /**
  * Terminal `DatabaseResetComplete` payload (camelCase, mirrors the backend
  * `SignalRNotifications.DatabaseResetComplete` record). Emitted exactly once via
@@ -1231,6 +1275,28 @@ export function isSkippedRun(event: { status?: OperationStatus }): boolean {
   return event.status === 'skipped';
 }
 
+/**
+ * A table key a failed reset can name. The corruption cache is two server tables that its progress
+ * reports label `CorruptionEvidence`, so its failed ending names the two tables instead.
+ */
+export type ResetTableKey =
+  | DatabaseResetTableId
+  | 'CachedCorruptionDetections'
+  | 'CachedCorruptionScans';
+
+/**
+ * True when a database reset ended failed after naming one of `tables`. Its delete can still have
+ * committed (the commit reply was lost), so a reader of those tables reads them again.
+ */
+export function failedResetIncludes(
+  event: DatabaseResetProgressEvent,
+  tables: readonly ResetTableKey[]
+): boolean {
+  return (
+    event.status === 'failed' &&
+    tables.some((table: ResetTableKey) => event.resetTables?.includes(table) === true)
+  );
+}
 export interface EvictionScanCompleteEvent extends OperationEvent {
   success: boolean;
   /** @deprecated use stageKey instead. The C# records never emit this. */
@@ -1380,8 +1446,10 @@ export interface EvictionRemovalStartedEvent extends OperationEvent {
   /** @deprecated use stageKey instead */
   message?: string;
   gameName?: string;
-  gameAppId?: string;
+  steamAppId?: string;
   epicAppId?: string;
+  // The Blizzard, Riot or Xbox game key of a named removal; null when it was sent without one.
+  gameKey?: string | null;
 }
 
 export interface EvictionRemovalProgressEvent extends OperationEvent {

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { dashboardBatch } from './live-refetch-harness.mjs';
+import { showTab } from './tab-page.mjs';
 import {
   builtAppOrigin,
-  declaredValue,
   fakeHub,
   server,
   settle,
@@ -15,8 +16,6 @@ import {
 // no download recorded yet. Each test reads one thing a visitor sees there: the words on a card or
 // a button, whether a label holds to one line, and how tall a control or its tap area is. Runs only
 // with PLAYWRIGHT_PATH set to a playwright-core install whose Chromium is downloaded.
-
-const navigateToTab = declaredValue('src/utils/constants.ts', 'APP_EVENTS').NAVIGATE_TO_TAB;
 
 const answers = (visitor) => ({
   '/api/auth/status': {
@@ -74,21 +73,7 @@ const answers = (visitor) => ({
   },
   '/api/system/default-guest-refresh-rate': { locked: false, refreshRate: 'STANDARD' },
   // Nothing downloaded yet: the Downloads and Service Analytics cards show their empty states.
-  '/api/dashboard/batch': {
-    cache: null,
-    clients: [],
-    services: [],
-    dashboard: null,
-    downloadTotals: null,
-    filteredDownloadTotals: null,
-    serviceOptions: [],
-    clientOptions: [],
-    recentDownloads: { groups: [], rows: [] },
-    detection: { hasCachedResults: false },
-    sparklines: null,
-    hourlyActivity: null,
-    cacheSnapshot: null
-  }
+  '/api/dashboard/batch': dashboardBatch()
 });
 
 /** Opens the app in `language` as `visitor` ('guest' or 'signed-out') at `width` by 900. */
@@ -106,16 +91,6 @@ const openApp = async (browser, { visitor, language, width }) => {
   await fakeHub(page);
   await page.goto(`${builtAppOrigin}/`);
   return { context, page };
-};
-
-/** Shows the guest tab named by its id, the way the app's own links between pages do. */
-const showTab = async (page, tab) => {
-  await page.evaluate(
-    ({ name, chosen }) =>
-      globalThis.dispatchEvent(new globalThis.CustomEvent(name, { detail: { tab: chosen } })),
-    { name: navigateToTab, chosen: tab }
-  );
-  await page.evaluate(settle);
 };
 
 const showWidth = async (page, width) => {

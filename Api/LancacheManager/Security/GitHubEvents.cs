@@ -182,16 +182,44 @@ public sealed class GitHubEvents : OAuthEvents
                 OidcEvents.RedirectFailure(context, "expired", returnToSetup: true);
                 return;
             }
-            await _signInService.RetireSharedSessionAsync(context.HttpContext);
             _oauthOptions.TryRemove(AccessService.GitHubScheme);
             _oauthOptions.TryRemove(AccessService.GitHubSetupScheme);
+            await _signInService.RetireSharedSessionAsync(context.HttpContext);
+            // A deferred owner's setup runs before the account database exists, so no session exists yet.
+            if (signIn is not null)
+            {
+                try
+                {
+                    await _signInService.EndSessionsTheModeRefusesAsync(context.HttpContext, signIn);
+                }
+                catch (Exception ex) when (ex is not ValidationException)
+                {
+                    // The new session is already taken back out; the saved login stays, and the sessions its mode
+                    // refuses are ended at the next start.
+                    _logger.LogWarning(ex, "GitHub sign-in could not end the sessions the saved sign-in mode refuses");
+                    OidcEvents.RedirectFailure(context, "unavailable", returnToSetup: true);
+                    return;
+                }
+            }
         }
 
         if (signIn is not null)
         {
-            await _signInService.EndGuestSessionAsync(held, context.HttpContext, signIn);
+            try
+            {
+                await _signInService.EndGuestSessionAsync(held, context.HttpContext, signIn);
+                await _signInService.EndReplacedSessionAsync(held, context.HttpContext, signIn);
+            }
+            catch (Exception ex) when (ex is not ValidationException)
+            {
+                // The new session is already taken back out and its cookie is not set, so the browser keeps the
+                // session it held; this runs after the handler's own error handling, so the failure is answered here
+                // as the one at the session's creation is.
+                _logger.LogWarning(ex, "GitHub sign-in could not end the session this browser held");
+                OidcEvents.RedirectFailure(context, "unavailable", setup || ownerOnly);
+                return;
+            }
             _signInService.SetSessionCookie(context.HttpContext, signIn);
-            await _signInService.EndReplacedSessionAsync(held, context.HttpContext);
         }
 
         context.HandleResponse();

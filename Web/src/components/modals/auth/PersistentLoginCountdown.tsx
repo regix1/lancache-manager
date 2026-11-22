@@ -4,8 +4,8 @@ import { useCountdownTimer } from '@hooks/useCountdownTimer';
 import { formatTimeRemaining } from '@components/features/prefill/types';
 
 interface PersistentLoginCountdownProps {
-  /** Epoch ms the current login attempt expires at (`PersistentLoginStoreState.loginDeadline`).
-   *  `null` means no clock is running - including right after a page reload, before a restored
+  /** Milliseconds since 1970-01-01 UTC at which the current login attempt expires
+   *  (`PersistentLoginStoreState.loginDeadline`). `null` means no clock is running - including right after a page reload, before a restored
    *  challenge (if any) gets its own timeout armed - so nothing renders rather than a fabricated
    *  value. */
   deadline: number | null;

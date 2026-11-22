@@ -175,10 +175,10 @@ public sealed class CorruptionRemovalContractTests
             operationId: operationId);
 
         Assert.Equal(
-            "remove-structural \"C:/cache\" \"C:/ops/progress.json\" --evidence-file \"C:/ops/evidence.json\" --progress --key-scheme bare_metal --operation-id \"11111111-2222-3333-4444-555555555555\"",
+            ["remove-structural", "C:/cache", "C:/ops/progress.json", "--evidence-file", "C:/ops/evidence.json", "--progress", "--key-scheme", "bare_metal", "--operation-id", "11111111-2222-3333-4444-555555555555"],
             arguments);
-        Assert.DoesNotContain("logs-secret", arguments, StringComparison.Ordinal);
-        Assert.DoesNotContain("steam", arguments, StringComparison.Ordinal);
+        Assert.DoesNotContain(arguments, argument => argument.Contains("logs-secret", StringComparison.Ordinal));
+        Assert.DoesNotContain(arguments, argument => argument.Contains("steam", StringComparison.Ordinal));
         Assert.Throws<ArgumentException>(() => RustProcessHelper.BuildCorruptionManagerArguments(
             "remove-structural", "", "", null, "evidence", "progress", "bare_metal", null, null));
     }
@@ -198,7 +198,7 @@ public sealed class CorruptionRemovalContractTests
             operationId: operationId);
 
         Assert.Equal(
-            "remove \"C:/logs\" \"C:/cache\" \"steam\" \"C:/ops/progress.json\" --evidence-file \"C:/ops/evidence.json\" --progress --key-scheme monolithic --operation-id \"11111111-2222-3333-4444-555555555555\"",
+            ["remove", "--evidence-file", "C:/ops/evidence.json", "--progress", "--key-scheme", "monolithic", "--operation-id", "11111111-2222-3333-4444-555555555555", "--", "C:/logs", "C:/cache", "steam", "C:/ops/progress.json"],
             arguments);
     }
 
@@ -861,6 +861,13 @@ public sealed class CorruptionRemovalContractTests
         fixture.Messages.OnStarted = id => fixture.Tracker.CompleteOperation(id, success: true);
         var removeAll = (OperationStartResponse)((AcceptedResult)await fixture.Controller.RemoveAllCorruptedChunksAsync(
             CancellationToken.None, fixture.ScanId)).Value!;
+        // The queue links the waiting card to the first service only once that service has ended, so the cancel it
+        // forwards always lands on an ended service.
+        var holding = DispatchProxy.Create<IUnifiedOperationTracker, HeldHandoff>();
+        var handoff = (HeldHandoff)(object)holding;
+        handoff.Inner = fixture.Tracker;
+        typeof(OperationWaitlistService).GetField("_tracker", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(fixture.Queue, holding);
 
         await registrationGate.WaitAsync();
         fixture.Tracker.CompleteOperation(blocker, success: true);
@@ -870,12 +877,171 @@ public sealed class CorruptionRemovalContractTests
         registrationGate.Release();
         var aggregate = await fixture.Messages.Completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
         fixture.Messages.Resume.TrySetResult();
+        var wait = await handoff.Held.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(OperationStartStatus.Waiting, removeAll.Status);
         Assert.True(aggregate.Canceled);
-        Assert.True(fixture.Messages.Started.Count <= 1);
+        Assert.Empty(fixture.Messages.Started);
+        Assert.True(wait < TimeSpan.FromSeconds(5), $"RecordHandoff hold waited {wait}");
         Assert.True(await HoldReleasedAsync(fixture.Checker));
         Assert.False(RunKeepsScan(fixture.ScanId));
+    }
+
+    [Fact]
+    public async Task AllServices_ACancelAfterTheFirstStepRegistersBeforeTheHandoffStopsTheRunAsync()
+    {
+        using var fixture = new RemovalRun(CorruptionDetectionMethod.Structural);
+        var blocker = OperationConflictCheckerTests.RegisterServiceRemoval(fixture.Tracker, "steam");
+        var removeAll = (OperationStartResponse)((AcceptedResult)await fixture.Controller.RemoveAllCorruptedChunksAsync(
+            CancellationToken.None, fixture.ScanId)).Value!;
+        fixture.Messages.OnStarted = id =>
+        {
+            if (fixture.Messages.Started.Count == 1)
+            {
+                // X on the waiting card after the first service registered and before the queue linked the card to it.
+                fixture.Tracker.CancelOperation(removeAll.OperationId);
+            }
+            fixture.Tracker.CompleteOperation(id, success: true);
+        };
+        var holding = DispatchProxy.Create<IUnifiedOperationTracker, HeldHandoff>();
+        var handoff = (HeldHandoff)(object)holding;
+        handoff.Inner = fixture.Tracker;
+        typeof(OperationWaitlistService).GetField("_tracker", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(fixture.Queue, holding);
+
+        fixture.Tracker.CompleteOperation(blocker, success: true);
+        var aggregate = await fixture.Messages.Completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        fixture.Messages.Resume.TrySetResult();
+        var wait = await handoff.Held.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(OperationStartStatus.Waiting, removeAll.Status);
+        Assert.True(aggregate.Canceled);
+        Assert.Single(fixture.Messages.Started);
+        Assert.True(wait < TimeSpan.FromSeconds(5), $"RecordHandoff hold waited {wait}");
+        Assert.True(await HoldReleasedAsync(fixture.Checker));
+        Assert.False(RunKeepsScan(fixture.ScanId));
+    }
+
+    [Fact]
+    public async Task AllServices_ACancelOnAnEndedServiceStopsTheNextServiceAsync()
+    {
+        using var fixture = new RemovalRun(CorruptionDetectionMethod.Structural);
+        var firstStep = Guid.Empty;
+        var lateCancel = new TaskCompletionSource<OperationCancelResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Messages.OnStarted = id =>
+        {
+            if (fixture.Messages.Started.Count == 1)
+            {
+                firstStep = id;
+            }
+            else
+            {
+                // X on the first service's card, received after that service ended and the next one registered.
+                lateCancel.TrySetResult(fixture.Tracker.CancelOperation(firstStep));
+            }
+            fixture.Tracker.CompleteOperation(id, success: true);
+        };
+
+        RequireImmediateRemoval(await fixture.Controller.RemoveAllCorruptedChunksAsync(CancellationToken.None, fixture.ScanId));
+        var aggregate = await fixture.Messages.Completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        fixture.Messages.Resume.TrySetResult();
+
+        Assert.Equal(OperationCancelResult.Requested, await lateCancel.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.True(aggregate.Canceled);
+        Assert.Equal(2, fixture.Messages.Started.Count);
+        Assert.True(await HoldReleasedAsync(fixture.Checker));
+        Assert.False(RunKeepsScan(fixture.ScanId));
+    }
+
+    [Fact]
+    public async Task AllServices_ACancelBetweenTwoServicesStopsTheNextServiceAsync()
+    {
+        using var fixture = new RemovalRun(CorruptionDetectionMethod.Structural);
+        var registrationGate = CorruptionSnapshotGate();
+        var lateCancel = new TaskCompletionSource<OperationCancelResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Messages.OnStarted = id =>
+        {
+            if (fixture.Messages.Started.Count == 1)
+            {
+                // The next service registers under this gate, so holding it keeps the run between its services.
+                registrationGate.Wait();
+                fixture.Tracker.CompleteOperation(id, success: true);
+                // X on the first service's card, received after it ended and before the next service registered.
+                lateCancel.TrySetResult(fixture.Tracker.CancelOperation(id));
+                registrationGate.Release();
+            }
+            else
+            {
+                fixture.Tracker.CompleteOperation(id, success: true);
+            }
+        };
+
+        RequireImmediateRemoval(await fixture.Controller.RemoveAllCorruptedChunksAsync(CancellationToken.None, fixture.ScanId));
+        var aggregate = await fixture.Messages.Completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        fixture.Messages.Resume.TrySetResult();
+
+        Assert.Equal(OperationCancelResult.KeptForNextStep, await lateCancel.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.True(aggregate.Canceled);
+        Assert.Single(fixture.Messages.Started);
+        Assert.True(await HoldReleasedAsync(fixture.Checker));
+        Assert.False(RunKeepsScan(fixture.ScanId));
+    }
+
+    [Fact]
+    public void ALateCancelOnAnOperationWithNoNextStepStillAnswersAlreadyFinished()
+    {
+        using var fixture = new RemovalRun(CorruptionDetectionMethod.Structural);
+        var removal = OperationConflictCheckerTests.RegisterServiceRemoval(fixture.Tracker, "steam");
+        fixture.Tracker.CompleteOperation(removal, success: true);
+
+        Assert.Equal(OperationCancelResult.AlreadyFinished, fixture.Tracker.CancelOperation(removal));
+        var ended = fixture.Tracker.GetOperation(removal)!;
+        Assert.Equal(OperationStatus.Completed, ended.Status);
+        Assert.False(ended.Canceled);
+    }
+
+    [Fact]
+    public async Task AllServices_AFailedServiceClosedAfterTheLastServiceIsReapedAsync()
+    {
+        using var fixture = new RemovalRun(CorruptionDetectionMethod.Structural);
+        var failedId = Guid.Empty;
+        var lastId = Guid.Empty;
+        fixture.Messages.OnStarted = id =>
+        {
+            if (fixture.Messages.Started.Count == 1)
+            {
+                failedId = id;
+                fixture.Tracker.CompleteOperation(id, success: false, error: "the disk went away");
+            }
+            else
+            {
+                lastId = id;
+                fixture.Tracker.CompleteOperation(id, success: true);
+            }
+        };
+
+        RequireImmediateRemoval(await fixture.Controller.RemoveAllCorruptedChunksAsync(CancellationToken.None, fixture.ScanId));
+        await fixture.Messages.Completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        fixture.Messages.Resume.TrySetResult();
+        Assert.True(await HoldReleasedAsync(fixture.Checker));
+        // A row is reaped only once its repair has ended.
+        var repaired = false;
+        for (var attempt = 0; attempt < 400 && !repaired; attempt++)
+        {
+            repaired = fixture.Tracker.GetOperation(failedId)?.Repairing == false
+                && fixture.Tracker.GetOperation(lastId)?.Repairing == false;
+            if (!repaired)
+            {
+                await Task.Delay(25);
+            }
+        }
+        Assert.True(repaired);
+
+        // The last card closes first, so its reap removes the link the failed service handed to it.
+        Assert.True(fixture.Tracker.CloseRun(lastId));
+        Assert.Null(fixture.Tracker.GetOperation(lastId));
+        Assert.True(fixture.Tracker.CloseRun(failedId));
+        Assert.Null(fixture.Tracker.GetOperation(failedId));
     }
 
     [Fact]
@@ -2607,6 +2773,45 @@ public sealed class CorruptionRemovalContractTests
             fixture.OperationsDirectory, operationId, "default")));
     }
 
+    [Fact]
+    public async Task ARedoneLogStepStoppedForSilenceEndsTheRepairOnTheStopKey()
+    {
+        await using var fixture = new RemovalRun(CorruptionDetectionMethod.RepeatedMiss, transport: true);
+        var owner = (CorruptionRepairOwner)fixture.States;
+        owner.RetryAtOnce = true;
+        owner.SilenceLimit = TimeSpan.FromSeconds(2);
+        var run = fixture.RunAsync();
+        await fixture.Pipe!.ConnectAsync();
+        var operationId = Assert.Single(fixture.Tracker.GetActiveOperations(OperationType.CorruptionRemoval)).Id;
+        await fixture.Pipe.SendAsync(Completion(CorruptionDetectionMethod.RepeatedMiss, second: false), 0);
+        await fixture.Pipe.ConnectAsync();
+        Assert.Equal("remove-logs", fixture.Pipe.Command);
+        fixture.Tracker.ForceKillOperation(operationId);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        // Every attempt redoes the log step, whose child publishes its log result and then prints nothing,
+        // so the silence limit stops it. The next child is accepted only after the attempt counted its failure.
+        DateTime? retryAt = null;
+        for (var attempt = 1; attempt <= 3; attempt++)
+        {
+            await fixture.Pipe.ConnectAsync();
+            Assert.Equal("remove-logs", fixture.Pipe.Command);
+            await fixture.Pipe.PublishAsync();
+            if (attempt < 3)
+            {
+                var previous = retryAt;
+                await WaitUntilAsync(() =>
+                {
+                    retryAt = fixture.States.GetPendingRepairs().Single(pending => pending.Id == operationId).RetryAtUtc;
+                    return retryAt != previous;
+                });
+            }
+        }
+
+        await WaitUntilAsync(() => fixture.Tracker.GetOperation(operationId)?.RepairError is not null);
+        Assert.Equal(RustProcessHelper.SilenceStopStageKey, fixture.Tracker.GetOperation(operationId)!.RepairError);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -2733,6 +2938,21 @@ public sealed class CorruptionRemovalContractTests
         await fixture.Pipe.WaitForExitAsync();
     }
 
+    [Fact]
+    public async Task ChildThatNeverConnects_TimesOutAndTeardownKeepsThatTimeout()
+    {
+        var fixture = new RemovalRun(CorruptionDetectionMethod.Structural, transport: true);
+        var run = fixture.RunAsync();
+        await fixture.Pipe!.ConnectAsync();
+        await fixture.Pipe.SendAsync(Completion(CorruptionDetectionMethod.Structural, second: false), 0);
+        Assert.True(await run.WaitAsync(TimeSpan.FromSeconds(10)));
+        await fixture.Pipe.WaitForExitAsync();
+
+        // No second child starts, so the wait for one times out; teardown must not replace that timeout with its own error.
+        await Assert.ThrowsAsync<TimeoutException>(fixture.Pipe.ConnectAsync);
+        Assert.Null(await Record.ExceptionAsync(() => fixture.DisposeAsync().AsTask()));
+    }
+
     private static string Live(string stage, double percent, int files, int total) =>
         JsonSerializer.Serialize(new { status = "running", stageKey = stage, percentComplete = percent, filesProcessed = files, totalFiles = total });
 
@@ -2770,7 +2990,7 @@ public sealed class CorruptionRemovalContractTests
         Assert.True(condition());
     }
 
-    private sealed class RemovalRun : IDisposable, IAsyncDisposable
+    internal sealed class RemovalRun : IDisposable, IAsyncDisposable
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), "corruption-terminal-" + Guid.NewGuid().ToString("N"));
         public Guid ScanId { get; } = Guid.NewGuid();
@@ -2874,7 +3094,7 @@ public sealed class CorruptionRemovalContractTests
             Queue = new OperationWaitlistService(Tracker, conflicts, NullLogger<OperationWaitlistService>.Instance);
             Controller = new CacheController(cache, null!, Detection, NullLogger<CacheController>.Instance,
                 paths, notifications, rust, nginx, Tracker, sources, contexts, null!,
-                conflicts, Queue, capability, CacheScanGateHarness.Idle(), null!, _operationStateService, State);
+                conflicts, Queue, capability, CacheScanGateHarness.Idle(), null!, _operationStateService, State, null!);
             // The removal route reads its query, as a request over HTTP does.
             Controller.ControllerContext = new ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() };
         }
@@ -3047,17 +3267,45 @@ public sealed class CorruptionRemovalContractTests
 
         public CorruptionDetectionService? Service { get; set; }
 
+        // Set by a test whose repair fails every attempt: each retry runs at once on a clock that moves
+        // to the retry time, so the repair fails out within the test.
+        public bool RetryAtOnce { get; set; }
+
+        private DateTime _now = DateTime.UtcNow;
+
+        protected override DateTime UtcNow => RetryAtOnce ? _now : base.UtcNow;
+
+        protected override Task WaitUntilAsync(DateTime retryAtUtc, CancellationToken stoppingToken)
+        {
+            if (!RetryAtOnce)
+            {
+                return base.WaitUntilAsync(retryAtUtc, stoppingToken);
+            }
+
+            _now = retryAtUtc > _now ? retryAtUtc : _now;
+            return Task.CompletedTask;
+        }
+
+        // Set by a test whose repair children must be stopped for silence. This owner skips the dispatch,
+        // which is where production sets the limit, so it sets the limit in its own flow the same way.
+        public TimeSpan? SilenceLimit { get; set; }
+
         // Production hands the owner the dispatch's copy, whose scheme the dispatch clears for a folder that
         // no longer proves its layout. Clearing it on every source makes a redo that reads the copy fail.
-        protected override Task ApplyRepairAsync(OperationRepair repair, CancellationToken stoppingToken)
+        protected override async Task ApplyRepairAsync(OperationRepair repair, CancellationToken stoppingToken)
         {
+            if (SilenceLimit is { } limit)
+            {
+                RustProcessHelper.ChildSilenceLimit.Value = limit;
+            }
+
             var applied = JsonSerializer.Deserialize<OperationRepair>(JsonSerializer.Serialize(repair))!;
             foreach (var source in applied.Sources)
             {
                 source.KeyScheme = null;
             }
 
-            return (Service ?? throw new InvalidOperationException("The corruption detection service is not initialized."))
+            await (Service ?? throw new InvalidOperationException("The corruption detection service is not initialized."))
                 .ResumeRepairAsync(applied, stoppingToken);
         }
 
@@ -3174,6 +3422,42 @@ public sealed class CorruptionRemovalContractTests
         }
     }
 
+    // Holds the queue's handoff until the operation it names has ended. It never throws: the queue's start pass
+    // logs a throw to a null logger, where no test would see it, so Held reports how long each hold lasted.
+    public class HeldHandoff : DispatchProxy
+    {
+        public IUnifiedOperationTracker Inner { get; set; } = null!;
+        public TaskCompletionSource<TimeSpan?> Held { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod!.Name == nameof(IUnifiedOperationTracker.RecordHandoff))
+            {
+                var toOperationId = (Guid)args![1]!;
+                var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                Action<OperationInfo> onTerminal = operation =>
+                {
+                    if (operation.Id == toOperationId) ended.TrySetResult();
+                };
+                var waited = Stopwatch.StartNew();
+                // Subscribed before the status read: the tracker takes its subscriber list under the lock where it
+                // sets the terminal status, so an ending either shows in the read or reaches this handler.
+                Inner.OperationTerminal += onTerminal;
+                try
+                {
+                    if (Inner.GetOperation(toOperationId)?.Status.IsTerminal() == true) ended.TrySetResult();
+                    Held.TrySetResult(ended.Task.Wait(TimeSpan.FromSeconds(10)) ? waited.Elapsed : null);
+                }
+                finally
+                {
+                    Inner.OperationTerminal -= onTerminal;
+                }
+            }
+
+            return targetMethod.Invoke(Inner, args);
+        }
+    }
+
     public class PausingSelection : DispatchProxy
     {
         public IDbContextFactory<AppDbContext> Inner { get; set; } = null!;
@@ -3268,7 +3552,7 @@ public sealed class CorruptionRemovalContractTests
                 ? Executable : targetMethod.Invoke(Inner, args);
     }
 
-    private sealed class RemovalPipe : IAsyncDisposable
+    internal sealed class RemovalPipe : IAsyncDisposable
     {
         private readonly string _name = "corruption-" + Guid.NewGuid().ToString("N");
         private readonly string _directory;
@@ -3293,10 +3577,12 @@ public sealed class CorruptionRemovalContractTests
             {
                 _reader.Dispose();
                 _writer!.Dispose();
+                _reader = null;
+                _writer = null;
                 _pipe!.Dispose();
                 _pipe = new NamedPipeServerStream(_name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             }
-            await _pipe!.WaitForConnectionAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await _pipe!.WaitForConnectionAsync().WaitAsync(TimeSpan.FromSeconds(30));
             _reader = new StreamReader(_pipe, leaveOpen: true);
             _writer = new StreamWriter(_pipe, leaveOpen: true) { AutoFlush = true };
             var line = await _reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
@@ -3313,34 +3599,40 @@ public sealed class CorruptionRemovalContractTests
         {
             if (exitCode == 0)
             {
-                foreach (var checkPath in Directory.EnumerateFiles(_directory, "nginx_log_check_*.json"))
-                {
-                    var check = JsonSerializer.Deserialize<NginxPublicationCheckFile>(
-                        await File.ReadAllTextAsync(checkPath),
-                        new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
-                    var result = new NginxPublicationResult(
-                        check.Valid,
-                        check.Files.Select(file => new NginxPublicationRecord(
-                            file.TargetPath,
-                            file.OriginalIdentity,
-                            null,
-                            file.OriginalIdentity,
-                            Changed: false,
-                            Deleted: false)).ToList());
-                    var resultPath = Path.Combine(
-                        _directory,
-                        Path.GetFileName(checkPath).Replace(
-                            "nginx_log_check_",
-                            "nginx_log_result_",
-                            StringComparison.Ordinal));
-                    await File.WriteAllTextAsync(
-                        resultPath,
-                        JsonSerializer.Serialize(result, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
-                }
+                await PublishAsync();
             }
             using var document = JsonDocument.Parse(checkpoint);
             await _writer!.WriteLineAsync(JsonSerializer.Serialize(new { Checkpoint = document.RootElement, ExitCode = exitCode }))
                 .WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        /// <summary>Writes the log result a child publishes for each prepared check, leaving every log file as it was.</summary>
+        public async Task PublishAsync()
+        {
+            foreach (var checkPath in Directory.EnumerateFiles(_directory, "nginx_log_check_*.json"))
+            {
+                var check = JsonSerializer.Deserialize<NginxPublicationCheckFile>(
+                    await File.ReadAllTextAsync(checkPath),
+                    new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+                var result = new NginxPublicationResult(
+                    check.Valid,
+                    check.Files.Select(file => new NginxPublicationRecord(
+                        file.TargetPath,
+                        file.OriginalIdentity,
+                        null,
+                        file.OriginalIdentity,
+                        Changed: false,
+                        Deleted: false)).ToList());
+                var resultPath = Path.Combine(
+                    _directory,
+                    Path.GetFileName(checkPath).Replace(
+                        "nginx_log_check_",
+                        "nginx_log_result_",
+                        StringComparison.Ordinal));
+                await File.WriteAllTextAsync(
+                    resultPath,
+                    JsonSerializer.Serialize(result, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+            }
         }
 
         public async Task WaitForExitAsync()

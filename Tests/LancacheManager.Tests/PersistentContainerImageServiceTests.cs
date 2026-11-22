@@ -113,6 +113,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         session.ContainerName = SteamPersistentContainerName;
         session.ConfiguredImage = "example/prefill:first";
         session.ImageId = "sha256:image-a";
+        session.EnvHasRequestCeiling = true;
         session.Capabilities = status;
         session.AuthState = DaemonAuthState.Authenticated;
         session.LoginSettled = true;
@@ -121,7 +122,8 @@ public sealed partial class PrefillContainerOrchestrationTests
             Id = session.ContainerId,
             Name = session.ContainerName,
             Running = true,
-            ImageId = session.ImageId
+            ImageId = session.ImageId,
+            Env = { "PREFILL_MAX_REQUESTS=128" }
         });
 
         dependencies.Configuration["Prefill:SteamDockerImage"] = "example/prefill:second";

@@ -210,16 +210,25 @@ public sealed class CacheClearRestoredWordingTests : IDisposable
     }
 
     /// <summary>
-    /// Plays cache_clear: a failing run exits with its error, and a working run writes its progress
-    /// file and prints one tick for it before it exits.
+    /// Plays cache_clear over the cache root it is given: a failing run exits with its error. A working
+    /// run that deletes files deletes them, writes its progress file and prints one tick for it; then it
+    /// either waits until the user's Cancel kills it, or writes its final progress (when it has not yet)
+    /// and exits. Its progress reports <see cref="UndeletedFiles"/> files it could not delete. With
+    /// <see cref="HeldPastCancel"/> set it is stuck: it ignores the Cancel and ends, canceled, only when
+    /// the test completes that source.
     /// </summary>
-    private sealed class FakeCleaner(IPathResolver paths) : RustProcessHelper(
+    internal sealed class FakeCleaner(IPathResolver paths) : RustProcessHelper(
         NullLogger<RustProcessHelper>.Instance,
         new ProcessManager(NullLogger<ProcessManager>.Instance),
         paths,
         operationTracker: null!)
     {
         public int ExitCode { get; set; }
+        public int FilesDeleted { get; set; } = 1;
+        public bool HeldUntilCanceled { get; set; }
+        public int UndeletedFiles { get; set; }
+        public TaskCompletionSource? HeldPastCancel { get; set; }
+        public TaskCompletionSource Running { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Action? OnStart { get; set; }
         public Action? OnTicked { get; set; }
 
@@ -231,7 +240,9 @@ public sealed class CacheClearRestoredWordingTests : IDisposable
             string processLabel = "rust")
         {
             Assert.Equal("cache_cleaner", processLabel);
-            var progressFile = Regex.Matches(start.Arguments, "\"([^\"]*)\"")[1].Groups[1].Value;
+            var quoted = Regex.Matches(start.Arguments, "\"([^\"]*)\"");
+            var cacheRoot = quoted[0].Groups[1].Value;
+            var progressFile = quoted[1].Groups[1].Value;
             OnStart?.Invoke();
             if (ExitCode != 0)
             {
@@ -242,27 +253,54 @@ public sealed class CacheClearRestoredWordingTests : IDisposable
                 };
             }
 
-            await File.WriteAllTextAsync(
+            var finished = false;
+            if (FilesDeleted > 0)
+            {
+                foreach (var file in Directory.EnumerateFiles(cacheRoot, "*", SearchOption.AllDirectories).ToList())
+                {
+                    File.Delete(file);
+                }
+                finished = !HeldUntilCanceled;
+                await WriteProgressAsync(progressFile, finished, cancellationToken);
+                await onProgressEvent!(new RustProgressEvent());
+                OnTicked?.Invoke();
+            }
+            Running.TrySetResult();
+            if (HeldPastCancel is { } stuck)
+            {
+                await stuck.Task;
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            if (HeldUntilCanceled)
+            {
+                // Only the user's Cancel stops it; canceling kills the real cleaner the same way.
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+            if (!finished)
+            {
+                await WriteProgressAsync(progressFile, finished: true, CancellationToken.None);
+            }
+            return new ProcessExecutionResult { ExitCode = 0 };
+        }
+
+        private Task WriteProgressAsync(string progressFile, bool finished, CancellationToken cancellationToken) =>
+            File.WriteAllTextAsync(
                 progressFile,
                 JsonSerializer.Serialize(new
                 {
-                    isProcessing = false,
-                    percentComplete = 100.0,
-                    status = "completed",
+                    isProcessing = !finished,
+                    percentComplete = finished ? 100.0 : 50.0,
+                    status = finished ? "completed" : "running",
                     stageKey = "signalr.cacheClear.progress",
                     context = new { processed = 1, totalDirs = 1, activeCount = 0 },
-                    directoriesProcessed = 1,
+                    directoriesProcessed = finished ? 1 : 0,
                     totalDirectories = 1,
-                    bytesDeleted = 4096,
-                    filesDeleted = 1,
+                    bytesDeleted = FilesDeleted * 4096L,
+                    filesDeleted = FilesDeleted,
                     activeDirectories = Array.Empty<string>(),
                     activeCount = 0,
-                    undeletedFiles = 0
+                    undeletedFiles = UndeletedFiles
                 }),
                 cancellationToken);
-            await onProgressEvent!(new RustProgressEvent());
-            OnTicked?.Invoke();
-            return new ProcessExecutionResult { ExitCode = 0 };
-        }
     }
 }

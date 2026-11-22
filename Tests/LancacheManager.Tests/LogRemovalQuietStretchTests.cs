@@ -118,8 +118,8 @@ public sealed class LogRemovalQuietStretchTests
             Func<RustProgressEvent, Task>? onProgressEvent,
             string processLabel = "rust")
         {
-            // The quoted arguments are the log directory, the service and the progress file.
-            var progressPath = start.Arguments.Split('"')[5];
+            // The progress file is the last value, after the command, the log directory and the service.
+            var progressPath = start.ArgumentList[^1];
             Directory.CreateDirectory(Path.GetDirectoryName(progressPath)!);
             await Task.Delay(wait, cancellationToken);
             foreach (var report in reports)

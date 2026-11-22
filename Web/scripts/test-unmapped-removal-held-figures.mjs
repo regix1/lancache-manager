@@ -41,8 +41,8 @@ const reactStubUrl = moduleUrl(`
 `);
 
 const passThroughUrl = moduleUrl(`
+  import { passThrough as Box } from '${new URL('./component-tree.mjs', import.meta.url)}';
   const React = globalThis.__heldFiguresReact;
-  const Box = ({ children }) => React.createElement('div', null, children);
   export const ConfirmationModal = ({ loading, confirmBusy, children }) =>
     React.createElement('div', null, loading || confirmBusy ? 'CONFIRM-BUSY' : 'CONFIRM-IDLE', children);
   export const Alert = Box;
@@ -69,6 +69,8 @@ const formattersUrl = moduleUrl(`
 `);
 
 const displayNameUrl = moduleUrl(`export const getServiceDisplayName = (service) => service;`);
+
+const gameDetectionUrl = moduleUrl(`export const detectionGameKey = () => null;`);
 
 const compileSource = (relativePath, aliasUrls) =>
   compileToUrl(relativePath, aliasUrls, { jsx: typescript.JsxEmit.React });
@@ -98,7 +100,8 @@ const { default: CacheRemovalModal } = await import(
     '@components/ui/Alert': passThroughUrl,
     '@components/ui/Button': passThroughUrl,
     '@hooks/useHeldValue': heldValueUrl,
-    '@utils/formatters': formattersUrl
+    '@utils/formatters': formattersUrl,
+    '@utils/gameDetection': gameDetectionUrl
   })
 );
 
@@ -142,8 +145,9 @@ test('a closing dialog keeps its figures when another dialog resets the shared c
 test('a closing dialog keeps its refusal when another dialog clears the shared error', () => {
   slots = [];
 
-  render({ opened: true, ...counted, error: 'Log ingestion is behind' });
-  render({ opened: false, ...counted, error: 'Log ingestion is behind' });
+  const refusal = { text: 'Log ingestion is behind', attempt: 1 };
+  render({ opened: true, ...counted, error: refusal });
+  render({ opened: false, ...counted, error: refusal });
 
   const otherDialogOpened = render({ opened: false, ...reset, error: null });
   assert.match(otherDialogOpened, /Log ingestion is behind/);
@@ -207,7 +211,11 @@ test('a closing game dialog keeps its counted figures when another dialog resets
   // A refused removal keeps the dialog open with the reason, and Confirm busy while it runs.
   slots = [];
   assert.match(renderGame({ target, ...countedGame, confirming: true }), /CONFIRM-BUSY/);
-  const refused = renderGame({ target, ...countedGame, error: 'A download is in progress' });
+  const refused = renderGame({
+    target,
+    ...countedGame,
+    error: { text: 'A download is in progress', attempt: 1 }
+  });
   assert.match(refused, /A download is in progress/);
   assert.match(refused, /CONFIRM-IDLE/);
 });

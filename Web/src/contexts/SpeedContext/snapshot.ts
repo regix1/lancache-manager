@@ -70,7 +70,11 @@ const isGameSpeed = (value: unknown): value is GameSpeed => {
     value.key.trim().length === 0 ||
     !isNonNegativeInteger(value.depotId) ||
     !isOptionalString(value.gameName) ||
-    !isOptionalPositiveInteger(value.gameAppId) ||
+    !isOptionalPositiveInteger(value.steamAppId) ||
+    !isOptionalString(value.epicAppId) ||
+    !isOptionalString(value.battleNetAppId) ||
+    !isOptionalString(value.riotAppId) ||
+    !isOptionalString(value.xboxAppId) ||
     typeof value.service !== 'string' ||
     value.service.trim().length === 0 ||
     typeof value.clientIp !== 'string' ||

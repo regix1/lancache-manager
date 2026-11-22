@@ -24,7 +24,7 @@ public partial class CacheManagementService
         string outputPrefix,
         string progressPrefix,
         string entityToken,
-        string identityArgument,
+        IReadOnlyList<string> identityArgument,
         bool requireWritableLogs,
         Guid operationId,
         Func<double, string, Task> onProgress,
@@ -61,11 +61,27 @@ public partial class CacheManagementService
                     execution,
                     () =>
                     {
+                        // One entry per argument, so a game name reaches the remover exactly as stored.
+                        // The service or game is the entity token, and it follows `--`, which clap
+                        // reads as the end of the flags, so a name that begins with "-" stays a value.
                         var startInfo = _rustProcessHelper.CreateProcessStartInfo(
                             rustBinaryPath,
-                            $"\"{datasource.LogPath}\" \"{datasource.CachePath}\" {identityArgument} \"{execution.OutputJsonPath}\" \"{execution.ProgressJsonPath}\" --progress --count-only --key-scheme {_capabilityService.GetKeySchemeWireValue(datasource)}{RustProcessHelper.SliceSizeFlag(_stateService.GetCacheSliceSizeBytes())}");
+                            [
+                                "--progress",
+                                "--count-only",
+                                "--key-scheme",
+                                _capabilityService.GetKeySchemeWireValue(datasource),
+                                .. RustProcessHelper.SliceSizeArguments(_stateService.GetCacheSliceSizeBytes()),
+                                .. identityArgument,
+                                "--",
+                                datasource.LogPath,
+                                datasource.CachePath,
+                                entityToken,
+                                execution.OutputJsonPath,
+                                execution.ProgressJsonPath
+                            ]);
                         _logger.LogInformation("{LogPrefix} Running count for datasource '{DatasourceName}': {Binary} {Args}",
-                            logPrefix, datasource.Name, rustBinaryPath, startInfo.Arguments);
+                            logPrefix, datasource.Name, rustBinaryPath, startInfo.ArgumentList);
                         return startInfo;
                     },
                     "cache_file_counter",
@@ -115,8 +131,6 @@ public partial class CacheManagementService
         Func<double, string, Task> onProgress,
         CancellationToken cancellationToken)
     {
-        serviceName = RustProcessHelper.SanitizeProcessArgument(serviceName);
-
         return RunCacheFileCountAsync(
             "[ServiceCount]",
             _pathResolver.GetRustServiceRemoverPath(),
@@ -124,7 +138,7 @@ public partial class CacheManagementService
             "service_count_output",
             "service_count",
             serviceName,
-            $"\"{serviceName}\"",
+            [],
             requireWritableLogs: true,
             operationId,
             onProgress,
@@ -132,7 +146,7 @@ public partial class CacheManagementService
     }
 
     public Task<int> CountGameCacheFilesAsync(
-        long gameAppId,
+        long steamAppId,
         Guid operationId,
         Func<double, string, Task> onProgress,
         CancellationToken cancellationToken) =>
@@ -142,8 +156,8 @@ public partial class CacheManagementService
             "Game cache remover",
             "game_count_output",
             "game_count",
-            gameAppId.ToString(CultureInfo.InvariantCulture),
-            gameAppId.ToString(CultureInfo.InvariantCulture),
+            steamAppId.ToString(CultureInfo.InvariantCulture),
+            [],
             requireWritableLogs: false,
             operationId,
             onProgress,
@@ -151,12 +165,12 @@ public partial class CacheManagementService
 
     public Task<int> CountEpicGameCacheFilesAsync(
         string gameName,
+        string epicAppId,
         Guid operationId,
         Func<double, string, Task> onProgress,
         CancellationToken cancellationToken)
     {
-        gameName = RustProcessHelper.SanitizeProcessArgument(gameName);
-
+        // The remover selects the app id, as the removal does; the name only labels its progress.
         return RunCacheFileCountAsync(
             "[EpicGameCount]",
             _pathResolver.GetRustEpicRemoverPath(),
@@ -164,7 +178,7 @@ public partial class CacheManagementService
             "epic_count_output",
             "epic_count",
             gameName,
-            $"\"{gameName}\"",
+            [$"--epic-app-id={epicAppId}"],
             requireWritableLogs: false,
             operationId,
             onProgress,
@@ -174,13 +188,13 @@ public partial class CacheManagementService
     public Task<int> CountNamedGameCacheFilesAsync(
         string service,
         string gameName,
+        string gameKey,
         Guid operationId,
         Func<double, string, Task> onProgress,
         CancellationToken cancellationToken)
     {
-        service = RustProcessHelper.SanitizeProcessArgument(service);
-        gameName = RustProcessHelper.SanitizeProcessArgument(gameName);
-
+        // The remover selects the key, as the removal does; only this count passes the flag because only
+        // the named remover accepts it. `--flag=value` keeps a key that begins with "-" the flag's value.
         return RunCacheFileCountAsync(
             "[NamedGameCount]",
             _pathResolver.GetRustNamedGameRemoverPath(service),
@@ -188,7 +202,7 @@ public partial class CacheManagementService
             "named_count_output",
             "named_count",
             gameName,
-            $"\"{gameName}\"",
+            ["--game-key=" + gameKey],
             requireWritableLogs: false,
             operationId,
             onProgress,

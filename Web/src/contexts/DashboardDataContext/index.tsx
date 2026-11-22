@@ -13,8 +13,6 @@ import { useAuth } from '../useAuth';
 import {
   SIGNALR_REFRESH_EVENTS,
   isSkippedRun,
-  type CacheClearCompleteEvent,
-  type EvictionRemovalCompleteEvent,
   type EvictionScanCompleteEvent,
   type GameDetectionCompleteEvent,
   type EventHandler
@@ -118,7 +116,7 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
     number,
     GameDetectionSummary
   > | null>(null);
-  const [gameDetectionByName, setGameDetectionByName] = useState<Map<
+  const [gameDetectionByKey, setGameDetectionByKey] = useState<Map<
     string,
     GameDetectionSummary
   > | null>(null);
@@ -175,9 +173,9 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
 
   const applyDetectionFromBatch = useCallback((detection: CachedDetectionResponse) => {
     setGameDetectionData(detection);
-    const { byAppId, byName, byService } = buildDetectionLookupMaps(detection);
+    const { byAppId, byKey, byService } = buildDetectionLookupMaps(detection);
     setGameDetectionLookup(byAppId);
-    setGameDetectionByName(byName);
+    setGameDetectionByKey(byKey);
     setGameDetectionByService(byService);
   }, []);
 
@@ -619,22 +617,24 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
       );
     };
 
-    const handleCacheClearingComplete = (event: CacheClearCompleteEvent) => {
-      if (!event.success || event.canceled) return;
-      clearDetectionState();
+    // A canceled, force-stopped or failed clear may have deleted files, and the server applies its
+    // Cache Size scan mark before this event, so every ending reads the stats again. Detection is
+    // left on screen until the refetch replaces it: a Clear all that failed on one datasource still
+    // ends with success and leaves the server's detection as it was.
+    const handleCacheClearingComplete = () => {
       handleForcedRefreshEvent('CacheClearingComplete');
     };
 
     // Eviction scan/removal: same all-range force-refresh as cache clear so Dashboard,
     // Downloads, and Clients do not keep stale batch data after detection or file removal.
+    // A canceled or failed run has already committed the rows it deleted, so only a scan
+    // declined before it did any work skips the refresh.
     const handleEvictionScanComplete = (event: EvictionScanCompleteEvent) => {
-      if (!event.success || isSkippedRun(event)) return;
+      if (isSkippedRun(event)) return;
       handleForcedRefreshEvent('EvictionScanComplete');
     };
 
-    const handleEvictionRemovalComplete = (event: EvictionRemovalCompleteEvent) => {
-      if (!event.success || event.canceled) return;
-      clearDetectionState();
+    const handleEvictionRemovalComplete = () => {
       handleForcedRefreshEvent('EvictionRemovalComplete');
     };
 
@@ -669,8 +669,15 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
       UnmappedFileRemovalComplete: () => handleForcedRefreshEvent('UnmappedFileRemovalComplete'),
       // The one-time merge deletes rows that every range may list.
       DownloadHistoryMergeComplete: () => handleForcedRefreshEvent('DownloadHistoryMergeComplete'),
+      // A reset of the evicted flags, a removal of orphaned rows or a naming pass changes rows of
+      // any age, so it reaches every range, not only the live one DownloadsRefresh refreshes.
+      DownloadHistoryChanged: () => handleForcedRefreshEvent('DownloadHistoryChanged'),
+      // A date edit changes which downloads an event covers in every range.
+      EventUpdated: () => handleForcedRefreshEvent('EventUpdated'),
       // A prefill rule change changes the totals, clients and sparklines in every time range.
-      PrefillTrafficSettingChanged: () => handleForcedRefreshEvent('PrefillTrafficSettingChanged')
+      PrefillTrafficSettingChanged: () => handleForcedRefreshEvent('PrefillTrafficSettingChanged'),
+      // The evicted display mode changes which rows every range shows.
+      EvictionSettingsChanged: () => handleForcedRefreshEvent('EvictionSettingsChanged')
     };
     const throttledEvents = SIGNALR_REFRESH_EVENTS.filter((event) => !(event in dedicatedHandlers));
     const eventHandlers: Record<string, () => void> = {};
@@ -711,7 +718,7 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
     if (mockMode) {
       const mockData = MockDataService.generateMockData('unlimited');
       const mockDetection = MockDataService.generateMockGameDetection();
-      const { byAppId, byName, byService } = buildDetectionLookupMaps(mockDetection);
+      const { byAppId, byKey, byService } = buildDetectionLookupMaps(mockDetection);
 
       // React 18+ auto-batches setState calls in event handlers; no transition needed.
       setLoading(true);
@@ -746,7 +753,7 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
       setFailedSectionKeys([]);
       setGameDetectionData(mockDetection);
       setGameDetectionLookup(byAppId);
-      setGameDetectionByName(byName);
+      setGameDetectionByKey(byKey);
       setGameDetectionByService(byService);
       setError(null);
       setLoading(false);
@@ -984,7 +991,7 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
       clientOptions,
       gameDetectionData,
       gameDetectionLookup,
-      gameDetectionByName,
+      gameDetectionByKey,
       gameDetectionByService,
       sparklines,
       hourlyActivity,
@@ -1019,7 +1026,7 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
       clientOptions,
       gameDetectionData,
       gameDetectionLookup,
-      gameDetectionByName,
+      gameDetectionByKey,
       gameDetectionByService,
       sparklines,
       hourlyActivity,

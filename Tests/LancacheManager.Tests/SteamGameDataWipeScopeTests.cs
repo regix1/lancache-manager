@@ -3,12 +3,12 @@ using System.Text.RegularExpressions;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// One place blanks GameName, GameImageUrl and GameAppId on the Downloads table: the
+/// One place blanks GameName, GameImageUrl and SteamAppId on the Downloads table: the
 /// SteamDepotMappings arm of the selected-tables reset in DatabaseService.cs. It exists so Steam rows
 /// can be renamed from fresh depot mappings, and only Steam traffic carries a DepotId. Xbox, Blizzard,
-/// Riot and Epic rows hold their identity in GameName alone, so an unscoped wipe left them null for
-/// good and the cache detection queries, which select on GameName IS NOT NULL, dropped those games
-/// into the plain service bucket. This pins the DepotId filter in front of that statement. A full PICS
+/// Riot and Epic rows carry no DepotId (their store keys sit in XboxAppId, BattleNetAppId, RiotAppId and
+/// EpicAppId), so an unscoped wipe blanked their titles too and the cache detection queries, which
+/// select on GameName IS NOT NULL, dropped those games into the plain service bucket. This pins the DepotId filter in front of that statement. A full PICS
 /// scan renames downloads only after its mappings are saved, so the mapping code holds no wipe at all.
 ///
 /// The statements are checked against their source text because ExecuteUpdateAsync is translated by

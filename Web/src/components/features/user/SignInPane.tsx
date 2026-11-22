@@ -16,11 +16,12 @@ import authService from '@services/auth.service';
 import { usesOidc } from '@utils/accountMode';
 import { API_BASE } from '@utils/constants';
 import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import type { LoginService } from '@utils/loginService';
 import MetricsAccessRow from './MetricsAccessRow';
-import UserPaneHeader from './UserPaneHeader';
-import UserPaneSection from './UserPaneSection';
-import UserSettingRow from './UserSettingRow';
+import PaneHeader from '@components/common/PaneHeader';
+import PaneSection from '@components/common/PaneSection';
+import PaneSettingRow from '@components/common/PaneSettingRow';
 
 /**
  * The installation-wide sign-in method and its tested connections, beside the accounts it governs.
@@ -46,7 +47,7 @@ const SignInPane: React.FC = () => {
   const heldRemoving = useHeldValue(removing);
   const [removeKey, setRemoveKey] = useState('');
   const [removeBusy, setRemoveBusy] = useState(false);
-  const [removeError, setRemoveError] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<FailureAttempt | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [wipeOpened, setWipeOpened] = useState(false);
   const [wiping, setWiping] = useState(false);
@@ -65,14 +66,14 @@ const SignInPane: React.FC = () => {
   const removeService = async () => {
     if (!removing || !removeKey.trim()) return;
     setRemoveBusy(true);
-    setRemoveError(null);
     try {
       await authService.removeLoginService(removing.id, removeKey.trim());
       setRemoving(null);
       setRemoveKey('');
+      setRemoveError(null);
       await refreshAuth();
     } catch (error: unknown) {
-      setRemoveError(getErrorMessage(error));
+      setRemoveError(failedAttempt(getErrorMessage(error)));
     } finally {
       setRemoveBusy(false);
     }
@@ -144,11 +145,14 @@ const SignInPane: React.FC = () => {
             hidePasswordLabel={t('accessSetup.hideSecret')}
           />
           {removeError && (
-            <div role="alert">
-              <Alert color="error" icon={null} title={t('accessSetup.removeFailed')}>
-                {removeError}
-              </Alert>
-            </div>
+            <Alert
+              key={removeError.attempt}
+              color="error"
+              icon={null}
+              title={t('accessSetup.removeFailed')}
+            >
+              {removeError.text}
+            </Alert>
           )}
         </div>
       </ConfirmationModal>
@@ -163,7 +167,7 @@ const SignInPane: React.FC = () => {
       >
         <p className="text-sm text-themed-secondary">{t('user.accounts.confirm.wipeBody')}</p>
       </ConfirmationModal>
-      <UserPaneHeader
+      <PaneHeader
         title={t('user.panes.list.signIn')}
         lines={headerLines}
         actions={
@@ -183,13 +187,13 @@ const SignInPane: React.FC = () => {
           ) : undefined
         }
       />
-      <div className="users-pane-body">
-        <UserPaneSection title={t('user.panes.sections.howUsersSignIn')}>
-          <UserSettingRow label={modeTitle}>
+      <div className="pane-body">
+        <PaneSection title={t('user.panes.sections.howUsersSignIn')}>
+          <PaneSettingRow label={modeTitle}>
             <Button
               variant="default"
-              size="sm"
-              className="users-pane-btn pointer-target-44"
+              fullWidth
+              className="pane-btn max-w-md"
               onClick={() => {
                 setAccessOpenings((count: number) => count + 1);
                 setEditingAccess(true);
@@ -197,7 +201,7 @@ const SignInPane: React.FC = () => {
             >
               {t('accessSetup.change')}
             </Button>
-          </UserSettingRow>
+          </PaneSettingRow>
           {authenticationEnabled && <MetricsAccessRow />}
           {isMainAdmin &&
             loginServices.map((service: LoginService) => {
@@ -210,7 +214,7 @@ const SignInPane: React.FC = () => {
               // The server refuses removing a login an environment variable sets.
               const environmentManaged = service.environmentFields.length > 0;
               return (
-                <UserSettingRow
+                <PaneSettingRow
                   key={service.id}
                   label={service.displayName}
                   help={
@@ -228,17 +232,17 @@ const SignInPane: React.FC = () => {
                   )}
                   <Button
                     variant="default"
-                    size="sm"
-                    className="users-pane-btn pointer-target-44"
+                    fullWidth
+                    className="pane-btn max-w-md"
                     disabled={removeBusy || environmentManaged}
                     onClick={() => setRemoving(service)}
                   >
                     {t('accessSetup.remove')}
                   </Button>
-                </UserSettingRow>
+                </PaneSettingRow>
               );
             })}
-        </UserPaneSection>
+        </PaneSection>
       </div>
     </>
   );

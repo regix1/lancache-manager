@@ -16,9 +16,11 @@ import { useDownloads, useGameDetection } from '@contexts/DashboardDataContext/h
 import { useTimeFilter } from '@contexts/useTimeFilter';
 import { useClientGroups } from '@contexts/useClientGroups';
 import { useClientHostnames } from '@contexts/useClientHostnames';
+import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { storage } from '@utils/storage';
 import ApiService, { type RetroDownloadDto } from '@services/api.service';
 import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { downloadTextFile } from '@utils/downloadTextFile';
 import {
   EVICTION_SETTINGS_CHANGED_EVENT,
@@ -357,7 +359,7 @@ const convertDownloadsToCSV = (
       download.cacheHitPercent.toFixed(2),
       download.isActive ? 'TRUE' : 'FALSE',
       download.gameName || '',
-      download.gameAppId || '',
+      download.steamAppId || '',
       download.durationSeconds ?? '',
       download.averageBytesPerSecond.toFixed(2),
       download.depotId ?? '',
@@ -381,7 +383,7 @@ const DownloadsTab: React.FC = () => {
     clientOptions: clientIps
   } = useDownloads();
   const { mockMode } = useMockMode();
-  const { detectionLookup, detectionByName, detectionByService } = useGameDetection();
+  const { detectionLookup, detectionByKey, detectionByService } = useGameDetection();
   const { timeRange, selectedEventIds, getTimeRangeParams, customStartDate, customEndDate } =
     useTimeFilter();
   const { getGroupForIp, clientGroups } = useClientGroups();
@@ -437,6 +439,9 @@ const DownloadsTab: React.FC = () => {
   };
   const [evictedDataMode, setEvictedDataMode] =
     useState<EvictedDataMode>(readCachedEvictedDataMode);
+  const { on, off, isConnected } = useSignalR();
+  // Re-read after a reconnect: a save made in another browser while this one was offline sent its
+  // event to nobody here.
   useEffect(() => {
     // Mock mode has no stored setting behind it, so the cached value read above stands.
     if (mockMode) return;
@@ -460,23 +465,27 @@ const DownloadsTab: React.FC = () => {
         }
       });
     return () => controller.abort();
-  }, [mockMode]);
+  }, [mockMode, isConnected]);
 
-  // Listen for in-session eviction-settings saves from StorageSection so the
-  // downloads view reflects the new mode without waiting for a remount.
+  // Listen for eviction-settings saves, StorageSection's in this tab and every other browser's,
+  // so the downloads view reflects the new mode without waiting for a remount.
   useEffect(() => {
-    const handler = (event: Event): void => {
-      const detail = (event as CustomEvent<EvictionSettingsChangedDetail>).detail;
+    const applyMode = (detail: EvictionSettingsChangedDetail): void => {
       if (isEvictedDataMode(detail.evictedDataMode)) {
         setEvictedDataMode(detail.evictedDataMode);
         storage.setItem(STORAGE_KEYS.EVICTED_DATA_MODE, detail.evictedDataMode);
       }
     };
+    const handler = (event: Event): void => {
+      applyMode((event as CustomEvent<EvictionSettingsChangedDetail>).detail);
+    };
     window.addEventListener(EVICTION_SETTINGS_CHANGED_EVENT, handler);
+    on('EvictionSettingsChanged', applyMode);
     return () => {
       window.removeEventListener(EVICTION_SETTINGS_CHANGED_EVENT, handler);
+      off('EvictionSettingsChanged', applyMode);
     };
-  }, []);
+  }, [on, off]);
 
   // Compute whether to show datasource labels (show if any datasources are configured)
   const hasMultipleDatasources = config.dataSources.length >= 1;
@@ -888,9 +897,9 @@ const DownloadsTab: React.FC = () => {
     ready: boolean;
   } | null>(null);
   const expandRequestRef = useRef(0);
-  // Why the last group expand failed. A new expand clears it; the collapse the failure causes
-  // does not.
-  const [expandError, setExpandError] = useState<string | null>(null);
+  // Why the last group expand failed. An expand that answers clears it; the collapse the failure
+  // causes does not.
+  const [expandError, setExpandError] = useState<FailureAttempt | null>(null);
 
   useEffect(() => {
     const requestId = ++expandRequestRef.current;
@@ -914,7 +923,6 @@ const DownloadsTab: React.FC = () => {
     }
 
     const controller = new AbortController();
-    setExpandError(null);
     setExpandedMembers((current) =>
       current?.groupId === row.id && current.ready
         ? current
@@ -923,6 +931,7 @@ const DownloadsTab: React.FC = () => {
     ApiService.getDownloadsByIds(row.downloadIds, controller.signal)
       .then((downloads) => {
         if (controller.signal.aborted || expandRequestRef.current !== requestId) return;
+        setExpandError(null);
         setExpandedMembers({ groupId: row.id, downloads, ready: true });
       })
       .catch((err: unknown) => {
@@ -933,7 +942,7 @@ const DownloadsTab: React.FC = () => {
           logLabel: '[DownloadsTab] Failed to load the sessions of the expanded group'
         });
         // Guests have no notification bar, so the page shows them the same reason.
-        setExpandError(getErrorMessage(err));
+        setExpandError(failedAttempt(getErrorMessage(err)));
         setExpandedItem((current) => (current === row.id ? null : current));
       });
     return () => controller.abort();
@@ -1125,7 +1134,7 @@ const DownloadsTab: React.FC = () => {
 
   // The one reader left of the row-level route. The views hold a page at a time now, so the rows
   // an export needs are no longer on hand and are fetched when the button is pressed. They arrive
-  // narrowed only by the time range and the tagged event, so the toolbar's own filters are applied
+  // narrowed only by the time range and the picked event, so the toolbar's own filters are applied
   // here - over rows, the way they were applied before the grouped page moved them into the query.
   const handleExport = async (format: 'json' | 'csv') => {
     setExportLoading(true);
@@ -1176,7 +1185,7 @@ const DownloadsTab: React.FC = () => {
             d.service.toLowerCase().includes(query) ||
             d.clientIp.toLowerCase().includes(query) ||
             (!!d.depotId && String(d.depotId).includes(query)) ||
-            (!!d.gameAppId && String(d.gameAppId).includes(query)) ||
+            (!!d.steamAppId && String(d.steamAppId).includes(query)) ||
             (queryMatchesUnknownLabel && isUnmappedSteam(d))
           );
         }
@@ -1958,10 +1967,14 @@ const DownloadsTab: React.FC = () => {
           )}
 
           {/* A guest has no notification bar, so the popup for a failed group expand would never
-              reach them; the same reason shows here until the next expand. */}
+              reach them; the same reason shows here until an expand answers. */}
           {isGuest && expandError !== null && (
-            <Alert color="error" title={t('downloads.tab.errors.loadFailed')}>
-              {expandError}
+            <Alert
+              color="error"
+              title={t('downloads.tab.errors.loadFailed')}
+              key={expandError.attempt}
+            >
+              {expandError.text}
             </Alert>
           )}
 
@@ -2013,7 +2026,7 @@ const DownloadsTab: React.FC = () => {
                   groupByGame={settings.groupByGameRetro}
                   groupByService={settings.groupByServiceRetro}
                   detectionLookup={detectionLookup}
-                  detectionByName={detectionByName}
+                  detectionByKey={detectionByKey}
                   detectionByService={detectionByService}
                   serverMode={settings.viewMode === 'retro'}
                   onTotalItemsChange={setRetroTotalItems}
@@ -2054,7 +2067,7 @@ const DownloadsTab: React.FC = () => {
                 showDatasourceLabels={showDatasourceLabels}
                 hasMultipleDatasources={hasMultipleDatasources}
                 detectionLookup={detectionLookup}
-                detectionByName={detectionByName}
+                detectionByKey={detectionByKey}
                 detectionByService={detectionByService}
               />
             )}
@@ -2078,7 +2091,7 @@ const DownloadsTab: React.FC = () => {
                 showEventBadges={settings.showEventBadges}
                 bannerOnly={settings.bannerOnly}
                 detectionLookup={detectionLookup}
-                detectionByName={detectionByName}
+                detectionByKey={detectionByKey}
                 detectionByService={detectionByService}
               />
             )}
@@ -2102,7 +2115,7 @@ const DownloadsTab: React.FC = () => {
                 showEventBadges={settings.showEventBadges}
                 bannerOnly={settings.bannerOnly}
                 detectionLookup={detectionLookup}
-                detectionByName={detectionByName}
+                detectionByKey={detectionByKey}
                 detectionByService={detectionByService}
               />
             )}

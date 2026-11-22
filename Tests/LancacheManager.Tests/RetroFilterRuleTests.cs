@@ -277,11 +277,11 @@ public class RetroFilterRuleTests
     }
 
     /// <summary>
-    /// The tagged-event filter keeps the downloads tagged to that event and drops the rest, even
+    /// The event filter keeps the downloads inside that event's dates and drops the rest, even
     /// though they sit in the same time range and under the same service.
     /// </summary>
     [Fact]
-    public async Task TheEventFilterKeepsOnlyTaggedDownloads()
+    public async Task TheEventFilterKeepsOnlyDownloadsInsideTheEventsDates()
     {
         List<Download> rows =
         [
@@ -289,16 +289,16 @@ public class RetroFilterRuleTests
             NewDownload(2, "steam", "10.0.0.1", "Portal 2", Day.AddHours(11), 10, 0),
             NewDownload(3, "steam", "10.0.0.1", "Portal 2", Day.AddHours(12), 10, 0)
         ];
-        List<EventDownload> tags =
+        List<Event> events =
         [
-            new() { Id = 1, EventId = 7, DownloadId = 2, TaggedAtUtc = Day.AddHours(11) }
+            new() { Id = 7, StartTimeUtc = Day.AddHours(10.5), EndTimeUtc = Day.AddHours(11.5) }
         ];
 
-        var untagged = await GetPageAsync(new RetroDownloadQuery(), rows, tags: tags);
-        Assert.Equal([3L, 2L, 1L], DownloadIdsOf(untagged));
+        var unfiltered = await GetPageAsync(new RetroDownloadQuery(), rows, events: events);
+        Assert.Equal([3L, 2L, 1L], DownloadIdsOf(unfiltered));
 
-        var tagged = await GetPageAsync(new RetroDownloadQuery { EventId = 7 }, rows, tags: tags);
-        Assert.Equal([2L], DownloadIdsOf(tagged));
+        var inEvent = await GetPageAsync(new RetroDownloadQuery { EventId = 7 }, rows, events: events);
+        Assert.Equal([2L], DownloadIdsOf(inEvent));
     }
 
     /// <summary>
@@ -386,9 +386,9 @@ public class RetroFilterRuleTests
         RetroDownloadQuery query,
         List<Download> rows,
         string evictedMode = "show",
-        List<EventDownload>? tags = null)
+        List<Event>? events = null)
     {
-        var controller = await NewControllerAsync(rows, evictedMode, tags);
+        var controller = await NewControllerAsync(rows, evictedMode, events);
         var result = await controller.GetRetroDownloadsAsync(query);
         return Assert.IsType<RetroDownloadResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
     }
@@ -396,7 +396,7 @@ public class RetroFilterRuleTests
     private static async Task<DownloadsController> NewControllerAsync(
         List<Download> rows,
         string evictedMode,
-        List<EventDownload>? tags)
+        List<Event>? events)
     {
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"retro-filters-{Guid.NewGuid():N}")
@@ -405,9 +405,9 @@ public class RetroFilterRuleTests
         await using (var seed = new AppDbContext(options))
         {
             seed.Downloads.AddRange(rows);
-            if (tags != null)
+            if (events != null)
             {
-                seed.EventDownloads.AddRange(tags);
+                seed.Events.AddRange(events);
             }
             await seed.SaveChangesAsync();
         }
@@ -450,7 +450,7 @@ public class RetroFilterRuleTests
     /// rows decide the answer; the evicted mode is what each test sets. Every other member falls
     /// through to the shared benign default.
     /// </summary>
-    private class StoredSettingsProxy : NullReturningProxy
+    internal class StoredSettingsProxy : NullReturningProxy
     {
         public string EvictedMode { get; set; } = "show";
 

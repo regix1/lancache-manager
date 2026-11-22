@@ -8,8 +8,8 @@ public interface IGameNameRow
 {
     long? DepotId { get; }
     string? EpicAppId { get; }
-    string? XboxProductId { get; }
+    string? XboxAppId { get; }
     string Service { get; }
     string? GameName { get; set; }
-    long? GameAppId { get; set; }
+    long? SteamAppId { get; set; }
 }

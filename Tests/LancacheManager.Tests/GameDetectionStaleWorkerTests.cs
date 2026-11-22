@@ -152,7 +152,14 @@ public sealed class GameDetectionStaleWorkerTests : IDisposable
             tracker,
             CacheScanGateHarness.Idle(),
             stateService,
-            new OperationConflictChecker(tracker, operationStateService, NullLogger<OperationConflictChecker>.Instance));
+            new OperationConflictChecker(tracker, operationStateService, NullLogger<OperationConflictChecker>.Instance),
+            new LancacheManager.Infrastructure.Services.BattleNetMappingStartupResolveService(
+                new LancacheManager.Core.Services.BattleNet.BattleNetMappingService(
+                    null!,
+                    (ISignalRNotificationService)(object)notifications,
+                    tracker,
+                    NullLogger<LancacheManager.Core.Services.BattleNet.BattleNetMappingService>.Instance),
+                NullLogger<LancacheManager.Infrastructure.Services.BattleNetMappingStartupResolveService>.Instance));
         repairOwner = detection;
         services.GetRequiredService<GameCacheDetectionService>();
         operationStateService.StartAsync(CancellationToken.None).GetAwaiter().GetResult();

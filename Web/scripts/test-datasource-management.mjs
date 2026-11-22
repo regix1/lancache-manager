@@ -10,6 +10,7 @@ import {
   liftHookCallback,
   parseSource
 } from './transpile-module.mjs';
+import { failedAttempt, shownText } from './failure-attempt.mjs';
 
 const CONFIG_CONTEXT = 'src/contexts/ConfigContext.tsx';
 const DATASOURCES = 'src/components/features/management/datasources/DatasourcesInfo.tsx';
@@ -97,6 +98,7 @@ const buildSaveHarness = (initialConfig) => {
       configRef,
       setCacheSizeSaving: setValue(state, 'saving'),
       setCacheSizeError: setValue(state, 'errors'),
+      failedAttempt,
       ApiService: {
         setDatasourceCacheSize: (requestedName, value) => {
           state.requested.push([requestedName, value]);
@@ -140,6 +142,7 @@ test('only the newest config response updates configuration and errors', async (
   const loadConfig = bindLifted(liftHookCallback(CONFIG_CONTEXT, 'useCallback', '/system/config'), {
     configRequestRef: { current: 0 },
     setError: (value) => state.errors.push(value),
+    setIsLoading: () => undefined,
     window: { setTimeout: () => 1, clearTimeout: () => undefined },
     CONFIG_TIMEOUT_MS: 8000,
     API_BASE: '/api',
@@ -227,7 +230,8 @@ test('a failed log file delete still reloads the counts', async () => {
     setPendingLogFileDeletion: () => undefined,
     deletingLogFiles: { isSelected: () => false, setMany: () => undefined },
     deletingLogFileRef: { current: new Set() },
-    setLogFileDeleteError: (message) => state.errors.push(message),
+    setLogFileDeleteError: (update) => state.errors.push(shownText(update)),
+    failedAttempt,
     ApiService: { deleteLogFile: () => Promise.reject(new Error('unlink failed')) },
     loadData: async () => {
       state.loads += 1;

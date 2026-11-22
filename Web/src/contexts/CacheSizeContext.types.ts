@@ -13,7 +13,6 @@ export interface CacheSizeContextType {
    */
   denialReason: string | null;
   fetchCacheSize: (force?: boolean) => Promise<void>;
-  clearCacheSize: () => void;
 }
 
 export const CacheSizeContext = createContext<CacheSizeContextType | undefined>(undefined);

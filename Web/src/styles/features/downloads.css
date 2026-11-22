@@ -720,64 +720,6 @@
 
   /* ===== ACTIVE DOWNLOADS VIEW ===== */
 
-  /* Empty state */
-  .active-empty-state {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 4rem 2rem;
-    text-align: center;
-  }
-
-  .active-empty-state .empty-icon-container {
-    position: relative;
-    width: clamp(56px, 10vw, 80px);
-    height: clamp(56px, 10vw, 80px);
-    margin-bottom: 1.5rem;
-  }
-
-  .active-empty-state .empty-icon-ring {
-    position: absolute;
-    inset: 0;
-    border-radius: 50%;
-    border: 2px dashed var(--theme-border-secondary);
-    animation: spin 20s linear infinite;
-  }
-
-  .active-empty-state .empty-icon {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    width: 80%;
-    height: 80%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 50%;
-    background: var(--theme-bg-tertiary);
-  }
-
-  .active-empty-state .empty-state-icon {
-    width: 2rem;
-    height: 2rem;
-    color: var(--theme-text-muted);
-  }
-
-  .active-empty-state .empty-title {
-    font-size: var(--font-size-xl);
-    font-weight: 600;
-    color: var(--theme-text-primary);
-    margin-bottom: 0.5rem;
-  }
-
-  .active-empty-state .empty-description {
-    font-size: var(--font-size-md);
-    color: var(--theme-text-muted);
-    max-width: 300px;
-  }
-
   /* Active downloads list */
   .active-downloads-view {
     display: flex;
@@ -995,19 +937,6 @@
 
   /* Active Downloads View - Mobile overrides */
   @media (max-width: 767.98px) {
-    .active-empty-state {
-      padding: 2.5rem 1.5rem;
-    }
-
-    .active-empty-state .empty-icon-container {
-      margin-bottom: 1rem;
-    }
-
-    .active-empty-state .empty-state-icon {
-      width: 1.5rem;
-      height: 1.5rem;
-    }
-
     .active-downloads-view .download-avatar {
       width: 36px;
       height: 36px;
@@ -1812,7 +1741,6 @@
     /* Still the continuous header/live-download motion for reduced-motion users. */
     .downloads-header .speed-indicator.active .speed-ring,
     .downloads-header .speed-indicator.active .speed-icon,
-    .active-empty-state .empty-icon-ring,
     .active-downloads-view .active-indicator {
       animation: none;
     }

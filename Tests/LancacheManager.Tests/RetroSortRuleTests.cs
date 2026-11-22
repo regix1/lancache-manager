@@ -229,6 +229,8 @@ public class RetroSortRuleTests
             NewDownload(2, "steam", "10.0.0.1", 5002, "Boreas", At(9, 0), At(8, 0), 100, 0),
             NewDownload(3, "steam", "10.0.0.1", 5003, "Cronos", At(11, 0), At(10, 0), 100, 0)
         };
+        // Steam writes an app id with every name, so each game carries its own.
+        foreach (var row in rows) row.SteamAppId = row.DepotId;
 
         var merged = await GetPageAsync(
             new RetroDownloadQuery { Sort = sort, GroupByGame = true, MergeAcrossServices = true },
@@ -250,6 +252,8 @@ public class RetroSortRuleTests
     public async Task MergeAcrossServicesOrdersOnTheLatestActivity(string sort)
     {
         var rows = ThreeGamesWhoseStartsAndEndsDisagree();
+        // Steam writes an app id with every name, so each game carries its own.
+        foreach (var row in rows) row.SteamAppId = row.DepotId;
 
         var merged = await GetPageAsync(
             new RetroDownloadQuery { Sort = sort, GroupByGame = true, MergeAcrossServices = true },
@@ -364,7 +368,7 @@ public class RetroSortRuleTests
 
         return new DownloadsController(
             new AppDbContext(options),
-            DispatchProxy.Create<IStateService, StoredSettingsProxy>(),
+            DispatchProxy.Create<IStateService, RetroFilterRuleTests.StoredSettingsProxy>(),
             DispatchProxy.Create<IEventsService, NullReturningProxy>(),
             NullLogger<DownloadsController>.Instance)
         {
@@ -394,21 +398,4 @@ public class RetroSortRuleTests
             CacheMissBytes = cacheMissBytes,
             IsActive = false
         };
-
-    /// <summary>
-    /// The two stored settings this endpoint reads. No client is hidden and evicted rows stay in
-    /// the list, so the seed alone decides which rows a page holds and the sort is the only thing
-    /// left that can change their order.
-    /// </summary>
-    private class StoredSettingsProxy : NullReturningProxy
-    {
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
-            => targetMethod?.Name switch
-            {
-                nameof(IStateService.GetHiddenClientIps) => new List<string>(),
-                nameof(IStateService.GetEvictedDataMode) => "show",
-                nameof(IStateService.GetHiddenPrefillRules) => new List<ClientExclusionRule>(),
-                _ => base.Invoke(targetMethod, args)
-            };
-    }
 }

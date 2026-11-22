@@ -32,7 +32,7 @@ const game = (overrides = {}) => ({
   key: 'steam|10.0.0.1|app:730',
   depotId: 731,
   gameName: 'Counter-Strike 2',
-  gameAppId: 730,
+  steamAppId: 730,
   service: 'steam',
   clientIp: '10.0.0.1',
   bytesPerSecond: 1_000_000,
@@ -61,7 +61,7 @@ const download = (overrides = {}) => ({
   cacheHitPercent: 0,
   isActive: false,
   gameName: 'Counter-Strike 2',
-  gameAppId: 730,
+  steamAppId: 730,
   depotId: 731,
   datasource: 'primary',
   averageBytesPerSecond: 0,
@@ -83,15 +83,16 @@ test('keeps fixed slots when rates cross', () => {
     game({
       key: 'steam|10.0.0.1|app:1',
       gameName: 'Baldur',
-      gameAppId: 1,
+      steamAppId: 1,
       bytesPerSecond: firstFast ? 9_000_000 : 1
     }),
     game({
-      key: 'epic|10.0.0.2|name:fortnite',
+      key: 'epic|10.0.0.2|epic:fn',
       service: 'epic',
       clientIp: '10.0.0.2',
       gameName: 'Fortnite',
-      gameAppId: undefined,
+      epicAppId: 'fn',
+      steamAppId: undefined,
       depotId: 0,
       sources: [source({ datasources: ['secondary'], depotIds: [] })],
       bytesPerSecond: firstFast ? 1 : 9_000_000
@@ -161,11 +162,12 @@ test('has no browser carry-over after the accepted snapshot removes an identity'
 
 test('preserves named Xbox alias matching without matching generic traffic', () => {
   const named = game({
-    key: 'xboxlive|10.0.0.1|name:halo',
+    key: 'xboxlive|10.0.0.1|xbox:9N1',
     service: 'xboxlive',
     gameName: 'Halo',
+    xboxAppId: '9N1',
     gameNameResolved: true,
-    gameAppId: undefined,
+    steamAppId: undefined,
     depotId: 0,
     sources: [source({ datasources: ['primary'], depotIds: [] })]
   });
@@ -176,7 +178,8 @@ test('preserves named Xbox alias matching without matching generic traffic', () 
         download({
           service: 'wsus',
           gameName: 'Halo',
-          gameAppId: undefined,
+          xboxAppId: '9N1',
+          steamAppId: undefined,
           depotId: undefined,
           startTimeUtc: FIRST_SEEN
         })
@@ -189,6 +192,7 @@ test('preserves named Xbox alias matching without matching generic traffic', () 
     ...named,
     key: 'xboxlive|10.0.0.1|service',
     gameName: 'Xbox Live',
+    xboxAppId: null,
     gameNameResolved: false
   };
   assert.equal(
@@ -198,7 +202,7 @@ test('preserves named Xbox alias matching without matching generic traffic', () 
         download({
           service: 'wsus',
           gameName: 'Windows Update',
-          gameAppId: undefined,
+          steamAppId: undefined,
           depotId: undefined,
           startTimeUtc: FIRST_SEEN
         })
@@ -209,31 +213,89 @@ test('preserves named Xbox alias matching without matching generic traffic', () 
 });
 
 const riotGame = game({
-  key: 'riot|10.0.0.1|name:riot games',
+  key: 'riot|10.0.0.1|riot:valorant',
   service: 'riot',
   gameName: 'Riot Games',
+  riotAppId: 'valorant',
   gameNameResolved: true,
-  gameAppId: undefined,
+  steamAppId: undefined,
   depotId: 0,
   sources: [source({ depotIds: [] })]
 });
 
-const riotRow = (gameName) =>
+const riotRow = (gameName, riotAppId) =>
   download({
     service: 'riot',
     gameName,
-    gameAppId: undefined,
+    riotAppId,
+    steamAppId: undefined,
     depotId: undefined,
     startTimeUtc: FIRST_SEEN
   });
 
-test('a recorded row titled like its service takes over the resolved preview of that title', () => {
-  assert.equal(run({ gameSpeeds: [riotGame], downloads: [riotRow('Riot Games')] }).length, 0);
-  assert.equal(run({ gameSpeeds: [riotGame], downloads: [riotRow(undefined)] }).length, 1);
+test("a recorded row with the preview's store key takes over the resolved preview", () => {
+  assert.equal(
+    run({ gameSpeeds: [riotGame], downloads: [riotRow('Riot Games', 'valorant')] }).length,
+    0
+  );
+  assert.equal(run({ gameSpeeds: [riotGame], downloads: [riotRow('Riot Games')] }).length, 1);
+});
+
+test('a Blizzard preview gives way only to a recorded row of its own product code', () => {
+  const overwatch = game({
+    key: 'blizzard|10.0.0.1|battlenet:pro',
+    service: 'blizzard',
+    gameName: 'Overwatch 2',
+    battleNetAppId: 'pro',
+    gameNameResolved: true,
+    steamAppId: undefined,
+    depotId: 0,
+    sources: [source({ depotIds: [] })]
+  });
+  const blizzardRow = (battleNetAppId) =>
+    download({
+      service: 'blizzard',
+      gameName: 'Overwatch 2',
+      battleNetAppId,
+      steamAppId: undefined,
+      depotId: undefined,
+      startTimeUtc: FIRST_SEEN
+    });
+  assert.equal(run({ gameSpeeds: [overwatch], downloads: [blizzardRow('pro')] }).length, 0);
+  assert.equal(run({ gameSpeeds: [overwatch], downloads: [blizzardRow('fenris')] }).length, 1);
+});
+
+test('an xboxlive preview 9N2 titled Halo stays beside a newer recorded 9N1 Halo row; with 9N2 on both it is hidden', () => {
+  const halo = game({
+    key: 'xboxlive|10.0.0.1|xbox:9N2',
+    service: 'xboxlive',
+    gameName: 'Halo',
+    xboxAppId: '9N2',
+    gameNameResolved: true,
+    steamAppId: undefined,
+    depotId: 0,
+    sources: [source({ depotIds: [] })]
+  });
+  const haloRow = (xboxAppId) =>
+    download({
+      service: 'xboxlive',
+      gameName: 'Halo',
+      xboxAppId,
+      steamAppId: undefined,
+      depotId: undefined,
+      startTimeUtc: FIRST_SEEN
+    });
+  assert.equal(run({ gameSpeeds: [halo], downloads: [haloRow('9N1')] }).length, 1);
+  assert.equal(run({ gameSpeeds: [halo], downloads: [haloRow('9N2')] }).length, 0);
 });
 
 test('an unnamed recorded row takes over the service-only preview', () => {
-  const riotService = { ...riotGame, key: 'riot|10.0.0.1|service', gameNameResolved: false };
+  const riotService = {
+    ...riotGame,
+    key: 'riot|10.0.0.1|service',
+    riotAppId: null,
+    gameNameResolved: false
+  };
   assert.equal(run({ gameSpeeds: [riotService], downloads: [riotRow(undefined)] }).length, 0);
 });
 
@@ -245,11 +307,12 @@ test('keeps service labels and preview filters', () => {
     gameSpeeds: [
       game(),
       game({
-        key: 'epic|127.0.0.1|name:fortnite',
+        key: 'epic|127.0.0.1|epic:fn',
         service: 'epic',
         clientIp: '127.0.0.1',
         gameName: 'Fortnite',
-        gameAppId: undefined,
+        epicAppId: 'fn',
+        steamAppId: undefined,
         depotId: 0,
         sources: [source({ datasources: ['secondary'], depotIds: [] })]
       })

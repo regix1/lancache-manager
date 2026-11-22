@@ -132,7 +132,7 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
     }
 
     /// <summary>
-    /// Per-event totals for downloads tagged to a LAN party. Labels ride on the holder so the
+    /// Per-event totals for downloads inside a LAN party's dates. Labels ride on the holder so the
     /// observers do not rebuild them on every scrape.
     /// </summary>
     private class EventMetrics
@@ -200,8 +200,11 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
     private class GameDownloadTotals
     {
         public string Service { get; set; } = string.Empty;
-        public long? GameAppId { get; set; }
+        public long? SteamAppId { get; set; }
         public string? EpicAppId { get; set; }
+        public string? BattleNetAppId { get; set; }
+        public string? RiotAppId { get; set; }
+        public string? XboxAppId { get; set; }
         public string? GameName { get; set; }
         public long TotalBytes { get; set; }
         public long HitBytes { get; set; }
@@ -216,10 +219,13 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
     /// </summary>
     private class GameCacheTotals
     {
-        public long GameAppId { get; set; }
+        public long SteamAppId { get; set; }
         public string? GameName { get; set; }
         public string? Service { get; set; }
         public string? EpicAppId { get; set; }
+        public string? BattleNetAppId { get; set; }
+        public string? RiotAppId { get; set; }
+        public string? XboxAppId { get; set; }
         public ulong TotalSizeBytes { get; set; }
         public int CacheFilesFound { get; set; }
     }
@@ -519,30 +525,30 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
         );
 
         // ============================================
-        // PER-EVENT METRICS (tagged LAN events)
+        // PER-EVENT METRICS (downloads inside each LAN event's dates)
         // ============================================
         _meter.CreateObservableGauge(
             "lancache_event_bytes",
             () => EventObserver(m => Interlocked.Read(ref m.TotalBytes)),
-            description: "Bytes served for downloads tagged to this event"
+            description: "Bytes served for downloads inside this event's dates"
         );
 
         _meter.CreateObservableGauge(
             "lancache_event_cache_hit_bytes",
             () => EventObserver(m => Interlocked.Read(ref m.HitBytes)),
-            description: "Cache hit bytes for downloads tagged to this event"
+            description: "Cache hit bytes for downloads inside this event's dates"
         );
 
         _meter.CreateObservableGauge(
             "lancache_event_downloads",
             () => EventObserver(m => Interlocked.Read(ref m.Downloads)),
-            description: "Download session count for downloads tagged to this event"
+            description: "Download session count for downloads inside this event's dates"
         );
 
         _meter.CreateObservableGauge(
             "lancache_event_cache_hit_ratio",
             () => EventObserver(m => BitConverter.Int64BitsToDouble(Interlocked.Read(ref m.HitRatioBits))),
-            description: "Cache hit ratio for downloads tagged to this event (0-1)"
+            description: "Cache hit ratio for downloads inside this event's dates (0-1)"
         );
 
         // ============================================
@@ -901,7 +907,7 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
     }
 
     /// <summary>
-    /// Totals for downloads tagged to each event, after the same client exclusions the rest of
+    /// Totals for downloads inside each event's dates, after the same client exclusions the rest of
     /// this cycle already applied. Ranked later by bytes so a large event calendar cannot grow
     /// unbounded series. Internal so the tests compile the join through the provider.
     /// </summary>
@@ -911,8 +917,9 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
     {
         return
             from d in downloads
-            join ed in context.EventDownloads on d.Id equals ed.DownloadId
-            join e in context.Events on ed.EventId equals e.Id
+            from e in context.Events
+            // Same overlap as DownloadQueryExtensions.ApplyEventFilter, seen from the download.
+            where e.StartTimeUtc <= d.EndTimeUtc && e.EndTimeUtc >= d.StartTimeUtc
             group d by new { e.Id, e.Name } into g
             select new EventMetricTotals
             {
@@ -1115,7 +1122,7 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
         }
 
         // ============================================
-        // PER-EVENT METRICS (tagged downloads)
+        // PER-EVENT METRICS (downloads inside each event's dates)
         // ============================================
         try
         {
@@ -1257,7 +1264,8 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
             // the two id-based keys for the same reason, because a Steam or Epic id identifies the
             // game on its own and one id recorded under two service names would otherwise rank
             // twice on partial bytes. The named arm does key on service, because there the service
-            // is half the identity. Rows carrying no game information at all are excluded: they do
+            // is half the identity, and on the key and name, which the merge below folds to one
+            // identity per key (or per name for a game with no key). Rows carrying no game information at all are excluded: they do
             // not belong in a per-game metric.
             //
             // The service aggregate is asserted non-null: Download.Service is a non-nullable column
@@ -1269,7 +1277,7 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
                 .Select(g => new GameDownloadTotals
                 {
                     Service = g.Min(d => d.Service.ToLower())!,
-                    GameAppId = null,
+                    SteamAppId = null,
                     EpicAppId = g.Key,
                     GameName = g.Max(d => d.GameName),
                     TotalBytes = g.Sum(d => d.CacheHitBytes + d.CacheMissBytes),
@@ -1284,15 +1292,15 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
 
             var steamTotals = await downloads
                 .Where(d => (d.EpicAppId == null || d.EpicAppId == "")
-                    && d.GameAppId != null
-                    && d.GameAppId != 0)
-                .GroupBy(d => d.GameAppId)
+                    && d.SteamAppId != null
+                    && d.SteamAppId != 0)
+                .GroupBy(d => d.SteamAppId)
                 .Select(g => new GameDownloadTotals
                 {
                     // One service name per id, chosen the same deterministic way the detection save
                     // path chooses one, so the label cannot change with row visit order.
                     Service = g.Min(d => d.Service.ToLower())!,
-                    GameAppId = g.Key,
+                    SteamAppId = g.Key,
                     EpicAppId = null,
                     GameName = g.Max(d => d.GameName),
                     TotalBytes = g.Sum(d => d.CacheHitBytes + d.CacheMissBytes),
@@ -1307,15 +1315,26 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
 
             var namedTotals = await downloads
                 .Where(d => (d.EpicAppId == null || d.EpicAppId == "")
-                    && (d.GameAppId == null || d.GameAppId == 0)
+                    && (d.SteamAppId == null || d.SteamAppId == 0)
                     && d.GameName != null
-                    && d.GameName != "")
-                .GroupBy(d => new { Service = d.Service.ToLower(), d.GameName })
+                    && d.GameName != ""
+                    && (d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId) != null)
+                .GroupBy(d => new
+                {
+                    Service = d.Service.ToLower(),
+                    d.BattleNetAppId,
+                    d.RiotAppId,
+                    d.XboxAppId,
+                    d.GameName
+                })
                 .Select(g => new GameDownloadTotals
                 {
                     Service = g.Key.Service,
-                    GameAppId = null,
+                    SteamAppId = null,
                     EpicAppId = null,
+                    BattleNetAppId = g.Key.BattleNetAppId,
+                    RiotAppId = g.Key.RiotAppId,
+                    XboxAppId = g.Key.XboxAppId,
                     GameName = g.Key.GameName,
                     TotalBytes = g.Sum(d => d.CacheHitBytes + d.CacheMissBytes),
                     HitBytes = g.Sum(d => d.CacheHitBytes),
@@ -1334,7 +1353,7 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
             var mergedGames = new Dictionary<string, GameDownloadTotals>(StringComparer.Ordinal);
             foreach (var row in epicTotals.Concat(steamTotals).Concat(namedTotals))
             {
-                var identityKey = GamesOnDiskCalculator.GetDownloadGameKey(row.GameAppId, row.EpicAppId, row.Service, row.GameName);
+                var identityKey = GamesOnDiskCalculator.GetDownloadGameKey(row.SteamAppId, row.EpicAppId, row.Service, row.GameName, row.BattleNetAppId ?? row.RiotAppId ?? row.XboxAppId);
                 if (mergedGames.TryGetValue(identityKey, out var existing))
                 {
                     existing.TotalBytes += row.TotalBytes;
@@ -1368,7 +1387,7 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
                 var row = pair.Value;
                 var appId = !string.IsNullOrEmpty(row.EpicAppId)
                     ? row.EpicAppId
-                    : (row.GameAppId?.ToString() ?? "0");
+                    : (row.SteamAppId?.ToString() ?? "0");
                 var gameName = string.IsNullOrEmpty(row.GameName) ? appId : row.GameName;
 
                 // The labels are built once here and go in before the holder is published, so a
@@ -1477,15 +1496,18 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
         // with no partner series while taking a top-N slot from a real game.
         var gamesOnDisk = await context.CachedGameDetections
             .Where(g => !g.IsEvicted
-                && (g.GameAppId != 0
+                && (g.SteamAppId != 0
                     || (g.EpicAppId != null && g.EpicAppId != "")
                     || (g.GameName != null && g.GameName != "")))
             .Select(g => new GameCacheTotals
             {
-                GameAppId = g.GameAppId,
+                SteamAppId = g.SteamAppId,
                 GameName = g.GameName,
                 Service = g.Service,
                 EpicAppId = g.EpicAppId,
+                BattleNetAppId = g.BattleNetAppId,
+                RiotAppId = g.RiotAppId,
+                XboxAppId = g.XboxAppId,
                 TotalSizeBytes = g.TotalSizeBytes,
                 CacheFilesFound = g.CacheFilesFound
             })
@@ -1496,7 +1518,7 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
         var mergedGameCaches = new Dictionary<string, GameCacheTotals>(StringComparer.Ordinal);
         foreach (var row in gamesOnDisk)
         {
-            var identityKey = GamesOnDiskCalculator.GetDownloadGameKey(row.GameAppId, row.EpicAppId, row.Service, row.GameName);
+            var identityKey = GamesOnDiskCalculator.GetDownloadGameKey(row.SteamAppId, row.EpicAppId, row.Service, row.GameName, row.BattleNetAppId ?? row.RiotAppId ?? row.XboxAppId);
             if (mergedGameCaches.TryGetValue(identityKey, out var existing))
             {
                 existing.TotalSizeBytes += row.TotalSizeBytes;
@@ -1516,7 +1538,7 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
             var row = pair.Value;
             var appId = !string.IsNullOrEmpty(row.EpicAppId)
                 ? row.EpicAppId
-                : row.GameAppId.ToString();
+                : row.SteamAppId.ToString();
 
             // A game reported by both families has to carry identical labels in both or a join
             // across them returns nothing, which is the whole reason the two share an identity

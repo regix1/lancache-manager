@@ -114,11 +114,12 @@ const ManagementNav: React.FC<ManagementNavProps> = ({
   return (
     <div className="management-nav-container mb-6">
       {/* Desktop Navigation */}
-      <nav className="hidden md:block" role="tablist" aria-label={t('aria.managementSections')}>
+      {/* The one-row strip needs about 1200px for all nine tabs, so below 1280px the grid
+          below takes over and every tab stays on screen without sideways scrolling. */}
+      <nav className="hidden xl:block" role="tablist" aria-label={t('aria.managementSections')}>
         {/* overflow-x-auto + non-shrinking tabs: the row fills the full width when
-            there is room, and becomes horizontally scrollable instead of clipping
-            the last tabs at in-between viewport widths (same pattern as the
-            mobile row below). */}
+            there is room, and scrolls instead of clipping the last tabs if longer
+            labels ever outgrow it. */}
         <div className="rounded-lg border bg-themed-secondary border-themed-primary overflow-x-auto custom-scrollbar">
           <div className="flex">
             {tabs.map((tab, index) => {
@@ -162,7 +163,7 @@ const ManagementNav: React.FC<ManagementNavProps> = ({
       </nav>
 
       {/* Mobile Navigation */}
-      <nav className="md:hidden" role="tablist" aria-label={t('aria.managementSections')}>
+      <nav className="xl:hidden" role="tablist" aria-label={t('aria.managementSections')}>
         {/* Active section header */}
         <div className="flex items-center gap-3 px-4 py-3 rounded-t-lg border border-b-0 bg-themed-secondary border-themed-primary">
           {(() => {
@@ -185,7 +186,7 @@ const ManagementNav: React.FC<ManagementNavProps> = ({
         </div>
 
         {/* Tab buttons row */}
-        <div className="flex overflow-x-auto gap-0.5 p-1 rounded-b-lg border border-t-0 custom-scrollbar bg-themed-tertiary border-themed-primary">
+        <div className="grid grid-cols-3 gap-0.5 p-1 rounded-b-lg border border-t-0 bg-themed-tertiary border-themed-primary">
           {tabs.map((tab) => {
             const isActive = activeSection === tab.id;
             const isDisabled = tab.id !== 'settings' && !isAdmin;
@@ -202,8 +203,8 @@ const ManagementNav: React.FC<ManagementNavProps> = ({
                 onClick={() => !isDisabled && onSectionChange(tab.id)}
                 className={`
                   management-nav-tab management-nav-tab--mobile focus-ring--inset
-                  flex-shrink-0 flex items-center justify-center gap-1.5
-                  px-3 text-xs font-medium rounded-md
+                  min-w-0 flex items-center justify-center gap-1.5
+                  px-2 text-xs font-medium rounded-md
                   ${isDisabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}
                 `}
               >

@@ -544,9 +544,9 @@ public class LogRemovalProgressTests
         }
 
         var launch = Assert.Single(harness.Rust.Launches);
-        Assert.StartsWith($"remove \"{harness.LogPath}\" \"steam\" ", launch, StringComparison.Ordinal);
+        Assert.Equal(["--", "remove", harness.LogPath, "steam"], launch[^5..^1]);
         // The removal reads the importer's resume record to take the logs logrotate deleted off the position.
-        Assert.Matches("--resume \"[^\"]*rust_resume_[^\"]+\\.json\"", launch);
+        Assert.Matches("rust_resume_[^/\\\\]+\\.json$", launch[Array.IndexOf(launch, "--resume") + 1]);
         Assert.True(Assert.Single(harness.ReadRepair(repairId).Sources).LogPositionsKept);
     }
 
@@ -1089,7 +1089,7 @@ public class LogRemovalProgressTests
             paths,
             tracker)
     {
-        public ConcurrentQueue<string> Launches { get; } = new();
+        public ConcurrentQueue<string[]> Launches { get; } = new();
         public bool LockHeldAtLaunch { get; private set; }
         public OperationRepairSource? SourceAtLaunch { get; private set; }
 
@@ -1127,7 +1127,7 @@ public class LogRemovalProgressTests
             Func<RustProgressEvent, Task>? onProgressEvent,
             string processLabel = "rust")
         {
-            Launches.Enqueue(start.Arguments);
+            Launches.Enqueue([.. start.ArgumentList]);
             LockHeldAtLaunch = await RemovalRepairHarness.StepHeldAsync(owner);
             SourceAtLaunch = owner.GetPendingRepairs()
                 .Single(repair => repair.Id == operationId)
@@ -1144,9 +1144,9 @@ public class LogRemovalProgressTests
                 await Task.Delay(Timeout.Infinite, cancellationToken);
             }
 
-            // The quoted arguments are the log directory, the service and the progress file.
-            var arguments = start.Arguments.Split('"');
-            var progressPath = arguments[5];
+            // After `--` come the command, the log directory, the service and the progress file.
+            var arguments = start.ArgumentList.SkipWhile(entry => entry != "--").Skip(1).ToArray();
+            var progressPath = arguments[3];
             // The real path resolver creates the operations directory each time it returns it; this one does not.
             Directory.CreateDirectory(Path.GetDirectoryName(progressPath)!);
             if (ExitCode == 0 && DeletesWholeAccessLog)

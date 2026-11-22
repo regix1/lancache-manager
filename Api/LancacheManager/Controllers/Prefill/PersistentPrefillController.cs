@@ -409,6 +409,26 @@ public class PersistentPrefillController : ControllerBase
         return Ok();
     }
 
+    /// <summary>
+    /// Ends a reconnecting prefill run on the RUNNING persistent session.
+    /// </summary>
+    [HttpPost("end-reconnecting-run")]
+    public async Task<ActionResult> EndReconnectingRunAsync(
+        [FromBody] PersistentServiceRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request.RunId is not { } runId)
+            return BadRequest(new ErrorResponse { Error = "runId is required", StageKey = "errors.prefill.runIdRequired" });
+        var (daemon, session, error) = ResolveRunningPersistentSession(request.Service, request.SessionId);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        if (!await daemon!.EndReconnectingRunAsync(session!.Id, runId)) throw new DaemonCommandException();
+        return Ok();
+    }
+
     [HttpGet("runs")]
     public ActionResult<IReadOnlyList<DaemonRunStatus>> GetRuns(
         [FromQuery] PrefillPlatform service, [FromQuery] string? sessionId = null)
@@ -556,7 +576,7 @@ public class PersistentPrefillController : ControllerBase
     /// <remarks>
     /// For the running persistent session. AccountHolder analog of
     /// <c>POST {service}/sessions/{id}/credential</c>. Reuses the user route's
-    /// <see cref="ProvideCredentialRequest"/> payload (Challenge + Credential) and delegates to
+    /// Challenge + Credential payload in <see cref="PersistentProvideCredentialRequest"/> and delegates to
     /// <see cref="PrefillDaemonServiceBase.ProvideCredentialAsync(string, CredentialChallenge, string, CancellationToken)"/>.
     /// </remarks>
     [HttpPost("credential")]
@@ -657,6 +677,26 @@ public class PersistentPrefillController : ControllerBase
         lock (session!.PrefillLock)
         {
             challenge = session.AuthState != DaemonAuthState.Authenticated ? session.PendingLoginChallenge : null;
+
+            // The browser's confirm consumes the phone-approval challenge while Steam goes on waiting for the phone, so
+            // until the sign-in ends a reread is answered with that wait and its deadline.
+            if (challenge == null && session.AuthState == DaemonAuthState.DeviceConfirmationRequired
+                && !session.LoginCanceling && session.LoginCancelTask is null && !session.SuppressLoginChallengePublication
+                && session.LoginExpiresAtUtc is { } deadline && session.LastConsumedLoginChallengeId is { } waitId)
+            {
+                challenge = new CredentialChallenge
+                {
+                    ChallengeId = waitId,
+                    CredentialType = "device-confirmation",
+                    // A confirm whose send failed is sent again with the wait's own key.
+                    ServerPublicKey = session.UndeliveredPhoneWait is { } kept && kept.ChallengeId == waitId
+                        ? kept.ServerPublicKey
+                        : string.Empty,
+                    ExpiresAt = deadline,
+                    OperationId = session.LoginOperationId?.ToString(),
+                    LoginAttempt = session.LoginAttempt
+                };
+            }
         }
 
         if (challenge == null)

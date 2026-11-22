@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
-import { featureTree, inert } from './component-tree.mjs';
+import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import { ordersOf } from './transpile-module.mjs';
 
 /**
@@ -31,20 +31,6 @@ test.afterEach(() => {
   globalThis.fetch = shippedFetch;
   globalThis.window = shippedWindow;
 });
-
-/** Every element in a drawn tree that `matches`, children and element props included. */
-const elementsIn = (node, matches) => {
-  const found = [];
-  const walk = (value) => {
-    if (Array.isArray(value)) value.forEach(walk);
-    else if (React.isValidElement(value)) {
-      if (matches(value)) found.push(value);
-      Object.values(value.props).forEach(walk);
-    }
-  };
-  walk(node);
-  return found;
-};
 
 /**
  * The server every window of one browser test talks to: the reads answer from `rates` at once, and
@@ -232,16 +218,16 @@ test("a guest's Retry after a failed preferences read goes from the failure stra
       current = client.frame();
       if (current === undefined) return 'nothing';
       const tree = Selector({});
-      if (elementsIn(tree, (element) => element.type === SectionErrorChip).length > 0)
+      if (elementsIn(tree).filter((element) => element.type === SectionErrorChip).length > 0)
         return 'the failure with a Retry';
-      if (elementsIn(tree, (element) => element.type === Lock).length > 0)
+      if (elementsIn(tree).filter((element) => element.type === Lock).length > 0)
         return 'locked by the administrator';
-      const [picker] = elementsIn(tree, (element) => element.type === EnhancedDropdown);
+      const [picker] = elementsIn(tree).filter((element) => element.type === EnhancedDropdown);
       return picker ? 'a picker the guest can use' : 'nothing';
     };
 
     assert.equal(drawnInNextFrame(), 'the failure with a Retry', 'the failed read was not shown');
-    const [retry] = elementsIn(Selector({}), (element) => element.type === 'button');
+    const [retry] = elementsIn(Selector({})).filter((element) => element.type === 'button');
     retry.props.onClick();
 
     const frames = [];

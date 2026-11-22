@@ -107,7 +107,7 @@ public class EventsService : IEventsService
         }
     }
 
-    public async Task<List<Download>> GetEventDownloadsAsync(long eventId, bool taggedOnly, CancellationToken cancellationToken = default)
+    public async Task<List<Download>> GetEventDownloadsAsync(long eventId, CancellationToken cancellationToken = default)
     {
         var evt = await _context.Events
             .AsNoTracking()
@@ -118,120 +118,15 @@ public class EventsService : IEventsService
             return new List<Download>();
         }
 
-        List<Download> downloads;
         var hiddenPrefillRules = _stateService.GetHiddenPrefillRules();
-
-        if (taggedOnly)
-        {
-            // Get only explicitly tagged downloads
-            downloads = await _context.EventDownloads
-                .AsNoTracking()
-                .Where(ed => ed.EventId == eventId)
-                .Select(ed => ed.Download)
-                .ApplyClientFilters(_stateService.GetHiddenClientIps(), [], hiddenPrefillRules)
-                .OrderByDescending(d => d.StartTimeUtc)
-                .ToListAsync(cancellationToken);
-        }
-        else
-        {
-            // Get downloads within the event time window
-            downloads = await _context.Downloads
-                .AsNoTracking()
-                .Where(d => d.StartTimeUtc <= evt.EndTimeUtc
-                    && (d.EndTimeUtc >= evt.StartTimeUtc || d.StartTimeUtc >= evt.StartTimeUtc))
-                .ApplyClientFilters(_stateService.GetHiddenClientIps(), [], hiddenPrefillRules)
-                .OrderByDescending(d => d.StartTimeUtc)
-                .ToListAsync(cancellationToken);
-        }
-
-        return downloads.WithUtcMarking();
-    }
-
-    public async Task TagDownloadAsync(long eventId, long downloadId, bool autoTagged, CancellationToken cancellationToken = default)
-    {
-        // Check if already tagged
-        var existing = await _context.EventDownloads
-            .FirstOrDefaultAsync(ed => ed.EventId == eventId && ed.DownloadId == downloadId, cancellationToken);
-
-        if (existing != null)
-        {
-            return; // Already tagged
-        }
-
-        var eventDownload = new EventDownload
-        {
-            EventId = eventId,
-            DownloadId = downloadId,
-            TaggedAtUtc = DateTime.UtcNow,
-            AutoTagged = autoTagged
-        };
-
-        _context.EventDownloads.Add(eventDownload);
-        await _context.SaveChangesAsync(cancellationToken);
-
-        _logger.LogDebug("Tagged download {DownloadId} to event {EventId} (auto: {AutoTagged})", downloadId, eventId, autoTagged);
-    }
-
-    public async Task UntagDownloadAsync(long eventId, long downloadId, CancellationToken cancellationToken = default)
-    {
-        var eventDownload = await _context.EventDownloads
-            .FirstOrDefaultAsync(ed => ed.EventId == eventId && ed.DownloadId == downloadId, cancellationToken);
-
-        if (eventDownload != null)
-        {
-            _context.EventDownloads.Remove(eventDownload);
-            await _context.SaveChangesAsync(cancellationToken);
-            _logger.LogDebug("Untagged download {DownloadId} from event {EventId}", downloadId, eventId);
-        }
-    }
-
-    public async Task<int> AutoTagActiveEventsAsync(CancellationToken cancellationToken = default)
-    {
-        var now = DateTime.UtcNow;
-        var activeEvents = await _context.Events
-            .Where(e => e.StartTimeUtc <= now && e.EndTimeUtc >= now)
+        var downloads = await _context.Downloads
+            .AsNoTracking()
+            .ApplyEventFilter([eventId], _context.Events)
+            .ApplyClientFilters(_stateService.GetHiddenClientIps(), [], hiddenPrefillRules)
+            .ApplyEvictedFilter(_stateService.GetEvictedDataMode())
+            .OrderByDescending(d => d.StartTimeUtc)
             .ToListAsync(cancellationToken);
 
-        if (activeEvents.Count == 0)
-        {
-            return 0;
-        }
-
-        int totalTagged = 0;
-
-        foreach (var evt in activeEvents)
-        {
-            // A download is tagged when it was active during the event and after the event was
-            // created. A running download contributes its earlier bytes, while an event created
-            // with a past start does not claim downloads that ended before it existed.
-            var untaggedDownloads = await _context.Downloads
-                .Where(d => d.StartTimeUtc <= evt.EndTimeUtc && d.EndTimeUtc >= evt.StartTimeUtc)
-                .Where(d => d.EndTimeUtc >= evt.CreatedAtUtc)
-                .Where(d => !_context.EventDownloads.Any(ed => ed.EventId == evt.Id && ed.DownloadId == d.Id))
-                .Select(d => d.Id)
-                .ToListAsync(cancellationToken);
-
-            foreach (var downloadId in untaggedDownloads)
-            {
-                var eventDownload = new EventDownload
-                {
-                    EventId = evt.Id,
-                    DownloadId = downloadId,
-                    TaggedAtUtc = DateTime.UtcNow,
-                    AutoTagged = true
-                };
-
-                _context.EventDownloads.Add(eventDownload);
-                totalTagged++;
-            }
-        }
-
-        if (totalTagged > 0)
-        {
-            await _context.SaveChangesAsync(cancellationToken);
-            _logger.LogInformation("Auto-tagged {Count} downloads to active events", totalTagged);
-        }
-
-        return totalTagged;
+        return downloads.WithUtcMarking();
     }
 }

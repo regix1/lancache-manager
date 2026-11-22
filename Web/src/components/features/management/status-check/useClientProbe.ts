@@ -16,9 +16,16 @@ import type { ClientProbeState } from './types';
  *   never WHAT answered, so it can only ever be "inconclusive".
  * - A rejected fetch (or the probe timing out) means "unreachable".
  */
-export function useClientProbe(): { state: ClientProbeState; retry: () => void } {
+export function useClientProbe(): {
+  state: ClientProbeState;
+  retry: () => void;
+  retrying: boolean;
+} {
   const [state, setState] = useState<ClientProbeState>({ status: 'checking', servedBy: null });
   const [attempt, setAttempt] = useState(0);
+  // A Retry keeps the last outcome drawn until the new probe ends, so the card shows the probe
+  // running on its Retry button instead of swapping back to "checking".
+  const [retrying, setRetrying] = useState(false);
 
   useEffect(() => {
     if (window.location.protocol === 'https:') {
@@ -29,7 +36,6 @@ export function useClientProbe(): { state: ClientProbeState; retry: () => void }
     let canceled = false;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), CLIENT_PROBE_TIMEOUT_MS);
-    setState({ status: 'checking', servedBy: null });
 
     const probe = async (): Promise<void> => {
       try {
@@ -65,6 +71,7 @@ export function useClientProbe(): { state: ClientProbeState; retry: () => void }
         }
       } finally {
         clearTimeout(timer);
+        if (!canceled) setRetrying(false);
       }
     };
 
@@ -77,7 +84,10 @@ export function useClientProbe(): { state: ClientProbeState; retry: () => void }
     };
   }, [attempt]);
 
-  const retry = useCallback(() => setAttempt((previous) => previous + 1), []);
+  const retry = useCallback(() => {
+    setRetrying(true);
+    setAttempt((previous) => previous + 1);
+  }, []);
 
-  return { state, retry };
+  return { state, retry, retrying };
 }

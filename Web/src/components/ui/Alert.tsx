@@ -69,8 +69,13 @@ export const Alert: React.FC<AlertProps> = ({
 }) => {
   const displayIcon = icon !== undefined ? icon : DEFAULT_ICONS[color];
 
+  // A failure is read out when it appears; the other severities stay quiet so a page with notes on
+  // it does not talk over the person.
   return (
-    <div className={`alert ${COLOR_TO_CLASS[color]} ${className || ''}`}>
+    <div
+      className={`alert ${COLOR_TO_CLASS[color]} ${className || ''}`}
+      role={color === 'error' || color === 'red' ? 'alert' : undefined}
+    >
       {displayIcon && <div className="alert-icon">{displayIcon}</div>}
       <div className="alert-content">
         {title && <div className="font-medium mb-1">{title}</div>}
@@ -81,7 +86,7 @@ export const Alert: React.FC<AlertProps> = ({
         <button
           type="button"
           onClick={onClose}
-          className="alert-close"
+          className="alert-close pointer-target-44"
           aria-label={closeButtonLabel}
         >
           <X className="w-4 h-4" />

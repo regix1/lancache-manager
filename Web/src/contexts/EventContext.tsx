@@ -4,18 +4,20 @@ import { getErrorMessage } from '@utils/error';
 import ApiService from '@services/api.service';
 import { useAuth } from '@contexts/useAuth';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
+import {
+  failedResetIncludes,
+  type DatabaseResetProgressEvent,
+  type DatabaseResetTableId
+} from '@contexts/SignalRContext/types';
 import { useTimeFilter } from '@contexts/useTimeFilter';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
-import type {
-  Event,
-  CreateEventRequest,
-  UpdateEventRequest,
-  EventFilterMode,
-  EventDataStackMode
-} from '../types';
+import type { Event, CreateEventRequest, UpdateEventRequest, EventDataStackMode } from '../types';
 import { EventContext } from './EventContext.types';
 import { pruneMissingEventIds } from './TimeFilterContext.utils';
 import MockDataService from '../test/mockData.service';
+
+/** The reset tables whose rows this list holds; a failed reset of any of them reads it again. */
+const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['Events'];
 
 interface EventProviderProps {
   children: ReactNode;
@@ -42,12 +44,6 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
     return saved ? parseInt(saved, 10) : null;
   });
 
-  // Filter mode: 'timeWindow' or 'tagged'
-  const [filterMode, setFilterModeState] = useState<EventFilterMode>(() => {
-    const saved = storage.getItem('lancache_event_filter_mode');
-    return (saved as EventFilterMode) || 'timeWindow';
-  });
-
   // Data stack mode: 'eventOnly' or 'eventAndCurrent'
   const [dataStackMode, setDataStackModeState] = useState<EventDataStackMode>(() => {
     const saved = storage.getItem('lancache_event_data_stack_mode');
@@ -67,12 +63,6 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
     } else {
       storage.removeItem('lancache_selected_event_id');
     }
-  }, []);
-
-  // Persist filter mode
-  const setFilterMode = useCallback((mode: EventFilterMode) => {
-    setFilterModeState(mode);
-    storage.setItem('lancache_event_filter_mode', mode);
   }, []);
 
   // Persist data stack mode
@@ -287,16 +277,24 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
       refreshEventsRef.current?.();
     };
 
+    // A reset can fail after its delete was committed, and then EventsCleared never goes out.
+    const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
+      if (!failedResetIncludes(event, SHOWN_TABLES)) return;
+      refreshEventsRef.current?.();
+    };
+
     on('EventCreated', handleEventCreated);
     on('EventUpdated', handleEventUpdated);
     on('EventDeleted', handleEventDeleted);
     on('EventsCleared', handleEventsCleared);
+    on('DatabaseResetProgress', handleDatabaseResetProgress);
 
     return () => {
       off('EventCreated', handleEventCreated);
       off('EventUpdated', handleEventUpdated);
       off('EventDeleted', handleEventDeleted);
       off('EventsCleared', handleEventsCleared);
+      off('DatabaseResetProgress', handleDatabaseResetProgress);
     };
   }, [on, off]);
 
@@ -307,12 +305,10 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
         activeEvents,
         selectedEventId,
         selectedEvent,
-        filterMode,
         dataStackMode,
         loading,
         error,
         setSelectedEventId,
-        setFilterMode,
         setDataStackMode,
         createEvent,
         updateEvent,

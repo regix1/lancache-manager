@@ -13,6 +13,7 @@ import { signInServices, type LoginService } from '@utils/loginService';
 import { useAuth } from '@contexts/useAuth';
 import { useErrorHandler, useNotifySuccess } from '@hooks/useErrorHandler';
 import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 
 const AuthenticateTab: React.FC = () => {
   const { t } = useTranslation();
@@ -27,7 +28,7 @@ const AuthenticateTab: React.FC = () => {
   // Shown on the form itself. A refusal used to go only to a notification, which on a phone is
   // gone before it is read and on this screen never appeared at all, so a wrong password looked
   // like a button that did nothing.
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<FailureAttempt | null>(null);
 
   const authenticateInProgressRef = useRef(false);
 
@@ -36,13 +37,12 @@ const AuthenticateTab: React.FC = () => {
       return;
     }
     if (requiresApiKey(accountMode) && !apiKey.trim()) {
-      setAuthError(t('auth.errors.missingKey'));
+      setAuthError(failedAttempt(t('auth.errors.missingKey')));
       return;
     }
     authenticateInProgressRef.current = true;
 
     setLoading(true);
-    setAuthError(null);
 
     try {
       if (usesOidc(accountMode)) {
@@ -67,10 +67,10 @@ const AuthenticateTab: React.FC = () => {
         // The server answers every credential refusal the same way on purpose, so this names all
         // three fields rather than the one that was wrong. Telling them apart is what lets somebody
         // work out which usernames exist.
-        setAuthError(result.message);
+        setAuthError(failedAttempt(result.message));
       }
     } catch (err: unknown) {
-      setAuthError(getErrorMessage(err));
+      setAuthError(failedAttempt(getErrorMessage(err)));
       notifyError(t('auth.errors.failed'), err, { logLabel: 'Authentication error' });
     } finally {
       setLoading(false);
@@ -88,16 +88,15 @@ const AuthenticateTab: React.FC = () => {
   const startService = async (service: LoginService) => {
     if (startingService !== null) return;
     if (requiresApiKey(accountMode) && !apiKey.trim()) {
-      setAuthError(t('auth.errors.missingKey'));
+      setAuthError(failedAttempt(t('auth.errors.missingKey')));
       return;
     }
     setStartingService(service.id);
-    setAuthError(null);
     try {
       const result = await authService.startLogin(service.id, apiKey.trim());
       window.location.assign(result.url);
     } catch (err: unknown) {
-      setAuthError(getErrorMessage(err));
+      setAuthError(failedAttempt(getErrorMessage(err)));
       setStartingService(null);
     }
   };
@@ -152,7 +151,11 @@ const AuthenticateTab: React.FC = () => {
             apiKeyPlaceholder={t('auth.form.placeholder')}
           />
 
-          {authError && <Alert color="red">{authError}</Alert>}
+          {authError && (
+            <Alert color="red" key={authError.attempt}>
+              {authError.text}
+            </Alert>
+          )}
 
           {services.length > 0 ? (
             <LoginServiceButtons

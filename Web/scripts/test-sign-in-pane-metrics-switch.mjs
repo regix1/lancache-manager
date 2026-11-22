@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
-import { featureTree, inert } from './component-tree.mjs';
+import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import { translator } from './transpile-module.mjs';
 
 /**
@@ -15,20 +15,6 @@ import { translator } from './transpile-module.mjs';
 const ROW = 'src/components/features/user/MetricsAccessRow.tsx';
 const translate = translator('en');
 const RESET_LABEL = translate('management.grafana.metricsToggle.resetToDefault');
-
-/** The elements in a drawn tree that `matches` accepts. */
-const elementsIn = (node, matches) => {
-  const found = [];
-  const walk = (value) => {
-    if (Array.isArray(value)) value.forEach(walk);
-    else if (React.isValidElement(value)) {
-      if (matches(value)) found.push(value);
-      Object.values(value.props).forEach(walk);
-    }
-  };
-  walk(node);
-  return found;
-};
 
 const mountRow = async (auth) => {
   const saves = [];
@@ -71,16 +57,17 @@ const mountRow = async (auth) => {
   const controls = () => {
     const drawn = tree();
     return {
-      switches: elementsIn(drawn, (element) => element.type === ToggleSwitch).map(
-        (element) => element.props
-      ),
-      resets: elementsIn(
-        drawn,
-        (element) =>
-          element.type === Button &&
-          (element.props.className === 'metrics-reset-button' ||
-            element.props.children === RESET_LABEL)
-      ).map((element) => element.props)
+      switches: elementsIn(drawn)
+        .filter((element) => element.type === ToggleSwitch)
+        .map((element) => element.props),
+      resets: elementsIn(drawn)
+        .filter(
+          (element) =>
+            element.type === Button &&
+            (element.props.className === 'metrics-reset-button' ||
+              element.props.children === RESET_LABEL)
+        )
+        .map((element) => element.props)
     };
   };
   return { settle, controls, saves };

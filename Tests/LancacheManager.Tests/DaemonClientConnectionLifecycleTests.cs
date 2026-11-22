@@ -1453,7 +1453,7 @@ public sealed class DaemonClientConnectionLifecycleTests
         => command switch
         {
             "get-owned-games" => client.GetOwnedGamesAsync(cancellationToken),
-            "get-selected-apps-status" => client.GetSelectedAppsStatusAsync(cancellationToken: cancellationToken),
+            "get-selected-apps-status" => client.GetSelectedAppsStatusAsync(operatingSystems: null, cachedApps: [], cachedDepots: [], cancellationToken),
             "check-cache-status" => client.CheckCacheStatusAsync(
                 [10],
                 [new CachedDepotInput { AppId = 10, DepotId = 11, ManifestId = 12 }], cancellationToken),
@@ -1593,6 +1593,109 @@ public sealed class DaemonClientConnectionLifecycleTests
             var result = await client.GetOperationAsync(id, instance, cancellationToken: timeout.Token);
             Assert.Equal(30UL, Assert.Single(Assert.Single(result.Items).Depots!).ManifestId);
             Assert.Equal("canceling", (await client.CancelPrefillAsync(id, instance, timeout.Token)).State);
+        }
+        finally { release.TrySetResult(); }
+        await server;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APrefillSendToADaemonThatStoppedReadingEndsAtItsTenSecondLimitAsync(bool useTcp)
+    {
+        using var endpoint = LoopbackEndpoint.Create(useTcp);
+        using var client = endpoint.CreateClient();
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        ((DaemonClientBase)client).CacheStatusClock = clock;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var id = Guid.NewGuid();
+        var instance = Guid.NewGuid().ToString();
+        var options = new DaemonRunOptions { AppIds = ["10"], MaxConcurrency = 3 };
+        // 500 000 cached depots at 99 bytes each make a prefill frame of about 50 MB, more than the socket buffers
+        // hold, so its write waits on a daemon that reads nothing.
+        var depots = Enumerable.Range(0, 500_000).Select(index => new CachedDepotInput
+        {
+            AppId = 1_000_000 + index,
+            DepotId = 2_000_000 + index,
+            ManifestId = 1_000_000_000_000_000_000UL + (ulong)index
+        }).ToList();
+        var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var server = Task.Run(async () =>
+        {
+            using var connection = await endpoint.AcceptAsync(timeout.Token);
+            using var stream = new NetworkStream(connection, ownsSocket: false);
+            var statusRequest = await ReadRequestAsync(stream, timeout.Token);
+            await WriteResponseAsync(stream, statusRequest.Id, true, null, null, timeout.Token,
+                result: JsonSerializer.SerializeToElement(RunClient.Capabilities(instance), json));
+            // The daemon stops reading and keeps the connection open.
+            await release.Task.WaitAsync(timeout.Token);
+        }, timeout.Token);
+        try
+        {
+            Assert.True((await client.GetStatusAsync(timeout.Token))!.SupportsConcurrentPrefill);
+            var send = client.PrefillAsync(id, instance, options, cachedDepots: depots, cancellationToken: timeout.Token);
+            await clock.WaitForActiveTimersAsync(1);
+
+            clock.Advance(TimeSpan.FromSeconds(9));
+            Assert.False(SpinWait.SpinUntil(() => send.IsCompleted, TimeSpan.FromMilliseconds(500)));
+            clock.Advance(TimeSpan.FromSeconds(1));
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send.WaitAsync(TimeSpan.FromSeconds(5)));
+            // Part of the frame is on the wire, so the connection is ended.
+            Assert.True(SpinWait.SpinUntil(() => !IsConnected(client), TimeSpan.FromSeconds(3)));
+        }
+        finally { release.TrySetResult(); }
+        await server;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APrefillToADaemonThatReadsIsNotCutByItsSendLimitAsync(bool useTcp)
+    {
+        using var endpoint = LoopbackEndpoint.Create(useTcp);
+        using var client = endpoint.CreateClient();
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        ((DaemonClientBase)client).CacheStatusClock = clock;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var id = Guid.NewGuid();
+        var instance = Guid.NewGuid().ToString();
+        var options = new DaemonRunOptions { AppIds = ["10"], MaxConcurrency = 3 };
+        var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var frameRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var server = Task.Run(async () =>
+        {
+            using var connection = await endpoint.AcceptAsync(timeout.Token);
+            using var stream = new NetworkStream(connection, ownsSocket: false);
+            var statusRequest = await ReadRequestAsync(stream, timeout.Token);
+            await WriteResponseAsync(stream, statusRequest.Id, true, null, null, timeout.Token,
+                result: JsonSerializer.SerializeToElement(RunClient.Capabilities(instance), json));
+            var start = await ReadRequestAsync(stream, timeout.Token);
+            Assert.Equal("prefill", start.Type);
+            frameRead.SetResult();
+            await answer.Task.WaitAsync(timeout.Token);
+            await WriteResponseAsync(stream, start.Id, true, null, null, timeout.Token,
+                result: JsonSerializer.SerializeToElement(new PrefillResult
+                { Success = true, RunId = id, DaemonInstanceId = instance, State = "started" }, json));
+            await release.Task.WaitAsync(timeout.Token);
+        }, timeout.Token);
+        try
+        {
+            Assert.True((await client.GetStatusAsync(timeout.Token))!.SupportsConcurrentPrefill);
+            var send = client.PrefillAsync(id, instance, options, cancellationToken: timeout.Token);
+            await frameRead.Task.WaitAsync(timeout.Token);
+            // The send ends when the send lock is free again; only the acknowledgment is left.
+            var sendLock = (SemaphoreSlim)typeof(DaemonClientBase)
+                .GetField("_sendLock", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(client)!;
+            Assert.True(SpinWait.SpinUntil(() => sendLock.CurrentCount == 1, TimeSpan.FromSeconds(3)));
+            clock.Advance(TimeSpan.FromSeconds(15));
+            answer.SetResult();
+
+            Assert.Equal(id, (await send.WaitAsync(timeout.Token)).RunId);
+            Assert.True(IsConnected(client));
         }
         finally { release.TrySetResult(); }
         await server;

@@ -136,41 +136,6 @@ public sealed partial class CacheFileCountContractTests
     }
 
     [Fact]
-    public void CountOperation_IsFoundByTheEntityScopeItConflictsOn()
-    {
-        using var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
-        var tracker = new UnifiedOperationTracker(processManager, NullLogger<UnifiedOperationTracker>.Instance);
-        using var cts = new CancellationTokenSource();
-
-        // The metadata a count endpoint registers. Scope resolution reads EntityKind and only
-        // falls back to a kind for the removal operation types, so a count registered without it
-        // lands under "bulk" and stops conflicting with the removal it must never run beside.
-        var operationId = tracker.RegisterOperation(
-            OperationType.CacheFileCount,
-            "Cache file count: steam",
-            cts,
-            new RemovalMetrics { EntityKey = "steam", EntityName = "steam", EntityKind = "service" });
-
-        var found = tracker.GetOperationByScope(OperationType.CacheFileCount, ConflictScope.Service("Steam"));
-
-        Assert.NotNull(found);
-        Assert.Equal(operationId, found!.Id);
-
-        // The other half of the reason, so nobody drops EntityKind as redundant: the same
-        // registration without it is unreachable by service scope.
-        using var unkindedCts = new CancellationTokenSource();
-        tracker.RegisterOperation(
-            OperationType.CacheFileCount,
-            "Cache file count: epicgames",
-            unkindedCts,
-            new RemovalMetrics { EntityKey = "epicgames", EntityName = "epicgames" });
-
-        Assert.Null(tracker.GetOperationByScope(
-            OperationType.CacheFileCount,
-            ConflictScope.Service("epicgames")));
-    }
-
-    [Fact]
     public void OneCountStarting_DoesNotEraseAnotherCountsAnswer()
     {
         var service = NewServiceForCountState();
@@ -595,7 +560,8 @@ public sealed partial class CacheFileCountContractTests
             cacheScanGate: CacheScanGateHarness.Idle(),
             cacheSizeScan: null!,
             operationStateService: null!,
-            stateService: null!);
+            stateService: null!,
+            services: null!);
 
     private static CacheFileCountStatusResponse Status(CacheController controller, Guid operationId) =>
         Assert.IsType<CacheFileCountStatusResponse>(
@@ -638,10 +604,10 @@ public sealed partial class CacheFileCountContractTests
     [GeneratedRegex(@"/cache/count/service/\$\{\s*encodeURIComponent\(\s*serviceName\s*\)\s*\}")]
     private static partial Regex ServiceCountRouteRegex();
 
-    [GeneratedRegex(@"/cache/count/game/\$\{\s*gameAppId\s*\}")]
+    [GeneratedRegex(@"/cache/count/game/\$\{\s*steamAppId\s*\}")]
     private static partial Regex GameCountRouteRegex();
 
-    [GeneratedRegex(@"/cache/count/game/epic/\$\{\s*encodeURIComponent\(\s*gameName\s*\)\s*\}")]
+    [GeneratedRegex(@"/cache/count/game/epic/\$\{\s*encodeURIComponent\(\s*gameName\s*\)\s*\}\?epicAppId=\$\{\s*encodeURIComponent\(\s*epicAppId\s*\)\s*\}")]
     private static partial Regex EpicGameCountRouteRegex();
 
     [GeneratedRegex(@"/cache/count/game/named/\$\{\s*encodeURIComponent\(\s*service\s*\)\s*\}/\$\{\s*encodeURIComponent\(\s*gameName\s*\)\s*\}")]

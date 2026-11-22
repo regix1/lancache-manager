@@ -1,5 +1,5 @@
 use crate::log_discovery::{discover_log_files, LogFile};
-use crate::models::LogEntry;
+use crate::models::{LogEntry, PrefillProbeHit};
 use anyhow::Result;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -274,6 +274,9 @@ pub enum IgnoredReason {
 pub enum ParseOutcome {
     Parsed(LogEntry),
     RecognizedIgnored(IgnoredReason),
+    /// A heartbeat line carrying a prefill run token. It never becomes a `LogEntries` or
+    /// `Downloads` row.
+    PrefillProbe(PrefillProbeHit),
     /// Final record of a file with no trailing newline. Never counted toward positions:
     /// the writer is mid-line, and the completed line must ingest exactly once later.
     Incomplete,

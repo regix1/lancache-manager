@@ -11,7 +11,7 @@ const sessionsSource = readWebSource(`${USER_FOLDER}useUserSessions.ts`);
 const preferencesSource = readWebSource(`${USER_FOLDER}SessionPreferences.tsx`);
 const threadDefaultsSource = readWebSource(`${USER_FOLDER}useGuestThreadDefaults.ts`);
 const typeSource = readWebSource(`${USER_FOLDER}types.ts`);
-const userCss = readWebSource('src/styles/features/user.css');
+const splitViewCss = readWebSource('src/styles/features/split-view.css');
 
 test('the browser session contract exposes safe identity and an optional account key', () => {
   assert.match(
@@ -117,9 +117,9 @@ test('a box inside a confirmation dialog leaves the icon to the dialog title', (
 });
 
 test('session layout keeps long content within the row', () => {
-  assert.match(userCss, /\.users-row__body \{[^}]*min-width:\s*0/);
-  assert.match(userCss, /\.users-row__title-line \{[^}]*min-width:\s*0/);
-  assert.match(userCss, /\.users-row__line \{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(splitViewCss, /\.list-row__body \{[^}]*min-width:\s*0/);
+  assert.match(splitViewCss, /\.list-row__title-line \{[^}]*min-width:\s*0/);
+  assert.match(splitViewCss, /\.list-row__line \{[^}]*overflow-wrap:\s*anywhere/);
 });
 
 test('published session copy exists in both locales', () => {

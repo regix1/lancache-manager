@@ -3,38 +3,9 @@
    * COLORS - Progress bars, Icon colors, Text/BG utilities
    * ============================================== */
 
-  /* Progress Bars */
-  .progress-bar-high {
-    background-color: var(--theme-chart-cache-hit);
-  }
-
-  .progress-track {
-    background-color: var(--theme-progress-bg);
-  }
-
   /* Icon Colors - for component icons */
-  .icon-blue {
-    color: var(--theme-icon-blue);
-  }
-
-  .icon-green {
-    color: var(--theme-icon-green);
-  }
-
   .icon-purple {
     color: var(--theme-icon-purple);
-  }
-
-  .icon-orange {
-    color: var(--theme-icon-orange);
-  }
-
-  .icon-yellow {
-    color: var(--theme-icon-yellow);
-  }
-
-  .icon-red {
-    color: var(--theme-icon-red);
   }
 
   /* Icon Background Colors - for icon containers */
@@ -44,14 +15,6 @@
 
   .icon-bg-green {
     background-color: var(--theme-icon-green-subtle);
-  }
-
-  .icon-bg-orange {
-    background-color: var(--theme-icon-orange-subtle);
-  }
-
-  .icon-bg-cyan {
-    background-color: var(--theme-icon-cyan-subtle);
   }
 
   .icon-bg-red {
@@ -110,10 +73,6 @@
 
   .bg-themed-tertiary {
     background-color: var(--theme-bg-tertiary);
-  }
-
-  .bg-themed-elevated {
-    background-color: var(--theme-bg-elevated);
   }
 
   .bg-themed-hover {
@@ -292,10 +251,6 @@
 
   .text-primary {
     color: var(--theme-primary);
-  }
-
-  .text-steam {
-    color: var(--theme-steam);
   }
 
   /* Semantic text content colors (for readable text in alert boxes) */

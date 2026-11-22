@@ -40,15 +40,10 @@ public class EpicEmptyAppIdIdentityTests
             .UseInMemoryDatabase($"epic_empty_appid_{Guid.NewGuid():N}")
             .Options;
 
-    private static AppDbContext NewNpgsqlContext() =>
-        new(new DbContextOptionsBuilder<AppDbContext>()
-            .UseNpgsql("Host=localhost;Database=epic_empty_appid_translation_smoke_test")
-            .Options);
-
     /// <summary>
-    /// Only MergeCdnPatternsAsync is exercised here, which touches nothing on the auth/session
-    /// dependencies, so those are stand-ins: a NullReturningProxy for interfaces and null for the
-    /// concrete EpicAuthStorageService, matching EpicMappingBannerArtTests.
+    /// Only MergeCdnPatternsAsync and ResolveDownloadsAsync are exercised here, which touch nothing on
+    /// the auth/session dependencies, so those are stand-ins: a NullReturningProxy for interfaces and
+    /// null for the concrete EpicAuthStorageService, matching EpicMappingBannerArtTests.
     /// </summary>
     private static EpicMappingService NewMappingService(DbContextOptions<AppDbContext> options)
     {
@@ -77,7 +72,7 @@ public class EpicEmptyAppIdIdentityTests
     private static GameCacheInfo NewEpicGame(string? epicAppId, string gameName)
         => new()
         {
-            GameAppId = 0,
+            SteamAppId = 0,
             GameName = gameName,
             Service = "epicgames",
             EpicAppId = epicAppId,
@@ -149,13 +144,14 @@ public class EpicEmptyAppIdIdentityTests
     {
         var options = NewInMemoryOptions();
         var service = NewDataService(options);
+        var fortnite = NewEpicGame(string.Empty, "Fortnite");
+        // Epic has no store column of its own; the Xbox one gives each result the key it needs to be saved.
+        fortnite.XboxAppId = "fortnite";
+        var rocketLeague = NewEpicGame(string.Empty, "Rocket League");
+        rocketLeague.XboxAppId = "rocket-league";
 
         await service.SaveGamesAsync(
-            new List<GameCacheInfo>
-            {
-                NewEpicGame(string.Empty, "Fortnite"),
-                NewEpicGame(string.Empty, "Rocket League")
-            },
+            new List<GameCacheInfo> { fortnite, rocketLeague },
             incremental: false);
 
         using var db = new AppDbContext(options);
@@ -164,8 +160,8 @@ public class EpicEmptyAppIdIdentityTests
         // Both games survive. Grouping them on an empty EpicAppId would keep only the last.
         Assert.Equal(2, rows.Count);
 
-        // Neither row stores the empty value: (GameAppId 0, EpicAppId "") is a single reusable slot
-        // under the unique IX_CachedGameDetection_GameAppId_EpicAppId index, whereas null rows stay
+        // Neither row stores the empty value: (SteamAppId 0, EpicAppId "") is a single reusable slot
+        // under the unique IX_CachedGameDetection_SteamAppId_EpicAppId index, whereas null rows stay
         // distinct under PostgreSQL's NULLS-DISTINCT semantics.
         Assert.All(rows, row => Assert.Null(row.EpicAppId));
         Assert.Equal(
@@ -189,43 +185,89 @@ public class EpicEmptyAppIdIdentityTests
     }
 
     // -----------------------------------------------------------------------------------------
-    // SQL translation: both changed predicates run on the server. EF Core throws rather than
-    // silently evaluating a Where clause on the client, so compiling the shape is the proof.
+    // The shipped resolver on PostgreSQL: both changed predicates run on the server, where EF Core
+    // throws rather than silently evaluating a Where clause on the client.
     // -----------------------------------------------------------------------------------------
 
     [Fact]
-    public void UnresolvedEpicDownloadsQuery_TranslatesEmptyIdTestToSql()
+    public async Task ResolveDownloadsAsync_ReResolvesARowStampedWithAnEmptyId()
     {
-        using var context = NewNpgsqlContext();
+        await using var database = await TestDatabase.CreateAsync();
+        await using (var seed = database.Factory.CreateDbContext())
+        {
+            seed.EpicCdnPatterns.Add(new EpicCdnPattern
+            {
+                AppId = "Fortnite",
+                Name = "Fortnite",
+                ChunkBaseUrl = "/Builds/fortnite/",
+                LastSeenAtUtc = DateTime.UtcNow
+            });
+            // Named, but stamped with an empty id by an older pattern row.
+            seed.Downloads.Add(new Download
+            {
+                Service = "epicgames",
+                ClientIp = "127.0.0.1",
+                StartTimeUtc = DateTime.UtcNow.AddMinutes(-10),
+                EndTimeUtc = DateTime.UtcNow.AddMinutes(-5),
+                EpicAppId = string.Empty,
+                GameName = "Fortnite",
+                LastUrl = "http://epicgames-download1.akamaized.net/Builds/fortnite/CloudDir/ChunksV4/00.chunk",
+                IsActive = false,
+                CacheHitBytes = 1024
+            });
+            await seed.SaveChangesAsync();
+        }
 
-        // Mirrors the unresolved-downloads query in EpicMappingService.ResolveDownloadsAsync.
-        var sql = context.Downloads
-            .Where(d => EF.Functions.Like(d.Service, "%epic%")
-                     && (string.IsNullOrEmpty(d.EpicAppId) || d.GameName == null)
-                     && d.LastUrl != null)
-            .Select(d => d.Id)
-            .ToQueryString();
+        // The shipped resolver runs its candidate query on PostgreSQL, so the empty id is selected
+        // for re-resolution by the database, not in memory.
+        Assert.Equal(1, await NewMappingService(database.Options).ResolveDownloadsAsync());
 
-        Assert.Contains("WHERE", sql, StringComparison.OrdinalIgnoreCase);
-
-        // Npgsql expands IsNullOrEmpty into a null test plus an empty-string test, so a row already
-        // stamped with an empty id is selected for re-resolution by the database, not in memory.
-        Assert.Contains("IS NULL", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("''", sql, StringComparison.Ordinal);
+        await using var db = database.Factory.CreateDbContext();
+        Assert.Equal("Fortnite", (await db.Downloads.SingleAsync()).EpicAppId);
     }
 
     [Fact]
-    public void EpicCdnPatternQuery_TranslatesAppIdTestToSql()
+    public async Task ResolveDownloadsAsync_SkipsAPatternStoredWithAnEmptyAppId()
     {
-        using var context = NewNpgsqlContext();
+        await using var database = await TestDatabase.CreateAsync();
+        await using (var seed = database.Factory.CreateDbContext())
+        {
+            seed.EpicCdnPatterns.Add(new EpicCdnPattern
+            {
+                AppId = "Fortnite",
+                Name = "Fortnite",
+                ChunkBaseUrl = "/Builds/fortnite/",
+                LastSeenAtUtc = DateTime.UtcNow
+            });
+            // Stored before MergeCdnPatternsAsync rejected empty ids. Its longer base URL would be
+            // tried first and stamp its empty id onto the download.
+            seed.EpicCdnPatterns.Add(new EpicCdnPattern
+            {
+                AppId = string.Empty,
+                Name = "Chunk With No App",
+                ChunkBaseUrl = "/Builds/fortnite/CloudDir/",
+                LastSeenAtUtc = DateTime.UtcNow
+            });
+            seed.Downloads.Add(new Download
+            {
+                Service = "epicgames",
+                ClientIp = "127.0.0.1",
+                StartTimeUtc = DateTime.UtcNow.AddMinutes(-10),
+                EndTimeUtc = DateTime.UtcNow.AddMinutes(-5),
+                LastUrl = "http://epicgames-download1.akamaized.net/Builds/fortnite/CloudDir/ChunksV4/00.chunk",
+                IsActive = false,
+                CacheHitBytes = 1024
+            });
+            await seed.SaveChangesAsync();
+        }
 
-        // Mirrors the pattern load in EpicMappingService.ResolveDownloadsAsync.
-        var sql = context.EpicCdnPatterns
-            .Where(p => !string.IsNullOrEmpty(p.AppId))
-            .OrderByDescending(p => p.ChunkBaseUrl.Length)
-            .ToQueryString();
+        // The shipped resolver loads its patterns on PostgreSQL, so the empty id is left out by the
+        // database, not in memory.
+        Assert.Equal(1, await NewMappingService(database.Options).ResolveDownloadsAsync());
 
-        Assert.Contains("WHERE", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("''", sql, StringComparison.Ordinal);
+        await using var db = database.Factory.CreateDbContext();
+        var download = await db.Downloads.SingleAsync();
+        Assert.Equal("Fortnite", download.EpicAppId);
+        Assert.Equal("Fortnite", download.GameName);
     }
 }

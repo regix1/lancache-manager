@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
-import { make, parseSource } from './transpile-module.mjs';
+import { hookStore, quietConsole, turn } from './component-hooks.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
+import { make } from './transpile-module.mjs';
 
 /**
  * The failed games of a scheduled prefill run load when the run's details open, and a failed read
@@ -23,77 +24,6 @@ const RECENT_RUN =
 const ERROR_BLOCK = 'src/components/ui/ErrorBlock.tsx';
 const LOAD_FAILED_TITLE =
   'management.schedules.services.scheduledPrefill.config.activity.failedGamesLoadFailed';
-
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-/** Every name `path` imports, so a stub stands in for any the test does not bind itself. */
-const importedNames = (path) =>
-  parseSource(path, typescript.ScriptKind.TSX)
-    .statements.filter(typescript.isImportDeclaration)
-    .flatMap((declaration) => {
-      const clause = declaration.importClause;
-      if (!clause || clause.isTypeOnly) return [];
-      const names = clause.name ? [clause.name.text] : [];
-      const bindings = clause.namedBindings;
-      if (bindings && typescript.isNamedImports(bindings))
-        names.push(
-          ...bindings.elements
-            .filter((element) => !element.isTypeOnly)
-            .map((element) => element.name.text)
-        );
-      return names;
-    });
-
-/** One mounted component's hooks; `draw` starts a render. */
-const hookStore = () => {
-  const slots = [];
-  let cursor = 0;
-  const hooks = {
-    useState: (initial) => {
-      const slot = (slots[cursor++] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => (slots[cursor++] ??= { current: initial }),
-    useEffect: () => {
-      cursor++;
-    },
-    useLayoutEffect: () => {
-      cursor++;
-    },
-    useMemo: (build) => {
-      cursor++;
-      return build();
-    },
-    useCallback: (callback) => {
-      cursor++;
-      return callback;
-    },
-    useId: () => {
-      cursor++;
-      return 'details';
-    }
-  };
-  return {
-    hooks,
-    draw: () => {
-      cursor = 0;
-    }
-  };
-};
-
-const turn = () => new Promise((resolve) => setImmediate(resolve));
 
 const settle = async () => {
   for (let step = 0; step < 4; step += 1) await turn();
@@ -125,9 +55,10 @@ const LOADED_GAMES = [{ appId: 440, name: 'Team Fortress 2', reasonKey: 'reasons
 /** The row with reads the test answers when it chooses, oldest first. */
 const mountRow = () => {
   const reads = [];
-  const rowStore = hookStore();
+  // No effect runs on these stores: the test opens the row and starts every read itself.
+  const rowStore = hookStore({ effects: false });
   const Row = make(RECENT_RUN, 'ScheduledPrefillRecentRun', {
-    ...Object.fromEntries(importedNames(RECENT_RUN).map((name) => [name, stub(name)])),
+    ...withStubs(RECENT_RUN, {}),
     React: { ...React, ...rowStore.hooks },
     ...rowStore.hooks,
     useTranslation: () => ({ t: (key) => key }),
@@ -152,9 +83,9 @@ const mountRow = () => {
   // The error block mounted inside the open region, or null while none is drawn there.
   let block = null;
   const mountBlock = () => {
-    const store = hookStore();
+    const store = hookStore({ effects: false });
     const component = make(ERROR_BLOCK, 'ErrorBlock', {
-      ...Object.fromEntries(importedNames(ERROR_BLOCK).map((name) => [name, stub(name)])),
+      ...withStubs(ERROR_BLOCK, {}),
       React: { ...React, ...store.hooks },
       ...store.hooks,
       useConnectionLost: () => false,
@@ -165,8 +96,7 @@ const mountRow = () => {
 
   /** What the row shows now: its toggle, the error box's Retry, and the game names listed. */
   const view = () => {
-    rowStore.draw();
-    const tree = Row({ run: FAILED_RUN, serviceKey: 'steam' });
+    const tree = rowStore.draw(() => Row({ run: FAILED_RUN, serviceKey: 'steam' }));
     const seen = { toggle: null, errorBoxes: 0, retry: null, listed: [] };
     let blockDrawn = false;
     const walk = (node) => {
@@ -187,8 +117,7 @@ const mountRow = () => {
         seen.errorBoxes += 1;
         blockDrawn = true;
         block ??= mountBlock();
-        block.store.draw();
-        const drawn = block.component(node.props);
+        const drawn = block.store.draw(() => block.component(node.props));
         const visit = (inner) => {
           if (Array.isArray(inner)) return inner.forEach(visit);
           if (!React.isValidElement(inner)) return;
@@ -216,10 +145,8 @@ const click = (retry) => {
 };
 
 test('a Retry read of the failed games still out after collapse and reopen keeps Retry busy and decides the list', async () => {
-  const consoleError = console.error;
-  console.error = () => undefined;
   const wrong = [];
-  try {
+  await quietConsole(async () => {
     const row = mountRow();
 
     // The details open, the first read fails, and the error box offers Retry.
@@ -259,9 +186,7 @@ test('a Retry read of the failed games still out after collapse and reopen keeps
       wrong.push(
         `once the read answered, the row shows ${shown.errorBoxes} error box(es) and lists ${shown.listed.length} of the ${LOADED_GAMES.length} game(s) it loaded`
       );
-  } finally {
-    console.error = consoleError;
-  }
+  });
 
   assert.deepEqual(
     wrong,

@@ -151,6 +151,8 @@ public class DaemonSessionDto
         ScheduleId = run.PrefillScheduleId,
         ScheduleName = run.ScheduleName,
         Options = run.Options,
+        CurrentMaxConcurrency = run.CurrentMaxConcurrency,
+        AutoConcurrencyCap = run.AutoConcurrencyCap,
         NotificationMode = run.NotificationMode,
         ParentOperationId = run.ParentOperationId,
         Snapshot = run.Snapshot,

@@ -1,5 +1,4 @@
 using System.Text.Json.Serialization;
-using LancacheManager.Models;
 
 namespace LancacheManager.Core.Services.Xbox;
 
@@ -45,13 +44,11 @@ internal static class XboxAuthConstants
     public const string DefaultUserAgent = "Microsoft.Xbox.GameStreaming/10.0";
 }
 
-/// <summary>Result of one daemon-free Xbox catalog harvest (titlehub titles + packagespc CDN fragments).</summary>
-internal sealed class XboxHarvestResult
-{
-    public List<CdnInfo> CdnInfos { get; init; } = new();
-    public string? DisplayName { get; init; }
-    public string? Xuid { get; init; }
-}
+/// <summary>
+/// The signed-in Xbox account after the XBL/XSTS chain: its xuid and gamertag, plus the two XBL3.0 headers the
+/// title read uses (titlehub, and the signed update/package audience).
+/// </summary>
+internal sealed record XboxAccountTokens(string Xuid, string? DisplayName, string TitleHubHeader, string UpdateHeader);
 
 // --- MSA device-code wire models (login.live.com) ---
 

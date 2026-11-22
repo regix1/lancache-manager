@@ -46,8 +46,8 @@ public sealed class PersistentLoginRequest
 
 /// <summary>
 /// Request body for providing a credential to the running persistent session. Carries the platform
-/// plus the exact same <see cref="CredentialChallenge"/> + credential payload the user route uses
-/// (<see cref="ProvideCredentialRequest"/>), so the frontend can reuse its login challenge types.
+/// plus the exact same <see cref="CredentialChallenge"/> + credential payload the user route uses,
+/// so the frontend can reuse its login challenge types.
 /// </summary>
 public sealed class PersistentProvideCredentialRequest
 {

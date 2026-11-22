@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
-import { make, parseSource } from './transpile-module.mjs';
+import { hookStore, quietConsole, turn } from './component-hooks.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
+import { make } from './transpile-module.mjs';
 
 /**
  * Memory diagnostics and a game mappings catalog each show an error block with Retry after a
@@ -19,84 +20,7 @@ const CATALOG = 'src/components/features/management/game-mappings/GameMappingsCa
 const ERROR_BLOCK = 'src/components/ui/ErrorBlock.tsx';
 const MESSAGE = 'The read failed';
 
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-/** Every name `path` imports, so a stub stands in for any the test does not bind itself. */
-const importedNames = (path) =>
-  parseSource(path)
-    .statements.filter(typescript.isImportDeclaration)
-    .flatMap((declaration) => {
-      const clause = declaration.importClause;
-      if (!clause || clause.isTypeOnly) return [];
-      const names = clause.name ? [clause.name.text] : [];
-      const bindings = clause.namedBindings;
-      if (bindings && typescript.isNamedImports(bindings))
-        names.push(
-          ...bindings.elements
-            .filter((element) => !element.isTypeOnly)
-            .map((element) => element.name.text)
-        );
-      return names;
-    });
-
-/**
- * One component's hooks; `draw` starts a render and hands back the effects it asked for. A memo
- * is rebuilt on every render, so a value built from state is never older than that state.
- */
-const hookStore = () => {
-  const slots = [];
-  let cursor = 0;
-  let effects = [];
-  const hooks = {
-    useState: (initial) => {
-      const index = cursor++;
-      const slot = (slots[index] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => {
-      const index = cursor++;
-      return (slots[index] ??= { current: initial });
-    },
-    useMemo: (build) => {
-      cursor++;
-      return build();
-    },
-    useCallback: (callback) => {
-      cursor++;
-      return callback;
-    },
-    useEffect: (effect) => {
-      cursor++;
-      effects.push(effect);
-    },
-    useLayoutEffect: (effect) => {
-      cursor++;
-      effects.push(effect);
-    }
-  };
-  const draw = () => {
-    cursor = 0;
-    effects = [];
-    return () => effects;
-  };
-  return { hooks, draw };
-};
-
 const Button = stub('Button');
-
-const turn = () => new Promise((resolve) => setImmediate(resolve));
 
 /** Reads the test answers when it chooses, oldest first. */
 const heldReads = () => {
@@ -115,13 +39,13 @@ const heldReads = () => {
 };
 
 /**
- * Mounts `Component` with the shipped error block; the mount effects run on the first draw only.
- * `retryButtons` draws it and returns the Retry buttons the tree holds.
+ * Mounts `Component` with the shipped error block; each draw runs the effects whose dependencies
+ * changed. `retryButtons` draws it and returns the Retry buttons the tree holds.
  */
 const mountWithErrorBlock = (path, name, bindings, props) => {
   const blockStore = hookStore();
   const ErrorBlock = make(ERROR_BLOCK, 'ErrorBlock', {
-    ...Object.fromEntries(importedNames(ERROR_BLOCK).map((imported) => [imported, stub(imported)])),
+    ...withStubs(ERROR_BLOCK, {}),
     React: { ...React, ...blockStore.hooks },
     ...blockStore.hooks,
     useConnectionLost: () => false,
@@ -129,7 +53,7 @@ const mountWithErrorBlock = (path, name, bindings, props) => {
   });
   const store = hookStore();
   const Component = make(path, name, {
-    ...Object.fromEntries(importedNames(path).map((imported) => [imported, stub(imported)])),
+    ...withStubs(path, {}),
     React: { ...React, ...store.hooks },
     ...store.hooks,
     useTranslation: () => ({ t: (key) => key }),
@@ -137,14 +61,8 @@ const mountWithErrorBlock = (path, name, bindings, props) => {
     ...bindings,
     ErrorBlock
   });
-  let mounted = false;
   const retryButtons = () => {
-    const effects = store.draw();
-    const tree = Component(props);
-    if (!mounted) {
-      mounted = true;
-      effects().forEach((effect) => effect());
-    }
+    const tree = store.draw(() => Component(props));
     const found = [];
     const walk = (node) => {
       if (Array.isArray(node)) {
@@ -153,8 +71,7 @@ const mountWithErrorBlock = (path, name, bindings, props) => {
       }
       if (!React.isValidElement(node)) return;
       if (node.type === ErrorBlock) {
-        blockStore.draw();
-        walk(ErrorBlock(node.props));
+        walk(blockStore.draw(() => ErrorBlock(node.props)));
         return;
       }
       if (node.type === Button && node.props.children === 'common.retry') found.push(node.props);
@@ -290,9 +207,7 @@ const SITES = {
 
 for (const [site, { mount, seen, failFirst }] of Object.entries(SITES)) {
   test(`on ${site}, the error box stays drawn with Retry busy until the new read answers`, async () => {
-    const originalError = console.error;
-    console.error = () => undefined;
-    try {
+    await quietConsole(async () => {
       const view = mount();
       await failFirst(view);
       await turn();
@@ -321,8 +236,6 @@ for (const [site, { mount, seen, failFirst }] of Object.entries(SITES)) {
       const [again] = view.retryButtons();
       assert.ok(again, `a Retry that failed again on ${site} draws no Retry button`);
       assert.ok(!again.loading, `Retry on ${site} still shows busy after the read failed again`);
-    } finally {
-      console.error = originalError;
-    }
+    });
   });
 }

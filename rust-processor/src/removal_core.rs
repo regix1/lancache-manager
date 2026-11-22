@@ -814,7 +814,7 @@ pub struct RemovalTail {
     pub purge_urls: Vec<String>,
 }
 
-/// Final report the Epic and name-keyed removal bins write to their output JSON.
+/// Final report the Epic and named removal bins write to their output JSON.
 /// (Steam's own report additionally carries depot ids, so it keeps its own type.)
 #[derive(Debug, Serialize)]
 pub struct RemovalReport {
@@ -850,10 +850,11 @@ impl RemovalReport {
     }
 }
 
-/// The URL-scoped removal step sequence shared by the Epic and name-keyed bins: cache-file
+/// The URL-scoped removal step sequence shared by the Epic and named bins: cache-file
 /// delete, empty-dir cleanup, bare-metal verification gate and the permission gate, ending
-/// on the `removing_database` emit. The caller then deletes its own DB rows and writes the
-/// final report from the returned tail, whose `purge_urls` the host purges from access.log.
+/// on the `removing_database` emit. The caller then writes the final report from the returned
+/// tail, whose `purge_urls` the host purges from access.log; the host also deletes the game's
+/// database rows once the bin exits.
 /// Returns `Ok(None)` when a cancellation arrived during the cache sweep (partial dirs are
 /// cleaned; DB work is skipped and the bin exits 0). `write_failure_report` runs on the two
 /// abort paths so the bin's own report shape still lands on disk before the error propagates.
@@ -948,7 +949,7 @@ pub fn run_url_removal_steps(
     // Named only once both gates pass, so a failed run's report leaves the log lines in place.
     tail.purge_urls = url_data.keys().cloned().collect();
 
-    // Step 4 hand-off: the caller deletes its own database records next.
+    // Step 4 hand-off: the host deletes the database records after the bin exits.
     write_progress(
         progress_path,
         reporter,
@@ -959,7 +960,7 @@ pub fn run_url_removal_steps(
         0,
         0,
     )?;
-    eprintln!("\nRemoving database records...");
+    eprintln!("\nCache files removed; the host removes the database records next.");
     Ok(Some(tail))
 }
 

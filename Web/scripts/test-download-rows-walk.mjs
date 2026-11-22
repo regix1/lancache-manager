@@ -103,7 +103,7 @@ test('an empty first page is the whole answer', async () => {
   assert.equal(urls.length, 1, 'an empty page ends the walk immediately');
 });
 
-test('the range and the tagged event go on every request of the walk', async () => {
+test('the range and the picked event go on every request of the walk', async () => {
   const pages = [[row(4)], []];
   const { getDownloadRows, urls } = liftGetDownloadRows((callIndex) => pages[callIndex]);
 

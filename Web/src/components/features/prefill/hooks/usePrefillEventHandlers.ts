@@ -19,6 +19,8 @@ interface UsePrefillEventHandlersOptions {
   setSession: React.Dispatch<React.SetStateAction<PrefillSessionDto | null>>;
   setTimeRemaining: React.Dispatch<React.SetStateAction<number>>;
   setIsLoggedIn: React.Dispatch<React.SetStateAction<boolean>>;
+  /** Clears a create failure once the server has subscribed the session it made. */
+  setCreateSessionError: React.Dispatch<React.SetStateAction<string | null>>;
   /** Drops a session the server has ended and returns the page to its start. */
   endSession: () => void;
   sessionRef: React.RefObject<PrefillSessionDto | null>;
@@ -41,6 +43,7 @@ export function registerPrefillEventHandlers(
     setSession,
     setTimeRemaining,
     setIsLoggedIn,
+    setCreateSessionError,
     endSession,
     sessionRef,
     serviceId,
@@ -84,12 +87,14 @@ export function registerPrefillEventHandlers(
     }
   );
 
-  // Handle session subscribed confirmation
+  // Handle session subscribed confirmation. Every subscribe that works sends it (a reconnect, the
+  // rebuild's adoption, a visibility resync), so an earlier create failure no longer describes the page.
   connection.on(getEventName('SessionSubscribed', serviceId), (session: PrefillSessionDto) => {
     sessionRef.current = session;
     setSession(session);
     setTimeRemaining(Math.max(0, Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000)));
     setIsLoggedIn(session.authState === 'Authenticated');
+    setCreateSessionError(null);
   });
 
   // Handle session ended (sent to session owner). A connection can still be subscribed to a session

@@ -149,6 +149,69 @@ public sealed class DatabaseResetFullWipeTablesTests
         Assert.Equal(2, Assert.IsType<int>(cleared.Context["count"]));
     }
 
+    // A full reset empties the measured-address hits of host-mode and bridge-mode runs alike, and
+    // counts and reports the table like its neighbors.
+    [Fact]
+    public async Task PrefillAddressProbeResetCountsDeletesAndReportsAsync()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        await using (var seed = new AppDbContext(database.Options))
+        {
+            seed.PrefillAddressProbes.AddRange(
+                new PrefillAddressProbe { Token = Guid.NewGuid(), ClientIp = "172.16.2.104", Datasource = "default" },
+                new PrefillAddressProbe { Token = Guid.NewGuid(), ClientIp = "172.22.0.1", Datasource = "default" });
+            await seed.SaveChangesAsync();
+
+            Assert.Equal(2, await DatabaseService.CountResetTableRowsAsync(seed, "PrefillAddressProbes", CancellationToken.None));
+        }
+
+        var notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
+        var recorder = (RecordingNotificationProxy)(object)notifications;
+        var tracker = new UnifiedOperationTracker(
+            new ProcessManager(NullLogger<ProcessManager>.Instance),
+            NullLogger<UnifiedOperationTracker>.Instance);
+        await using var serviceContext = new AppDbContext(database.Options);
+        var service = new DatabaseService(
+            serviceContext,
+            notifications,
+            NullLogger<DatabaseService>.Instance,
+            pathResolver: null!,
+            dbContextFactory: new TestDbContextFactory(database.Options),
+            steamKit2Service: null!,
+            xboxCatalogMappingService: null!,
+            epicMappingService: null!,
+            serviceProvider: new ServiceCollection().BuildServiceProvider(),
+            cacheManagementService: null!,
+            stateRepository: null!,
+            datasourceService: null!,
+            operationTracker: tracker);
+        var operationId = tracker.RegisterOperation(
+            OperationType.DatabaseReset,
+            "Database reset",
+            new CancellationTokenSource());
+        var reset = typeof(DatabaseService).GetMethod(
+            "DoResetAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        await ((Task)reset.Invoke(
+            service,
+            [operationId, new List<string> { "PrefillAddressProbes" }, false, CancellationToken.None])!);
+
+        Assert.Equal(OperationStatus.Completed, tracker.GetOperation(operationId)!.Status);
+        await using (var verify = new AppDbContext(database.Options))
+        {
+            Assert.Empty(await verify.PrefillAddressProbes.AsNoTracking().ToListAsync());
+        }
+        var cleared = Assert.Single(
+            recorder.Invocations
+                .Where(call => call.Method == nameof(ISignalRNotificationService.NotifyAllAsync))
+                .Where(call => Assert.IsType<string>(call.Args[0]) == SignalREvents.DatabaseResetProgress)
+                .Select(call => Assert.IsType<DatabaseResetProgress>(call.Args[1])),
+            progress => progress.StageKey == "signalr.dbReset.clearedTable");
+        Assert.Equal("PrefillAddressProbes", Assert.IsType<string>(cleared.Context["tableName"]));
+        Assert.Equal(2, Assert.IsType<int>(cleared.Context["count"]));
+    }
+
     // An app role that is not a superuser may not set session_replication_role, so the reset must
     // send no such statement.
     [Fact]
@@ -242,8 +305,10 @@ public sealed class DatabaseResetFullWipeTablesTests
                 await seed.SaveChangesAsync();
             }
             var sessions = new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance);
-            // A pass that read to the end after the run ended: the next pass skips that run.
-            await sessions.MarkPrefillRowsAsync(window, "alpha", DateTime.UtcNow, CancellationToken.None);
+            // A pass that read to the end after the run ended: a pass from its cursor skips that run.
+            var cursor = await sessions.MarkPrefillRowsAsync("alpha", DateTime.UtcNow, null,
+                new Dictionary<Guid, string>(), CancellationToken.None);
+            var generation = sessions.MarkingResetGeneration;
 
             await using var harness = await OperationRepairTests.RepairHarness.CreateAsync(root);
             var configuration = new ConfigurationBuilder()
@@ -289,21 +354,26 @@ public sealed class DatabaseResetFullWipeTablesTests
                 [operationId, new List<string> { "LogEntries" }, false, CancellationToken.None])!);
             Assert.Equal(OperationStatus.Completed, harness.Tracker.GetOperation(operationId)!.Status);
 
-            // The re-import brings the run's download back, then marks.
+            // The reset raised the generation, so the log ingest clears the stored cursors before its next
+            // pass; the re-import brings the run's download back, then marks.
+            Assert.NotEqual(generation, sessions.MarkingResetGeneration);
+            Assert.NotNull(cursor);
             var row = new Download
             {
                 Service = "steam",
                 ClientIp = container,
                 StartTimeUtc = window.AddMinutes(1),
                 EndTimeUtc = window.AddMinutes(5),
-                CacheMissBytes = 100
+                CacheMissBytes = 100,
+                Datasource = "alpha"
             };
             await using (var seed = new AppDbContext(database.Options))
             {
                 seed.Downloads.Add(row);
                 await seed.SaveChangesAsync();
             }
-            await sessions.MarkPrefillRowsAsync(window, "alpha", DateTime.UtcNow, CancellationToken.None);
+            await sessions.MarkPrefillRowsAsync("alpha", DateTime.UtcNow, null,
+                new Dictionary<Guid, string>(), CancellationToken.None);
 
             await using var read = new AppDbContext(database.Options);
             Assert.True(await read.Downloads.Where(d => d.Id == row.Id).Select(d => d.IsPrefill).SingleAsync());

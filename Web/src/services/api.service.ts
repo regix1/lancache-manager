@@ -97,6 +97,7 @@ import type {
   PrefillRunFailedGame
 } from '../components/features/prefill/hooks/prefillTypes';
 import type { CacheAppResponse } from '../components/features/prefill/cacheStatus';
+import type { PrefillDefaults } from '../components/features/prefill/types';
 import type {
   PersistentIntegrationLoginAvailability,
   PersistentPrefillContainerDto,
@@ -234,6 +235,12 @@ export interface RetroDownloadDto {
   steamAppId: number | null;
   /** Epic Games app ID for game image lookup */
   epicAppId: string | null;
+  /** The Battle.net product code of a Blizzard game; null for other stores */
+  battleNetAppId: string | null;
+  /** The Riot patchline of a Riot game; null for other stores */
+  riotAppId: string | null;
+  /** The Xbox Store product id of an Xbox game; null for other stores */
+  xboxAppId: string | null;
   /** Service name (steam, epic, wsus, etc.) */
   service: string;
   /** Datasource name for multi-datasource support */
@@ -760,21 +767,6 @@ class ApiService {
     }
   }
 
-  static async updateStatsExclusions(ips: string[]): Promise<StatsExclusionsResponse> {
-    try {
-      const res = await fetch(
-        `${API_BASE}/stats/exclusions`,
-        this.getJsonFetchOptions({ ips }, { method: 'PUT' })
-      );
-      return await this.handleResponse<StatsExclusionsResponse>(res);
-    } catch (error: unknown) {
-      {
-        console.error('updateStatsExclusions error:', error);
-      }
-      throw error;
-    }
-  }
-
   static async updateStatsExclusionRules(
     rules: ClientExclusionRule[]
   ): Promise<StatsExclusionsResponse> {
@@ -980,12 +972,15 @@ class ApiService {
     }
   }
 
-  // Every image the server can serve, keyed by the id the rows look up, with the version its bytes
-  // were stored at. Surfaces failures (throws ApiError) rather than masking them as an empty list -
-  // a network/500 error is not the same as "no images available". The caller decides how to react.
-  static async getAvailableGameImages(): Promise<Record<string, number>> {
+  // Every image the server can serve, grouped by service and keyed within it by the id the rows look
+  // up, with the version its bytes were stored at. Surfaces failures (throws ApiError) rather than
+  // masking them as an empty list - a network/500 error is not the same as "no images available".
+  // The caller decides how to react.
+  static async getAvailableGameImages(): Promise<Record<string, Record<string, number>>> {
     const res = await fetch(`${API_BASE}/game-images/available`, this.getFetchOptions({}));
-    const result = await this.handleResponse<{ images: Record<string, number> }>(res);
+    const result = await this.handleResponse<{ images: Record<string, Record<string, number>> }>(
+      res
+    );
     return result.images;
   }
 
@@ -1790,7 +1785,7 @@ class ApiService {
   }
 
   // Remove all cache files for a specific game (fire-and-forget, requires auth)
-  static async removeGameFromCache(gameAppId: number): Promise<{
+  static async removeGameFromCache(steamAppId: number): Promise<{
     message: string;
     operationId: string;
     appId: string;
@@ -1799,7 +1794,7 @@ class ApiService {
   }> {
     try {
       const res = await fetch(
-        `${API_BASE}/games/${gameAppId}?${CACHE_FILE_REMOVAL_SCOPE}`,
+        `${API_BASE}/games/${steamAppId}?${CACHE_FILE_REMOVAL_SCOPE}`,
         this.getFetchOptions({
           method: 'DELETE'
           // Returns immediately with 202 Accepted - removal happens in background
@@ -1818,8 +1813,12 @@ class ApiService {
     }
   }
 
-  // Remove all cache files for a specific Epic game by name (fire-and-forget, requires auth)
-  static async removeEpicGameFromCache(gameName: string): Promise<{
+  // Remove all cache files for a specific Epic game by its Epic app id, since two Epic games can
+  // share a title; the name is the operation's display text (fire-and-forget, requires auth)
+  static async removeEpicGameFromCache(
+    gameName: string,
+    epicAppId: string
+  ): Promise<{
     message: string;
     operationId: string;
     appId: string;
@@ -1828,7 +1827,7 @@ class ApiService {
   }> {
     try {
       const res = await fetch(
-        `${API_BASE}/games/epic/${encodeURIComponent(gameName)}?${CACHE_FILE_REMOVAL_SCOPE}`,
+        `${API_BASE}/games/epic/${encodeURIComponent(gameName)}?${CACHE_FILE_REMOVAL_SCOPE}&epicAppId=${encodeURIComponent(epicAppId)}`,
         this.getFetchOptions({
           method: 'DELETE'
           // Returns immediately with 202 Accepted - removal happens in background
@@ -1847,10 +1846,12 @@ class ApiService {
     }
   }
 
-  // Remove all cache files for a specific named game (Blizzard/Riot) by service + name (fire-and-forget, requires auth)
+  // Remove all cache files for a specific named game (Blizzard/Riot/Xbox) by service + name, and by
+  // its game key when it has one (two Xbox editions can share a title) (fire-and-forget, requires auth)
   static async removeNamedGameFromCache(
     service: string,
-    gameName: string
+    gameName: string,
+    gameKey: string | null
   ): Promise<{
     message: string;
     operationId: string;
@@ -1858,9 +1859,10 @@ class ApiService {
     gameName: string;
     status: OperationStatus;
   }> {
+    const keyQuery = gameKey !== null ? `&gameKey=${encodeURIComponent(gameKey)}` : '';
     try {
       const res = await fetch(
-        `${API_BASE}/games/named/${encodeURIComponent(service)}/${encodeURIComponent(gameName)}?${CACHE_FILE_REMOVAL_SCOPE}`,
+        `${API_BASE}/games/named/${encodeURIComponent(service)}/${encodeURIComponent(gameName)}?${CACHE_FILE_REMOVAL_SCOPE}${keyQuery}`,
         this.getFetchOptions({
           method: 'DELETE'
           // Returns immediately with 202 Accepted - removal happens in background
@@ -1935,26 +1937,31 @@ class ApiService {
     );
   }
 
-  static async startGameCacheFileCount(gameAppId: number): Promise<CacheFileCountStart> {
+  static async startGameCacheFileCount(steamAppId: number): Promise<CacheFileCountStart> {
     return this.startCacheFileCount(
-      `${API_BASE}/cache/count/game/${gameAppId}`,
+      `${API_BASE}/cache/count/game/${steamAppId}`,
       'startGameCacheFileCount'
     );
   }
 
-  static async startEpicGameCacheFileCount(gameName: string): Promise<CacheFileCountStart> {
+  static async startEpicGameCacheFileCount(
+    gameName: string,
+    epicAppId: string
+  ): Promise<CacheFileCountStart> {
     return this.startCacheFileCount(
-      `${API_BASE}/cache/count/game/epic/${encodeURIComponent(gameName)}`,
+      `${API_BASE}/cache/count/game/epic/${encodeURIComponent(gameName)}?epicAppId=${encodeURIComponent(epicAppId)}`,
       'startEpicGameCacheFileCount'
     );
   }
 
   static async startNamedGameCacheFileCount(
     service: string,
-    gameName: string
+    gameName: string,
+    gameKey: string | null
   ): Promise<CacheFileCountStart> {
+    const keyQuery = gameKey !== null ? `?gameKey=${encodeURIComponent(gameKey)}` : '';
     return this.startCacheFileCount(
-      `${API_BASE}/cache/count/game/named/${encodeURIComponent(service)}/${encodeURIComponent(gameName)}`,
+      `${API_BASE}/cache/count/game/named/${encodeURIComponent(service)}/${encodeURIComponent(gameName)}${keyQuery}`,
       'startNamedGameCacheFileCount'
     );
   }
@@ -2022,11 +2029,11 @@ class ApiService {
 
   // Remove only the evicted downloads (and their log entries) for a Steam game (fire-and-forget, requires auth)
   static async removeEvictedForGame(
-    gameAppId: number
+    steamAppId: number
   ): Promise<{ operationId: string; scope: string; key: string; status?: OperationStatus }> {
     try {
       const res = await fetch(
-        `${API_BASE}/cache/evicted/steam?key=${gameAppId}`,
+        `${API_BASE}/cache/evicted/steam?key=${steamAppId}`,
         this.getFetchOptions({ method: 'DELETE' })
       );
       return await this.handleResponse<{
@@ -2083,12 +2090,14 @@ class ApiService {
     }
   }
 
-  // Remove only the evicted downloads (and their log entries) for a named (Blizzard/Riot) game
-  // identified by (service, gameName). Named games have no Steam/Epic AppId, so they use a
-  // dedicated two-segment route. Fire-and-forget, requires auth.
+  // Remove only the evicted downloads (and their log entries) for a named (Blizzard/Riot/Xbox)
+  // game identified by (service, gameName), narrowed by its game key when it has one. Named games
+  // have no Steam/Epic AppId, so they use a dedicated two-segment route. Fire-and-forget,
+  // requires auth.
   static async removeEvictedForNamedGame(
     service: string,
-    gameName: string
+    gameName: string,
+    gameKey: string | null
   ): Promise<{
     operationId: string;
     scope: string;
@@ -2096,9 +2105,10 @@ class ApiService {
     gameName: string;
     status?: OperationStatus;
   }> {
+    const keyQuery = gameKey !== null ? `?gameKey=${encodeURIComponent(gameKey)}` : '';
     try {
       const res = await fetch(
-        `${API_BASE}/cache/evicted/named/${encodeURIComponent(service)}/${encodeURIComponent(gameName)}`,
+        `${API_BASE}/cache/evicted/named/${encodeURIComponent(service)}/${encodeURIComponent(gameName)}${keyQuery}`,
         this.getFetchOptions({ method: 'DELETE' })
       );
       return await this.handleResponse<{
@@ -2243,12 +2253,7 @@ class ApiService {
   static async getBatchDownloadEvents(
     downloadIds: number[],
     signal?: AbortSignal
-  ): Promise<
-    Record<
-      number,
-      { events: { id: number; name: string; colorIndex: number; autoTagged: boolean }[] }
-    >
-  > {
+  ): Promise<Record<number, { events: { id: number; name: string; colorIndex: number }[] }>> {
     if (downloadIds.length === 0) {
       return {};
     }
@@ -2258,10 +2263,8 @@ class ApiService {
     // does not matter.
     const idsPerRequest = 500;
     try {
-      const events: Record<
-        number,
-        { events: { id: number; name: string; colorIndex: number; autoTagged: boolean }[] }
-      > = {};
+      const events: Record<number, { events: { id: number; name: string; colorIndex: number }[] }> =
+        {};
       for (let start = 0; start < downloadIds.length; start += idsPerRequest) {
         // IMPORTANT: use getFetchOptions() to include credentials for HttpOnly session cookies.
         const res = await fetch(
@@ -2274,10 +2277,7 @@ class ApiService {
         Object.assign(
           events,
           await this.handleResponse<
-            Record<
-              number,
-              { events: { id: number; name: string; colorIndex: number; autoTagged: boolean }[] }
-            >
+            Record<number, { events: { id: number; name: string; colorIndex: number }[] }>
           >(res)
         );
       }
@@ -3045,10 +3045,7 @@ class ApiService {
   // ── Events ────────────────────────────────────────────────────────────────
 
   static async getEventDownloads<T>(eventId: number): Promise<T> {
-    const response = await fetch(
-      `${API_BASE}/events/${eventId}/downloads?taggedOnly=true`,
-      this.getFetchOptions()
-    );
+    const response = await fetch(`${API_BASE}/events/${eventId}/downloads`, this.getFetchOptions());
     return ApiService.handleResponse<T>(response);
   }
 
@@ -3283,9 +3280,12 @@ class ApiService {
 
   // ── Prefill Defaults ──────────────────────────────────────────────────────
 
-  static async getPrefillDefaults<T>(): Promise<T> {
-    const response = await fetch(`${API_BASE}/system/prefill-defaults`, this.getFetchOptions());
-    return ApiService.handleResponse<T>(response);
+  static async getPrefillDefaults(service: string): Promise<PrefillDefaults> {
+    const response = await fetch(
+      `${API_BASE}/system/prefill-defaults?service=${service}`,
+      this.getFetchOptions()
+    );
+    return ApiService.handleResponse<PrefillDefaults>(response);
   }
 
   static async updatePrefillDefaults(body: Record<string, unknown>): Promise<void> {
@@ -4011,6 +4011,23 @@ class ApiService {
       await this.handleResponse<void>(res);
     } catch (error: unknown) {
       console.error('cancelPersistentPrefill error:', error);
+      throw error;
+    }
+  }
+
+  static async endReconnectingPersistentRun(
+    service: PersistentPrefillServiceId,
+    sessionId: string,
+    runId: string
+  ): Promise<void> {
+    try {
+      const res = await fetch(
+        `${API_BASE}/system/prefill/persistent/end-reconnecting-run`,
+        this.getJsonFetchOptions({ service, sessionId, runId }, { method: 'POST' })
+      );
+      await this.handleResponse<void>(res);
+    } catch (error: unknown) {
+      console.error('endReconnectingPersistentRun error:', error);
       throw error;
     }
   }

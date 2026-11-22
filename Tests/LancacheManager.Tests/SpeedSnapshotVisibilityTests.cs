@@ -137,19 +137,95 @@ public sealed class SpeedSnapshotVisibilityTests
                 new GameSpeedInfo { ClientIp = "172.17.0.4", Service = "epicgames", BytesPerSecond = 20 }
             ]
         };
-        var tracker = CacheScanGateHarness.TrackerWith(raw, []);
-        CacheScanGateHarness.SetField(tracker, "_services", new ServiceCollection()
+        var services = new ServiceCollection()
             .AddSingleton(DaemonWith<SteamDaemonService>(
-                new DaemonSession { Id = "steam-a", Platform = "Steam", PrefillAddresses = ["172.17.0.2"] },
-                new DaemonSession { Id = "steam-b", Platform = "Steam", PrefillAddresses = ["172.17.0.3"] }))
+                WithActiveRun(new DaemonSession { Id = "steam-a", Platform = "Steam", PrefillAddresses = ["172.17.0.2"] }, ["172.17.0.2"]),
+                WithActiveRun(new DaemonSession { Id = "steam-b", Platform = "Steam", PrefillAddresses = ["172.17.0.3"] }, ["172.17.0.3"])))
             .AddSingleton(DaemonWith<EpicPrefillDaemonService>(
-                new DaemonSession { Id = "epic-a", Platform = "Epic", PrefillAddresses = ["172.17.0.4"] }))
-            .BuildServiceProvider());
-        List<ClientExclusionRule> hiddenPrefillRules =
+                WithActiveRun(new DaemonSession { Id = "epic-a", Platform = "Epic", PrefillAddresses = ["172.17.0.4"] }, ["172.17.0.4"])))
+            .BuildServiceProvider();
+        var tracker = TrackerWithPrefillRules(raw, services,
         [
             new() { Ip = "172.17.0.2", Mode = ClientExclusionModes.Hide, Traffic = ClientExclusionTraffic.Prefill },
             new() { Ip = "", Mode = ClientExclusionModes.Hide, Traffic = ClientExclusionTraffic.Prefill, Services = [PrefillPlatform.Epic] }
-        ];
+        ]);
+
+        var visible = tracker.GetCurrentSnapshot();
+
+        Assert.Equal(["172.17.0.3"], visible.GameSpeeds.Select(game => game.ClientIp));
+    }
+
+    // Host mode: an idle Xbox persistent container and a Steam run both log under the LANCACHE_IP alias.
+    // Bridge mode: the idle container's gateway is also one of the running container's addresses.
+    // Either way only the running service's traffic is prefill traffic.
+    [Theory]
+    [InlineData("172.16.2.104", new[] { "172.16.2.104" })]
+    [InlineData("172.18.0.1", new[] { "172.18.0.5", "172.18.0.1" })]
+    public void LiveSpeedsHidePrefillTrafficOnlyFromRunsThatAreGoing(string idleAddress, string[] runAddresses)
+    {
+        var raw = new DownloadSpeedSnapshot
+        {
+            StreamId = "prefill-runs",
+            IsAvailable = true,
+            GameSpeeds =
+            [
+                .. runAddresses.Select(address => new GameSpeedInfo { ClientIp = address, Service = "steam", BytesPerSecond = 100 }),
+                new GameSpeedInfo { ClientIp = idleAddress, Service = "xboxlive", BytesPerSecond = 30 }
+            ]
+        };
+        var services = new ServiceCollection()
+            .AddSingleton(DaemonWith<SteamDaemonService>(
+                WithActiveRun(new DaemonSession { Id = "steam-run", Platform = "Steam", PrefillAddresses = runAddresses }, runAddresses)))
+            .AddSingleton(DaemonWith<XboxPrefillDaemonService>(
+                new DaemonSession { Id = "xbox-persistent", Platform = "Xbox", PrefillAddresses = [idleAddress] }))
+            .BuildServiceProvider();
+        var tracker = TrackerWithPrefillRules(raw, services,
+            [new() { Ip = "", Mode = ClientExclusionModes.Hide, Traffic = ClientExclusionTraffic.Prefill }]);
+
+        var visible = tracker.GetCurrentSnapshot();
+
+        var game = Assert.Single(visible.GameSpeeds);
+        Assert.Equal(("xboxlive", idleAddress), (game.Service, game.ClientIp));
+    }
+
+    // A daemon that probes its address starts the run with none; the address the cache logged for the
+    // tagged request is hidden from the moment it is recorded, for that run's service only.
+    // Bridge mode with the cache on another network logs the gateway; host mode logs the LANCACHE_IP alias.
+    [Theory]
+    [InlineData("172.22.0.1")]
+    [InlineData("172.16.2.104")]
+    public void LiveSpeedsHideAMeasuredRunFromTheMomentItsAddressIsRecorded(string measuredAddress)
+    {
+        var raw = new DownloadSpeedSnapshot
+        {
+            StreamId = "prefill-measured",
+            IsAvailable = true,
+            GameSpeeds =
+            [
+                new GameSpeedInfo { ClientIp = measuredAddress, Service = "steam", BytesPerSecond = 100 },
+                new GameSpeedInfo { ClientIp = measuredAddress, Service = "epicgames", BytesPerSecond = 20 }
+            ]
+        };
+        var session = WithActiveRun(new DaemonSession { Id = "steam-probing", Platform = "Steam" }, []);
+        var services = new ServiceCollection()
+            .AddSingleton(DaemonWith<SteamDaemonService>(session))
+            .BuildServiceProvider();
+        var tracker = TrackerWithPrefillRules(raw, services,
+            [new() { Ip = "", Mode = ClientExclusionModes.Hide, Traffic = ClientExclusionTraffic.Prefill }]);
+
+        Assert.Equal(["steam", "epicgames"], tracker.GetCurrentSnapshot().GameSpeeds.Select(game => game.Service));
+
+        PrefillDaemonServiceBase.ApplyMeasuredAddresses(services,
+            new Dictionary<Guid, string> { [session.Runs.Keys.Single()] = measuredAddress });
+
+        Assert.Equal(["epicgames"], tracker.GetCurrentSnapshot().GameSpeeds.Select(game => game.Service));
+    }
+
+    private static RustSpeedTrackerService TrackerWithPrefillRules(
+        DownloadSpeedSnapshot raw, IServiceProvider services, List<ClientExclusionRule> hiddenPrefillRules)
+    {
+        var tracker = CacheScanGateHarness.TrackerWith(raw, []);
+        CacheScanGateHarness.SetField(tracker, "_services", services);
         CacheScanGateHarness.SetField(tracker, "_stateService", CacheScanGateHarness.CreateProxy<IStateService>(
             (method, _) => method.Name switch
             {
@@ -158,10 +234,22 @@ public sealed class SpeedSnapshotVisibilityTests
                 nameof(IStateService.GetHiddenPrefillRules) => hiddenPrefillRules,
                 _ => throw new NotSupportedException(method.Name)
             }));
+        return tracker;
+    }
 
-        var visible = tracker.GetCurrentSnapshot();
-
-        Assert.Equal(["172.17.0.3"], visible.GameSpeeds.Select(game => game.ClientIp));
+    private static DaemonSession WithActiveRun(DaemonSession session, IReadOnlyList<string> runAddresses)
+    {
+        var runId = Guid.NewGuid();
+        session.Runs[runId] = new DaemonRun
+        {
+            PrefillRunId = runId,
+            SessionId = session.Id,
+            DaemonInstanceId = "instance",
+            Options = new DaemonRunOptions(),
+            Snapshot = new DaemonRunSnapshot { OperationId = runId.ToString(), DaemonInstanceId = "instance" },
+            PrefillAddresses = runAddresses
+        };
+        return session;
     }
 
     private static T DaemonWith<T>(params DaemonSession[] sessions) where T : PrefillDaemonServiceBase

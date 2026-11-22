@@ -7,6 +7,7 @@ using LancacheManager.Configuration;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Core.Services.BattleNet;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
@@ -17,6 +18,7 @@ using LancacheManager.Security;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -179,10 +181,10 @@ public sealed class OperationRepairTests : IDisposable
                 new CacheRepairTarget { SteamAppId = 480, SteamDepotIds = [481, 482] }),
             NewRemovalRepair(
                 OperationType.GameRemoval,
-                new CacheRepairTarget { EpicGame = "fortnite" }),
+                new CacheRepairTarget { EpicGame = "fortnite", GameKey = "fortnite" }),
             NewRemovalRepair(
                 OperationType.GameRemoval,
-                new CacheRepairTarget { GameName = "Diablo IV", Service = "blizzard" }),
+                new CacheRepairTarget { GameName = "Diablo IV", Service = "blizzard", GameKey = "diablo-iv" }),
             NewRemovalRepair(
                 OperationType.ServiceRemoval,
                 new CacheRepairTarget { Service = "steam" })
@@ -324,6 +326,208 @@ public sealed class OperationRepairTests : IDisposable
     }
 
     [Fact]
+    public async Task AKeylessRemovalFromAnOlderVersionGivesOnlyItsDatasourceAFullRepairAndEveryOtherRecordFinishesAsync()
+    {
+        await using var harness = await DispatchHarness.CreateAsync(
+            Path.Combine(_root, "keyless-removal"),
+            unmappedDatasource: true,
+            start: false);
+        var path = RepairFilePath(Path.Combine(harness.Root, "state"));
+        var scanId = Guid.NewGuid();
+        var epic = KeylessEpicRemoval(harness, scanId);
+        var steam = UnmappedSteamRemoval(harness);
+        var named = NewRemovalRepair(
+            OperationType.GameRemoval,
+            new CacheRepairTarget { GameName = "Diablo IV", Service = "blizzard" });
+        named.Phase = OperationRepairPhase.Completed;
+        named.Outcome = OperationStatus.Completed;
+        named.CompletedAt = harness.Now.AddHours(-1);
+        var namedSource = harness.RemovalSource();
+        namedSource.ReceiptPath = Path.Combine(namedSource.CacheRoot!, $".lancache-repair-{named.Id:N}.json");
+        WriteRootReceipt(namedSource.ReceiptPath, named.Id, namedSource.CacheRoot!);
+        named.Sources = [namedSource];
+        // A finished named eviction removal the older version saved without its game key, inside retention.
+        var eviction = new OperationRepair
+        {
+            Id = Guid.NewGuid(),
+            Type = OperationType.EvictionRemoval,
+            Name = "Eviction removal",
+            StartedAt = harness.Now.AddHours(-2),
+            Phase = OperationRepairPhase.Completed,
+            Outcome = OperationStatus.Completed,
+            CompletedAt = harness.Now.AddHours(-1),
+            EvictionRemoval = new EvictionRemovalRepair
+            {
+                Selection = new EvictionRemovalMetadata
+                {
+                    Scope = nameof(EvictionScope.Named),
+                    Key = "blizzard",
+                    GameName = "Diablo IV"
+                },
+                StageKey = "eviction.finalizing"
+            }
+        };
+        WriteKeylessRepairFile(path, [epic, steam, named, eviction], [0, 2]);
+        await using (var seed = harness.CreateContext())
+        {
+            seed.Downloads.Add(new Download
+            {
+                Service = "steam",
+                ClientIp = "10.0.0.5",
+                Datasource = "alpha",
+                StartTimeUtc = harness.Now.AddHours(-2),
+                EndTimeUtc = harness.Now.AddHours(-1),
+                CacheHitBytes = 4096
+            });
+            seed.EvictionScanCheckpoints.Add(new EvictionScanCheckpoint
+            {
+                OperationId = scanId,
+                StartedAtUtc = harness.Now.AddHours(-1)
+            });
+            await seed.SaveChangesAsync();
+        }
+        await using (var check = harness.CreateContext())
+        {
+            Assert.True(await check.EvictionScanCheckpoints.AnyAsync(checkpoint => checkpoint.OperationId == scanId));
+        }
+        harness.HoldScans = true;
+
+        using var host = harness.Repairs.CreateHost();
+        await host.StartAsync(CancellationToken.None);
+
+        // (1) The file is kept, not set aside.
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, "operation_repairs.json.unreadable-*"));
+        Assert.DoesNotContain(
+            harness.Log.Entries,
+            entry => entry.Level == LogLevel.Error && entry.Message.Contains("unreadable", StringComparison.Ordinal));
+        // (2) The current removal resumes; only the keyless removal's datasource gets a full repair.
+        var pending = harness.Owner.GetPendingRepairs();
+        Assert.Contains(pending, repair => repair.Id == steam.Id);
+        var fullRepair = Assert.Single(pending, repair => repair.CacheClearing?.FullRepair == true);
+        Assert.Equal(OperationType.CacheClearing, fullRepair.Type);
+        Assert.Equal("alpha", fullRepair.Sources.Single().Datasource);
+        // (3) The keyless records are gone from memory, and leave the file once their cleanup is done.
+        Assert.DoesNotContain(
+            pending,
+            repair => repair.Id == epic.Id || repair.Id == named.Id || repair.Id == eviction.Id);
+        await WaitForAsync(() => !harness.State.LoadOperationRepairs().Any(
+            repair => repair.Id == epic.Id || repair.Id == named.Id || repair.Id == eviction.Id));
+
+        // (4) Both remaining records finish, and the full repair removes no download.
+        harness.ScanRelease.TrySetResult();
+        await harness.WaitForCompletedAsync(steam.Id);
+        await harness.WaitForCompletedAsync(fullRepair.Id);
+        await using (var check = harness.CreateContext())
+        {
+            Assert.Single(check.Downloads);
+            // (5) The dropped removal's unfinalized scan checkpoint is gone.
+            Assert.False(await check.EvictionScanCheckpoints.AnyAsync(checkpoint => checkpoint.OperationId == scanId));
+        }
+        // (6) The dropped removals' root receipts are gone.
+        Assert.False(File.Exists(epic.Sources.Single().ReceiptPath));
+        Assert.False(File.Exists(namedSource.ReceiptPath));
+    }
+
+    [Fact]
+    public async Task AKeylessRemovalWhoseCheckpointCannotBeDeletedStillLetsEveryOtherRecordFinishAsync()
+    {
+        await using var harness = await DispatchHarness.CreateAsync(
+            Path.Combine(_root, "keyless-checkpoint-fault"),
+            unmappedDatasource: true,
+            start: false);
+        var scanId = Guid.NewGuid();
+        var epic = KeylessEpicRemoval(harness, scanId);
+        var steam = UnmappedSteamRemoval(harness);
+        WriteKeylessRepairFile(RepairFilePath(Path.Combine(harness.Root, "state")), [epic, steam], [0]);
+        await using (var seed = harness.CreateContext())
+        {
+            seed.EvictionScanCheckpoints.Add(new EvictionScanCheckpoint
+            {
+                OperationId = scanId,
+                StartedAtUtc = harness.Now.AddHours(-1)
+            });
+            await seed.SaveChangesAsync();
+        }
+        var fault = new ExternalSignInLateCleanupFailurePageTests.LateDatabaseFailure(
+            saving: context => context.ChangeTracker.Entries<EvictionScanCheckpoint>()
+                .Any(entry => entry.State == EntityState.Deleted),
+            reading: _ => false);
+        harness.SaveFault = fault;
+        harness.HoldScans = true;
+
+        using var host = harness.Repairs.CreateHost();
+        await host.StartAsync(CancellationToken.None);
+        var fullRepair = Assert.Single(
+            harness.Owner.GetPendingRepairs(),
+            repair => repair.CacheClearing?.FullRepair == true);
+
+        harness.ScanRelease.TrySetResult();
+        await harness.WaitForCompletedAsync(steam.Id);
+        await harness.WaitForCompletedAsync(fullRepair.Id);
+        await using (var check = harness.CreateContext())
+        {
+            Assert.True(await check.EvictionScanCheckpoints.AnyAsync(checkpoint => checkpoint.OperationId == scanId));
+        }
+        Assert.True(fault.Failed);
+        var failure = Assert.Single(
+            harness.Log.Entries,
+            entry => entry.Level == LogLevel.Warning && entry.Exception is TimeoutException);
+        Assert.Contains(epic.Id.ToString(), failure.Message, StringComparison.Ordinal);
+    }
+
+    // An unfinished Epic removal saved by title alone, with a root receipt and an unfinalized scan checkpoint id.
+    private static OperationRepair KeylessEpicRemoval(DispatchHarness harness, Guid scanId)
+    {
+        var repair = NewRemovalRepair(OperationType.GameRemoval, new CacheRepairTarget { EpicGame = "Fortnite" });
+        repair.Phase = OperationRepairPhase.Repairing;
+        repair.Outcome = OperationStatus.Failed;
+        repair.EvictionScanId = scanId;
+        var source = harness.RemovalSource();
+        source.ReceiptPath = Path.Combine(source.CacheRoot!, $".lancache-repair-{repair.Id:N}.json");
+        WriteRootReceipt(source.ReceiptPath, repair.Id, source.CacheRoot!);
+        repair.Sources = [source];
+        return repair;
+    }
+
+    // An unfinished current Steam removal on the datasource that cannot map cache files, so it has no key scheme.
+    private static OperationRepair UnmappedSteamRemoval(DispatchHarness harness)
+    {
+        var repair = harness.NewRemoval(OperationType.GameRemoval);
+        repair.Phase = OperationRepairPhase.Repairing;
+        repair.Outcome = OperationStatus.Failed;
+        // After the full repair, so it waits for the held scan and is still pending when the test looks.
+        repair.StartedAt = harness.Now.AddMinutes(1);
+        var unmapped = harness.Datasources.GetDatasource("unmapped")!;
+        repair.Sources =
+        [
+            new OperationRepairSource
+            {
+                Datasource = unmapped.Name,
+                LogRoot = unmapped.LogPath,
+                CacheRoot = unmapped.CachePath,
+                ResetLogPositions = true,
+                RefreshDownloads = true,
+                ReconcileCache = true,
+                RefreshDetection = true,
+                InvalidateCorruption = true
+            }
+        ];
+        return repair;
+    }
+
+    // Writes the records the way the older version did: the listed ones carry no game key property.
+    internal static void WriteKeylessRepairFile(string path, OperationRepair[] repairs, int[] keyless)
+    {
+        var rows = JsonSerializer.SerializeToNode(repairs)!.AsArray();
+        foreach (var index in keyless)
+        {
+            rows[index]![nameof(OperationRepair.Target)]!.AsObject().Remove(nameof(CacheRepairTarget.GameKey));
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, rows.ToJsonString());
+    }
+
+    [Fact]
     public async Task FullRepairFailsOutAndRetryRunsItAgainAsync()
     {
         var root = Path.Combine(_root, "full-repair-retry");
@@ -341,7 +545,8 @@ public sealed class OperationRepairTests : IDisposable
         var failed = harness.Repairs.Tracker.GetRuns().Runs.Single(run => run.OperationId == fullRepair.Id);
         Assert.False(failed.Repairing);
         Assert.True(failed.FullRepair);
-        Assert.Equal("Injected cache scan failure.", failed.RepairError);
+        Assert.Equal("errors.operations.repairFailed", failed.RepairError);
+        Assert.Equal(0, harness.FailScans);
         Assert.Null(harness.Owner.GetBlockingRepair());
 
         harness.HoldScans = true;
@@ -375,7 +580,8 @@ public sealed class OperationRepairTests : IDisposable
         var failed = harness.Repairs.Tracker.GetRuns().Runs.Single(run => run.OperationId == fullRepair.Id);
         Assert.False(failed.Repairing);
         Assert.True(failed.FullRepair);
-        Assert.Equal("Injected cache scan failure.", failed.RepairError);
+        Assert.Equal("errors.operations.repairFailed", failed.RepairError);
+        Assert.Equal(0, harness.FailScans);
         Assert.Null(harness.Owner.GetBlockingRepair());
 
         // A failed-out repair no longer holds the queue, so the history upgrade started.
@@ -412,7 +618,8 @@ public sealed class OperationRepairTests : IDisposable
         var failed = harness.Repairs.Tracker.GetRuns().Runs.Single(run => run.OperationId == fullRepair.Id);
         Assert.False(failed.Repairing);
         Assert.True(failed.FullRepair);
-        Assert.Equal("Injected cache scan failure.", failed.RepairError);
+        Assert.Equal("errors.operations.repairFailed", failed.RepairError);
+        Assert.Equal(0, harness.FailScans);
         Assert.Null(harness.Owner.GetBlockingRepair());
 
         // A failed-out repair no longer holds the queue, so the scan started.
@@ -1203,7 +1410,7 @@ public sealed class OperationRepairTests : IDisposable
                 Service = "steam",
                 ClientIp = "10.0.0.5",
                 Datasource = "alpha",
-                GameAppId = 570,
+                SteamAppId = 570,
                 StartTimeUtc = harness.Now.AddHours(-2),
                 EndTimeUtc = harness.Now.AddHours(-1),
                 CacheHitBytes = 4096
@@ -1221,7 +1428,7 @@ public sealed class OperationRepairTests : IDisposable
         Assert.True(stored.LogRewriteStarted);
         Assert.True(stored.LogPositionsKept);
         await using var check = harness.CreateContext();
-        Assert.False(await check.Downloads.AnyAsync(download => download.GameAppId == 570));
+        Assert.False(await check.Downloads.AnyAsync(download => download.SteamAppId == 570));
         Assert.Equal(insideLogStep ? 0 : 73, harness.State.GetLogPosition("alpha"));
         Assert.Equal(0, harness.Scans);
         Assert.True(harness.DetectionRefreshes > 0);
@@ -2300,7 +2507,7 @@ public sealed class OperationRepairTests : IDisposable
             harness.Tracker.CompleteOperation(repair.Id, success: false, canceled: true);
             await WaitForAsync(() => harness.Tracker.GetOperation(repair.Id)?.RepairError is not null);
 
-            Assert.Equal("Injected repair failure.", harness.Tracker.GetOperation(repair.Id)!.RepairError);
+            Assert.Equal("errors.operations.repairFailed", harness.Tracker.GetOperation(repair.Id)!.RepairError);
             Assert.False(harness.Tracker.GetOperation(repair.Id)!.Repairing);
             Assert.False(PrivateDictionary(owner, "_repairTasks").Contains(repair.Id));
             Assert.Null(owner.GetBlockingRepair());
@@ -2965,7 +3172,16 @@ public sealed class OperationRepairTests : IDisposable
         var removal = CleanRemoval(harness, type);
         var refreshesBefore = harness.DetectionRefreshes;
 
-        await harness.RunAsync(removal, OperationStatus.Completed, operationId => KeepEveryStepAsync(harness, operationId));
+        await harness.RunAsync(removal, OperationStatus.Completed, async operationId =>
+        {
+            await KeepEveryStepAsync(harness, operationId);
+            // The cache step's report, as the removal records the files it deleted; one file, the count a
+            // corruption removal's accepted source carries.
+            await harness.Owner.SaveRepairAsync(
+                operationId,
+                repair => repair.Removal!.FilesDeleted = 1,
+                CancellationToken.None);
+        });
         var completed = await harness.WaitForCompletedAsync(removal.Id);
 
         Assert.Equal(OperationStatus.Completed, completed.Outcome);
@@ -2973,7 +3189,10 @@ public sealed class OperationRepairTests : IDisposable
         Assert.Equal(refreshesBefore + 1, harness.DetectionRefreshes);
         Assert.Equal(1, harness.DownloadsRefreshes);
         Assert.True(harness.CorruptionContexts.Opened >= 2);
-        Assert.False(File.Exists(harness.CachedScanFile));
+        // The removal deleted some cache files: the scan stays and reads outdated until the next scan.
+        Assert.True(File.Exists(harness.CachedScanFile));
+        var savedScan = JsonNode.Parse(await File.ReadAllTextAsync(harness.CachedScanFile))!;
+        Assert.True(savedScan["filesRemovedSinceScan"]?.GetValue<bool>());
 
         // A removal waiting behind the repair starts once it ends.
         var waitingRun = harness.NewRemoval(OperationType.GameRemoval);
@@ -3716,7 +3935,7 @@ public sealed class OperationRepairTests : IDisposable
         Assert.Equal(3, PrivateDictionary(harness.Owner, "_repairFailures")[repair.Id]);
     }
 
-    private static OperationRepair CleanRemoval(
+    internal static OperationRepair CleanRemoval(
         DispatchHarness harness,
         OperationType type,
         CorruptionDetectionMethod method = CorruptionDetectionMethod.RepeatedMiss)
@@ -3746,7 +3965,7 @@ public sealed class OperationRepairTests : IDisposable
         await harness.Owner.MarkLogPositionsKeptAsync(operationId, "alpha");
     }
 
-    private static Task AcceptSourceAsync(DispatchHarness harness, Guid operationId)
+    internal static Task AcceptSourceAsync(DispatchHarness harness, Guid operationId)
     {
         return harness.Owner.SaveRepairAsync(
             operationId,
@@ -3762,7 +3981,7 @@ public sealed class OperationRepairTests : IDisposable
             CancellationToken.None);
     }
 
-    private static Download ClearDownload(string datasource, DateTime endedAt, long bytes) => new()
+    internal static Download ClearDownload(string datasource, DateTime endedAt, long bytes) => new()
     {
         Service = "steam",
         ClientIp = "10.0.0.5",
@@ -3976,7 +4195,7 @@ public sealed class OperationRepairTests : IDisposable
         };
     }
 
-    private static OperationRepair NewCacheClearingRepair(string cacheRoot)
+    internal static OperationRepair NewCacheClearingRepair(string cacheRoot)
     {
         var operationId = Guid.NewGuid();
         return new OperationRepair
@@ -4003,7 +4222,7 @@ public sealed class OperationRepairTests : IDisposable
         };
     }
 
-    private static void WriteRootReceipt(string receiptPath, Guid operationId, string cacheRoot)
+    internal static void WriteRootReceipt(string receiptPath, Guid operationId, string cacheRoot)
     {
         Directory.CreateDirectory(cacheRoot);
         File.WriteAllText(
@@ -4043,12 +4262,12 @@ public sealed class OperationRepairTests : IDisposable
         RefreshDownloads = true
     };
 
-    private static string RepairFilePath(string root) => Path.Combine(
+    internal static string RepairFilePath(string root) => Path.Combine(
         root,
         nameof(IPathResolver.GetOperationsDirectory),
         "operation_repairs.json");
 
-    private static async Task WaitForAsync(Func<bool> condition)
+    internal static async Task WaitForAsync(Func<bool> condition)
     {
         for (var attempt = 0; attempt < 400; attempt++)
         {
@@ -4218,6 +4437,26 @@ public sealed class OperationRepairTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// The Cache Size scan rule's service with only what that rule reads: its scan file and the repair owner.
+    /// </summary>
+    internal static CacheManagementService NewCacheScanService(string scanFile, OperationStateService owner)
+    {
+        var management = (CacheManagementService)RuntimeHelpers.GetUninitializedObject(typeof(CacheManagementService));
+        foreach (var (field, value) in new (string, object)[]
+                 {
+                     ("_logger", NullLogger<CacheManagementService>.Instance),
+                     ("_cachedScanFilePath", scanFile),
+                     ("_operationStateService", owner)
+                 })
+        {
+            typeof(CacheManagementService)
+                .GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(management, value);
+        }
+        return management;
+    }
+
     internal sealed class RepairHarness : IAsyncDisposable
     {
         private readonly ServiceProvider _services;
@@ -4244,6 +4483,9 @@ public sealed class OperationRepairTests : IDisposable
             StateService.SetSetupCompleted(true);
             Lifetime = new HostLifetime();
             var services = new ServiceCollection();
+            // A force stop of a clear or removal applies the Cache Size scan rule through this service.
+            // Owner is set below, before anything resolves this service.
+            services.AddSingleton(_ => NewCacheScanService(Path.Combine(root, "cached_cache_scan.json"), Owner!));
             registrations?.Invoke(services);
             _services = services.BuildServiceProvider();
             var processes = processManager ?? new ProcessManager(NullLogger<ProcessManager>.Instance);
@@ -4494,7 +4736,14 @@ public sealed class OperationRepairTests : IDisposable
                 operationTracker: null!,
                 CacheScanGateHarness.Idle(),
                 State,
-                conflictChecker: null!);
+                conflictChecker: null!,
+                battleNetStartupPass: new BattleNetMappingStartupResolveService(
+                    new BattleNetMappingService(
+                        database.Factory,
+                        Notifications,
+                        operationTracker: null!,
+                        NullLogger<BattleNetMappingService>.Instance),
+                    NullLogger<BattleNetMappingStartupResolveService>.Instance));
             _management = (CacheManagementService)RuntimeHelpers.GetUninitializedObject(typeof(CacheManagementService));
             CachedScanFile = Path.Combine(root, "cached_cache_scan.json");
             File.WriteAllText(CachedScanFile, "{}");
@@ -4532,6 +4781,7 @@ public sealed class OperationRepairTests : IDisposable
         public bool HoldScans { get; set; }
         public TaskCompletionSource ScanRelease { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int FailScans { get; set; }
+        public IInterceptor? SaveFault { get; set; }
         public int Scans => Volatile.Read(ref _scans);
         public int DownloadsRefreshes => Notifications.Events.Count(item => item.EventName == SignalREvents.DownloadsRefresh);
         public long DetectionRefreshes => (long)typeof(GameCacheDetectionService)
@@ -4541,7 +4791,8 @@ public sealed class OperationRepairTests : IDisposable
         public static async Task<DispatchHarness> CreateAsync(
             string root,
             bool unmappedDatasource = false,
-            bool start = true)
+            bool start = true,
+            Action<IServiceCollection>? registrations = null)
         {
             var harness = new DispatchHarness(root, await TestDatabase.CreateAsync(), unmappedDatasource);
             harness.Repairs = await RepairHarness.CreateAsync(
@@ -4556,7 +4807,12 @@ public sealed class OperationRepairTests : IDisposable
                     harness.Now = retryAt > harness.Now ? retryAt : harness.Now;
                     return Task.CompletedTask;
                 },
-                registrations: harness.Register,
+                // A test's own registrations come last, so they replace the harness's.
+                registrations: services =>
+                {
+                    harness.Register(services);
+                    registrations?.Invoke(services);
+                },
                 logger: harness.Log);
             harness._owner.TrySetResult((RepairOwner)harness.Repairs.Owner);
             harness.RemovalRust = new RemovalRepairHarness.RemovalRustProcessHelper(
@@ -4654,7 +4910,11 @@ public sealed class OperationRepairTests : IDisposable
 
         private void Register(IServiceCollection services)
         {
-            services.AddScoped(_ => CreateContext());
+            services.AddScoped(_ => SaveFault is null
+                ? CreateContext()
+                : new AppDbContext(new DbContextOptionsBuilder<AppDbContext>(_database.Options)
+                    .AddInterceptors(SaveFault)
+                    .Options));
             services.AddSingleton(Datasources);
             services.AddSingleton(Capabilities);
             services.AddSingleton<ISignalRNotificationService>(Notifications);

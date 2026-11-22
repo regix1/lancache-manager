@@ -1,64 +1,77 @@
-using LancacheManager.Infrastructure.Data;
+using System.Reflection;
+using LancacheManager.Core.Interfaces;
+using LancacheManager.Core.Services.EpicMapping;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
 /// <summary>
 /// A full Steam scan and the mapping reset arm cleared GameName on every Downloads row, Epic rows
 /// included. Such a row keeps its EpicAppId, so the old candidate test (empty id only) never offered
-/// it again, and cache detection needs both columns filled before the row reaches a bucket. These
-/// tests pin the widened candidate rule in EpicMappingService.ResolveDownloadsAsync.
+/// it again, and cache detection needs both columns filled before the row reaches a bucket. This test
+/// runs EpicMappingService.ResolveDownloadsAsync on a seeded database, so it pins the candidate rule
+/// the service ships, in the SQL the service sends.
 /// </summary>
 public class EpicNameRecoveryTests
 {
-    private static AppDbContext NewNpgsqlContext() =>
-        new(new DbContextOptionsBuilder<AppDbContext>()
-            .UseNpgsql("Host=localhost;Database=epic_name_recovery_translation_smoke_test")
-            .Options);
-
     [Fact]
-    public void UnresolvedEpicDownloadsQuery_TestsGameNameOnTheServer()
+    public async Task ResolveDownloads_NamesRowsMissingAnAppIdOrAName()
     {
-        using var context = NewNpgsqlContext();
+        await using var database = await TestDatabase.CreateAsync();
+        // The row this recovers: id kept, name wiped.
+        var kept = NewDownload("Fortnite", null);
+        // Never named in the first place.
+        var never = NewDownload(null, null);
+        var empty = NewDownload("", null);
+        // Fully mapped rows stay out, so a resolve run does not reload the whole table.
+        var mapped = NewDownload("Fortnite", "Fortnite Before Rename");
+        await using (var seed = database.Factory.CreateDbContext())
+        {
+            seed.EpicCdnPatterns.Add(new EpicCdnPattern
+            {
+                AppId = "Fortnite",
+                Name = "Fortnite",
+                ChunkBaseUrl = "/Builds/fortnite/",
+                LastSeenAtUtc = DateTime.UtcNow
+            });
+            seed.Downloads.AddRange(kept, never, empty, mapped);
+            await seed.SaveChangesAsync();
+        }
 
-        // Mirrors the candidate query in EpicMappingService.ResolveDownloadsAsync.
-        var sql = context.Downloads
-            .Where(d => EF.Functions.Like(d.Service, "%epic%")
-                     && (string.IsNullOrEmpty(d.EpicAppId) || d.GameName == null)
-                     && d.LastUrl != null)
-            .Select(d => d.Id)
-            .ToQueryString();
+        var service = new EpicMappingService(
+            NullLogger<EpicMappingService>.Instance,
+            new EpicApiDirectClient(new HttpClient(), NullLogger<EpicApiDirectClient>.Instance),
+            null!,
+            DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
+            database.Factory,
+            DispatchProxy.Create<IUnifiedOperationTracker, NullReturningProxy>(),
+            DispatchProxy.Create<IServiceScopeFactory, NullReturningProxy>(),
+            DispatchProxy.Create<IStateService, NullReturningProxy>());
 
-        // Only Id is projected, so the column can only appear here because the name test reached the
-        // WHERE clause. EF Core throws rather than silently filtering in memory, so this is the proof
-        // that a wiped row is selected by the database.
-        Assert.Contains("GameName", sql, StringComparison.Ordinal);
+        Assert.Equal(3, await service.ResolveDownloadsAsync());
+
+        await using var db = database.Factory.CreateDbContext();
+        var names = await db.Downloads.ToDictionaryAsync(download => download.Id, download => download.GameName);
+        Assert.Equal("Fortnite", names[kept.Id]);
+        Assert.Equal("Fortnite", names[never.Id]);
+        Assert.Equal("Fortnite", names[empty.Id]);
+        Assert.Equal("Fortnite Before Rename", names[mapped.Id]);
     }
 
-    [Theory]
-    // The row this recovers: id kept, name wiped.
-    [InlineData("abc123", null, true)]
-    // Never named in the first place.
-    [InlineData(null, null, true)]
-    [InlineData("", null, true)]
-    // Fully mapped rows stay out, so a resolve run does not reload the whole table.
-    [InlineData("abc123", "Fortnite", false)]
-    public void CandidateFilter_SelectsRowsMissingAnAppIdOrAName(string? epicAppId, string? gameName, bool expected)
-    {
-        // EF.Functions.Like is translation-only and cannot be invoked client-side, so the service tag
-        // half of the filter is covered by the SQL test above and the column tests are asserted here.
-        var download = new Download
+    private static Download NewDownload(string? epicAppId, string? gameName) =>
+        new()
         {
             Service = "epicgames",
+            ClientIp = "127.0.0.1",
+            StartTimeUtc = DateTime.UtcNow.AddMinutes(-10),
+            EndTimeUtc = DateTime.UtcNow.AddMinutes(-5),
             EpicAppId = epicAppId,
             GameName = gameName,
-            LastUrl = "http://epicgames-download1.akamaized.net/Builds/fortnite/CloudDir/ChunksV4/00.chunk"
+            LastUrl = "http://epicgames-download1.akamaized.net/Builds/fortnite/CloudDir/ChunksV4/00.chunk",
+            IsActive = false,
+            CacheHitBytes = 1024
         };
-
-        var isCandidate = (string.IsNullOrEmpty(download.EpicAppId) || download.GameName == null)
-                          && download.LastUrl != null;
-
-        Assert.Equal(expected, isCandidate);
-    }
 }

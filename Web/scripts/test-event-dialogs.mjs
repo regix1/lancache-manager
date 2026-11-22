@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import ts from 'typescript';
+import { deferred } from './login-hook-drivers.mjs';
 import {
   bindLifted,
   declaredValue,
@@ -9,6 +10,7 @@ import {
   parseSource,
   transpile
 } from './transpile-module.mjs';
+import { failedAttempt } from './failure-attempt.mjs';
 
 /**
  * The event editor, its delete confirm and its date pickers, and the downloads list of an open
@@ -111,14 +113,6 @@ function hooks() {
   return runtime;
 }
 
-const deferred = () => {
-  let resolve, reject;
-  const promise = new Promise((yes, no) => {
-    resolve = yes;
-    reject = no;
-  });
-  return { promise, resolve, reject };
-};
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 const savedEvent = {
@@ -146,6 +140,7 @@ function createEditor({ event = null, initialStart, createEvent, updateEvent, de
     formatTimestamp: (date) => String(date),
     getEventColorVar: (index) => `color-${index}`,
     getErrorMessage: (error) => error.message,
+    failedAttempt,
     APP_EVENTS: {},
     COLOR_INDEXES: [1, 2],
     noAutofill: {},
@@ -413,7 +408,7 @@ test('the newest read of an open event wins over an older read that ends later',
   const list = createList();
   list.card().props.onExpandClick(activeEvent.id);
   list.draw();
-  list.handlers.get('DownloadTagged')();
+  list.handlers.get('EventUpdated')();
   list.draw();
   assert.equal(list.reads.length, 2);
 
@@ -469,7 +464,7 @@ test('a failed refetch keeps the rows and the open row, and reports once', async
   await settle();
   list.draw();
 
-  list.handlers.get('DownloadTagged')();
+  list.handlers.get('EventUpdated')();
   list.draw();
   list.reads[1].reject(new Error('offline'));
   await settle();
@@ -503,13 +498,13 @@ test('two unnamed games of one service stay two rows, and one game stays one row
   });
 
   const differentGames = groupDownloadsByGame(
-    [download(1, { gameAppId: 440 }), download(2, { gameAppId: 570 })],
+    [download(1, { steamAppId: 440 }), download(2, { steamAppId: 570 })],
     'Unknown game'
   );
   assert.equal(differentGames.length, 2);
 
   const sameGame = groupDownloadsByGame(
-    [download(1, { gameAppId: 440 }), download(2, { gameAppId: 440 })],
+    [download(1, { steamAppId: 440 }), download(2, { steamAppId: 440 })],
     'Unknown game'
   );
   assert.equal(sameGame.length, 1);

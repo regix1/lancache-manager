@@ -1,3 +1,4 @@
+using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Data;
@@ -23,46 +24,57 @@ public static class OrphanedDownloadRecords
     public static async Task<List<OrphanedDownloadGroup>> ListAsync(AppDbContext context, CancellationToken ct)
     {
         var rows = await Orphans(context)
-            .Select(d => new OrphanRow(
-                d.Id,
-                d.Service,
-                d.GameAppId,
-                d.DepotId,
-                d.EpicAppId,
-                d.XboxProductId,
-                d.GameName,
-                d.EndTimeUtc,
-                d.CacheHitBytes + d.CacheMissBytes))
+            .Select(d => new OrphanRow
+            {
+                Id = d.Id,
+                Service = d.Service,
+                SteamAppId = d.SteamAppId,
+                DepotId = d.DepotId,
+                EpicAppId = d.EpicAppId,
+                XboxAppId = d.XboxAppId,
+                BattleNetAppId = d.BattleNetAppId,
+                RiotAppId = d.RiotAppId,
+                GameName = d.GameName,
+                EndTimeUtc = d.EndTimeUtc,
+                TotalBytes = d.CacheHitBytes + d.CacheMissBytes
+            })
             .ToListAsync(ct);
 
-        var groups = rows
-            .GroupBy(r => (r.Service, r.GameAppId, r.EpicAppId, r.XboxProductId, r.GameName))
-            .Select(g => new GroupNameRow
-            {
-                Service = g.Key.Service,
-                GameAppId = g.Key.GameAppId,
-                DepotId = g.First().DepotId,
-                EpicAppId = g.Key.EpicAppId,
-                XboxProductId = g.Key.XboxProductId,
-                GameName = g.Key.GameName,
-                Rows = g.ToList()
-            })
-            .ToList();
+        // The resolver writes a name into every row it fills, the bare service when nothing names
+        // the row, so which rows were saved with a name is read before it runs.
+        var namedIds = rows.Where(r => !string.IsNullOrEmpty(r.GameName)).Select(r => r.Id).ToHashSet();
 
-        // Same read-time resolution as every Downloads view, so a row whose stored name was wiped
-        // still lists under its title rather than under a bare service tag.
-        await GameNameResolver.ResolveAsync(context, groups, ct);
+        // Same read-time resolution as every Downloads view, run on each row before grouping: a
+        // Steam row stored under its depot alone gets its app id here, so it joins the game its
+        // depot belongs to, and a row whose stored name was wiped still lists under its title.
+        await GameNameResolver.ResolveAsync(context, rows, ct);
 
-        return groups
-            .Select(g => new OrphanedDownloadGroup
+        // One entry per game, keyed by its store key, never its title: one game's rows can carry
+        // several stored titles (a catalog rename, or Steam naming each row from whichever source
+        // answered). The entry shows the greatest stored title, and the greatest resolved one only
+        // when no row of the game stored any, the same rule as the Downloads recent-games section.
+        // Like that section, it counts only names that name a game: a row named by the bare service
+        // or the service's own label is folded into the service's bucket there, so here it names the
+        // entry only when no row of the game has a better name.
+        return rows
+            .GroupBy(r => (r.Service, r.SteamAppId, r.EpicAppId, r.XboxAppId, r.BattleNetAppId, r.RiotAppId))
+            .Select(g =>
             {
-                Key = string.Join('|', g.Service, g.GameAppId, g.EpicAppId, g.XboxProductId, g.Rows[0].GameName),
-                Service = g.Service,
-                GameName = g.GameName ?? g.Service,
-                DownloadCount = g.Rows.Count,
-                TotalBytes = g.Rows.Sum(r => r.TotalBytes),
-                LastSeenUtc = g.Rows.Max(r => r.EndTimeUtc),
-                DownloadIds = g.Rows.Select(r => r.Id).ToList()
+                var titled = g.Where(r => DownloadsController.IsRealGameName(r.GameName!, r.Service)).ToList();
+                var candidates = titled.Count > 0 ? titled : g.ToList();
+                var named = candidates.Where(r => namedIds.Contains(r.Id)).ToList();
+                var titleRow = (named.Count > 0 ? named : candidates)
+                    .MaxBy(r => r.GameName, StringComparer.Ordinal)!;
+                return new OrphanedDownloadGroup
+                {
+                    Key = string.Join('|', g.Key.Service, g.Key.SteamAppId, g.Key.EpicAppId, g.Key.XboxAppId, g.Key.BattleNetAppId, g.Key.RiotAppId),
+                    Service = g.Key.Service,
+                    GameName = titleRow.GameName!,
+                    DownloadCount = g.Count(),
+                    TotalBytes = g.Sum(r => r.TotalBytes),
+                    LastSeenUtc = g.Max(r => r.EndTimeUtc),
+                    DownloadIds = g.Select(r => r.Id).ToList()
+                };
             })
             .OrderByDescending(g => g.TotalBytes)
             .ToList();
@@ -104,25 +116,22 @@ public static class OrphanedDownloadRecords
                                           && !context.LogEntries.Any(le => le.DownloadId == d.Id));
     }
 
-    private sealed record OrphanRow(
-        long Id,
-        string Service,
-        long? GameAppId,
-        long? DepotId,
-        string? EpicAppId,
-        string? XboxProductId,
-        string? GameName,
-        DateTime EndTimeUtc,
-        long TotalBytes);
-
-    private sealed class GroupNameRow : IGameNameRow
+    /// <summary>
+    /// One orphaned download. <see cref="GameName"/> and <see cref="SteamAppId"/> are filled in by
+    /// <see cref="GameNameResolver"/> when the row was saved without them.
+    /// </summary>
+    private sealed record OrphanRow : IGameNameRow
     {
+        public long Id { get; init; }
         public required string Service { get; init; }
-        public long? GameAppId { get; set; }
+        public long? SteamAppId { get; set; }
         public long? DepotId { get; init; }
         public string? EpicAppId { get; init; }
-        public string? XboxProductId { get; init; }
+        public string? XboxAppId { get; init; }
+        public string? BattleNetAppId { get; init; }
+        public string? RiotAppId { get; init; }
         public string? GameName { get; set; }
-        public required List<OrphanRow> Rows { get; init; }
+        public DateTime EndTimeUtc { get; init; }
+        public long TotalBytes { get; init; }
     }
 }

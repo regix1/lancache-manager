@@ -140,13 +140,6 @@ public static class PrefillProgressStateExtensions
     }
 
     /// <summary>
-    /// Applies the daemon-side <c>error</c> → <c>failed</c> normalization. All other
-    /// values pass through unchanged. Use before broadcasting state to SignalR consumers.
-    /// </summary>
-    public static PrefillProgressState NormalizeErrorToFailed(this PrefillProgressState state)
-        => state == PrefillProgressState.Error ? PrefillProgressState.Failed : state;
-
-    /// <summary>
     /// True if the state is one of the terminal lifecycle states (completed / failed / canceled / error).
     /// </summary>
     public static bool IsTerminal(this PrefillProgressState state) => state switch

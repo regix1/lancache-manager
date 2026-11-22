@@ -49,7 +49,7 @@ async function get(path) {
 async function memoryMb(forceGc = false) {
   const res = await get(`/api/memory${forceGc ? '?forceGC=true' : ''}`);
   const body = await res.json();
-  return { workingSet: body.workingSetMB, managed: body.managedMB, unmanaged: body.unmanagedMB };
+  return { managed: body.managedMB, unmanaged: body.unmanagedMB };
 }
 
 async function main() {
@@ -77,18 +77,20 @@ async function main() {
   const firstBytes = Number(first.headers.get('content-length') ?? 0)
     || (await first.clone().text()).length;
   const batch = await first.json();
-  const rows = Array.isArray(batch.downloads) ? batch.downloads.length : 0;
+  // The batch carries download rows only in its recent slice ({ groups, rows }); the section is
+  // null when its sub-query failed.
+  const recentRows = Array.isArray(batch.recentDownloads?.rows) ? batch.recentDownloads.rows : [];
+  const rows = recentRows.length;
 
   if (rows === 0) {
     console.log(`SKIP: Downloads is empty, so a batch response is too small to measure. Seed rows first.`);
     process.exit(0);
   }
 
-  // Fields the frontend never reads must not be on the wire. They stay in the database:
-  // LastUrl drives Blizzard, Epic and Xbox detection plus the rust session-join queries,
-  // and XboxProductId drives the guid-to-title map.
-  for (const dead of ['lastUrl', 'xboxProductId']) {
-    if (Object.hasOwn(batch.downloads[0], dead)) failures.push(`batch rows still carry ${dead}`);
+  // A field the frontend never reads must not be on the wire. It stays in the database:
+  // LastUrl drives Blizzard, Epic and Xbox detection plus the rust session-join queries.
+  for (const dead of ['lastUrl']) {
+    if (Object.hasOwn(recentRows[0], dead)) failures.push(`batch rows still carry ${dead}`);
   }
 
   const entryMb = firstBytes / (1024 * 1024);
@@ -101,17 +103,17 @@ async function main() {
     await get(`/api/dashboard/batch?startTime=${now - 9_000_000 - i * 100}&endTime=${now}`);
     if (i % SAMPLE_EVERY === 0) {
       const m = await memoryMb(true);
-      samples.push({ keys: i, ws: m.workingSet });
-      console.log(`  after ${String(i).padStart(2)} distinct keys: workingSet ${m.workingSet.toFixed(0)} MB`);
+      samples.push({ keys: i, managed: m.managed });
+      console.log(`  after ${String(i).padStart(2)} distinct keys: managed ${m.managed.toFixed(0)} MB`);
     }
   }
 
-  const peak = Math.max(...samples.map((s) => s.ws));
-  const growth = peak - start.workingSet;
+  const peak = Math.max(...samples.map((s) => s.managed));
+  const growth = peak - start.managed;
   const budget = entryMb * MAX_GROWTH_ENTRIES;
 
   console.log(`\n  entry ~${entryMb.toFixed(1)} MB over ${rows} rows`);
-  console.log(`  start ${start.workingSet.toFixed(0)} MB, peak ${peak.toFixed(0)} MB, growth ${growth.toFixed(0)} MB`);
+  console.log(`  start ${start.managed.toFixed(0)} MB, peak ${peak.toFixed(0)} MB, growth ${growth.toFixed(0)} MB`);
   console.log(`  budget ${budget.toFixed(0)} MB (${MAX_GROWTH_ENTRIES} entries)`);
 
   if (growth > budget) {

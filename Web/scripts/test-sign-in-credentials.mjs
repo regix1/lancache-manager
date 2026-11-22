@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
+import { attributesOf } from './source-contracts.mjs';
 
 /**
  * The sign-in screen now takes three credentials instead of one, and the guest button beside it still
@@ -70,24 +71,6 @@ const loginCalls = collect(
   modalFile,
   (node) => ts.isCallExpression(node) && node.expression.getText(modalFile) === 'authLogin'
 );
-
-/** Every JSX element with the given tag, as a map of attribute name to source text. */
-const attributesOf = (sourceFile, tagName) =>
-  collect(
-    sourceFile,
-    (node) =>
-      (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) &&
-      node.tagName.getText(sourceFile) === tagName
-  ).map((node) =>
-    Object.fromEntries(
-      node.attributes.properties
-        .filter((attribute) => ts.isJsxAttribute(attribute))
-        .map((attribute) => [
-          attribute.name.getText(sourceFile),
-          attribute.initializer?.getText(sourceFile) ?? null
-        ])
-    )
-  );
 
 // The three fields are drawn once, in CredentialFields, and the modal renders that. They used to be
 // written out here, and the copies drifted: this screen rendered the installation's API key as plain
@@ -191,7 +174,7 @@ test('the sign-in notices are the shared Alert, and the refusal is announced', (
 
   const refusals = guardedBy(modalFile, 'authError');
   assert.equal(refusals.length, 1, 'expected exactly one refusal notice');
-  assert.ok(refusals[0].includes('role="alert"'), 'the refusal is not announced');
+  // The error Alert carries its own live role, so drawing the refusal in it is what announces it.
   assert.ok(refusals[0].includes('<Alert color="error">'), 'the refusal notice is hand-drawn');
 
   const help = guardedBy(modalFile, 'requiresApiKey(accountMode)');
@@ -214,7 +197,7 @@ test('creating the first account warns when the page is not served over HTTPS', 
 
 test('a failed external sign-in is worded from the bounded categories, not the query string', () => {
   const [, initial] =
-    /\[authError, setAuthError\] = useState<string \| null>\(\(\) => \{([\s\S]*?)\}\);/.exec(
+    /\[authError, setAuthError\] = useState<FailureAttempt \| null>\(\(\) => \{([\s\S]*?)\}\);/.exec(
       modalSource
     ) ?? [];
   assert.ok(initial, 'the initial sign-in error is not read from the address bar');

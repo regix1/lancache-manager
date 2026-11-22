@@ -32,6 +32,7 @@ public class GamesController : ControllerBase
     private readonly IOperationWaitlist _operationQueue;
     private readonly DatasourceCapabilityService _capabilityService;
     private readonly CacheScanGate _cacheScanGate;
+    private readonly IServiceProvider _services;
 
     public GamesController(
         GameCacheDetectionService gameCacheDetectionService,
@@ -43,8 +44,10 @@ public class GamesController : ControllerBase
         IUnifiedOperationTracker operationTracker,
         IOperationWaitlist operationQueue,
         DatasourceCapabilityService capabilityService,
-        CacheScanGate cacheScanGate)
+        CacheScanGate cacheScanGate,
+        IServiceProvider services)
     {
+        _services = services;
         _capabilityService = capabilityService;
         _cacheScanGate = cacheScanGate;
         _gameCacheDetectionService = gameCacheDetectionService;
@@ -55,54 +58,6 @@ public class GamesController : ControllerBase
         _pathResolver = pathResolver;
         _operationTracker = operationTracker;
         _operationQueue = operationQueue;
-    }
-
-    private static Dictionary<string, object?> RemovalContext(
-        string displayName,
-        long? gameAppId = null,
-        string? epicAppId = null,
-        int? filesDeleted = null,
-        long? bytesFreed = null,
-        ulong? logEntriesRemoved = null,
-        string? errorDetail = null)
-    {
-        var context = new Dictionary<string, object?>
-        {
-            ["gameName"] = displayName
-        };
-
-        if (gameAppId.HasValue)
-        {
-            context["gameAppId"] = gameAppId.Value;
-        }
-
-        if (!string.IsNullOrWhiteSpace(epicAppId))
-        {
-            context["epicAppId"] = epicAppId;
-        }
-
-        if (filesDeleted.HasValue)
-        {
-            context["files"] = filesDeleted.Value;
-        }
-
-        if (bytesFreed.HasValue)
-        {
-            context["bytesFreed"] = bytesFreed.Value;
-            context["gb"] = Math.Round(bytesFreed.Value / (1024d * 1024d * 1024d), 2);
-        }
-
-        if (logEntriesRemoved.HasValue)
-        {
-            context["logEntries"] = logEntriesRemoved.Value;
-        }
-
-        if (!string.IsNullOrWhiteSpace(errorDetail))
-        {
-            context["errorDetail"] = errorDetail;
-        }
-
-        return context;
     }
 
     /// <summary>
@@ -142,10 +97,15 @@ public class GamesController : ControllerBase
 
         // Get game name for tracking
         var cachedResults = await _gameCacheDetectionService.GetCachedDetectionAsync();
-        var gameName = cachedResults?.Games?.FirstOrDefault(g => g.GameAppId == appId)?.GameName ?? $"Game {appId}";
+        var gameName = cachedResults?.Games?.FirstOrDefault(g => g.SteamAppId == appId)?.GameName ?? $"Game {appId}";
+
+        var prefillDaemon = ResolvePrefillDaemon(PrefillPlatform.Steam);
 
         // Shared start path so the wait-queue can run it verbatim at promotion time.
-        Task<Guid> StartCoreAsync() => StartRemovalAsync(
+        Task<Guid> StartCoreAsync()
+        {
+            prefillDaemon?.BlockWhileRunning(ConflictScope.SteamGame(appId));
+            return StartRemovalAsync(
             entityKey: appId.ToString(),
             displayName: gameName,
             operationLabel: $"Game Removal: {gameName}",
@@ -153,12 +113,15 @@ public class GamesController : ControllerBase
             entityKind: "steam",
             epicAppId: null,
             service: null,
+            gameKey: null,
             removeFunc: (Guid opId, CancellationToken ct, Func<double, string, Dictionary<string, object?>?, int, long, Task> onProgress) =>
                 _cacheManagementService.RemoveGameFromCacheAsync(appId, ct, onProgress, opId),
             onSuccess: async (long _) => await _gameCacheDetectionService.RemoveGameFromCacheAsync(appId));
+        }
 
         // Wait-queue model: the queue checks and starts under one lock, so two requests sent
-        // together cannot both start; a conflicting one is parked (visible waiting card), never 409'd.
+        // together cannot both start; one that conflicts with another operation, or that arrives while a
+        // prefill run of its platform runs, is parked (visible waiting card), never 409'd.
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.GameRemoval, ConflictScope.SteamGame(appId), $"Game Removal ({gameName})",
             async () => await StartCoreAsync(), cancellationToken, OperationRequestKey.Plain, target: gameName);
@@ -178,23 +141,30 @@ public class GamesController : ControllerBase
     }
 
     /// <summary>
-    /// Removes an Epic game from the cache by name.
+    /// Removes an Epic game from the cache by its Epic app id.
     /// </summary>
     /// <remarks>
-    /// Uses the Rust cache_epic_remove binary to delete cache files, log entries, and database
-    /// records, the same three-step process as Steam game removal, so the caller must declare
-    /// <see cref="CacheRemovalScope.CacheFiles"/>.
+    /// Uses the Rust cache_epic_remove binary to delete the cache files of the game's Epic app id,
+    /// then its log entries and database records, the same three-step process as Steam game
+    /// removal, so the caller must declare <see cref="CacheRemovalScope.CacheFiles"/>. The name in
+    /// the route is the operation's display text only.
     /// </remarks>
     /// <param name="scope">Must be <see cref="CacheRemovalScope.CacheFiles"/>; any other value is refused.</param>
+    /// <param name="epicAppId">The game's Epic app id; required, because two Epic games can share a title.</param>
     [HttpDelete("epic/{gameName}")]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(GameRemovalStartResponse), StatusCodes.Status202Accepted)]
-    public async Task<IActionResult> RemoveEpicGameFromCacheAsync(string gameName, CancellationToken cancellationToken, [FromQuery] string? scope = null)
+    public async Task<IActionResult> RemoveEpicGameFromCacheAsync(string gameName, CancellationToken cancellationToken, [FromQuery] string? scope = null, [FromQuery] string? epicAppId = null)
     {
         var scopeError = EnsureCacheFileScopeDeclared(_logger, scope, $"[RemoveEpicGame] '{gameName}':");
         if (scopeError != null)
         {
             return scopeError;
+        }
+
+        if (string.IsNullOrWhiteSpace(epicAppId))
+        {
+            return BadRequest(ApiResponse.Error("Query parameter 'epicAppId' is required and must not be empty."));
         }
 
         var capabilityError = DenyIfKeyDependentUnavailable(_capabilityService);
@@ -213,29 +183,31 @@ public class GamesController : ControllerBase
 
         _logger.LogInformation("Starting background Epic game removal for: {GameName}", gameName);
 
-        var cachedResults = await _gameCacheDetectionService.GetCachedDetectionAsync();
-        var epicGame = cachedResults?.Games?.FirstOrDefault(g =>
-            string.Equals(g.GameName, gameName, StringComparison.Ordinal) &&
-            string.Equals(g.Service, "epicgames", StringComparison.OrdinalIgnoreCase));
-        var epicAppId = epicGame?.EpicAppId;
+        var prefillDaemon = ResolvePrefillDaemon(PrefillPlatform.Epic);
 
         // Shared start path so the wait-queue can run it verbatim at promotion time.
-        Task<Guid> StartCoreAsync() => StartRemovalAsync(
-            entityKey: epicAppId ?? gameName,
+        Task<Guid> StartCoreAsync()
+        {
+            prefillDaemon?.BlockWhileRunning(ConflictScope.EpicGame(epicAppId));
+            return StartRemovalAsync(
+            entityKey: epicAppId,
             displayName: gameName,
             operationLabel: $"Epic Game Removal: {gameName}",
             appId: null,
             entityKind: "epic",
             epicAppId: epicAppId,
             service: "epicgames",
+            gameKey: null,
             removeFunc: (Guid opId, CancellationToken ct, Func<double, string, Dictionary<string, object?>?, int, long, Task> onProgress) =>
-                _cacheManagementService.RemoveEpicGameFromCacheAsync(gameName, ct, onProgress, opId),
+                _cacheManagementService.RemoveEpicGameFromCacheAsync(gameName, epicAppId, ct, onProgress, opId),
             onSuccess: null);
+        }
 
         // Wait-queue model: the queue checks and starts under one lock, so two requests sent
-        // together cannot both start; a conflicting one is parked (visible waiting card), never 409'd.
+        // together cannot both start; one that conflicts with another operation, or that arrives while a
+        // prefill run of its platform runs, is parked (visible waiting card), never 409'd.
         var queueResponse = await _operationQueue.EnqueueAsync(
-            OperationType.GameRemoval, ConflictScope.EpicGame(epicAppId, gameName),
+            OperationType.GameRemoval, ConflictScope.EpicGame(epicAppId),
             $"Epic Game Removal ({gameName})",
             async () => await StartCoreAsync(), cancellationToken, OperationRequestKey.Plain, target: gameName);
         if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
@@ -257,21 +229,28 @@ public class GamesController : ControllerBase
     /// Removes a named game (Blizzard, Riot, Xbox) from the cache.
     /// </summary>
     /// <remarks>
-    /// These games have no Steam AppId and no Epic AppId; their identity is (Service, GameName).
+    /// These games have no Steam AppId and no Epic AppId; their identity is the game's key (product
+    /// code, patchline or product id) within its service.
     /// Dispatches to the per-service Rust binary (cache_{service}_remove) to delete cache files,
     /// log entries, and database records, the same three-step process as Epic game removal, so the
     /// caller must declare <see cref="CacheRemovalScope.CacheFiles"/>.
     /// </remarks>
     /// <param name="scope">Must be <see cref="CacheRemovalScope.CacheFiles"/>; any other value is refused.</param>
+    /// <param name="gameKey">The detection row's key; required, because two editions can share a title.</param>
     [HttpDelete("named/{service}/{gameName}")]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(GameRemovalStartResponse), StatusCodes.Status202Accepted)]
-    public async Task<IActionResult> RemoveNamedGameFromCacheAsync(string service, string gameName, CancellationToken cancellationToken, [FromQuery] string? scope = null)
+    public async Task<IActionResult> RemoveNamedGameFromCacheAsync(string service, string gameName, CancellationToken cancellationToken, [FromQuery] string? scope = null, [FromQuery] string? gameKey = null)
     {
         var scopeError = EnsureCacheFileScopeDeclared(_logger, scope, $"[RemoveNamedGame] '{service}' / '{gameName}':");
         if (scopeError != null)
         {
             return scopeError;
+        }
+
+        if (string.IsNullOrWhiteSpace(gameKey))
+        {
+            return BadRequest(ApiResponse.Error("Query parameter 'gameKey' is required and must not be empty."));
         }
 
         var capabilityError = DenyIfKeyDependentUnavailable(_capabilityService);
@@ -290,30 +269,34 @@ public class GamesController : ControllerBase
 
         _logger.LogInformation("Starting background named game removal for: '{Service}' / '{GameName}'", service, gameName);
 
-        // Verify the named game exists in cached detection (by GameName + Service); not strictly required
-        // for the removal to run, but keeps logging/consistency aligned with the Epic precedent.
-        var cachedResults = await _gameCacheDetectionService.GetCachedDetectionAsync();
-        _ = cachedResults?.Games?.FirstOrDefault(g =>
-            string.Equals(g.GameName, gameName, StringComparison.Ordinal) &&
-            string.Equals(g.Service, service, StringComparison.OrdinalIgnoreCase));
+        // One scope for the run and its queue entry: two editions sharing a title never wait on each other.
+        var conflictScope = ConflictScope.NamedGame(service, gameKey);
+
+        var prefillDaemon = ResolvePrefillDaemon(service.ToPrefillPlatform());
 
         // Shared start path so the wait-queue can run it verbatim at promotion time.
-        Task<Guid> StartCoreAsync() => StartRemovalAsync(
-            entityKey: $"{service}:{gameName}",
+        Task<Guid> StartCoreAsync()
+        {
+            prefillDaemon?.BlockWhileRunning(conflictScope);
+            return StartRemovalAsync(
+            entityKey: conflictScope.Key,
             displayName: gameName,
             operationLabel: $"Game Removal: {gameName}",
             appId: null,
             entityKind: "named",
             epicAppId: null,
             service: service,
+            gameKey: gameKey,
             removeFunc: (Guid opId, CancellationToken ct, Func<double, string, Dictionary<string, object?>?, int, long, Task> onProgress) =>
-                _cacheManagementService.RemoveNamedGameFromCacheAsync(service, gameName, ct, onProgress, opId),
+                _cacheManagementService.RemoveNamedGameFromCacheAsync(service, gameName, gameKey, ct, onProgress, opId),
             onSuccess: null);
+        }
 
         // Wait-queue model: the queue checks and starts under one lock, so two requests sent
-        // together cannot both start; a conflicting one is parked (visible waiting card), never 409'd.
+        // together cannot both start; one that conflicts with another operation, or that arrives while a
+        // prefill run of its platform runs, is parked (visible waiting card), never 409'd.
         var queueResponse = await _operationQueue.EnqueueAsync(
-            OperationType.GameRemoval, ConflictScope.NamedGame(service, gameName),
+            OperationType.GameRemoval, conflictScope,
             $"Game Removal ({gameName})",
             async () => await StartCoreAsync(), cancellationToken, OperationRequestKey.Plain, target: gameName);
         if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
@@ -331,6 +314,11 @@ public class GamesController : ControllerBase
         });
     }
 
+    // Read at request time: the request's services are gone when the wait-queue starts a parked removal, and the
+    // daemon is a singleton that outlives them. A service with no prefill platform has no daemon to wait for.
+    private PrefillDaemonServiceBase? ResolvePrefillDaemon(PrefillPlatform? platform)
+        => platform is { } prefillPlatform ? PrefillDaemonServiceBase.ResolveDaemon(_services, prefillPlatform) : null;
+
     /// <summary>
     /// Shared background removal wrapper for Steam, Epic, and named (Blizzard/Riot) game removal.
     /// Handles: tracker registration, Started event, Task.Run with progress/complete/error/cancel.
@@ -340,6 +328,7 @@ public class GamesController : ControllerBase
     /// <param name="operationLabel">Operation label for the tracker (e.g., "Game Removal: Halo")</param>
     /// <param name="appId">Steam AppId (0 for Epic games)</param>
     /// <param name="service">Cache service the game belongs to (the named route's service, "epicgames" for Epic); null for Steam</param>
+    /// <param name="gameKey">Typed key of a named game (product code, patchline or product id); null for Steam and Epic</param>
     /// <param name="removeFunc">The actual removal function that accepts cancellation token and progress callback</param>
     /// <param name="onSuccess">Optional callback after successful removal (e.g., Steam removes from detection cache)</param>
     private async Task<Guid> StartRemovalAsync(
@@ -350,15 +339,16 @@ public class GamesController : ControllerBase
         string entityKind,
         string? epicAppId,
         string? service,
+        string? gameKey,
         Func<Guid, CancellationToken, Func<double, string, Dictionary<string, object?>?, int, long, Task>, Task<CacheManagementService.GameCacheRemovalReport>> removeFunc,
         Func<long, Task>? onSuccess)
     {
         var isEpic = entityKind == "epic";
-        // Both Epic and named games are name-keyed: their payloads carry GameAppId=null
+        // Both Epic and named games are keyed by their own store id: their payloads carry SteamAppId=null
         // (Steam is the only appId-keyed kind).
-        var isNameKeyed = entityKind != "steam";
-        // Named (Blizzard/Riot/Xbox) are name-keyed but not Epic — use appId-free stage keys.
-        var isNamed = isNameKeyed && !isEpic;
+        var isKeyed = entityKind != "steam";
+        // Named (Blizzard/Riot/Xbox) are keyed and not Epic — use appId-free stage keys.
+        var isNamed = isKeyed && !isEpic;
         var startingStageKey = isEpic ? "signalr.epicRemove.starting" : (isNamed ? "signalr.namedRemove.starting" : "signalr.gameRemove.starting");
         var completeStageKey = isEpic ? "signalr.epicRemove.complete" : (isNamed ? "signalr.namedRemove.complete" : "signalr.gameRemove.complete");
         var canceledStageKey = isEpic ? "signalr.epicRemove.canceled" : "signalr.gameRemove.canceled";
@@ -373,7 +363,8 @@ public class GamesController : ControllerBase
             EntityName = displayName,
             EntityKind = entityKind,
             EpicAppId = epicAppId,
-            Service = service
+            Service = service,
+            GameKey = gameKey
         };
         var repairTarget = entityKind switch
         {
@@ -383,12 +374,14 @@ public class GamesController : ControllerBase
             },
             "epic" => new CacheRepairTarget
             {
-                EpicGame = displayName
+                EpicGame = displayName,
+                GameKey = epicAppId
             },
             "named" => new CacheRepairTarget
             {
                 GameName = displayName,
-                Service = service
+                Service = service,
+                GameKey = gameKey
             },
             _ => throw new InvalidOperationException(
                 $"Unsupported game removal kind '{entityKind}'")
@@ -404,26 +397,28 @@ public class GamesController : ControllerBase
                 StartedEventName: SignalREvents.GameRemovalStarted,
                 BuildStarted: id => new GameRemovalStarted(
                     OperationId: id,
-                    GameAppId: isNameKeyed ? null : appId,
+                    SteamAppId: isKeyed ? null : appId,
                     EpicAppId: isEpic ? epicAppId : null,
                     GameName: displayName,
                     StageKey: startingStageKey,
                     Timestamp: DateTime.UtcNow,
-                    Context: RemovalContext(displayName, appId, epicAppId),
-                    Service: service),
+                    Context: CacheManagementService.RemovalContext(displayName, appId, epicAppId),
+                    Service: service,
+                    GameKey: gameKey),
                 ProgressEventName: SignalREvents.GameRemovalProgress,
                 InitialStageKey: startingStageKey,
                 BuildInitialProgress: id => new GameRemovalProgress(
                     OperationId: id,
-                    GameAppId: isNameKeyed ? null : appId,
+                    SteamAppId: isKeyed ? null : appId,
                     EpicAppId: isEpic ? epicAppId : null,
                     GameName: displayName,
                     StageKey: startingStageKey,
-                    Context: RemovalContext(displayName, appId, epicAppId),
-                    Service: service),
+                    Context: CacheManagementService.RemovalContext(displayName, appId, epicAppId),
+                    Service: service,
+                    GameKey: gameKey),
                 BuildProgress: (id, update) => new GameRemovalProgress(
                     OperationId: id,
-                    GameAppId: isNameKeyed ? null : appId,
+                    SteamAppId: isKeyed ? null : appId,
                     EpicAppId: isEpic ? epicAppId : null,
                     GameName: displayName,
                     StageKey: update.StageKey,
@@ -431,37 +426,39 @@ public class GamesController : ControllerBase
                     FilesDeleted: update.FilesDeleted,
                     BytesFreed: update.BytesFreed,
                     Context: update.Context,
-                    Service: service),
+                    Service: service,
+                    GameKey: gameKey),
                 CompleteEventName: SignalREvents.GameRemovalComplete,
                 FinalizingStageKey: "signalr.gameRemove.finalizing",
                 BuildFinalizingProgress: (id, report) => new GameRemovalProgress(
                     OperationId: id,
-                    GameAppId: isNameKeyed ? null : appId,
+                    SteamAppId: isKeyed ? null : appId,
                     EpicAppId: isEpic ? epicAppId : null,
                     GameName: displayName,
                     StageKey: "signalr.gameRemove.finalizing",
                     PercentComplete: 100.0,
                     FilesDeleted: report.CacheFilesDeleted,
                     BytesFreed: (long)report.TotalBytesFreed,
-                    Context: RemovalContext(
+                    Context: CacheManagementService.RemovalContext(
                         displayName,
                         appId,
                         epicAppId,
                         filesDeleted: report.CacheFilesDeleted,
                         bytesFreed: (long)report.TotalBytesFreed,
                         logEntriesRemoved: report.LogEntriesRemoved),
-                    Service: service),
+                    Service: service,
+                    GameKey: gameKey),
                 BuildSuccess: (id, report) => new GameRemovalComplete(
                     Success: true,
                     OperationId: id,
-                    GameAppId: isNameKeyed ? null : appId,
+                    SteamAppId: isKeyed ? null : appId,
                     EpicAppId: isEpic ? epicAppId : null,
                     StageKey: completeStageKey,
                     GameName: displayName,
                     FilesDeleted: report.CacheFilesDeleted,
                     BytesFreed: (long)report.TotalBytesFreed,
                     LogEntriesRemoved: report.LogEntriesRemoved,
-                    Context: RemovalContext(
+                    Context: CacheManagementService.RemovalContext(
                         displayName,
                         appId,
                         epicAppId,
@@ -472,33 +469,34 @@ public class GamesController : ControllerBase
                 BuildCanceled: id => new GameRemovalComplete(
                     Success: false,
                     OperationId: id,
-                    GameAppId: isNameKeyed ? null : appId,
+                    SteamAppId: isKeyed ? null : appId,
                     EpicAppId: isEpic ? epicAppId : null,
                     StageKey: canceledStageKey,
                     GameName: displayName,
-                    Context: RemovalContext(displayName, appId, epicAppId),
+                    Context: CacheManagementService.RemovalContext(displayName, appId, epicAppId),
                     // Without this the card reads as a failure: success:false alone is
                     // indistinguishable from a genuine error, so the UI paints it red and
                     // announces it as an alert. A run the user stopped is not a fault.
                     Canceled: true),
                 BuildErrorProgress: (id, ex) => new GameRemovalProgress(
                     OperationId: id,
-                    GameAppId: isNameKeyed ? null : appId,
+                    SteamAppId: isKeyed ? null : appId,
                     EpicAppId: isEpic ? epicAppId : null,
                     GameName: displayName,
                     // A refusal names its reason by key, so the card shows that reason in the reader's language.
                     StageKey: ex is ApiException { StageKey: { } refusalKey } ? refusalKey : errorStageKey,
                     PercentComplete: 0.0,
-                    Context: RemovalContext(displayName, appId, epicAppId, errorDetail: ex.Message),
-                    Service: service),
+                    Context: CacheManagementService.RemovalContext(displayName, appId, epicAppId, errorDetail: ex.Message),
+                    Service: service,
+                    GameKey: gameKey),
                 BuildErrorComplete: (id, ex) => new GameRemovalComplete(
                     Success: false,
                     OperationId: id,
-                    GameAppId: isNameKeyed ? null : appId,
+                    SteamAppId: isKeyed ? null : appId,
                     EpicAppId: isEpic ? epicAppId : null,
                     StageKey: ex is ApiException { StageKey: { } refusalKey } ? refusalKey : errorStageKey,
                     GameName: displayName,
-                    Context: RemovalContext(displayName, appId, epicAppId, errorDetail: ex.Message),
+                    Context: CacheManagementService.RemovalContext(displayName, appId, epicAppId, errorDetail: ex.Message),
                     // The browser shows an error ahead of the stage key, so none is sent: the error key
                     // names the text as its errorDetail value.
                     Error: null),

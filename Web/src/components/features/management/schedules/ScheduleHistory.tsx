@@ -10,6 +10,11 @@ import { Pagination } from '@components/ui/Pagination';
 import { SearchInput } from '@components/ui/SearchInput';
 import { FormattedTimestamp } from '@components/common/FormattedDateTime';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
+import {
+  failedResetIncludes,
+  type DatabaseResetProgressEvent,
+  type DatabaseResetTableId
+} from '@contexts/SignalRContext/types';
 import { SCHEDULED_NOTIFICATION_TYPE_TO_SERVICE_KEY } from '@contexts/notifications/constants';
 import { scheduleTitleKey } from '@contexts/notifications/notificationTitleKeys';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
@@ -28,6 +33,9 @@ import {
   type ServiceScheduleInfo
 } from './types';
 import '../managementSectionContent.css';
+
+/** The reset table whose rows this list shows; a failed reset of it reads again. */
+const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['ScheduleExecutions'];
 
 export function ScheduleHistory() {
   const { t, i18n } = useTranslation();
@@ -127,8 +135,18 @@ export function ScheduleHistory() {
     const handleSchedulesUpdated = (_schedules: ServiceScheduleInfo[]) => {
       void fetchHistory();
     };
+    // A reset sends no event of this table's own, and a failed one can still have committed its
+    // delete, so both endings read the runs again.
+    const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
+      if (event.status !== 'completed' && !failedResetIncludes(event, SHOWN_TABLES)) return;
+      void fetchHistory();
+    };
     on('SchedulesUpdated', handleSchedulesUpdated);
-    return () => off('SchedulesUpdated', handleSchedulesUpdated);
+    on('DatabaseResetProgress', handleDatabaseResetProgress);
+    return () => {
+      off('SchedulesUpdated', handleSchedulesUpdated);
+      off('DatabaseResetProgress', handleDatabaseResetProgress);
+    };
   }, [fetchHistory, off, on]);
 
   useReconnectRefetch(isConnected, fetchHistory);
@@ -223,7 +241,6 @@ export function ScheduleHistory() {
   return (
     <AccordionSection
       title={t('management.schedules.history.title')}
-      count={confirmed?.totalCount ?? 0}
       isExpanded={sectionOpen}
       onToggle={() => setSectionOpen((open) => !open)}
     >

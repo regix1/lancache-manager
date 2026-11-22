@@ -36,18 +36,17 @@ public sealed class DepotImportEndedBeforeReloadTests
                 new TaskCompletionSource<Guid?>(TaskCreationOptions.RunContinuationsAsynchronously));
         await Task.WhenAny(host.ReadGate.Entered.Task, import).WaitAsync(timeout);
 
-        var reachedTheReload = host.ReadGate.Entered.Task.IsCompleted;
-        if (reachedTheReload)
+        // Without the reload this test reads an import that ended some other way and proves nothing.
+        Assert.True(host.ReadGate.Entered.Task.IsCompleted,
+            $"The {importKind} ended without reading the table back into the maps, so {ending} never happened during the reload");
+        if (ending == Canceled)
         {
-            if (ending == Canceled)
-            {
-                Assert.True(await host.Service.CancelRebuildAsync(), $"The {importKind}'s cancel was refused");
-                host.ReadGate.Open();
-            }
-            else
-            {
-                host.ReadGate.FailTheRead();
-            }
+            Assert.True(await host.Service.CancelRebuildAsync(), $"The {importKind}'s cancel was refused");
+            host.ReadGate.Open();
+        }
+        else
+        {
+            host.ReadGate.FailTheRead();
         }
 
         try
@@ -62,7 +61,7 @@ public sealed class DepotImportEndedBeforeReloadTests
         var found = host.Service.GetProgress().DepotMappingsFound;
         var table = await host.TableDepotCountAsync();
         Assert.True(found == table,
-            $"The {importKind} wrote its depots into the table and {(reachedTheReload ? ending + " while it read the table back into the maps" : "ended without reading the table back into the maps")}; " +
+            $"The {importKind} wrote its depots into the table and {ending} while it read the table back into the maps; " +
             $"once it ended, the progress answer counts {found} depot mappings while the table holds {table} " +
             $"(it held {ForceStoppedCrawlHost.TableMappings} before the import)");
     }

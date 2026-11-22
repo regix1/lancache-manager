@@ -95,9 +95,9 @@ const UnmappedServicesList: React.FC<UnmappedServicesListProps> = ({
                       formattedCount: formatCount(service.file_count)
                     })}
                   </Badge>
-                  <Badge variant="neutral" className="badge-count tabular-nums">
+                  <span className="text-themed-muted tabular-nums">
                     {formatBytes(service.total_bytes)}
-                  </Badge>
+                  </span>
                   {/* Held open on a row with nothing to expand so every row's counts end on
                       the same edge. The row carries aria-expanded, so the glyph is decorative. */}
                   <span className="w-4 h-4 flex-shrink-0" aria-hidden="true">

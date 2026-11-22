@@ -5,8 +5,8 @@ using LancacheManager.Infrastructure.Data;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// Every Battle.net product the TACT catalog names draws a banner: the catalog name, the curated
-/// banner map and the embedded JPEG all meet on the same slug.
+/// Every Battle.net product the TACT catalog names draws a banner: the catalog's product code, the
+/// curated banner map and the embedded JPEG all meet on the same key.
 /// </summary>
 public sealed class BattleNetCatalogBannerTests
 {
@@ -22,9 +22,9 @@ public sealed class BattleNetCatalogBannerTests
 
         Assert.True(products.TryGetValue(code, out var catalogName), $"catalog has no product '{code}'");
         Assert.Equal(gameName, catalogName);
-        AssertEmbeddedBanner(gameName);
-        // Its shipped banner is its art: no Steam entry the name-keyed route would serve ahead of it.
-        Assert.Null(NameKeyedSteamAppIds.TryGetSteamAppIdBySlug("blizzard", NameKeyedBannerSource.Slug(gameName)));
+        AssertEmbeddedBanner(code);
+        // Its shipped banner is its art: no Steam entry the keyed route would serve ahead of it.
+        Assert.Null(SteamAppIds.TryGetSteamAppId("blizzard", code));
     }
 
     [Fact]
@@ -35,35 +35,38 @@ public sealed class BattleNetCatalogBannerTests
 
         Assert.Equal("wow", segment);
         Assert.Equal("World of Warcraft", ReadCatalogSection("products")[segment!]);
-        AssertEmbeddedBanner("World of Warcraft");
+        AssertEmbeddedBanner(segment!);
     }
 
     [Fact]
     public void EveryCatalogGameHasAnEmbeddedBanner()
     {
-        var names = ReadCatalogSection("products").Values
-            .Concat(ReadCatalogSection("aliases").Values)
-            .Distinct(StringComparer.Ordinal);
+        var products = ReadCatalogSection("products");
 
-        foreach (var name in names)
+        // An alias maps a CDN path to a product code; its game and banner are that product's.
+        foreach (var (path, code) in ReadCatalogSection("aliases"))
         {
-            AssertEmbeddedBanner(name);
+            Assert.True(products.ContainsKey(code), $"alias '{path}' names no product '{code}'");
+        }
+
+        foreach (var code in products.Keys)
+        {
+            AssertEmbeddedBanner(code);
         }
     }
 
-    private static void AssertEmbeddedBanner(string gameName)
+    private static void AssertEmbeddedBanner(string code)
     {
-        var slug = NameKeyedBannerSource.Slug(gameName);
         Assert.True(
-            NameKeyedBannerSource.TryGetEmbeddedBytesForSlug("blizzard", slug, out var bytes, out var contentType),
-            $"no embedded banner for '{gameName}' (slug '{slug}')");
+            BannerSource.TryGetEmbeddedBytesForKey("blizzard", code, out var bytes, out var contentType),
+            $"no embedded banner for product '{code}'");
         Assert.Equal("image/jpeg", contentType);
         Assert.Equal(new byte[] { 0xFF, 0xD8 }, bytes.Take(2));
     }
 
     private static Dictionary<string, string> ReadCatalogSection(string section)
     {
-        using var stream = typeof(NameKeyedBannerSource).Assembly
+        using var stream = typeof(BannerSource).Assembly
             .GetManifestResourceStream("LancacheManager.tact_products.json")!;
         using var document = JsonDocument.Parse(stream);
         return document.RootElement.GetProperty(section).EnumerateObject()

@@ -13,14 +13,18 @@ import { isAccountHolder } from '@services/auth.service';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useAuth } from '@contexts/useAuth';
 import { useRefreshRate } from '@contexts/useRefreshRate';
-import type {
-  GuestRefreshRateUpdatedEvent,
-  UserPreferencesUpdatedEvent
+import {
+  failedResetIncludes,
+  type DatabaseResetProgressEvent,
+  type DatabaseResetTableId,
+  type GuestRefreshRateUpdatedEvent,
+  type UserPreferencesUpdatedEvent
 } from '@contexts/SignalRContext/types';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useDefaultGuestPreferences } from '@hooks/useDefaultGuestPreferences';
 import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import {
   PREFILL_SERVICES,
   type PrefillServiceConfig
@@ -32,9 +36,14 @@ import type { GuestThreadDefaults } from './useGuestThreadDefaults';
 import { withoutSent } from './draftEdits';
 import { getOnOffOptions } from './onOffOptions';
 import { getThreadOptions } from './threadOptions';
+import { MAX_THREAD_VALUE } from '@components/features/prefill/hooks/prefillConstants';
 import { getTimeFormatOptions, guestTimeFormatKeys } from './timeFormatOptions';
-import UserPaneSection from './UserPaneSection';
-import UserSettingRow from './UserSettingRow';
+import PaneSection from '@components/common/PaneSection';
+import PaneSettingRow from '@components/common/PaneSettingRow';
+import SaveBar from '@components/common/SaveBar';
+
+/** The reset tables whose rows this pane shows; a failed reset of any of them reads it again. */
+const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['UserPreferences'];
 
 interface SessionPreferencesProps {
   session: Session;
@@ -83,7 +92,7 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
   const [draftPrefs, setDraftPrefs] = useState<Partial<UserPreferences>>({});
   const [saving, setSaving] = useState(false);
   // The first failure of the newest Save, shown above Save until the next Save ends.
-  const [saveFailure, setSaveFailure] = useState<unknown>(null);
+  const [saveFailure, setSaveFailure] = useState<FailureAttempt | null>(null);
   // A Retry's read can be held behind a save or replaced by a pushed reload, so the Retry stays
   // busy until the newest read settles.
   const [prefsRetrying, setPrefsRetrying] = useState(false);
@@ -334,15 +343,22 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
     const handlePreferencesReset = (): void => {
       void reloadPrefs();
     };
+    // A reset can fail after its delete was committed, and then UserPreferencesReset never goes out.
+    const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent): void => {
+      if (!failedResetIncludes(event, SHOWN_TABLES)) return;
+      void reloadPrefs();
+    };
 
     on('UserPreferencesUpdated', handlePreferencesUpdated);
     on('GuestRefreshRateUpdated', handleRefreshRateUpdated);
     on('UserPreferencesReset', handlePreferencesReset);
+    on('DatabaseResetProgress', handleDatabaseResetProgress);
 
     return () => {
       off('UserPreferencesUpdated', handlePreferencesUpdated);
       off('GuestRefreshRateUpdated', handleRefreshRateUpdated);
       off('UserPreferencesReset', handlePreferencesReset);
+      off('DatabaseResetProgress', handleDatabaseResetProgress);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [on, off]);
@@ -441,7 +457,7 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
       (result: PromiseSettledResult<void>): result is PromiseRejectedResult =>
         result.status === 'rejected'
     );
-    setSaveFailure(failed === undefined ? null : failed.reason);
+    setSaveFailure(failed === undefined ? null : failedAttempt(getErrorMessage(failed.reason)));
   };
 
   if (!prefsLoaded) {
@@ -504,7 +520,7 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
       )}
 
       {guest && (
-        <UserPaneSection title={t('activeSessions.prefill.title')}>
+        <PaneSection title={t('activeSessions.prefill.title')}>
           {guestThreadDefaults.error !== null && (
             <ErrorBlock
               title={t('user.errors.loadThreadConfig')}
@@ -555,9 +571,9 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
                           options={threadOptions}
                           value={
                             override !== null
-                              ? String(override)
+                              ? String(Math.min(override, MAX_THREAD_VALUE))
                               : threadDefault !== null
-                                ? String(threadDefault)
+                                ? String(Math.min(threadDefault, MAX_THREAD_VALUE))
                                 : ''
                           }
                           onChange={(value: string): void =>
@@ -584,12 +600,12 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
               </div>
             );
           })}
-        </UserPaneSection>
+        </PaneSection>
       )}
 
-      <UserPaneSection title={t('user.panes.sections.prefs')}>
+      <PaneSection title={t('user.panes.sections.prefs')}>
         {rowDrawn('selectedTheme') && (
-          <UserSettingRow label={t('activeSessions.labels.theme')}>
+          <PaneSettingRow label={t('activeSessions.labels.theme')}>
             {drawnTheme !== null && drawnTheme !== defaultGuestTheme && (
               <Button
                 variant="default"
@@ -613,11 +629,11 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
                 className="w-full"
               />
             </span>
-          </UserSettingRow>
+          </PaneSettingRow>
         )}
 
         {rowDrawn('refreshRate') && (
-          <UserSettingRow label={t('user.panes.prefs.refreshRate')}>
+          <PaneSettingRow label={t('user.panes.prefs.refreshRate')}>
             {drawnRate != null && drawnRate !== defaultRate && (
               <Button
                 variant="default"
@@ -638,11 +654,11 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
                 className="w-full"
               />
             </span>
-          </UserSettingRow>
+          </PaneSettingRow>
         )}
 
         {rowDrawn('refreshRateLocked') && (
-          <UserSettingRow
+          <PaneSettingRow
             label={
               guest
                 ? t('user.panes.prefs.mayChangeRate')
@@ -668,30 +684,30 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
                 editPreference('refreshRateLocked', value === 'off')
               }
             />
-          </UserSettingRow>
+          </PaneSettingRow>
         )}
 
-        <UserSettingRow label={t('user.guest.preferences.sharpCorners.label')}>
+        <PaneSettingRow label={t('user.guest.preferences.sharpCorners.label')}>
           <ToggleSwitch
             size="md"
             options={onOffOptions}
             value={drawnPref('sharpCorners') ? 'on' : 'off'}
             onChange={(value: string): void => editPreference('sharpCorners', value === 'on')}
           />
-        </UserSettingRow>
+        </PaneSettingRow>
 
-        <UserSettingRow label={t('activeSessions.preferencesModal.tooltips')}>
+        <PaneSettingRow label={t('activeSessions.preferencesModal.tooltips')}>
           <ToggleSwitch
             size="md"
             options={onOffOptions}
             value={drawnPref('disableTooltips') ? 'off' : 'on'}
             onChange={(value: string): void => editPreference('disableTooltips', value === 'off')}
           />
-        </UserSettingRow>
+        </PaneSettingRow>
 
         {rowDrawn('disableStickyNotifications') && (
           <>
-            <UserSettingRow label={t('activeSessions.preferencesModal.stickyNotifications.title')}>
+            <PaneSettingRow label={t('activeSessions.preferencesModal.stickyNotifications.title')}>
               <ToggleSwitch
                 size="md"
                 options={onOffOptions}
@@ -700,9 +716,9 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
                   editPreference('disableStickyNotifications', value === 'off')
                 }
               />
-            </UserSettingRow>
+            </PaneSettingRow>
 
-            <UserSettingRow label={t('user.panes.prefs.keepVisible')}>
+            <PaneSettingRow label={t('user.panes.prefs.keepVisible')}>
               <ToggleSwitch
                 size="md"
                 options={onOffOptions}
@@ -711,11 +727,11 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
                   editPreference('picsAlwaysVisible', value === 'on')
                 }
               />
-            </UserSettingRow>
+            </PaneSettingRow>
           </>
         )}
 
-        <UserSettingRow label={t('user.guest.preferences.datasourceLabels.label')}>
+        <PaneSettingRow label={t('user.guest.preferences.datasourceLabels.label')}>
           <ToggleSwitch
             size="md"
             options={onOffOptions}
@@ -724,10 +740,10 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
               editPreference('showDatasourceLabels', value === 'on')
             }
           />
-        </UserSettingRow>
+        </PaneSettingRow>
 
         {rowDrawn('allowedTimeFormats') && (
-          <UserSettingRow label={t('user.panes.prefs.timeFormats')}>
+          <PaneSettingRow label={t('user.panes.prefs.timeFormats')}>
             {formatsOverridden && (
               <Button
                 variant="default"
@@ -751,32 +767,27 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
                 className="w-full"
               />
             </span>
-          </UserSettingRow>
+          </PaneSettingRow>
         )}
-      </UserPaneSection>
+      </PaneSection>
 
-      <div className="users-save-bar">
-        {saveFailure !== null && (
-          <Alert color="error" title={t('activeSessions.errors.savePreferences')}>
-            <p className="text-sm">{getErrorMessage(saveFailure)}</p>
-          </Alert>
-        )}
-        <div className="users-save-bar__row">
-          {hasChanges && (
-            <span className="text-sm text-themed-secondary">{t('user.panes.unsavedChanges')}</span>
-          )}
-          <Button
-            variant="filled"
-            color="primary"
-            className="users-pane-btn"
-            loading={saving}
-            disabled={!hasChanges}
-            onClick={() => void saveAll()}
-          >
-            {t('common.save')}
-          </Button>
-        </div>
-      </div>
+      <SaveBar
+        dirty={hasChanges}
+        saving={saving}
+        failure={
+          saveFailure === null ? null : (
+            <Alert
+              color="error"
+              title={t('activeSessions.errors.savePreferences')}
+              key={saveFailure.attempt}
+            >
+              <p className="text-sm">{saveFailure.text}</p>
+            </Alert>
+          )
+        }
+        label={t('common.save')}
+        onSave={() => void saveAll()}
+      />
     </>
   );
 };

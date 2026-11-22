@@ -6,6 +6,7 @@ using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Core.Services.BattleNet;
 using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
@@ -210,7 +211,7 @@ public class GameDetectionVisibilityRaceTests
         Assert.Equal(OperationStatus.Canceled, terminal.Status);
         Assert.True(run.Repairs.StateService.LoadOperationRepairs().Single(repair => repair.Id == id).DatabaseWriteStarted);
         await using var context = run.CreateContext();
-        Assert.Equal(570, Assert.Single(await context.CachedGameDetections.ToListAsync()).GameAppId);
+        Assert.Equal(570, Assert.Single(await context.CachedGameDetections.ToListAsync()).SteamAppId);
     }
 
     [Fact]
@@ -391,7 +392,7 @@ public class GameDetectionVisibilityRaceTests
             {
                 seed.CachedGameDetections.Add(new CachedGameDetection
                 {
-                    GameAppId = depotId,
+                    SteamAppId = depotId,
                     GameName = $"Unknown Game (Depot {depotId})",
                     IsUnresolvedDepot = true,
                     Service = "steam",
@@ -540,7 +541,14 @@ public class GameDetectionVisibilityRaceTests
                 run.Repairs.Tracker,
                 CacheScanGateHarness.Idle(),
                 run.State,
-                new OperationConflictChecker(run.Repairs.Tracker, run.Repairs.Owner, NullLogger<OperationConflictChecker>.Instance));
+                new OperationConflictChecker(run.Repairs.Tracker, run.Repairs.Owner, NullLogger<OperationConflictChecker>.Instance),
+                new BattleNetMappingStartupResolveService(
+                    new BattleNetMappingService(
+                        contexts,
+                        (ISignalRNotificationService)(object)notifications,
+                        run.Repairs.Tracker,
+                        NullLogger<BattleNetMappingService>.Instance),
+                    NullLogger<BattleNetMappingStartupResolveService>.Instance));
             return run;
         }
 
@@ -614,7 +622,7 @@ public class GameDetectionVisibilityRaceTests
                 var output = Path.Combine(reportDirectory, $"game_detection_{operationId}_default.json");
                 var game = new GameCacheInfo
                 {
-                    GameAppId = 570,
+                    SteamAppId = 570,
                     GameName = "Dota 2",
                     CacheFilesFound = 1,
                     TotalSizeBytes = 1024,
@@ -722,7 +730,14 @@ public class GameDetectionVisibilityRaceTests
                 CacheScanGateHarness.Idle(),
                 stateService,
                 new OperationConflictChecker(
-                    (IUnifiedOperationTracker)(object)Tracker, States, NullLogger<OperationConflictChecker>.Instance));
+                    (IUnifiedOperationTracker)(object)Tracker, States, NullLogger<OperationConflictChecker>.Instance),
+                new BattleNetMappingStartupResolveService(
+                    new BattleNetMappingService(
+                        null!,
+                        (ISignalRNotificationService)(object)Notifications,
+                        (IUnifiedOperationTracker)(object)Tracker,
+                        NullLogger<BattleNetMappingService>.Instance),
+                    NullLogger<BattleNetMappingStartupResolveService>.Instance));
             repairOwner = Service;
             _services.GetRequiredService<GameCacheDetectionService>();
             States.StartAsync(CancellationToken.None).GetAwaiter().GetResult();

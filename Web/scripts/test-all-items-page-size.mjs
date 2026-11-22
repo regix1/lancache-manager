@@ -66,10 +66,12 @@ const constantsUrl = moduleUrl(
   `export const SERVICES = ['steam', 'epicgames', 'origin', 'blizzard', 'wsus', 'riot', 'xbox'];`
 );
 const serviceDisplayNameUrl = await compileToUrl('../src/utils/serviceDisplayName.ts');
+const gameDetectionUrl = await compileToUrl('../src/utils/gameDetection.ts');
 const { default: MockDataService } = await import(
   await compileToUrl('../src/test/mockData.service.ts', {
     '../utils/constants': constantsUrl,
-    '../utils/serviceDisplayName': serviceDisplayNameUrl
+    '../utils/serviceDisplayName': serviceDisplayNameUrl,
+    '../utils/gameDetection': gameDetectionUrl
   })
 );
 

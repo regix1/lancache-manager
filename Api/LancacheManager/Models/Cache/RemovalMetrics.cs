@@ -36,6 +36,12 @@ public class RemovalMetrics
     public string? EpicAppId { get; set; }
 
     /// <summary>
+    /// Typed key of a named game removal (product code, patchline or product id).
+    /// Null for Steam, Epic, keyless games and non-game removal types.
+    /// </summary>
+    public string? GameKey { get; set; }
+
+    /// <summary>
     /// Number of cache files deleted so far.
     /// </summary>
     public int FilesDeleted { get; set; }

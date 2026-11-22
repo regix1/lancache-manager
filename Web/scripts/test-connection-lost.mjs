@@ -6,6 +6,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import tailwindcss from 'tailwindcss';
 import typescript from 'typescript';
+import { quietConsole } from './component-hooks.mjs';
 import {
   bindLifted,
   compileToUrl,
@@ -225,6 +226,19 @@ test('Retry renders inside the red box, not below it', async () => {
   assert.equal(cardAlert.props.action.props.onClick, onRetry);
   assert.equal(cardAlert.props.action.props.children, 'common.retry');
   assert.equal(below, form);
+  assert.equal(cardAlert.props.action.props.loading, false, 'no retry is running');
+
+  // A running retry keeps the card and its form drawn; only the Retry shows busy.
+  const retryingScreen = StartupErrorCard({
+    title: 'Failed',
+    message: 'Reason',
+    onRetry,
+    retrying: true,
+    children: form
+  });
+  const [retryingAlert, stillBelow] = retryingScreen.props.children.props.children;
+  assert.equal(retryingAlert.props.action.props.loading, true);
+  assert.equal(stillBelow, form);
 });
 
 test('the box action sits at the right edge, centered, and wraps before the text gets unreadable', () => {
@@ -429,9 +443,7 @@ test('a popup carries the failure reason as its second line, and only when there
     new Response(JSON.stringify({ error: 'The cache path is not writable.' }), { status: 500 })
   );
 
-  const quiet = console.error;
-  console.error = () => undefined;
-  try {
+  await quietConsole(() => {
     state.added = [];
     notifyError('Failed to save the schedule', failure);
     assert.equal(state.added.length, 1);
@@ -445,7 +457,5 @@ test('a popup carries the failure reason as its second line, and only when there
     assert.equal(state.added.length, 1);
     assert.equal(state.added[0].message, 'Failed to save the schedule');
     assert.equal(state.added[0].error, undefined);
-  } finally {
-    console.error = quiet;
-  }
+  });
 });

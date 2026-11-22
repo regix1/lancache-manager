@@ -122,7 +122,9 @@
     color 0.15s ease-out;
 }
 
-.management-section .themed-card:hover {
+/* A card that holds a Save bar does not lift: the bar is sticky, and lifting the card while it is
+   hovered would carry the bar 1px with it. */
+.management-section .themed-card:not(:has(.save-bar)):hover {
   transform: translateY(-1px);
 }
 

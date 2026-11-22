@@ -61,7 +61,7 @@ public partial class XboxScheduledRefreshProgressTests
             {
                 TokenBody = """{"access_token":"access","refresh_token":"replacement"}""",
                 CompleteHarvest = true,
-                HoldFirstHarvest = true
+                HoldFirstAccountCheck = true
             };
             using var harness = new Harness(authHandler: auth);
             var owner = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);

@@ -29,6 +29,11 @@ import { assertOk } from '@services/apiError';
 import { usePrefillContext } from '@contexts/usePrefillContext';
 import { useAuth } from '@contexts/useAuth';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
+import {
+  failedResetIncludes,
+  type DatabaseResetProgressEvent,
+  type DatabaseResetTableId
+} from '@contexts/SignalRContext/types';
 import { API_BASE } from '@utils/constants';
 import { getErrorMessage } from '@utils/error';
 import { parseUtcDate } from '@utils/timezone';
@@ -58,6 +63,7 @@ import {
   formatBytes,
   formatTimeRemaining
 } from './types';
+import { MAX_THREAD_VALUE } from './hooks/prefillConstants';
 import type { DaemonAuthState } from '@/types/operations';
 
 export function PrefillPanel({ onSessionEnd }: PrefillPanelProps) {
@@ -94,6 +100,9 @@ export function PrefillPanel({ onSessionEnd }: PrefillPanelProps) {
 }
 
 // The hub's End session answer: empty when the session ended, else the key and values of the failure.
+/** The reset tables the library's cached marks come from; a failed reset of either reloads it. */
+const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['PrefillCachedDepots', 'PrefillCachedApps'];
+
 interface EndSessionResult {
   stageKey?: string | null;
   context?: Record<string, unknown> | null;
@@ -193,38 +202,41 @@ function ServicePrefillPanel({
   const [selectedOS, setSelectedOS] = useState<string[]>(['windows', 'linux', 'macos']);
   const [maxConcurrency, setMaxConcurrency] = useState<string>('auto');
   const [maxThreadLimit, setMaxThreadLimit] = useState<number | null>(null);
+  const [autoMaxConcurrency, setAutoMaxConcurrency] = useState<number | null>(null);
   const [defaultsError, setDefaultsError] = useState<string | null>(null);
   // Mount, Retry and three SignalR events all start this read, so only the newest may write.
   const defaultsRequestRef = useRef(0);
+  // A pick the server has not stored: a guest or user-role pick, or an admin pick whose save is
+  // still in flight. A read that lands meanwhile caps it instead of replacing it. Each pick carries
+  // its save, which starts only after the save of the pick before it answered.
+  const localPickRef = useRef<{ value: string; save: Promise<void> } | null>(null);
+  // The same hold and save chain for the platform list.
+  const localOsPickRef = useRef<{ value: string[]; save: Promise<void> } | null>(null);
 
   // Load prefill defaults from server (reusable for initial load + SignalR refresh)
   const loadPrefillDefaults = useCallback(async () => {
     const request = ++defaultsRequestRef.current;
     try {
-      const response = await fetch(`${API_BASE}/system/prefill-defaults?service=${serviceId}`, {
-        credentials: 'include'
-      });
-      await assertOk(response);
-      const defaults = await response.json();
+      const defaults = await ApiService.getPrefillDefaults(serviceId);
       if (request !== defaultsRequestRef.current) return;
       if (defaults.operatingSystems && Array.isArray(defaults.operatingSystems)) {
-        setSelectedOS(defaults.operatingSystems);
+        setSelectedOS(localOsPickRef.current?.value ?? defaults.operatingSystems);
       }
       const limit: number | null = defaults.maxThreadLimit ?? null;
       setMaxThreadLimit(limit);
+      setAutoMaxConcurrency(defaults.autoMaxConcurrency);
 
-      // Clamp concurrency to the guest thread limit so the dropdown
+      // Clamp concurrency to the guest thread limit and the daemon maximum so the dropdown
       // never selects a value that exceeds the allowed maximum
-      let concurrency: string = defaults.maxConcurrency || 'auto';
+      const cap = Math.min(limit ?? MAX_THREAD_VALUE, MAX_THREAD_VALUE);
+      let concurrency: string = localPickRef.current?.value ?? (defaults.maxConcurrency || 'auto');
       // Migrate legacy "max" saved value to numeric equivalent
       if (concurrency === 'max') {
-        concurrency = String(limit ?? 256);
+        concurrency = String(cap);
       }
-      if (limit != null) {
-        const numeric = parseInt(concurrency, 10);
-        if (!isNaN(numeric) && numeric > limit) {
-          concurrency = String(limit);
-        }
+      const numeric = parseInt(concurrency, 10);
+      if (!isNaN(numeric) && numeric > cap) {
+        concurrency = String(cap);
       }
       setMaxConcurrency(concurrency);
       setDefaultsError(null);
@@ -260,8 +272,8 @@ function ServicePrefillPanel({
   }, [serviceId, onSignalR, offSignalR, loadPrefillDefaults]);
 
   // Save prefill defaults to API. The endpoint refuses guests and user-role accounts, so their
-  // choice stays local and still applies to this session's runs. The control keeps a value whose
-  // save failed for the same reason.
+  // choice stays local and still applies to this session's runs. A failed admin save shows an
+  // error, and the next settings read puts the stored value back on the control.
   const savePrefillDefaults = useCallback(
     async (os?: string[], concurrency?: string) => {
       if (!isAdmin || sessionType === 'user') return;
@@ -282,7 +294,17 @@ function ServicePrefillPanel({
   const handleOSChange = useCallback(
     (newOS: string[]) => {
       setSelectedOS(newOS);
-      savePrefillDefaults(newOS, undefined);
+      // Saves run one after another, so the server stores the last pick last.
+      const previousSave = localOsPickRef.current?.save ?? Promise.resolve();
+      const pick = {
+        value: newOS,
+        save: previousSave.then(() => savePrefillDefaults(newOS, undefined))
+      };
+      localOsPickRef.current = pick;
+      const pickIsStored = isAdmin && sessionType !== 'user';
+      void pick.save.then(() => {
+        if (pickIsStored && localOsPickRef.current === pick) localOsPickRef.current = null;
+      });
       addLog(
         'info',
         t('prefill.log.platformsChanged', {
@@ -290,16 +312,28 @@ function ServicePrefillPanel({
         })
       );
     },
-    [savePrefillDefaults, addLog, t]
+    [isAdmin, sessionType, savePrefillDefaults, addLog, t]
   );
 
   const handleConcurrencyChange = useCallback(
     (newConcurrency: string) => {
       setMaxConcurrency(newConcurrency);
-      savePrefillDefaults(undefined, newConcurrency);
+      // Saves run one after another, so the server stores the last pick last.
+      const previousSave = localPickRef.current?.save ?? Promise.resolve();
+      const pick = {
+        value: newConcurrency,
+        save: previousSave.then(() => savePrefillDefaults(undefined, newConcurrency))
+      };
+      localPickRef.current = pick;
+      const pickIsStored = isAdmin && sessionType !== 'user';
+      void pick.save.then(() => {
+        // The PrefillDefaultsChanged read after a stored save carries the new value. A newer pick
+        // still holds its place until its own save answers.
+        if (pickIsStored && localPickRef.current === pick) localPickRef.current = null;
+      });
       addLog('info', t('prefill.log.connectionsChanged', { value: newConcurrency }));
     },
-    [savePrefillDefaults, addLog, t]
+    [isAdmin, sessionType, savePrefillDefaults, addLog, t]
   );
 
   // Confirmation dialog state
@@ -776,15 +810,23 @@ function ServicePrefillPanel({
 
   // The cached-depot table is shared by every container and every browser, so a game finishing
   // anywhere - or a cached entry removed anywhere - must reach this library without a Rescan.
-  // The backend broadcasts this only when rows actually changed, so an all-already-cached run
-  // cannot turn into one event per game.
+  // Game runs broadcast this only when rows actually changed, so an all-already-cached run
+  // cannot turn into one event per game; a database reset of either cache table that finishes
+  // sends it once. A reset that fails can do so after its delete was committed, without sending
+  // it, so a failed reset of either table reloads the library too.
   useEffect(() => {
     const handlePrefillCacheChanged = () => {
       void reloadGamesOnce();
     };
+    const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
+      if (!failedResetIncludes(event, SHOWN_TABLES)) return;
+      void reloadGamesOnce();
+    };
     onSignalR('PrefillCacheChanged', handlePrefillCacheChanged);
+    onSignalR('DatabaseResetProgress', handleDatabaseResetProgress);
     return () => {
       offSignalR('PrefillCacheChanged', handlePrefillCacheChanged);
+      offSignalR('DatabaseResetProgress', handleDatabaseResetProgress);
     };
   }, [onSignalR, offSignalR, reloadGamesOnce]);
 
@@ -1768,6 +1810,8 @@ function ServicePrefillPanel({
                   progress={getPrefillRunProgress(run)}
                   onCancel={() => void signalR.cancelPrefill(run.runId)}
                   isCanceling={run.cancelRequested}
+                  onEnd={() => void signalR.endReconnectingRun(run.runId)}
+                  isEnding={signalR.endingRunIds.includes(run.runId)}
                   error={signalR.runErrors[run.runId]}
                   disabled={!isSessionActive}
                 />
@@ -1805,6 +1849,7 @@ function ServicePrefillPanel({
                 selectedOS={selectedOS}
                 maxConcurrency={maxConcurrency}
                 maxThreadLimit={maxThreadLimit}
+                autoMaxConcurrency={autoMaxConcurrency}
                 supportedCommands={serviceConfig.prefillCommands}
                 supportedOperatingSystems={serviceConfig.supportedOperatingSystems}
                 cachedAppIds={cachedAppIds}

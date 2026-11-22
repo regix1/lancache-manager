@@ -7,6 +7,7 @@ import {
   collectNodes,
   compileToUrl,
   liftConstArrow,
+  loadThemeService,
   moduleUrl,
   parseSource
 } from './transpile-module.mjs';
@@ -150,34 +151,6 @@ test('LANCache logout stays scoped to the LANCache session', () => {
   assert.match(body, /auth\.errors\.logoutIncomplete/);
   assert.doesNotMatch(body, /steam/i, 'LANCache logout must not clear Steam authentication');
 });
-
-const loadThemeService = () =>
-  compileToUrl('../src/services/theme.service.ts', {
-    '@/i18n': moduleUrl(`export default { t: (k) => k };`),
-    '../utils/constants': moduleUrl(`export const API_BASE = '/api';`),
-    '@utils/constants': moduleUrl(`export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };`),
-    '@utils/error': moduleUrl(`export const getErrorMessage = (error) => error.message;`),
-    '@utils/storage': moduleUrl(
-      `export const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };`
-    ),
-    './auth.service': moduleUrl(`export default { authMode: 'authenticated' };`),
-    './preferences.service': moduleUrl(
-      `export default { setPreference: async () => true, loadPreferences: async () => ({}) };`
-    ),
-    toml: moduleUrl(`export const parse = () => ({});`),
-    './themeSchema': moduleUrl(
-      `export const parseThemeColors = () => ({});
-       export const hexToRgba = () => '';
-       export const readableTextColor = () => '';
-       export const indicatorColor = () => '';`
-    ),
-    './apiError': moduleUrl(
-      `export const assertOk = async (response) => {
-         if (!response.ok) throw new Error(\`HTTP \${response.status}\`);
-         return response;
-       };`
-    )
-  }).then(async (url) => (await import(url)).default);
 
 const THEME_LIST = [{ id: 'custom-one', format: 'toml' }];
 

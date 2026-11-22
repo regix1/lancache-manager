@@ -8,7 +8,6 @@ interface ClientHostnameContextType {
   // Why the map is empty or partial when a lookup did not turn up a name for every address.
   // 'none' when there is nothing to explain (every address got a name, or the toggle is off).
   reason: ClientHostnamesReason;
-  someUnnamedDismissed: boolean;
 
   // Which servers the lookup may ask, and whether guests are shown the answers.
   settings: ClientHostnameSettings;
@@ -26,7 +25,6 @@ interface ClientHostnameContextType {
   setEnabled: (enabled: boolean) => Promise<boolean>;
   // Rejects an address outside the private ranges rather than storing it, so the caller can say so.
   setSettings: (settings: ClientHostnameSettings) => Promise<boolean>;
-  dismissSomeUnnamed: () => void;
 }
 
 export const ClientHostnameContext = createContext<ClientHostnameContextType | undefined>(

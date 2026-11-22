@@ -893,7 +893,7 @@ public class OperationConflictCheckerTests
             CancellationToken.None);
         var laterService = await tracker.Checker.CheckAsync(
             OperationType.GameRemoval,
-            ConflictScope.EpicGame("fn", "Fortnite"),
+            ConflictScope.EpicGame("fn"),
             CancellationToken.None);
 
         Assert.Equal("errors.conflict.overlappingEntity", unmapped?.StageKey);

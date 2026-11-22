@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import typescript from 'typescript';
-import { bindLifted, collectNodes, compileToUrl, parseSource } from './transpile-module.mjs';
+import { createComponent, reactUrl } from './component-hooks.mjs';
+import {
+  bindLifted,
+  collectNodes,
+  compileToUrl,
+  moduleUrl,
+  parseSource
+} from './transpile-module.mjs';
 
 /**
  * Steam auth refreshes on explicit requests, two broadcasts, and reconnect. The provider is run
@@ -12,91 +19,11 @@ import { bindLifted, collectNodes, compileToUrl, parseSource } from './transpile
  * is not for guests.
  */
 
-const toUrl = (source) => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
-
-/**
- * The smallest React that can run this provider: ordered slots for `useState`, `useRef` and
- * `useCallback`, dependency comparison, a post-render flush for `useEffect`, and a `createElement`
- * that hands back the context value instead of rendering it.
- */
-const reactStubSource = `
-let slots = null;
-let cursor = 0;
-let pendingEffects = [];
-
-export const useRef = (initial) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { current: initial };
-  }
-  return slots[cursor++];
-};
-
-export const useState = (initial) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { value: typeof initial === 'function' ? initial() : initial };
-  }
-  const slot = slots[cursor++];
-  const set = (next) => {
-    slot.value = typeof next === 'function' ? next(slot.value) : next;
-  };
-  return [slot.value, set];
-};
-
-export const useCallback = (fn, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { fn, deps };
-  }
-  const slot = slots[cursor++];
-  if (deps.some((value, index) => !Object.is(value, slot.deps[index]))) {
-    slot.fn = fn;
-    slot.deps = deps;
-  }
-  return slot.fn;
-};
-
-export const useEffect = (run, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { deps: null, ran: false };
-  }
-  const slot = slots[cursor++];
-  const changed = !slot.ran || deps.some((value, index) => !Object.is(value, slot.deps[index]));
-  slot.ran = true;
-  slot.deps = deps;
-  if (changed) {
-    pendingEffects.push(run);
-  }
-};
-
-export const createElement = (type, props) => ({ type, props });
-
-export const createComponent = () => {
-  const componentSlots = [];
-  return {
-    render(body) {
-      slots = componentSlots;
-      cursor = 0;
-      pendingEffects = [];
-      const result = body();
-      const effects = pendingEffects;
-      pendingEffects = [];
-      slots = null;
-      effects.forEach((run) => run());
-      return result;
-    }
-  };
-};
-
-export default { createElement };
-`;
-
-const reactStubUrl = toUrl(reactStubSource);
-const { createComponent } = await import(reactStubUrl);
-
 const { isIntegrationReason } = await import(await compileToUrl('../src/types.ts'));
 const { ApiError } = await import(
   await compileToUrl('../src/services/apiError.ts', {
-    '@/i18n': toUrl('export default { t: (key) => key };'),
-    '@utils/constants': toUrl('export const APP_EVENTS = {};')
+    '@/i18n': moduleUrl('export default { t: (key) => key };'),
+    '@utils/constants': moduleUrl('export const APP_EVENTS = {};')
   })
 );
 const apiSource = parseSource('src/services/api.service.ts');
@@ -121,10 +48,10 @@ globalThis.__steamApi = bindLifted(
 }`,
   { ApiError, isIntegrationReason, i18n: { t: (key) => key } }
 )();
-const apiStubUrl = toUrl('export default globalThis.__steamApi;');
+const apiStubUrl = moduleUrl('export default globalThis.__steamApi;');
 
 /** One hub object across renders, so only the flag the provider reads changes. */
-const signalRStubUrl = toUrl(`
+const signalRStubUrl = moduleUrl(`
 const handlers = new Map();
 const hub = {
   on: (event, handler) => handlers.set(event, handler),
@@ -145,14 +72,16 @@ globalThis.__emitSignalR = async (event, value) => {
 };
 `);
 
-const authStubUrl = toUrl(`
+const authStubUrl = moduleUrl(`
 export const useAuth = () => ({ authMode: globalThis.__authMode, authenticationEnabled:true, accountId:'a',sessionId:'a',isLoading: false });
 `);
 
-const contextStubUrl = toUrl(`export const SteamAuthContext = { Provider: 'SteamAuthContext' };`);
+const contextStubUrl = moduleUrl(
+  `export const SteamAuthContext = { Provider: 'SteamAuthContext' };`
+);
 
 const reconnectUrl = await compileToUrl('../src/hooks/useReconnectRefetch.ts', {
-  react: reactStubUrl
+  react: reactUrl
 });
 
 /** `transpile` compiles .ts; the provider is .tsx, so its JSX needs the emit turned on here. */
@@ -173,17 +102,17 @@ const compileProvider = async (aliasUrls) => {
     (text, [alias, url]) => text.split(`'${alias}'`).join(`'${url}'`),
     compiled
   );
-  return toUrl(resolved);
+  return moduleUrl(resolved);
 };
 
 const { SteamAuthProvider } = await import(
   await compileProvider({
-    react: reactStubUrl,
+    react: reactUrl,
     '@services/api.service': apiStubUrl,
     '@contexts/SignalRContext/useSignalR': signalRStubUrl,
     '@contexts/useAuth': authStubUrl,
     '@hooks/useReconnectRefetch': reconnectUrl,
-    '@utils/error': toUrl('export const getErrorMessage = (error) => String(error);'),
+    '@utils/error': moduleUrl('export const getErrorMessage = (error) => String(error);'),
     './SteamAuthContext.types': contextStubUrl
   })
 );

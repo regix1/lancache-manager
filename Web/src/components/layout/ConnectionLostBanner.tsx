@@ -17,7 +17,7 @@ const ConnectionLostBanner: React.FC = () => {
   }
 
   return (
-    <div className="container mx-auto px-4 pt-4" role="alert">
+    <div className="container mx-auto px-4 pt-4">
       <Alert color="error" title={t('common.errors.connectionLostTitle')}>
         <p className="text-sm">{t('common.errors.connectionLostBody')}</p>
       </Alert>

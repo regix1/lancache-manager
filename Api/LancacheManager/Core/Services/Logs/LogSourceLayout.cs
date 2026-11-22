@@ -9,7 +9,6 @@ namespace LancacheManager.Core.Services;
 public static class LogSourceLayout
 {
     public const string MonolithicStem = "access.log";
-    public const string FallbackStem = "fallback-access.log";
 
     public const string LayoutMonolithic = "monolithic";
     public const string LayoutBareMetal = "bare_metal";

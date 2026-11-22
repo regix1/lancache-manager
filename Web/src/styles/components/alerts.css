@@ -1,7 +1,6 @@
 @layer components {
   /* ==============================================
-   * ALERTS - Left accent bar pattern
-   * Matches UniversalNotificationBar visual language
+   * ALERTS - the variant shows through the fill and the icon color, never a colored side stripe
    * ============================================== */
 
   /* Base alert container */
@@ -11,7 +10,6 @@
     padding: 0.75rem 1rem;
     border-radius: var(--theme-border-radius-lg);
     border: none;
-    border-left: 3px solid transparent;
     gap: 0.75rem;
     font-size: var(--font-size-md);
     line-height: 1.5;
@@ -41,7 +39,8 @@
     flex-shrink: 0;
     display: flex;
     align-items: center;
-    padding: 0.125rem;
+    /* A 24px box around the 16px icon, the desktop pointer floor. */
+    padding: 0.25rem;
     border-radius: var(--theme-border-radius);
     opacity: 0.7;
     transition: opacity 150ms ease;
@@ -80,7 +79,6 @@
   /* Severity variants */
   .alert-info {
     background-color: var(--theme-info-bg);
-    border-left-color: var(--theme-info);
     color: var(--theme-info-text);
   }
 
@@ -90,7 +88,6 @@
 
   .alert-success {
     background-color: var(--theme-success-bg);
-    border-left-color: var(--theme-success);
     color: var(--theme-success-text);
   }
 
@@ -100,7 +97,6 @@
 
   .alert-warning {
     background-color: var(--theme-warning-bg);
-    border-left-color: var(--theme-warning);
     color: var(--theme-warning-text);
   }
 
@@ -110,7 +106,6 @@
 
   .alert-error {
     background-color: var(--theme-error-bg);
-    border-left-color: var(--theme-error);
     color: var(--theme-error-text);
   }
 
@@ -121,7 +116,6 @@
   /* An outcome that is not a problem, such as a canceled run: gray, no status color. */
   .alert-neutral {
     background-color: var(--theme-bg-tertiary);
-    border-left-color: var(--theme-text-secondary);
     color: var(--theme-text-primary);
   }
 

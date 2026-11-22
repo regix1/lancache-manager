@@ -96,15 +96,16 @@ public class SignalRNotificationService : ISignalRNotificationService
                 _serviceProvider.GetRequiredService<IDashboardBatchService>().InvalidateAllCache();
             }
             // Eviction scan/removal change detection projections and download/client totals across
-            // every time range (same shape as a successful cache clear). Invalidate before broadcast
-            // so the forced frontend refetch cannot hit a still-valid stale batch.
+            // every time range (same shape as a successful cache clear). A canceled or failed run may
+            // have committed rows before it ended, so every ending invalidates before broadcast and the
+            // forced frontend refetch cannot hit a still-valid stale batch. Rows its repair changes
+            // later expire again with the repair's HistoryRefresh.
             else if (eventName == SignalREvents.EvictionScanComplete &&
-                     data is EvictionScanComplete { Success: true })
+                     data is EvictionScanComplete)
             {
                 _serviceProvider.GetRequiredService<IDashboardBatchService>().InvalidateAllCache();
             }
-            else if (eventName == SignalREvents.EvictionRemovalComplete &&
-                     data is EvictionRemovalComplete { Success: true, Canceled: false })
+            else if (eventName == SignalREvents.EvictionRemovalComplete)
             {
                 _serviceProvider.GetRequiredService<IDashboardBatchService>().InvalidateAllCache();
             }
@@ -131,11 +132,16 @@ public class SignalRNotificationService : ISignalRNotificationService
             {
                 _serviceProvider.GetRequiredService<IDashboardBatchService>().InvalidateAllCache();
             }
+            // An event's dates decide which downloads it covers, and a cached batch is keyed by the
+            // event's id, not its dates, so a date edit expires every range.
+            else if (eventName == SignalREvents.EventUpdated)
+            {
+                _serviceProvider.GetRequiredService<IDashboardBatchService>().InvalidateAllCache();
+            }
             // The reset's completed progress is sent after its commit, and a failure after the commit leaves
             // the rows deleted too. Batches built before it, on any range, still describe the deleted rows, and
-            // a refetch that started mid-reset may already have cached one under the generation the reset's own
-            // ClientGroupsCleared bumped; moving both generations here makes the refetch build from the
-            // committed state.
+            // a refetch that started mid-reset may already have cached one; moving both generations here makes
+            // the refetch build from the committed state.
             else if (eventName == SignalREvents.DatabaseResetProgress &&
                      data is DatabaseResetProgress { Status: OperationStatus.Completed or OperationStatus.Failed })
             {
@@ -143,6 +149,13 @@ public class SignalRNotificationService : ISignalRNotificationService
             }
             // The one-time merge deleted rows every range may still hold in a cached batch.
             else if (eventName == SignalREvents.DownloadHistoryMergeComplete)
+            {
+                _serviceProvider.GetRequiredService<IDashboardBatchService>().InvalidateAllCache();
+            }
+            // A repair changes rows after its run's Complete event already expired the batches, and the
+            // browser refetches every range when the repair ends. A reset, removal or rename of rows of any
+            // age leaves every range's cached batch describing the old rows in the same way.
+            else if (eventName == SignalREvents.DownloadsRefresh && data is SignalRNotifications.HistoryRefresh)
             {
                 _serviceProvider.GetRequiredService<IDashboardBatchService>().InvalidateAllCache();
             }

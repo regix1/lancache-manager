@@ -263,13 +263,20 @@ public partial class CacheManagementService
     }
 
     /// <summary>
-    /// Sets <see cref="CacheInfo.ScanStale"/> using live usage and the cached file-scan baseline.
+    /// Sets <see cref="CacheInfo.ScanStale"/> when a removal deleted cache files since the scan, or
+    /// from live usage against the cached file-scan baseline.
     /// </summary>
     public async Task ApplyScanStaleAsync(CacheInfo info)
     {
         await LoadCachedScanAsync();
 
         var cached = _cachedCacheScan;
+        if (cached is { FilesRemovedSinceScan: true })
+        {
+            info.ScanStale = true;
+            return;
+        }
+
         var usedBytesByMountAtScan = cached?.UsedCacheSizeByMountAtScan;
         if (usedBytesByMountAtScan is { Count: > 0 })
         {
@@ -1286,6 +1293,19 @@ public partial class CacheManagementService
 
         try
         {
+            await WriteCachedScanFileAsync(entry);
+        }
+        finally
+        {
+            _cachedScanLock.Release();
+        }
+    }
+
+    // Called under _cachedScanLock.
+    private async Task WriteCachedScanFileAsync(CachedCacheScan entry)
+    {
+        try
+        {
             var options = new System.Text.Json.JsonSerializerOptions
             {
                 PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
@@ -1302,6 +1322,29 @@ public partial class CacheManagementService
         {
             _logger.LogWarning(ex, "Failed to persist cache scan to {FilePath}", _cachedScanFilePath);
         }
+    }
+
+    /// <summary>
+    /// Keeps the saved scan after a removal that deleted some cache files and marks it outdated,
+    /// so the Cache Size card shows the last figure as outdated until the next scan.
+    /// </summary>
+    public async Task MarkCachedScanOutdatedAsync()
+    {
+        await LoadCachedScanAsync();
+
+        await _cachedScanLock.WaitAsync();
+        try
+        {
+            // Checked under the lock: a Clear all invalidation that ran after the load stays in force.
+            // A scan already marked is written again, so a mark whose file write failed is saved by the next one.
+            if (_cachedCacheScan is not { } cached)
+            {
+                return;
+            }
+
+            cached.FilesRemovedSinceScan = true;
+            await WriteCachedScanFileAsync(cached);
+        }
         finally
         {
             _cachedScanLock.Release();
@@ -1309,9 +1352,60 @@ public partial class CacheManagementService
     }
 
     /// <summary>
+    /// Applies a removal or clear repair to the saved scan: a finished Clear all leaves no file the
+    /// scan counted, so the scan is deleted; a removal that deleted cache files, or whose cache step
+    /// started and never reported what it deleted, keeps the scan marked outdated; any other leaves it as it was.
+    /// </summary>
+    public async Task UpdateCachedScanAfterRepairAsync(OperationRepair repair)
+    {
+        // A scan saved after the run ended counted what the run left, and the run's end already applied this
+        // rule to the scan of its time. No scan registers while the run or its repair holds the cache.
+        await LoadCachedScanAsync();
+        if (_cachedCacheScan?.ScannedAtUtc >= repair.RunEndedAt)
+        {
+            return;
+        }
+
+        if (repair.CacheClearing is { DatasourceName: null, FullRepair: false }
+            && repair.Outcome == OperationStatus.Completed)
+        {
+            InvalidateCachedScan();
+            return;
+        }
+
+        // A cache step stopped, failed or cut off by a restart saved no count, and the startup full
+        // repair stands in for such a step; either may have deleted files.
+        if (repair.CacheClearing?.FilesDeleted > 0
+            || repair.Removal?.FilesDeleted > 0
+            || repair.Outcome != OperationStatus.Completed
+                && repair.Sources.Any(source => source.NativeLaunchAuthorized
+                    && !source.NativeCompletionAccepted
+                    && !source.NativeCompletionReported))
+        {
+            await MarkCachedScanOutdatedAsync();
+        }
+    }
+
+    /// <summary>
+    /// Applies <see cref="UpdateCachedScanAfterRepairAsync"/> when a removal or clear run ends, from the outcome
+    /// and counts its end just saved, so the Cache Size cards read the result on the run's Complete event. A run
+    /// that never started its work keeps no record to read and deleted nothing. A Clear all whose outcome save has not
+    /// landed is left to its repair end, since only a Completed one deletes the scan; any other run marks from its counts.
+    /// </summary>
+    public async Task UpdateCachedScanAfterRunAsync(Guid operationId)
+    {
+        if (_operationStateService.GetPendingRepairs().SingleOrDefault(repair => repair.Id == operationId) is { } repair
+            && repair is not { Outcome: null, CacheClearing: { DatasourceName: null, FullRepair: false } })
+        {
+            await UpdateCachedScanAfterRepairAsync(repair);
+        }
+    }
+
+    /// <summary>
     /// Clears the in-memory cached scan and deletes the JSON file.
-    /// Call this after cache-clear or removal operations so the next scheduled or manual
-    /// refresh produces a new baseline. Ordinary read requests never launch a scan.
+    /// Only a finished Clear all calls this, since it leaves no file the scan counted; a removal that deletes
+    /// some cache files calls <see cref="MarkCachedScanOutdatedAsync"/> instead. Ordinary read
+    /// requests never launch a scan.
     /// </summary>
     public void InvalidateCachedScan()
     {
@@ -2231,7 +2325,7 @@ public partial class CacheManagementService
     /// Returns the last good cached scan as a stale (IsCached=true) response, or null when no
     /// cached scan exists. Used when a fresh scan was canceled or failed so dashboards keep
     /// showing the previous scan's data + timestamp (graceful staleness) instead of an error.
-    /// Cancellation never deletes the cached scan file; only cache clear/removals invalidate it.
+    /// Cancellation never deletes the cached scan file; only Clear all deletes it.
     /// </summary>
     private CacheSizeResponse? BuildStaleResult()
     {

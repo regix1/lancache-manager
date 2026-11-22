@@ -35,29 +35,4 @@ public static class TimeUtils
             _ => null
         };
     }
-
-    /// <summary>
-    /// Parses an interval string and returns the number of minutes.
-    /// Supports formats like "5min", "15min", "hourly", "1h", "daily", etc.
-    /// </summary>
-    /// <param name="interval">The interval string (e.g., "hourly", "15min", "1d")</param>
-    /// <param name="defaultMinutes">Default value in minutes if interval is not recognized (defaults to 60)</param>
-    /// <returns>The interval in minutes</returns>
-    public static int ParseInterval(string interval, int defaultMinutes = 60)
-    {
-        return interval.ToLower() switch
-        {
-            "5min" => 5,
-            "10min" => 10,
-            "15min" => 15,
-            "30min" => 30,
-            "hourly" or "1h" => 60,
-            "2h" => 120,
-            "4h" => 240,
-            "6h" => 360,
-            "12h" => 720,
-            "daily" or "1d" => 1440,
-            _ => defaultMinutes
-        };
-    }
 }

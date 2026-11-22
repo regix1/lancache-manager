@@ -9,8 +9,8 @@ interface LoginAttemptStatusProps {
   label: string;
   /** True while a request is in flight. Draws the dialog's only spinner beside the label. */
   busy: boolean;
-  /** Epoch ms this login attempt expires at, drawn as the time left on the right of the strip.
-   *  `null` draws nothing there. */
+  /** Milliseconds since 1970-01-01 UTC at which this login attempt expires, drawn as the time left
+   *  on the right of the strip. `null` draws nothing there. */
   deadline: number | null;
   /** Why the last attempt did not work, already translated, or null while it is going fine. Drawn
    *  under the strip; a wrong password or code keeps the prompt open on the same step. */

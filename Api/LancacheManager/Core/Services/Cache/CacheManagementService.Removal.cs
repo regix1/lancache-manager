@@ -43,25 +43,27 @@ public partial class CacheManagementService
         cancellationToken.ThrowIfCancellationRequested();
         ValidateRemovalRepair(repair);
 
-        // The job builds its selection from sanitized names; the target keeps the names as given.
+        // The job builds its selection from the names as given, the same ones the target keeps.
         var target = repair.Target!;
         var selection = repair.Type == OperationType.ServiceRemoval
             ? new RemovalSelection(
                 [],
                 RemovalKind.Service,
-                Service: RustProcessHelper.SanitizeProcessArgument(target.Service!).ToLowerInvariant())
+                Service: target.Service!.ToLowerInvariant())
             : target.SteamAppId is { } steamAppId
-                ? new RemovalSelection([], RemovalKind.Steam, GameAppId: steamAppId)
+                ? new RemovalSelection([], RemovalKind.Steam, SteamAppId: steamAppId)
                 : target.EpicGame is { } epicGame
                     ? new RemovalSelection(
                         [],
                         RemovalKind.Epic,
-                        GameName: RustProcessHelper.SanitizeProcessArgument(epicGame))
+                        GameName: epicGame,
+                        GameKey: target.GameKey)
                     : new RemovalSelection(
                         [],
                         RemovalKind.Named,
-                        GameName: RustProcessHelper.SanitizeProcessArgument(target.GameName!),
-                        Service: RustProcessHelper.SanitizeProcessArgument(target.Service!).ToLowerInvariant());
+                        GameName: target.GameName!,
+                        Service: target.Service!.ToLowerInvariant(),
+                        GameKey: target.GameKey);
 
         // A log step that started is finished (the dispatch already reset its positions); a crash
         // or failure after a cache step rolls its log step forward, a cancel leaves the history.
@@ -145,6 +147,14 @@ public partial class CacheManagementService
                         ? "signalr.epicRemove.error.fatal"
                         : "signalr.gameRemove.error.fatal";
         var gameName = epic ? target.EpicGame : named ? target.GameName : metrics.EntityName;
+        var context = RemovalContext(
+            gameName!,
+            target.SteamAppId,
+            epic ? metrics.EpicAppId : null,
+            filesDeleted: metrics.FilesDeleted,
+            bytesFreed: metrics.BytesFreed,
+            logEntriesRemoved: metrics.LogEntriesRemoved);
+        context["service"] = target.Service;
         return _notifications.NotifyAllAsync(
             SignalREvents.GameRemovalComplete,
             new GameRemovalComplete(
@@ -157,16 +167,58 @@ public partial class CacheManagementService
                 metrics.FilesDeleted,
                 metrics.BytesFreed,
                 metrics.LogEntriesRemoved,
-                WithFailureValues(
-                    new Dictionary<string, object?>
-                    {
-                        ["gameName"] = gameName,
-                        ["service"] = target.Service
-                    },
-                    failureValues),
+                WithFailureValues(context, failureValues),
                 null,
                 terminal.Canceled,
                 EntityKept: entityKept));
+    }
+
+    internal static Dictionary<string, object?> RemovalContext(
+        string displayName,
+        long? steamAppId = null,
+        string? epicAppId = null,
+        int? filesDeleted = null,
+        long? bytesFreed = null,
+        ulong? logEntriesRemoved = null,
+        string? errorDetail = null)
+    {
+        var context = new Dictionary<string, object?>
+        {
+            ["gameName"] = displayName
+        };
+
+        if (steamAppId.HasValue)
+        {
+            context["steamAppId"] = steamAppId.Value;
+        }
+
+        if (!string.IsNullOrWhiteSpace(epicAppId))
+        {
+            context["epicAppId"] = epicAppId;
+        }
+
+        if (filesDeleted.HasValue)
+        {
+            context["files"] = filesDeleted.Value;
+        }
+
+        if (bytesFreed.HasValue)
+        {
+            context["bytesFreed"] = bytesFreed.Value;
+            context["gb"] = Math.Round(bytesFreed.Value / (1024d * 1024d * 1024d), 2);
+        }
+
+        if (logEntriesRemoved.HasValue)
+        {
+            context["logEntries"] = logEntriesRemoved.Value;
+        }
+
+        if (!string.IsNullOrWhiteSpace(errorDetail))
+        {
+            context["errorDetail"] = errorDetail;
+        }
+
+        return context;
     }
 
     // The ending's own values win; the failure adds the ones it names (errorDetail, a refusal's values).
@@ -252,6 +304,7 @@ public partial class CacheManagementService
             canceled,
             error,
             update: failureReason is null ? null : repair => repair.FailureReason = failureReason);
+        await UpdateCachedScanAfterRunAsync(operationId);
     }
 
     private async Task<long> ReadNewestLogEntryIdAsync(CancellationToken cancellationToken)
@@ -435,6 +488,7 @@ public partial class CacheManagementService
             EntityKind = metrics.EntityKind,
             Service = metrics.Service,
             EpicAppId = metrics.EpicAppId,
+            GameKey = metrics.GameKey,
             FilesDeleted = metrics.FilesDeleted,
             BytesFreed = metrics.BytesFreed,
             FilesProcessed = metrics.FilesProcessed,
@@ -541,14 +595,9 @@ public partial class CacheManagementService
         return selection.Kind switch
         {
             RemovalKind.Steam => downloads.Where(download =>
-                download.GameAppId == selection.GameAppId),
-            RemovalKind.Epic => downloads.Where(download =>
-                download.GameName == selection.GameName && download.EpicAppId != null),
-            RemovalKind.Named => downloads.Where(download =>
-                download.GameName == selection.GameName &&
-                download.GameAppId == null &&
-                download.EpicAppId == null &&
-                download.Service.ToLower() == selection.Service),
+                download.SteamAppId == selection.SteamAppId),
+            RemovalKind.Epic => downloads.Where(download => download.EpicAppId == selection.GameKey),
+            RemovalKind.Named => downloads.WhereNamedGame(selection.Service!, selection.GameKey!),
             RemovalKind.Service => downloads.Where(download =>
                 download.Service.ToLower() == selection.Service),
             _ => throw new ArgumentOutOfRangeException(nameof(selection))

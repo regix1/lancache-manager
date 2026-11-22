@@ -4,7 +4,12 @@ import { useAuth } from '@contexts/useAuth';
 import { useMockMode } from '@contexts/useMockMode';
 import MockDataService from '@/test/mockData.service';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
-import type { SignalREventName } from '@contexts/SignalRContext/types';
+import {
+  failedResetIncludes,
+  type DatabaseResetProgressEvent,
+  type DatabaseResetTableId,
+  type SignalREventName
+} from '@contexts/SignalRContext/types';
 import { useLoadLifecycle } from '@hooks/useLoadLifecycle';
 import { useManagerLoading } from '@hooks/useManagerLoading';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
@@ -32,6 +37,9 @@ const CLIENT_GROUP_EVENTS: readonly SignalREventName[] = [
   'ClientGroupUpdated',
   'ClientGroupDeleted'
 ];
+
+/** The reset tables whose rows this list holds; a failed reset of any of them reads it again. */
+const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['ClientGroups', 'ClientGroupMembers'];
 
 /**
  * Every load builds a fresh array, so an unchanged list would still hand each consumer a new
@@ -68,7 +76,7 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
   const loadStartedAtRef = useRef(0);
 
   const { load, error, reset } = useLoadLifecycle<ClientGroup[]>({
-    canLoad: () => authModeRef.current === 'authenticated' || authModeRef.current === 'guest',
+    canLoad: () => authModeRef.current === 'authenticated',
     request: (signal: AbortSignal) => ApiService.getClientGroups(signal),
     onStarted: () => {
       loadStartedAtRef.current = Date.now();
@@ -93,8 +101,8 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
     }
   });
 
-  // Load nickname mapping for any signed-in viewer (admin or guest). Guests need this for
-  // ClientIpDisplay / RetroView labels; mutations stay AdminOnly server-side.
+  // Only account holders load nicknames: the server refuses the list to guest sessions, so a guest
+  // takes the signed-out branch and its screens show addresses.
   useEffect(() => {
     // Written here rather than in its own effect so its ordering against the load below is defined.
     authModeRef.current = authMode;
@@ -108,7 +116,7 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
       markLoaded();
       return;
     }
-    if (authMode === 'authenticated' || authMode === 'guest') {
+    if (authMode === 'authenticated') {
       void load(false);
     } else {
       reset();
@@ -200,11 +208,10 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
     void load(true);
   });
 
-  // Listen for SignalR events - refresh for any signed-in viewer so guest nicknames stay current
-  // when an admin edits groups.
+  // Listen for SignalR events - refresh for account holders only: the server refuses the list to
+  // guest sessions.
   useEffect(() => {
-    const hasSession = () =>
-      authModeRef.current === 'authenticated' || authModeRef.current === 'guest';
+    const hasSession = () => authModeRef.current === 'authenticated';
 
     const handleGroupsChanged = () => {
       if (!hasSession()) return;
@@ -224,12 +231,21 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
       setClientGroups([]);
     };
 
+    // A reset can fail after its delete was committed, and then ClientGroupsCleared never goes out.
+    // The list is read again rather than emptied, since a failure before the commit keeps the rows.
+    const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
+      if (!hasSession() || !failedResetIncludes(event, SHOWN_TABLES)) return;
+      void load(true);
+    };
+
     CLIENT_GROUP_EVENTS.forEach((eventName) => on(eventName, handleGroupsChanged));
     on('ClientGroupsCleared', handleGroupsCleared);
+    on('DatabaseResetProgress', handleDatabaseResetProgress);
 
     return () => {
       CLIENT_GROUP_EVENTS.forEach((eventName) => off(eventName, handleGroupsChanged));
       off('ClientGroupsCleared', handleGroupsCleared);
+      off('DatabaseResetProgress', handleDatabaseResetProgress);
     };
   }, [on, off, scheduleReload, load]);
 

@@ -56,6 +56,9 @@ public class UserSession
     public DateTime? RevokedAtUtc { get; set; }
     // The session was ended by its own user signing out rather than by an admin or a role change.
     public bool SignedOut { get; set; }
+    // How an account session signed in. Null for sessions created before this column existed, which a
+    // sign-in mode change never ends.
+    public SignInMethod? SignInMethod { get; set; }
 
     // Prefill access - when set and in the future, guest has prefill tab access for the given service
     public DateTime? SteamPrefillExpiresAtUtc { get; set; }

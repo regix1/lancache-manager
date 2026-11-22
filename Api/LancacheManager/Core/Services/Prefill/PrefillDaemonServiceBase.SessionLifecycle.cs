@@ -46,13 +46,35 @@ public abstract partial class PrefillDaemonServiceBase
 
                 // Re-adopt persistent containers that survived this restart (reconnect, don't recreate)
                 _startupImageId = startupImageId;
+                IReadOnlySet<string>? listedSessionIds;
                 try
                 {
-                    await ReadoptPersistentContainersAsync(cancellationToken);
+                    listedSessionIds = await ReadoptPersistentContainersAsync(cancellationToken);
                 }
                 finally
                 {
                     _startupImageId = null;
+                }
+
+                // A container removed while the manager was down is never listed, so its open run would
+                // otherwise stay "running" forever. A listed container may be downloading even when its
+                // re-adopt failed, and a failed list proves nothing, so neither closes a run.
+                if (listedSessionIds is not null)
+                {
+                    try
+                    {
+                        await _sessionService.InterruptRunsOfEndedSessionsAsync(Platform, listedSessionIds, cancellationToken);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex) when (ex is not TimeoutException)
+                    {
+                        _logger.LogWarning(ex,
+                            "Could not close the {ServiceName} prefill runs whose container is gone; the next startup tries again",
+                            ServiceName);
+                    }
                 }
 
                 if (!string.IsNullOrWhiteSpace(startupImageId))
@@ -96,11 +118,12 @@ public abstract partial class PrefillDaemonServiceBase
     /// that is missing or does not answer in time is logged, and the gateway's <c>IsAvailable</c> stays
     /// false; each caller then gives its own refusal. Callers that arrive while a connect runs wait for that
     /// one, so none of them reaches Docker before its version answered. The connect runs on its own token,
-    /// because the gateway bounds it; a caller's cancel ends only that caller's wait.
+    /// because the gateway bounds it; a caller's cancel ends only that caller's wait. Once connected, a call
+    /// never waits for the old-run rewrite retry it may start.
     /// </summary>
     private Task ConnectDockerAsync(CancellationToken cancellationToken)
     {
-        if (_containerGateway.IsAvailable)
+        if (_containerGateway.IsAvailable && _bridgeRunsRewritten)
         {
             return Task.CompletedTask;
         }
@@ -111,6 +134,13 @@ public abstract partial class PrefillDaemonServiceBase
             // A connect can finish between the read above and this lock; it then leaves nothing to start.
             if (_containerGateway.IsAvailable)
             {
+                // The old-run rewrite failed after the connect: retry it once the last attempt ended, without
+                // holding this caller's Docker call behind it. A client this process never connected has no
+                // attempt, so nothing starts.
+                if (!_bridgeRunsRewritten && _dockerConnect is { IsCompleted: true })
+                {
+                    _dockerConnect = RewriteOnceAsync();
+                }
                 return Task.CompletedTask;
             }
 
@@ -144,13 +174,33 @@ public abstract partial class PrefillDaemonServiceBase
             try
             {
                 var version = await _containerGateway.ConnectAsync(dockerUri, CancellationToken.None);
-                _logger.LogInformation("Docker client connected. Docker version: {Version}", version.Version);
+                _logger.LogInformation("Docker client connected. Docker version: {Version}, Docker Desktop or kind unread: {IsDockerDesktop}",
+                    version.Version, _containerGateway.IsDockerDesktop);
             }
             catch (Exception ex)
             {
                 // Docker is often not running, so the stack trace goes to Trace only.
                 _logger.LogWarning("{ServiceName} Prefill could not reach Docker; the next Start tries again. Start Docker, or mount /var/run/docker.sock into the LANCache Manager container, to enable it.", ServiceName);
                 _logger.LogTrace(ex, "Docker connection error details");
+                return;
+            }
+
+            // The gateway never reconnects after a successful connect, so this is reached at startup, or on the
+            // first Start that connects when Docker was down at startup. A failed rewrite is retried from the
+            // lock above.
+            await RewriteOnceAsync();
+        }
+
+        async Task RewriteOnceAsync()
+        {
+            try
+            {
+                await RewriteBridgeRunAddressesAsync(CancellationToken.None);
+                _bridgeRunsRewritten = true;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not add the cache network gateways to old bridge-mode {ServiceName} prefill runs", ServiceName);
             }
         }
     }
@@ -475,8 +525,10 @@ public abstract partial class PrefillDaemonServiceBase
                         || !(Security.SessionService.GetPrefillExpiresAt(guest, Platform) > now))
                         throw new ForbiddenException("Session access is no longer valid.") { StageKey = "errors.prefill.accessEnded" };
                     GuestGate.Check(start);
-                    var session = await CreateSessionCoreAsync(userId, ipAddress, userAgent, sessionType, isPersistent,
-                        reuseExistingSession, persistentExpiresAtOverrideUtc, involuntaryRecreate, createCts.Token, guestStart: start);
+                    var session = await CreateTemporarySessionAsync(userId,
+                        () => CreateSessionCoreAsync(userId, ipAddress, userAgent, sessionType, isPersistent,
+                            reuseExistingSession, persistentExpiresAtOverrideUtc, involuntaryRecreate, createCts.Token, guestStart: start),
+                        createCts.Token);
                     GuestGate.Check(start);
                     if (!IsSessionLive(session))
                         throw new ForbiddenException("This prefill session was stopped.") { StageKey = "errors.prefill.sessionStopped" };
@@ -514,14 +566,18 @@ public abstract partial class PrefillDaemonServiceBase
                     start.Cancellation.Dispose();
                 }
             }
-            return await CreateSessionCoreAsync(userId, ipAddress, userAgent, sessionType, isPersistent, reuseExistingSession, persistentExpiresAtOverrideUtc, involuntaryRecreate, cancellationToken);
+            return await CreateTemporarySessionAsync(userId,
+                () => CreateSessionCoreAsync(userId, ipAddress, userAgent, sessionType, isPersistent, reuseExistingSession,
+                    persistentExpiresAtOverrideUtc, involuntaryRecreate, cancellationToken),
+                cancellationToken);
         }
 
         // Persistent starts are serialized per service (this instance) so two concurrent "Start
         // persistent session" calls can never both pass the reuse/adopt checks and each create a
         // container (leak M3): the second caller blocks here, then its reuse-check inside
-        // CreateSessionCoreAsync finds the session the first caller just created/adopted. Guest
-        // sessions take no lock - multiple concurrent guest sessions are expected.
+        // CreateSessionCoreAsync finds the session the first caller just created/adopted. Temporary
+        // sessions are serialized per user instead (CreateTemporarySessionAsync): different users'
+        // sessions may be created at the same time.
         var persistentImageId = await EnsureImageExistsAsync(cancellationToken);
         if (string.IsNullOrWhiteSpace(persistentImageId))
         {
@@ -572,6 +628,56 @@ public abstract partial class PrefillDaemonServiceBase
         }
 
         return GetActivePersistentSession();
+    }
+
+    // Runs one temporary create for this user at a time; a later one waits, then its reuse check finds the earlier
+    // one's session. A wait the caller cancels takes no turn, so it releases nothing.
+    private async Task<DaemonSession> CreateTemporarySessionAsync(
+        Guid userId, Func<Task<DaemonSession>> create, CancellationToken cancellationToken)
+    {
+        SemaphoreSlim gate;
+        lock (_temporaryStartSync)
+        {
+            var users = 0;
+            if (_temporaryStartLocks.TryGetValue(userId, out var entry))
+            {
+                gate = entry.Gate;
+                users = entry.Users;
+            }
+            else
+            {
+                gate = new SemaphoreSlim(1, 1);
+            }
+            _temporaryStartLocks[userId] = (gate, users + 1);
+        }
+        try
+        {
+            await gate.WaitAsync(cancellationToken);
+            try
+            {
+                return await create();
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+        finally
+        {
+            lock (_temporaryStartSync)
+            {
+                var entry = _temporaryStartLocks[userId];
+                if (entry.Users == 1)
+                {
+                    _temporaryStartLocks.Remove(userId);
+                    gate.Dispose();
+                }
+                else
+                {
+                    _temporaryStartLocks[userId] = (gate, entry.Users - 1);
+                }
+            }
+        }
     }
 
     private async Task<DaemonSession> CreateSessionCoreAsync(
@@ -930,7 +1036,9 @@ public abstract partial class PrefillDaemonServiceBase
         var env = new List<string>
         {
             $"PREFILL_COMMANDS_DIR=/commands",
-            $"PREFILL_RESPONSES_DIR=/responses"
+            $"PREFILL_RESPONSES_DIR=/responses",
+            // The daemon's own default (30 Steam/Epic/Xbox, 25 Battle.net, 20 Riot) would cap every per-run value.
+            $"PREFILL_MAX_REQUESTS={DaemonStatus.RequestCeiling}"
         };
 
         var socketSecret = GenerateSocketSecret();
@@ -1210,6 +1318,7 @@ public abstract partial class PrefillDaemonServiceBase
                 userAgent,
                 networkDiagnostics,
                 prefillAddresses,
+                envHasRequestCeiling: true,
                 isReconnect: false,
                 startupReadopt: false,
                 involuntaryRecreate: involuntaryRecreate || involuntaryReplacement,
@@ -1312,6 +1421,7 @@ public abstract partial class PrefillDaemonServiceBase
         string? userAgent,
         NetworkDiagnostics? networkDiagnostics,
         IReadOnlyList<string> prefillAddresses,
+        bool envHasRequestCeiling,
         bool isReconnect,
         bool startupReadopt,
         bool involuntaryRecreate,
@@ -1346,6 +1456,7 @@ public abstract partial class PrefillDaemonServiceBase
             // Set here, before the session is registered, because a run can start from it as soon
             // as it is reachable.
             PrefillAddresses = prefillAddresses,
+            EnvHasRequestCeiling = envHasRequestCeiling,
             UserAgent = userAgent,
             OperatingSystem = os,
             Browser = browser,
@@ -1547,6 +1658,7 @@ public abstract partial class PrefillDaemonServiceBase
             guestStart.Registered = true;
         }
         _sessions[sessionId] = session;
+        if (HasReconnectingRun(session)) StartRecoveryChecks(session);
 
         // The session is now live in _sessions; mirror its presence into the activity registry. A shutdown
         // race that rejects it below tears the session down as the process exits, so a lingering present

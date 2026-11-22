@@ -215,6 +215,10 @@ public interface IDaemonClient : IDisposable
         CancellationToken cancellationToken = default)
         => throw new NotSupportedException("This daemon client does not implement targeted cancellation.");
 
+    Task ChangeConcurrencyAsync(Guid runId, string daemonInstanceId, int maxConcurrency,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("This daemon client does not implement concurrency changes.");
+
     Task<DaemonOperationPage> GetOperationAsync(Guid runId, string daemonInstanceId, int offset = 0,
         int limit = 100, CancellationToken cancellationToken = default)
         => throw new NotSupportedException("This daemon client does not implement operation recovery.");
@@ -245,10 +249,13 @@ public interface IDaemonClient : IDisposable
     Task<ClearCacheResult> GetCacheInfoAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Get selected apps status with download sizes.
+    /// Get selected apps status with download sizes. The cached apps and depots are the lists a run gets, so the
+    /// estimate leaves out what the run would skip.
     /// </summary>
     Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(
-        List<string>? operatingSystems = null,
+        List<string>? operatingSystems,
+        List<CachedAppInput> cachedApps,
+        List<CachedDepotInput> cachedDepots,
         CancellationToken cancellationToken = default);
 
     /// <summary>

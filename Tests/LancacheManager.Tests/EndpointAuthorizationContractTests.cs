@@ -158,7 +158,7 @@ public sealed class EndpointAuthorizationContractTests
         {
             ["GameImagesController.GetHeaderImage"] = 2,
             ["GameImagesController.GetEpicHeaderImage"] = 2,
-            ["GameImagesController.GetNameKeyedHeaderImage"] = 2,
+            ["GameImagesController.GetKeyedHeaderImage"] = 2,
             ["AccessController.GetOidcChallenge"] = 2
         };
 
@@ -183,7 +183,7 @@ public sealed class EndpointAuthorizationContractTests
         "AuthController.Logout",
         "GameImagesController.GetHeaderImage",
         "GameImagesController.GetEpicHeaderImage",
-        "GameImagesController.GetNameKeyedHeaderImage",
+        "GameImagesController.GetKeyedHeaderImage",
         "GameImagesController.GetCacheVersion",
         "SetupController.SetCredentials",
         "SetupController.SetExternalCredentials",
@@ -278,8 +278,6 @@ public sealed class EndpointAuthorizationContractTests
         "EventsController.Create",
         "EventsController.Update",
         "EventsController.Delete",
-        "EventsController.TagDownload",
-        "EventsController.UntagDownload",
         "GameImagesController.ClearImageCache",
         "PrefillAdminController.GetSessions",
         "PrefillAdminController.GetActiveSessions",
@@ -1198,7 +1196,7 @@ public sealed class EndpointAuthorizationContractTests
             "MemoryController" => ["MemoryController.GetMemoryStats"],
             "MetricsController" => ["MetricsController.GetInterval", "MetricsController.SetInterval", "MetricsController.GetGameLimit", "MetricsController.SetGameLimit", "MetricsController.GetSecurity", "MetricsController.SetSecurity"],
             "OperationsController" => ["OperationsController.GetOperationStatus", "OperationsController.GetWaitingOperations", "OperationsController.GetRuns", "OperationsController.CancelOperation", "OperationsController.CloseRun", "OperationsController.RetryRepair", "OperationsController.ForceKill"],
-            "PersistentPrefillController" => ["PersistentPrefillController.Start", "PersistentPrefillController.Stop", "PersistentPrefillController.List", "PersistentPrefillController.GetRuns", "PersistentPrefillController.GetRunFailedGames", "PersistentPrefillController.GetGames", "PersistentPrefillController.SetSelectedApps", "PersistentPrefillController.CancelPrefill", "PersistentPrefillController.GetIntegrationLoginAvailability", "PersistentPrefillController.StartLogin", "PersistentPrefillController.ProvideCredential", "PersistentPrefillController.GetChallenge", "PersistentPrefillController.CancelLogin", "PersistentPrefillController.Logout", "PersistentPrefillController.ClearLogins", "PersistentPrefillController.GetValidity", "PersistentPrefillController.SetValidity"],
+            "PersistentPrefillController" => ["PersistentPrefillController.Start", "PersistentPrefillController.Stop", "PersistentPrefillController.List", "PersistentPrefillController.GetRuns", "PersistentPrefillController.GetRunFailedGames", "PersistentPrefillController.GetGames", "PersistentPrefillController.SetSelectedApps", "PersistentPrefillController.CancelPrefill", "PersistentPrefillController.EndReconnectingRun", "PersistentPrefillController.GetIntegrationLoginAvailability", "PersistentPrefillController.StartLogin", "PersistentPrefillController.ProvideCredential", "PersistentPrefillController.GetChallenge", "PersistentPrefillController.CancelLogin", "PersistentPrefillController.Logout", "PersistentPrefillController.ClearLogins", "PersistentPrefillController.GetValidity", "PersistentPrefillController.SetValidity"],
             "ScheduledPrefillConfigController" => ["ScheduledPrefillConfigController.GetConfig", "ScheduledPrefillConfigController.GetSchedule", "ScheduledPrefillConfigController.SetConfig", "ScheduledPrefillConfigController.GetRunStatus", "ScheduledPrefillConfigController.RunService", "ScheduledPrefillConfigController.CreateSchedule", "ScheduledPrefillConfigController.SetSchedule", "ScheduledPrefillConfigController.SetEnabled", "ScheduledPrefillConfigController.SetTiming", "ScheduledPrefillConfigController.DeleteSchedule", "ScheduledPrefillConfigController.SetAllEnabled", "ScheduledPrefillConfigController.SetSettings"],
             "StatusCheckController" => ["StatusCheckController.GetState", "StatusCheckController.SetResolverMode", "StatusCheckController.Run", "StatusCheckController.TestDomain", "StatusCheckController.RefreshDomains", "StatusCheckController.GetDomains"],
             "SteamApiKeysController" => ["SteamApiKeysController.GetStatus", "SteamApiKeysController.TestKey", "SteamApiKeysController.SaveKey", "SteamApiKeysController.RemoveKey"],

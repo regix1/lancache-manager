@@ -32,12 +32,17 @@ interface PrefillProgressCardProps {
   onCancel?: () => void;
   /** When true the Cancel button shows a disabled "Canceling..." state. */
   isCanceling?: boolean;
+  /** Ends a run the server still shows reconnecting; shown in Cancel's place. */
+  onEnd?: () => void;
+  isEnding?: boolean;
 }
 
 export function PrefillProgressCard({
   progress,
   onCancel,
   isCanceling = false,
+  onEnd,
+  isEnding = false,
   run,
   serviceId,
   error,
@@ -127,25 +132,28 @@ export function PrefillProgressCard({
       count: finished,
       total: snapshot.totalApps
     });
-    const outcomes = [
-      { label: t('prefill.runs.completed'), count: snapshot.completedApps + snapshot.cachedApps },
-      { label: t('prefill.runs.failed'), count: snapshot.failedApps },
-      { label: t('prefill.runs.skipped'), count: snapshot.skippedApps },
-      { label: t('prefill.runs.canceled'), count: snapshot.canceledApps }
-    ].filter((outcome) => outcome.count > 0);
-    const results =
-      outcomes.length > 0 ? (
-        <ul className="prefill-run-outcomes">
-          {outcomes.map((outcome) => (
-            <li key={outcome.label}>
-              <span>{outcome.label}</span>
-              <Badge variant="neutral" className="badge-count">
-                {formatCount(outcome.count)}
-              </Badge>
-            </li>
-          ))}
-        </ul>
-      ) : null;
+    // A run on a picked value runs its options' count; an Auto run's count moves and is 0 until the daemon accepts one.
+    const connectionCount =
+      run.autoConcurrencyCap == null ? run.options.maxConcurrency : run.currentMaxConcurrency;
+    const outcomes: { kind: 'completed' | 'failed' | 'skipped' | 'canceled'; count: number }[] = [
+      { kind: 'completed', count: snapshot.completedApps + snapshot.cachedApps },
+      { kind: 'failed', count: snapshot.failedApps },
+      { kind: 'skipped', count: snapshot.skippedApps },
+      { kind: 'canceled', count: snapshot.canceledApps }
+    ];
+    // A line of completed items alone repeats the processed count, so it shows only when some
+    // item ended another way.
+    const outcomeText = outcomes.some(
+      (outcome) => outcome.kind !== 'completed' && outcome.count > 0
+    )
+      ? outcomes
+          .filter((outcome) => outcome.count > 0)
+          .map((outcome) => t(`prefill.runs.${outcome.kind}Count`, { count: outcome.count }))
+          .join(t('user.panes.separator'))
+      : '';
+    const results = outcomeText ? (
+      <span className="prefill-run-outcomes">{outcomeText}</span>
+    ) : null;
     return (
       <section data-prefill-run={run.runId} aria-label={name}>
         <Card
@@ -178,19 +186,35 @@ export function PrefillProgressCard({
                   </Badge>
                 </span>
               </div>
-              {active && onCancel && (
+              {active && run.recovering && onEnd ? (
                 <Button
                   type="button"
                   size="md"
                   variant="transparent"
                   className="text-themed-secondary delete-hover"
-                  onClick={onCancel}
-                  disabled={disabled || isCanceling}
-                  aria-label={t('prefill.runs.cancel', { name })}
+                  onClick={onEnd}
+                  loading={isEnding}
+                  disabled={disabled}
+                  aria-label={t('prefill.runs.endRun', { name })}
                 >
-                  {isCanceling && <LoadingSpinner inline size="xs" />}
-                  {isCanceling ? t('prefill.progress.canceling') : t('common.cancel')}
+                  {t('prefill.runs.end')}
                 </Button>
+              ) : (
+                active &&
+                onCancel && (
+                  <Button
+                    type="button"
+                    size="md"
+                    variant="transparent"
+                    className="text-themed-secondary delete-hover"
+                    onClick={onCancel}
+                    disabled={disabled || isCanceling}
+                    aria-label={t('prefill.runs.cancel', { name })}
+                  >
+                    {isCanceling && <LoadingSpinner inline size="xs" />}
+                    {isCanceling ? t('prefill.progress.canceling') : t('common.cancel')}
+                  </Button>
+                )
               )}
               {!active && !history && completionContext && (
                 <Button
@@ -240,6 +264,16 @@ export function PrefillProgressCard({
               <>
                 {snapshot.totalApps > 1 && (
                   <p className="prefill-run-counts text-sm text-themed-muted">{itemsText}</p>
+                )}
+                {connectionCount > 0 && (
+                  <p className="prefill-run-counts text-sm text-themed-muted">
+                    {t(
+                      run.autoConcurrencyCap == null
+                        ? 'prefill.runs.connections'
+                        : 'prefill.runs.connectionsAuto',
+                      { connections: formatCount(connectionCount) }
+                    )}
+                  </p>
                 )}
                 {results}
               </>
@@ -304,9 +338,6 @@ export function PrefillProgressCard({
                         {t('prefill.runs.selectionValue', {
                           selection: run.options.selection
                         })}
-                        <Badge variant="neutral" className="badge-count">
-                          {formatCount(snapshot.totalApps)}
-                        </Badge>
                       </dd>
                     </div>
                     {run.options.operatingSystems.length > 0 && (

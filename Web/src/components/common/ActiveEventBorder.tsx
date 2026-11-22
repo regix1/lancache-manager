@@ -30,8 +30,7 @@ const ActiveEventBorder: React.FC<ActiveEventBorderProps> = ({ children, enabled
     additionalCount > 0
       ? t('eventFrame.labelWithMore', {
           name: activeEvent.name,
-          count: additionalCount,
-          defaultValue: '{{name}} +{{count}}'
+          count: additionalCount
         })
       : activeEvent.name;
 

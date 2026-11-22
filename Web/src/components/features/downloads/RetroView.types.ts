@@ -42,9 +42,9 @@ export interface RetroRowData extends DepotGroupedData {
   /** Stacked timestamp display lines: ["start", "→ end" | null]. */
   timeLines: [string, string | null];
   hasGameImage: boolean;
-  /** Canonical name-keyed service ("blizzard" | "riot") when this row's banner is name-keyed. */
-  nameKeyedService: string | null;
-  /** Normalized GameName slug paired with nameKeyedService. */
-  nameKeyedSlug: string | null;
+  /** Canonical service ("blizzard" | "riot" | "xbox") when this row's banner is keyed by a game key. */
+  bannerService: string | null;
+  /** The game key (product code, patchline or Store product id) paired with bannerService. */
+  bannerKey: string | null;
   onDiskSizeBytes: number | null;
 }

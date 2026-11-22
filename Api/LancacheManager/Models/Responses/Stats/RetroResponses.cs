@@ -56,6 +56,16 @@ public class RetroDownloadDto
     /// <summary>Epic Games app ID for game image lookup</summary>
     public string? EpicAppId { get; set; }
 
+    /// <summary>Battle.net product code of a Blizzard game, null for other stores. Two editions
+    /// sharing a title carry different keys, so each finds its own disk size.</summary>
+    public string? BattleNetAppId { get; set; }
+
+    /// <summary>Riot patchline of a Riot game, null for other stores.</summary>
+    public string? RiotAppId { get; set; }
+
+    /// <summary>Xbox Store product id of an Xbox game, null for other stores.</summary>
+    public string? XboxAppId { get; set; }
+
     /// <summary>Service name (steam, epic, wsus, etc.)</summary>
     public string Service { get; set; } = string.Empty;
 
@@ -164,7 +174,7 @@ public class RetroDownloadQuery
     public long? StartTime { get; set; }
     /// <summary>Unix timestamp (seconds) - filter downloads with StartTimeUtc &lt;= this value</summary>
     public long? EndTime { get; set; }
-    /// <summary>When set, only include downloads tagged to this event</summary>
+    /// <summary>When set, only include downloads inside this event's dates</summary>
     public long? EventId { get; set; }
     /// <summary>Byte-weighted hit/miss bucket filter: "hit" (CacheHitPercent &gt;= 50), "miss" (&lt; 50), or "all"/empty for no filtering</summary>
     public string HitMiss { get; set; } = "all";

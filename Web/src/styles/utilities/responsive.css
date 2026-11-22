@@ -25,28 +25,10 @@
     border-radius: var(--theme-border-radius-lg) !important;
   }
 
-  /* The chip step, matching the class name. It used to resolve to the control token, so a
-     `rounded-sm` element would have come out the same size as `rounded-md`. */
-  .rounded-sm {
-    border-radius: var(--theme-border-radius-sm) !important;
-  }
-
   /* Corner-specific overrides */
-  .rounded-t,
-  .rounded-t-md {
-    border-top-left-radius: var(--theme-border-radius) !important;
-    border-top-right-radius: var(--theme-border-radius) !important;
-  }
-
   .rounded-t-lg {
     border-top-left-radius: var(--theme-border-radius-lg) !important;
     border-top-right-radius: var(--theme-border-radius-lg) !important;
-  }
-
-  .rounded-b,
-  .rounded-b-md {
-    border-bottom-left-radius: var(--theme-border-radius) !important;
-    border-bottom-right-radius: var(--theme-border-radius) !important;
   }
 
   .rounded-b-lg {
@@ -59,21 +41,9 @@
     border-bottom-right-radius: var(--theme-border-radius-lg) !important;
   }
 
-  .rounded-l,
-  .rounded-l-md {
-    border-top-left-radius: var(--theme-border-radius) !important;
-    border-bottom-left-radius: var(--theme-border-radius) !important;
-  }
-
   .rounded-l-lg {
     border-top-left-radius: var(--theme-border-radius-lg) !important;
     border-bottom-left-radius: var(--theme-border-radius-lg) !important;
-  }
-
-  .rounded-r,
-  .rounded-r-md {
-    border-top-right-radius: var(--theme-border-radius) !important;
-    border-bottom-right-radius: var(--theme-border-radius) !important;
   }
 
   .rounded-r-lg {
@@ -82,13 +52,6 @@
   }
 
   /* Line clamp utility */
-  .line-clamp-1 {
-    display: -webkit-box;
-    -webkit-line-clamp: 1;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
-
   .line-clamp-2 {
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -207,8 +170,7 @@
  */
 @media (prefers-reduced-motion: reduce) {
   .glass-card,
-  .glass-card:hover,
-  .widget-progress-fill {
+  .glass-card:hover {
     transition: none !important;
   }
 

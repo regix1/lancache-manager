@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
-import { make, parseSource } from './transpile-module.mjs';
+import { turn } from './component-hooks.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
+import { make } from './transpile-module.mjs';
 
 /**
  * Management > Storage > Cache slice size shows an error block with Retry when the size cannot be
@@ -16,31 +17,6 @@ import { make, parseSource } from './transpile-module.mjs';
 
 const CARD = 'src/components/features/management/cache/CacheSettings.tsx';
 const ERROR_BLOCK = 'src/components/ui/ErrorBlock.tsx';
-
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-/** Every name `path` imports, so a stub stands in for any the test does not bind itself. */
-const importedNames = (path) =>
-  parseSource(path)
-    .statements.filter(typescript.isImportDeclaration)
-    .flatMap((declaration) => {
-      const clause = declaration.importClause;
-      if (!clause || clause.isTypeOnly) return [];
-      const names = clause.name ? [clause.name.text] : [];
-      const bindings = clause.namedBindings;
-      if (bindings && typescript.isNamedImports(bindings))
-        names.push(
-          ...bindings.elements
-            .filter((element) => !element.isTypeOnly)
-            .map((element) => element.name.text)
-        );
-      return names;
-    });
 
 /** One component's hooks; `draw` starts a render and hands back the effects it asked for. */
 const hookStore = () => {
@@ -91,13 +67,11 @@ const hookStore = () => {
 
 const Button = stub('Button');
 
-const turn = () => new Promise((resolve) => setImmediate(resolve));
-
 /** Runs the card with the slice size reads answered, in order, by `reads`. */
 const mountCard = (reads) => {
   const blockStore = hookStore();
   const ErrorBlock = make(ERROR_BLOCK, 'ErrorBlock', {
-    ...Object.fromEntries(importedNames(ERROR_BLOCK).map((name) => [name, stub(name)])),
+    ...withStubs(ERROR_BLOCK, {}),
     React: { ...React, ...blockStore.hooks },
     ...blockStore.hooks,
     useConnectionLost: () => false,
@@ -106,7 +80,7 @@ const mountCard = (reads) => {
 
   const cardStore = hookStore();
   const Card = make(CARD, 'CacheSettings', {
-    ...Object.fromEntries(importedNames(CARD).map((name) => [name, stub(name)])),
+    ...withStubs(CARD, {}),
     React: { ...React, ...cardStore.hooks },
     ...cardStore.hooks,
     useTranslation: () => ({ t: (key) => key }),

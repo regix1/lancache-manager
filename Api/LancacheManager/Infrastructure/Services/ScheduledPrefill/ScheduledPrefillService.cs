@@ -1264,6 +1264,15 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 stageKey: "errors.prefill.runLimit");
             return ScheduledPrefillServiceRunResult.Unavailable;
         }
+        catch (ConflictException)
+        {
+            // A removal or a cache clear is deleting this platform's cache files, and the run would record games whose
+            // files it deletes. The schedule does not wait for it, so the reason names the next scheduled time.
+            await ReportProgressAsync(notifications, serviceRun, "skipped",
+                "A cache removal or cache clear is running. This attempt was skipped and the schedule runs again at its next scheduled time.",
+                stageKey: "signalr.scheduledPrefill.skippedCacheRemoval");
+            return ScheduledPrefillServiceRunResult.Unavailable;
+        }
         catch (DaemonCommandException ex) when (ex.ErrorCode == "daemon-outdated")
         {
             await ReportProgressAsync(notifications, serviceRun, "skipped",

@@ -15,9 +15,11 @@ public partial class DashboardBatchService
         public string ClientIp { get; init; } = string.Empty;
         public string Service { get; init; } = string.Empty;
         public string? GameName { get; set; }
-        public long? GameAppId { get; set; }
+        public long? SteamAppId { get; set; }
         public string? EpicAppId { get; init; }
-        public string? XboxProductId { get; init; }
+        public string? XboxAppId { get; init; }
+        public string? BattleNetAppId { get; init; }
+        public string? RiotAppId { get; init; }
         public long CacheHitBytes { get; init; }
         public long CacheMissBytes { get; init; }
         public DateTime LastStartTimeUtc { get; init; }

@@ -316,6 +316,13 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
         await _daemonService.CancelPrefillRunAsync(sessionId, runId, false);
     }
 
+    public async Task EndReconnectingRunAsync(string sessionId, Guid runId)
+    {
+        ValidateSessionAccess(sessionId, out _);
+        if (!await _daemonService.EndReconnectingRunAsync(sessionId, runId))
+            throw new HubException("The prefill run could not be ended.");
+    }
+
     public IReadOnlyList<DaemonRunStatus> GetPrefillRuns(string sessionId)
     {
         ValidateSessionAccess(sessionId, out _, allowPersistentAccountHolder: true);

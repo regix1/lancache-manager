@@ -7,6 +7,7 @@ import {
   MemoryStorage,
   moduleUrl
 } from './transpile-module.mjs';
+import { failedAttempt } from './failure-attempt.mjs';
 
 const storeUrls = new Map();
 
@@ -408,6 +409,7 @@ function availabilitySession() {
     integrationLoginRequestRef: { current: null },
     integrationLoginAvailabilityIdentityRef: { current: '' },
     integrationLoginErrorsIdentityRef: { current: '' },
+    failedAttempt,
     canUseSavedLogin: true,
     requiresIndividualAccount: false,
     setIntegrationLoginAvailabilityByService: (values) => {
@@ -541,7 +543,7 @@ test('one service failure preserves Steam success and a retry restores the missi
   await request;
   assert.equal(f.state.values.get('steam').available, true);
   assert.equal(f.state.values.has('epic'), false);
-  assert.equal(f.state.errors.epic, 'unreachable');
+  assert.equal(f.state.errors.epic?.text, 'unreachable');
   const retry = f.load();
   f.finish(2, true);
   await retry;

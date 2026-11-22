@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { builtAppOrigin, fakeHub, server, settle, withBrowser } from './transpile-module.mjs';
+import { openTab } from './tab-page.mjs';
+import { server, settle, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium at 1440 by 900 and at 390 by 844
 // with every API answer faked, on the Management page. For every section it scrolls the page to
@@ -53,38 +54,19 @@ const answers = {
     postgresDatabase: null,
     postgresUser: null
   },
-  '/api/stats/exclusions': { ips: [], rules: [] }
+  '/api/stats/exclusions': { ips: [], rules: [], prefillRunAddresses: [] }
 };
 
 /** Opens the Management page at `width` and waits for its section nav. */
-const openManagement = async (browser, width) => {
-  const context = await browser.newContext({
-    viewport: { width, height: width < 640 ? 844 : 900 },
-    timezoneId: 'UTC',
-    colorScheme: 'dark'
+const openManagement = (browser, width) =>
+  openTab(browser, {
+    width,
+    language: 'en',
+    stored: { 'management-active-section': 'settings' },
+    route: server(answers),
+    tab: 'management',
+    shown: '.management-nav-container'
   });
-  await context.addInitScript(() => {
-    globalThis.localStorage.setItem('lancache_language', 'en');
-    globalThis.localStorage.setItem('management-active-section', 'settings');
-  });
-  const page = await context.newPage();
-  await page.route('**/*', server(answers));
-  await fakeHub(page);
-  await page.goto(`${builtAppOrigin}/`);
-  // The app listens for its tab links once it has mounted, so the link is sent until the page shows.
-  await page.waitForFunction(
-    () => {
-      globalThis.dispatchEvent(
-        new globalThis.CustomEvent('navigate-to-tab', { detail: { tab: 'management' } })
-      );
-      return globalThis.document.querySelector('.management-nav-container') !== null;
-    },
-    undefined,
-    { polling: 250 }
-  );
-  await page.evaluate(settle);
-  return { context, page };
-};
 
 /** Runs in the page. The ids of the section tabs a person can pick, in the nav's order. */
 const sectionIds = () =>

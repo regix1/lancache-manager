@@ -350,7 +350,7 @@ mod tests {
             success: true,
             status: "completed",
             stage_key: "signalr.gameRemove.complete".to_string(),
-            context: json!({ "gameAppId": 570 }),
+            context: json!({ "steamAppId": 570 }),
             canceled: false,
             error_detail: None,
         };

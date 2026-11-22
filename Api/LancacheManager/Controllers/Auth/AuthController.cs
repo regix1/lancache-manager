@@ -288,8 +288,8 @@ public class AuthController : ControllerBase
     /// failures, which is the one that would otherwise confirm a username outright.
     ///
     /// If the browser already held a session, it is revoked so the sign-in does not leave two live
-    /// sessions for the same browser: a guest first, an account or administrator session once the new
-    /// cookie is set.
+    /// sessions for the same browser: a guest first, an account or administrator session just before the
+    /// new cookie is set.
     /// </remarks>
     [AllowAnonymous]
     [EnableRateLimiting("auth")]
@@ -357,8 +357,8 @@ public class AuthController : ControllerBase
 
         // The new cookie replaces the one this browser holds, so no browser could sign the old session
         // out afterwards. A guest ends here, before its prefill could outlive it; an account or
-        // administrator session ends only once the new cookie is set, so a failed sign-in leaves the
-        // person signed in.
+        // administrator session ends as the last step before the new cookie is set, and a failure there
+        // takes the new session back, so a failed sign-in leaves the person on the session they held.
         var existingToken = SessionService.TokenFromCookie(HttpContext);
         UserSession? existingSession = null;
         if (!string.IsNullOrEmpty(existingToken))
@@ -392,10 +392,19 @@ public class AuthController : ControllerBase
         var (rawToken, session) = result.Value;
 
         _accountLockout.Clear(account.Id);
-        await StampSignInAsync(
-            account.Id,
-            request.Password,
-            rewriteHash: password == PasswordVerificationResult.SuccessRehashNeeded);
+        try
+        {
+            await StampSignInAsync(
+                account.Id,
+                request.Password,
+                rewriteHash: password == PasswordVerificationResult.SuccessRehashNeeded);
+            await _sessionService.EndReplacedSessionAsync(existingSession, HttpContext.RequestServices);
+        }
+        catch
+        {
+            await _sessionService.TakeBackSessionAsync(session.Id);
+            throw;
+        }
 
         // The account is the actor and the target: it is the identity the event is about.
         await _identityAuditService.RecordAsync(
@@ -405,7 +414,6 @@ public class AuthController : ControllerBase
             targetAccountId: account.Id);
 
         _sessionService.SetSessionCookie(HttpContext, rawToken, session.ExpiresAtUtc);
-        await _sessionService.EndReplacedSessionAsync(existingSession, HttpContext.RequestServices);
 
         // Broadcast session created
         await _signalR.NotifyAllAsync(SignalREvents.UserSessionCreated, new
@@ -610,8 +618,9 @@ public class AuthController : ControllerBase
 
         // A second tab still on the sign-in screen shares this browser's cookie, and the new guest's
         // cookie replaces it, so no browser could sign the old session out afterwards. A guest ends
-        // here, before its prefill could outlive it; a signed-in session ends only once the guest has
-        // its cookie, so a failed start leaves the person signed in. The shared session used while
+        // here, before its prefill could outlive it; a signed-in session ends as the last step before the
+        // guest gets its cookie, and any failure after the guest session is made takes it back, so a
+        // failed start leaves the person on the session they held. The shared session used while
         // authentication is off is every anonymous caller's, so it is never the one replaced.
         var existingToken = SessionService.TokenFromCookie(HttpContext);
         UserSession? existingSession = null;
@@ -635,35 +644,43 @@ public class AuthController : ControllerBase
         }
 
         var (rawToken, session) = result.Value;
+        try
+        {
+            // Auto-grant per-service prefill access if enabled by default
+            if (_sessionService.IsSteamPrefillEnabled())
+            {
+                await _sessionService.GrantSteamPrefillAccessAsync(session.Id, _sessionService.GetGuestPrefillDurationHours());
+            }
+
+            if (_sessionService.IsEpicPrefillEnabled())
+            {
+                await _sessionService.GrantEpicPrefillAccessAsync(session.Id, _stateService.GetEpicGuestPrefillDurationHours());
+            }
+
+            if (_sessionService.IsBattleNetPrefillEnabled())
+            {
+                await _sessionService.GrantBattleNetPrefillAccessAsync(session.Id, _stateService.GetBattleNetGuestPrefillDurationHours());
+            }
+
+            if (_sessionService.IsRiotPrefillEnabled())
+            {
+                await _sessionService.GrantRiotPrefillAccessAsync(session.Id, _stateService.GetRiotGuestPrefillDurationHours());
+            }
+
+            if (_stateService.GetXboxGuestPrefillEnabledByDefault())
+            {
+                await _sessionService.GrantXboxPrefillAccessAsync(session.Id, _stateService.GetXboxGuestPrefillDurationHours());
+            }
+
+            await _sessionService.EndReplacedSessionAsync(existingSession, HttpContext.RequestServices);
+        }
+        catch
+        {
+            await _sessionService.TakeBackSessionAsync(session.Id);
+            throw;
+        }
+
         _sessionService.SetSessionCookie(HttpContext, rawToken, session.ExpiresAtUtc);
-
-        // Auto-grant per-service prefill access if enabled by default
-        if (_sessionService.IsSteamPrefillEnabled())
-        {
-            await _sessionService.GrantSteamPrefillAccessAsync(session.Id, _sessionService.GetGuestPrefillDurationHours());
-        }
-
-        if (_sessionService.IsEpicPrefillEnabled())
-        {
-            await _sessionService.GrantEpicPrefillAccessAsync(session.Id, _stateService.GetEpicGuestPrefillDurationHours());
-        }
-
-        if (_sessionService.IsBattleNetPrefillEnabled())
-        {
-            await _sessionService.GrantBattleNetPrefillAccessAsync(session.Id, _stateService.GetBattleNetGuestPrefillDurationHours());
-        }
-
-        if (_sessionService.IsRiotPrefillEnabled())
-        {
-            await _sessionService.GrantRiotPrefillAccessAsync(session.Id, _stateService.GetRiotGuestPrefillDurationHours());
-        }
-
-        if (_stateService.GetXboxGuestPrefillEnabledByDefault())
-        {
-            await _sessionService.GrantXboxPrefillAccessAsync(session.Id, _stateService.GetXboxGuestPrefillDurationHours());
-        }
-
-        await _sessionService.EndReplacedSessionAsync(existingSession, HttpContext.RequestServices);
 
         // Broadcast session created
         await _signalR.NotifyAllAsync(SignalREvents.UserSessionCreated, new

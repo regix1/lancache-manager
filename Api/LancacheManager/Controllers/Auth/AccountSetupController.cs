@@ -159,6 +159,19 @@ public class AccountSetupController : ControllerBase
             });
         }
 
+        // The switch to sign-in off deletes the accounts it finds once its mode is saved. A create whose check
+        // above read sign-in on but whose save landed after that delete is taken back here.
+        if (_accessService?.AllowsKeyRecovery() == true)
+        {
+            context.UserAccounts.Remove(account);
+            await context.SaveChangesAsync();
+            return Conflict(new AccountSetupRefusalResponse
+            {
+                StageKey = AccountSetupRefusalResponse.SignInOff,
+                Error = "Sign-in is turned off, which keeps no accounts. Turn sign-in on to create the first administrator"
+            });
+        }
+
         // No actor: the caller proved the API key and has neither an account nor, necessarily, a
         // session.
         await _identityAuditService.RecordAsync(
@@ -381,9 +394,10 @@ public class AccountSetupController : ControllerBase
         }
 
         // The main administrator's cookie replaces the one this browser holds, as on a password sign-in:
-        // a guest ends here, before anything changes, and an account or administrator session once the
-        // new cookie is set. The cookie is read rather than the request's session, which the session
-        // check swaps for the shared one while authentication is off.
+        // a guest ends here, before anything changes, and an account or administrator session just before
+        // the new cookie is set, with the new session taken back when that end fails. The cookie is read
+        // rather than the request's session, which the session check swaps for the shared one while
+        // authentication is off.
         var existingToken = SessionService.TokenFromCookie(HttpContext);
         UserSession? existingSession = null;
         if (!string.IsNullOrEmpty(existingToken))
@@ -414,8 +428,17 @@ public class AccountSetupController : ControllerBase
         accountLockout.Clear(account.Id);
 
         var session = await sessionService.CreateAccountSessionAsync(HttpContext, account);
+        try
+        {
+            await sessionService.EndReplacedSessionAsync(existingSession, HttpContext.RequestServices);
+        }
+        catch
+        {
+            await sessionService.TakeBackSessionAsync(session.Session.Id);
+            throw;
+        }
+
         sessionService.SetSessionCookie(HttpContext, session.RawToken, session.Session.ExpiresAtUtc);
-        await sessionService.EndReplacedSessionAsync(existingSession, HttpContext.RequestServices);
 
         await _notifications.NotifyAllAsync(SignalREvents.UserSessionCreated, new
         {

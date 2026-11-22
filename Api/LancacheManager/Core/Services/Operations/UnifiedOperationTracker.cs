@@ -17,7 +17,6 @@ namespace LancacheManager.Core.Services;
 public class UnifiedOperationTracker : IUnifiedOperationTracker
 {
     private readonly ConcurrentDictionary<Guid, OperationInfo> _operations = new();
-    private readonly ConcurrentDictionary<(OperationType Type, string EntityKey), Guid> _entityKeyIndex = new();
 
     /// <summary>
     /// old operation id -> the operation that took over its work (see <see cref="RecordHandoff"/>).
@@ -28,6 +27,23 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
     // A link from an id to the operation that took over its work. A cancel follows it unless it is a join:
     // a waiting card that closed into another run's card.
     private readonly record struct Handoff(Guid To, bool CancelFollows);
+
+    /// <summary>
+    /// A step of a multi-step run (see <see cref="ExpectNextStep"/>) -> how far the run's next step has come. A cancel
+    /// that reaches a step after it ended and before the next step registers has no live operation to stop, so the next
+    /// step's registration must find it here. The entry stays until the step's row is reaped or the run has no next step.
+    /// </summary>
+    private readonly ConcurrentDictionary<Guid, NextStepState> _stepsAwaitingNext = new();
+
+    private enum NextStepState
+    {
+        // The next step has not registered and no cancel reached this step after it ended.
+        Awaiting,
+        // A cancel reached this step after it ended and before the next step registered.
+        CancelReached,
+        // The next step registered and a cancel aimed at this step follows the link to it.
+        HandedOff
+    }
 
     /// <summary>
     /// How a dropped run ended, for a browser that missed its ending event and asks after the drop. The setup wizard's
@@ -146,12 +162,6 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
                 throw new InvalidOperationException($"Failed to register operation {operationId}");
             }
 
-            var indexKey = BuildIndexKey(type, metadata);
-            if (indexKey != null)
-            {
-                _entityKeyIndex[(type, indexKey)] = operationId;
-            }
-
             Publish(operation);
         }
 
@@ -194,12 +204,6 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             operation.PreviousOperationId = FindPreviousOperationId(type, notice);
             if (_operations.TryAdd(operationId, operation))
             {
-                var indexKey = BuildIndexKey(type, metadata);
-                if (indexKey != null)
-                {
-                    _entityKeyIndex[(type, indexKey)] = operationId;
-                }
-
                 Publish(operation);
                 restored = true;
             }
@@ -230,6 +234,34 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         _logger.LogDebug(
             "Operation {FromId} handed its work to {ToId}; cancels aimed at the old id now follow it",
             fromOperationId, toOperationId);
+    }
+
+    public void ExpectNextStep(Guid operationId) => _stepsAwaitingNext.TryAdd(operationId, NextStepState.Awaiting);
+
+    public bool HandOffStep(Guid fromOperationId, Guid? toOperationId)
+    {
+        bool cancelReached;
+        // Read and moved under the step's lock, the lock a cancel reads the entry under, so a cancel lands either
+        // before this call (and is answered here) or after it (and follows the link). The row is present: an entry
+        // that reads Awaiting or CancelReached holds its reap, and only this call moves it off those values.
+        lock (_operations[fromOperationId])
+        {
+            cancelReached = _stepsAwaitingNext.TryGetValue(fromOperationId, out var state)
+                && state == NextStepState.CancelReached;
+            if (toOperationId is { } nextStepId)
+            {
+                RecordHandoff(fromOperationId, nextStepId);
+                _stepsAwaitingNext[fromOperationId] = NextStepState.HandedOff;
+            }
+            else
+            {
+                _stepsAwaitingNext.TryRemove(fromOperationId, out _);
+            }
+        }
+
+        // The reap scheduled at the step's completion may already have run and found the row held.
+        ScheduleReaper(fromOperationId);
+        return cancelReached;
     }
 
     public bool TryCloseInto(Guid waitingId, Guid runId)
@@ -387,20 +419,61 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             return OperationCancelResult.NotFound;
         }
 
-        CancellationTokenSource? cts;
-        Process? process;
+        CancellationTokenSource? cts = null;
+        Process? process = null;
+        Guid? nextStepId = null;
         lock (operation)
         {
             if (operation.CompletedFlag != 0 || operation.Status.IsTerminal() || IsJoined(operationId))
             {
-                return OperationCancelResult.AlreadyFinished;
+                // An operation that is no step of a multi-step run has nothing after it to stop.
+                if (!_stepsAwaitingNext.TryGetValue(operationId, out var nextStep))
+                {
+                    return OperationCancelResult.AlreadyFinished;
+                }
+
+                if (nextStep == NextStepState.Awaiting)
+                {
+                    // The next step has not registered: its HandOffStep reads this and cancels it.
+                    _stepsAwaitingNext[operationId] = NextStepState.CancelReached;
+                    return OperationCancelResult.KeptForNextStep;
+                }
+
+                // A second X before the next step registers finds the first one's cancel still kept for it.
+                if (nextStep == NextStepState.CancelReached)
+                {
+                    return OperationCancelResult.KeptForNextStep;
+                }
+
+                if (nextStep == NextStepState.HandedOff && followHandoff
+                    && _handoffs.TryGetValue(operationId, out var link) && link.CancelFollows)
+                {
+                    // The next step's link landed after this call resolved the id and before it took the lock.
+                    nextStepId = link.To;
+                }
+
+                // A link the caller does not follow (its own retry follows it), or one already removed because the
+                // run's later step was reaped: the run is over.
+                if (nextStepId is null)
+                {
+                    return OperationCancelResult.AlreadyFinished;
+                }
             }
-            cts = operation.CancellationTokenSource;
-            process = operation.AssociatedProcess;
-            operation.Status = OperationStatus.Canceling;
-            operation.Canceled = true;
-            operation.Message = "signalr.generic.canceling";
-            Publish(operation);
+            else
+            {
+                cts = operation.CancellationTokenSource;
+                process = operation.AssociatedProcess;
+                operation.Status = OperationStatus.Canceling;
+                operation.Canceled = true;
+                operation.Message = "signalr.generic.canceling";
+                Publish(operation);
+            }
+        }
+
+        // Taken after this step's lock is released: no path holds two operation locks.
+        if (nextStepId is { } next)
+        {
+            return CancelOperation(next);
         }
 
         _ = DrainRunsAsync();
@@ -919,7 +992,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
     }
 
     /// <summary>
-    /// Removes the operation (and its entity-index entries) after a short delay so final
+    /// Removes the operation after a short delay so final
     /// status queries can still observe the terminal state. The removal body is wrapped in try/catch
     /// and runs on <see cref="TaskScheduler.Default"/> so it cannot leak unobserved exceptions.
     /// </summary>
@@ -952,6 +1025,9 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             // closed, also when the reaper scheduled at completion fires after that.
             if (operation.CompletedFlag == 0 || !operation.Status.IsTerminal() || operation.Repairing
                 || (KeepsUntilClosed(operation) && !operation.Closed)) return;
+            // A step whose run has not named its next step stays, so that HandOffStep finds it; HandOffStep schedules
+            // the reaper again. Only the step's own entry is read: a later step's reap removes this step's link first.
+            if (_stepsAwaitingNext.TryGetValue(operationId, out var nextStep) && nextStep != NextStepState.HandedOff) return;
             status = operation.Status;
             reapedAt = DateTime.UtcNow;
             // Written before the row leaves, so a status read never finds neither the row nor its ending. Every id handed
@@ -968,13 +1044,10 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             }
             ((ICollection<KeyValuePair<Guid, OperationInfo>>)_operations).Remove(new(operationId, operation));
         }
+        _stepsAwaitingNext.TryRemove(operationId, out _);
         foreach (var reaped in _reapedStatuses)
         {
             if (reapedAt - reaped.Value.ReapedAtUtc > _reapedStatusRetention) _reapedStatuses.TryRemove(reaped);
-        }
-        foreach (var entry in _entityKeyIndex.Where(entry => entry.Value == operationId).ToArray())
-        {
-            ((ICollection<KeyValuePair<(OperationType Type, string EntityKey), Guid>>)_entityKeyIndex).Remove(entry);
         }
         // A link that ends at a join stays until the joined card is reaped and writes its own ending.
         foreach (var link in followed.Concat(stale.Where(link => link.Value.To == operationId)).Distinct())
@@ -1233,15 +1306,6 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         }
     }
 
-    public OperationInfo? GetOperationByScope(OperationType type, ConflictScope scope)
-    {
-        if (_entityKeyIndex.TryGetValue((type, scope.ToTrackerKey()), out var operationId))
-        {
-            return GetOperation(operationId);
-        }
-        return null;
-    }
-
     public void UpdateMetadata(Guid operationId, Action<object> updater)
     {
         if (_operations.TryGetValue(operationId, out var operation))
@@ -1253,39 +1317,6 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
                     updater(operation.Metadata);
                 }
             }
-        }
-    }
-
-    /// <summary>
-    /// Build the kind-prefixed secondary index key for an operation's metadata.
-    /// Returns <c>null</c> if the op has no indexable entity (bulk, global, unknown metadata).
-    /// Handles both <see cref="RemovalMetrics"/> and <see cref="EvictionRemovalMetadata"/> -
-    /// this is the Phase 3 change that lets per-entity <c>EvictionRemoval</c> populate the index.
-    /// </summary>
-    private static string? BuildIndexKey(OperationType type, object? metadata)
-    {
-        switch (metadata)
-        {
-            case RemovalMetrics m when !string.IsNullOrEmpty(m.EntityKey):
-                {
-                    var kind = string.IsNullOrEmpty(m.EntityKind)
-                        ? type switch
-                        {
-                            OperationType.ServiceRemoval => "service",
-                            OperationType.CorruptionRemoval => "service",
-                            OperationType.GameRemoval => "steam",
-                            _ => "bulk"
-                        }
-                        : m.EntityKind!;
-                    return $"{kind}:{m.EntityKey}";
-                }
-
-            case EvictionRemovalMetadata e
-                when !string.IsNullOrEmpty(e.Scope) && !string.IsNullOrEmpty(e.Key):
-                return $"{e.Scope}:{e.Key}";
-
-            default:
-                return null;
         }
     }
 }

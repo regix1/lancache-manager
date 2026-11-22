@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
 
+import { failedAttempt, shownText } from './failure-attempt.mjs';
 import { bindLifted, compileToUrl, findSoleNode, parseSource } from './transpile-module.mjs';
 
 const readWebSource = (relativePath) =>
@@ -152,8 +153,9 @@ test('blank names stop Save before the request', () => {
     baseKey,
     validateServiceConfig: () => null,
     setError: (value) => {
-      message = value;
+      message = shownText(value);
     },
+    failedAttempt,
     setOverwriteEnabledConfirmOpen: assert.fail,
     commitSave: assert.fail
   })();
@@ -166,8 +168,8 @@ test('blank names stop Save before the request', () => {
 test('scheduled prefill dialogs hide their load alerts under the connection banner', () => {
   const dialogs = [
     ['ScheduledPrefillConfigModal.tsx', 'loadError.message'],
-    ['ScheduledPrefillContainerModal.tsx', 'message={containers.persistentError}'],
-    ['ScheduledPrefillActivityModal.tsx', 'error: containers.persistentError'],
+    ['ScheduledPrefillContainerModal.tsx', 'message={containers.persistentError.text}'],
+    ['ScheduledPrefillActivityModal.tsx', 'error: containers.persistentError.text'],
     ['ScheduledPrefillSharedSettingsModal.tsx', 'error: readErrors.days'],
     ['ScheduledPrefillSharedSettingsModal.tsx', 'error: readErrors.mode']
   ];
@@ -176,8 +178,8 @@ test('scheduled prefill dialogs hide their load alerts under the connection bann
     loadKey: 'steam:new',
     serviceKey: 'steam',
     containers: {
-      persistentError: 'reason',
-      visibleIntegrationLoginErrors: { steam: 'reason' }
+      persistentError: { text: 'reason', attempt: 1 },
+      visibleIntegrationLoginErrors: { steam: { text: 'reason', attempt: 1 } }
     },
     readErrors: { days: 'reason', mode: 'reason' }
   };
@@ -223,5 +225,5 @@ test('scheduled prefill dialogs hide their load alerts under the connection bann
       connectionLost
     })();
   assert.equal(handed(true), undefined);
-  assert.equal(handed(false), 'reason');
+  assert.equal(handed(false)?.text, 'reason');
 });

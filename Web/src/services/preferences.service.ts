@@ -1,6 +1,11 @@
 import { API_BASE } from '../utils/constants';
 import ApiService from './api.service';
-import type { UserSessionRevokedEvent } from '../contexts/SignalRContext/types';
+import {
+  failedResetIncludes,
+  type DatabaseResetProgressEvent,
+  type DatabaseResetTableId,
+  type UserSessionRevokedEvent
+} from '../contexts/SignalRContext/types';
 import { APP_EVENTS } from '@utils/constants';
 import {
   CLOCK_KEYS,
@@ -20,6 +25,9 @@ interface SignalRConnection {
 type UserPreferences = Omit<SessionUserPreferences, 'refreshRateLocked'>;
 
 type PreferenceValue = UserPreferences[keyof UserPreferences];
+
+/** The reset tables whose rows these preferences are; a failed reset of any of them reads again. */
+const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['UserPreferences'];
 
 /**
  * How long a clock save has to answer. The click it belongs to holds the picked clock on screen
@@ -52,6 +60,14 @@ class PreferencesService {
    * Load preferences from the API (no caching)
    */
   async loadPreferences(): Promise<UserPreferences> {
+    return (await this.readPreferences()) ?? DEFAULT_PREFERENCES;
+  }
+
+  /**
+   * Reads the stored preferences; null when the read failed, so a caller that must not replace
+   * the preferences on screen with defaults can tell the two apart.
+   */
+  async readPreferences(): Promise<UserPreferences | null> {
     try {
       const response = await fetch(`${API_BASE}/user-preferences`, {
         credentials: 'include'
@@ -74,12 +90,12 @@ class PreferencesService {
           allowedTimeFormats: data.allowedTimeFormats || null
         };
       } else {
-        console.warn('[PreferencesService] Failed to load preferences from API, using defaults');
-        return DEFAULT_PREFERENCES;
+        console.warn('[PreferencesService] Failed to load preferences from API');
+        return null;
       }
     } catch (error: unknown) {
       console.error('[PreferencesService] Error loading preferences:', error);
-      return DEFAULT_PREFERENCES;
+      return null;
     }
   }
 
@@ -253,12 +269,23 @@ class PreferencesService {
       }
     };
 
+    // A reset can fail after its delete was committed, and then UserPreferencesReset never goes out.
+    // The reset's own failure is the one notice, so this reload is quiet.
+    const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
+      if (!failedResetIncludes(event, SHOWN_TABLES)) return;
+      window.dispatchEvent(
+        new CustomEvent(APP_EVENTS.PREFERENCES_RESET, { detail: { quiet: true } })
+      );
+    };
+
     signalR.on('UserPreferencesReset', handlePreferencesReset);
     signalR.on('UserSessionRevoked', handleSessionRevoked);
+    signalR.on('DatabaseResetProgress', handleDatabaseResetProgress);
 
     return () => {
       signalR.off('UserPreferencesReset', handlePreferencesReset);
       signalR.off('UserSessionRevoked', handleSessionRevoked);
+      signalR.off('DatabaseResetProgress', handleDatabaseResetProgress);
     };
   }
 }

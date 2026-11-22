@@ -82,6 +82,8 @@ const runCount = async (answers) => {
     setCountFailed: (next) => {
       failed = next;
     },
+    setCountFailures: () => undefined,
+    setCountStarting: () => undefined,
     setCacheFileBytes: () => undefined,
     setCountedUnmappedServices: () => undefined,
     setUnmappedRemovalError: () => undefined,
@@ -212,6 +214,7 @@ test('a game or service dialog whose count failed offers Retry, and pressing it 
         'export const formatBytes = (value) => `${value} B`;\n' +
           'export const formatCount = (value) => `${value}`;'
       ),
+      '@utils/gameDetection': moduleUrl('export const detectionGameKey = () => null;'),
       '@hooks/useHeldValue': moduleUrl('export const useHeldValue = (value) => value;')
     },
     { jsx: typescript.JsxEmit.React }

@@ -1,72 +1,69 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import typescript from 'typescript';
-import {
-  bindLifted,
-  findSoleNode,
-  liftConstArrow,
-  liftHookCallback,
-  parseSource
-} from './transpile-module.mjs';
+import { bindLifted, findSoleNode, liftHookCallback, parseSource } from './transpile-module.mjs';
 
 /**
- * Mock mode shows generated data, so the Clients page writes nothing real while it is on: the
- * hostname Save and the exclusions Save are drawn disabled, and their handlers send nothing when
- * called anyway. Both run here as the component ships them, with every name they read bound to a
- * fake that records any write.
+ * Mock mode shows generated data, so the Clients page writes nothing real while it is on: every
+ * pane's Save is drawn dark, and the handlers send nothing when called anyway. Each runs here as
+ * the component ships it, with every name it reads bound to a fake that records any write.
  */
 
-const CLIENTS = 'src/components/features/management/sections/ClientsSection.tsx';
+const SECTIONS = 'src/components/features/management/sections';
+const CLIENTS = `${SECTIONS}/ClientsSection.tsx`;
+const HOSTNAMES = `${SECTIONS}/HostnameLookupPane.tsx`;
 
-/** The `disabled` expression of the one Save button whose `onClick` calls `handler`. */
-const saveDisabled = (handler) => {
-  const sourceFile = parseSource(CLIENTS, typescript.ScriptKind.TSX);
-  const attributesOf = (node) =>
-    typescript.isJsxSelfClosingElement(node) || typescript.isJsxOpeningElement(node)
-      ? node.attributes.properties.filter(typescript.isJsxAttribute)
-      : [];
-  const button = findSoleNode(
+/** The `dirty` expression of the one SaveBar in `path`, which is what lights its Save button. */
+const dirtyExpression = (path) => {
+  const sourceFile = parseSource(path, typescript.ScriptKind.TSX);
+  const bar = findSoleNode(
     sourceFile,
-    `Save button calling ${handler}`,
+    `SaveBar in ${path}`,
     (node) =>
-      (typescript.isJsxSelfClosingElement(node) || typescript.isJsxOpeningElement(node)) &&
-      node.tagName.getText(sourceFile) === 'Button' &&
-      attributesOf(node).some(
-        (attribute) =>
-          attribute.name.getText(sourceFile) === 'onClick' &&
-          attribute.initializer.getText(sourceFile).includes(handler)
-      )
+      typescript.isJsxSelfClosingElement(node) && node.tagName.getText(sourceFile) === 'SaveBar'
   );
-  const disabled = attributesOf(button).find(
-    (attribute) => attribute.name.getText(sourceFile) === 'disabled'
+  const dirty = bar.attributes.properties.find(
+    (attribute) =>
+      typescript.isJsxAttribute(attribute) && attribute.name.getText(sourceFile) === 'dirty'
   );
-  return disabled.initializer.expression.getText(sourceFile);
+  return dirty.initializer.expression.getText(sourceFile);
 };
 
 const evaluate = (expression, bindings) => bindLifted(`() => (${expression})`, bindings)();
 
-test('the hostname Save is disabled in mock mode and its handler sends nothing', async () => {
-  const shown = {
-    savingHostnames: false,
-    hostnamesLoading: false,
-    hostnamesChanged: true
-  };
-  assert.equal(
-    evaluate(saveDisabled('handleHostnamesSave'), { ...shown, mockMode: false }),
-    false,
-    'the hostname Save is disabled with a change waiting and mock mode off'
-  );
-  assert.equal(
-    evaluate(saveDisabled('handleHostnamesSave'), { ...shown, mockMode: true }),
-    true,
-    'the hostname Save can be clicked in mock mode'
-  );
+test('every Clients pane draws its Save dark in mock mode', () => {
+  const panes = [
+    [HOSTNAMES, { hostnamesChanged: true, saveFailure: null }],
+    [
+      `${SECTIONS}/ClientPane.tsx`,
+      { dirty: true, failure: null, reviewNeeded: false, duplicate: null }
+    ],
+    [
+      `${SECTIONS}/PrefillTrafficPane.tsx`,
+      { dirty: true, failure: null, reviewNeeded: false, duplicate: null }
+    ]
+  ];
+  for (const [path, shown] of panes) {
+    assert.equal(
+      evaluate(dirtyExpression(path), { ...shown, mockMode: false }),
+      true,
+      `${path}: Save is dark with a change waiting and mock mode off`
+    );
+    assert.equal(
+      evaluate(dirtyExpression(path), { ...shown, mockMode: true }),
+      false,
+      `${path}: Save lights up in mock mode`
+    );
+  }
+});
 
+test('the hostname Save handler sends nothing in mock mode', async () => {
   const writes = [];
-  const save = bindLifted(liftHookCallback(CLIENTS, 'useCallback', 'setHostnameSettings({'), {
+  const save = bindLifted(liftHookCallback(HOSTNAMES, 'useCallback', 'setHostnameSettings({'), {
     mockMode: true,
     savingHostnamesRef: { current: false },
     setSavingHostnames: () => undefined,
+    setSaveFailure: () => undefined,
     setHostnameSettings: async (settings) => {
       writes.push({ settings });
     },
@@ -82,39 +79,22 @@ test('the hostname Save is disabled in mock mode and its handler sends nothing',
     },
     hostnamesEnabled: false,
     onSuccess: () => undefined,
-    onError: () => undefined,
+    getErrorMessage: () => '',
     t: (key) => key
   });
   await save();
   assert.deepEqual(writes, [], `the mock-mode hostname Save sent ${JSON.stringify(writes)}`);
 });
 
-test('the exclusions Save is disabled in mock mode and its handler sends nothing', async () => {
-  const shown = {
-    hasExcludedChanges: true,
-    savingExcluded: false,
-    loadingExcluded: false
-  };
-  assert.equal(
-    evaluate(saveDisabled('handleSaveExcluded'), { ...shown, mockMode: false }),
-    false,
-    'the exclusions Save is disabled with a change waiting and mock mode off'
-  );
-  assert.equal(
-    evaluate(saveDisabled('handleSaveExcluded'), { ...shown, mockMode: true }),
-    true,
-    'the exclusions Save can be clicked in mock mode'
-  );
-
+test('the rule chain sends nothing in mock mode', async () => {
   const writes = [];
-  const rules = [{ ip: '192.168.1.40', mode: 'exclude', traffic: 'all', services: [] }];
-  const save = bindLifted(liftConstArrow(CLIENTS, 'handleSaveExcluded'), {
+  const saveRules = bindLifted(liftHookCallback(CLIENTS, 'useCallback', 'buildRuleList('), {
     mockMode: true,
+    ruleChainRef: { current: Promise.resolve() },
     savingExcludedRef: { current: false },
     savesStartedRef: { current: 0 },
-    setSavingExcluded: () => undefined,
-    excludedRules: rules,
-    ruleKey: (rule) => rule.ip,
+    savedRulesRef: { current: [] },
+    buildRuleList: (baseline) => baseline,
     ApiService: {
       updateStatsExclusionRules: async (sent) => {
         writes.push(sent);
@@ -122,18 +102,16 @@ test('the exclusions Save is disabled in mock mode and its handler sends nothing
       }
     },
     setSavedExcludedRules: () => undefined,
-    serializeRules: (list) => JSON.stringify(list),
-    excludedRulesRef: { current: rules },
-    setExcludedRules: () => undefined,
-    assignRowIds: (list) => list,
-    nextRowIdRef: { current: 0 },
-    onSuccess: () => undefined,
-    onError: () => undefined,
-    t: (key) => key,
     refreshStats: async () => undefined,
     refreshDownloads: async () => undefined,
     reloadExclusions: () => undefined
   });
-  await save();
-  assert.deepEqual(writes, [], `the mock-mode exclusions Save sent ${JSON.stringify(writes)}`);
+  const answer = await saveRules([
+    {
+      from: { ip: '192.168.1.40', traffic: 'all', services: [] },
+      to: { ip: '192.168.1.40', mode: 'exclude', traffic: 'all', services: [] }
+    }
+  ]);
+  assert.equal(answer, null, 'a mock-mode save reports that nothing was sent');
+  assert.deepEqual(writes, [], `the mock-mode rule save sent ${JSON.stringify(writes)}`);
 });

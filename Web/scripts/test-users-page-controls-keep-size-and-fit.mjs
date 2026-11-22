@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  builtAppOrigin,
-  fakeHub,
-  server,
-  settle,
-  translator,
-  withBrowser
-} from './transpile-module.mjs';
+import { openUsers, showList } from './tab-page.mjs';
+import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, signed
 // in as the primary admin on the Users page with one guest signed in, a user-role account with one
@@ -244,48 +238,14 @@ const answers = () => {
   };
 };
 
-/** Opens the Users page at `width` by 900 (390 by 844 on a phone) and waits for its list. */
-const openUsersPage = async (browser, width) => {
-  const context = await browser.newContext({
-    viewport: { width, height: width < 640 ? 844 : 900 },
-    timezoneId: 'UTC',
-    colorScheme: 'dark'
-  });
-  await context.addInitScript(() => {
-    globalThis.localStorage.setItem('lancache_language', 'en');
-  });
-  const page = await context.newPage();
-  await page.route('**/*', server(answers()));
-  await fakeHub(page);
-  await page.goto(`${builtAppOrigin}/`);
-  // The app listens for its tab links once it has mounted, so the link is sent until the page shows.
-  await page.waitForFunction(
-    () => {
-      globalThis.dispatchEvent(
-        new globalThis.CustomEvent('navigate-to-tab', { detail: { tab: 'users' } })
-      );
-      return globalThis.document.querySelector('.users-split ul.users-rows--people > li') !== null;
-    },
-    undefined,
-    { polling: 250 }
-  );
-  await page.evaluate(settle);
-  return { context, page };
-};
-
-/** Shows the list on a phone, where a picked row covers it with the detail pane. */
-const showList = async (page) => {
-  const back = page.getByRole('button', { name: translate('user.panes.list.back'), exact: true });
-  if (await back.isVisible()) {
-    await back.click();
-    await page.evaluate(settle);
-  }
-};
+/** Opens the Users page in English at `width` by 900 (390 by 844 on a phone). */
+const openUsersPage = (browser, width) =>
+  openUsers(browser, { width, language: 'en', route: server(answers()) });
 
 const pickFilter = async (page, filterKey) => {
-  await showList(page);
+  await showList(page, translate);
   await page
-    .locator('.users-split .segmented-control-button', { hasText: translate(filterKey) })
+    .locator('.split-view .segmented-control-button', { hasText: translate(filterKey) })
     .first()
     .click();
   await page.evaluate(settle);
@@ -295,7 +255,7 @@ const pickFilter = async (page, filterKey) => {
 const pickRow = async (page, title, filterKey = 'user.panes.list.filters.signedIn') => {
   await pickFilter(page, filterKey);
   await page
-    .locator('.users-split li > button', {
+    .locator('.split-view li > button', {
       has: page.getByText(title, { exact: true })
     })
     .first()
@@ -359,7 +319,7 @@ const closeDialog = async (page) => {
 
 const paneMenu = (page) =>
   page
-    .locator('.users-detail-pane')
+    .locator('.split-view-detail')
     .getByRole('button', { name: translate('common.moreActions'), exact: true })
     .first();
 
@@ -382,7 +342,7 @@ const labelOf = async (locator) => (await locator.innerText()).replace(/\s+/g, '
 const menuDialogs = async (page, pane, headerButtons = false) => {
   const measured = [];
   if (headerButtons) {
-    const buttons = page.locator('.users-detail-pane .users-pane-head .users-pane-btn');
+    const buttons = page.locator('.split-view-detail .pane-head .pane-btn');
     const count = await buttons.count();
     for (let index = 0; index < count; index += 1) {
       const trigger = await labelOf(buttons.nth(index));
@@ -426,9 +386,9 @@ const confirmDialogs = async (page) => {
 };
 
 const openCreateAccount = async (page) => {
-  await showList(page);
+  await showList(page, translate);
   await page
-    .locator('.users-split')
+    .locator('.split-view')
     .getByRole('button', { name: translate('user.accounts.actions.create'), exact: true })
     .click();
   await page.evaluate(settle);
@@ -448,7 +408,7 @@ const openEditAccount = async (page) => {
 
 /** The list row whose title is `title`. */
 const listRow = (page, title) =>
-  page.locator('.users-split li > button', { has: page.getByText(title, { exact: true }) }).first();
+  page.locator('.split-view li > button', { has: page.getByText(title, { exact: true }) }).first();
 
 /**
  * Runs in the page. The WCAG contrast of the list row title `name` against the row's background,
@@ -457,7 +417,7 @@ const listRow = (page, title) =>
  */
 const nameContrast = (name) => {
   const document = globalThis.document;
-  const title = [...document.querySelectorAll('.users-split li > button *')].find(
+  const title = [...document.querySelectorAll('.split-view li > button *')].find(
     (element) => element.children.length === 0 && element.textContent.trim() === name
   );
   if (!title) return { found: false };
@@ -538,13 +498,13 @@ test(
         try {
           await pickRow(page, adminName);
           const copy = page
-            .locator('.users-detail-pane')
+            .locator('.split-view-detail')
             .getByRole('button', { name: translate('user.panes.facts.copyAria'), exact: true });
           const before = await copy.evaluate((button) => button.getBoundingClientRect().width);
           await copy.click();
           await page.waitForFunction(
             ({ label, copied }) =>
-              [...globalThis.document.querySelectorAll('.users-detail-pane button')].some(
+              [...globalThis.document.querySelectorAll('.split-view-detail button')].some(
                 (button) =>
                   button.getAttribute('aria-label') === label && button.innerText.trim() === copied
               ),
@@ -576,7 +536,7 @@ test(
       try {
         await pickRow(page, adminName);
         const lines = await page.evaluate(linesOf, {
-          root: '.users-detail-pane',
+          root: '.split-view-detail',
           text: ownSessionId
         });
         assert.ok(lines > 0, 'the session id shows in the session pane at 390 wide');
@@ -600,7 +560,7 @@ test(
       try {
         await pickGuestAccess(page);
         const label = translate('user.panes.prefs.sessionLength');
-        const lines = await page.evaluate(linesOf, { root: '.users-detail-pane', text: label });
+        const lines = await page.evaluate(linesOf, { root: '.split-view-detail', text: label });
         assert.ok(lines > 0, `the "${label}" label shows in the Guest access pane at 390 wide`);
         assert.equal(
           lines,
@@ -733,7 +693,7 @@ test(
 
           await listRow(page, disabledName).click();
           await page.evaluate(settle);
-          await showList(page);
+          await showList(page, translate);
           await page.mouse.move(0, 0);
           await page.evaluate(settle);
           const selected = await page.evaluate(nameContrast, disabledName);
@@ -778,7 +738,7 @@ test(
         );
         await listRow(page, newName).click();
         await page.evaluate(settle);
-        const pane = (await page.locator('.users-detail-pane').innerText())
+        const pane = (await page.locator('.split-view-detail').innerText())
           .replace(/\s+/g, ' ')
           .trim();
         assert.ok(
@@ -795,7 +755,7 @@ test(
 /** Every text the detail pane shows on its own element, trimmed. */
 const paneTexts = (page) =>
   page.evaluate(() =>
-    [...globalThis.document.querySelectorAll('.users-detail-pane *')]
+    [...globalThis.document.querySelectorAll('.split-view-detail *')]
       .filter(
         (element) =>
           element.getClientRects().length > 0 &&

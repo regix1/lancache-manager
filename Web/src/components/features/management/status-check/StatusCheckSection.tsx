@@ -95,7 +95,7 @@ const StatusCheckSection: React.FC = () => {
   // A status read sent before one of them is older than the page, so it is read again rather than
   // applied.
   const statusVersionRef = useRef(0);
-  const { state: probeState, retry: retryProbe } = useClientProbe();
+  const { state: probeState, retry: retryProbe, retrying: retryingProbe } = useClientProbe();
 
   const reloadDomains = useCallback(async (domainsSource: StatusCheckDomainsSource) => {
     statusVersionRef.current += 1;
@@ -485,6 +485,7 @@ const StatusCheckSection: React.FC = () => {
           <ClientProbeCard
             state={probeState}
             onRetry={retryProbe}
+            retrying={retryingProbe}
             hostHeartbeatVerified={hostHeartbeatVerified}
           />
         </section>

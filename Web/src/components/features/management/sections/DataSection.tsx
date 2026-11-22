@@ -58,7 +58,6 @@ const TABLE_DESTINATIONS: Record<string, readonly TableDestination[]> = {
   CachedCorruptionDetections: [{ section: 'storage' }],
   ClientGroups: [{ tab: 'clients' }, { tab: 'downloads' }, { section: 'clients' }],
   Events: [{ tab: 'events' }, { tab: 'downloads' }],
-  EventDownloads: [{ tab: 'events' }, { tab: 'downloads' }],
   PrefillSessions: [{ section: 'prefill-sessions' }],
   PrefillHistoryEntries: [{ section: 'prefill-sessions' }],
   PrefillCachedDepots: [{ tab: 'prefill' }],
@@ -97,7 +96,6 @@ const MANAGEMENT_SECTION_KEYS: Record<ManagementSection, string> = {
 const PERMANENT_TABLES = new Set([
   'ClientGroups',
   'Events',
-  'EventDownloads',
   'PrefillSessions',
   'PrefillHistoryEntries',
   'BannedPrefillUsers',
@@ -221,12 +219,6 @@ const DataSection: React.FC<DataSectionProps> = ({
       label: t('management.sections.data.tables.events.label'),
       description: t('management.sections.data.tables.events.description'),
       details: t('management.sections.data.tables.events.details')
-    },
-    {
-      name: 'EventDownloads',
-      label: t('management.sections.data.tables.eventDownloads.label'),
-      description: t('management.sections.data.tables.eventDownloads.description'),
-      details: t('management.sections.data.tables.eventDownloads.details')
     },
     {
       name: 'PrefillSessions',

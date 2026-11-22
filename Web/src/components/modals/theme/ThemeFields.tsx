@@ -98,14 +98,16 @@ export const ThemeFields: React.FC<ThemeFieldsProps> = ({
       <div>
         <FormField label={t('modals.theme.form.description')}>
           {(field) => (
-            <input
+            <textarea
               {...noAutofill}
               {...field}
-              type="text"
               value={description}
-              onChange={(e: ChangeEvent<HTMLInputElement>) => onDescriptionChange(e.target.value)}
+              onChange={(e: ChangeEvent<HTMLTextAreaElement>) =>
+                onDescriptionChange(e.target.value)
+              }
               placeholder={t('modals.theme.placeholders.description')}
-              className="w-full px-3 py-2 text-sm control-h-md focus:outline-none themed-input"
+              rows={3}
+              className="w-full px-3 py-2 text-sm resize-none focus:outline-none themed-input"
             />
           )}
         </FormField>

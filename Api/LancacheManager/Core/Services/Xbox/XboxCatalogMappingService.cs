@@ -39,7 +39,7 @@ public partial class XboxCatalogMappingService : ConfigurableScheduledService
     private MappingOperationReporter? _currentMappingReporter;
 
     // Serializes the Xbox catalog-mapping producers: the scheduled tick, manual refresh, and a sign-in from its approval
-    // wait until its account is saved. The sign-in's banner pass after the save runs outside it, so a refresh may run
+    // wait until its catalog is merged and named. Only the sign-in's banner pass runs outside it, so a refresh may run
     // beside that pass.
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
 

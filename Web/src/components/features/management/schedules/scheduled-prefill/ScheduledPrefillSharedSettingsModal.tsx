@@ -14,6 +14,7 @@ import ApiService from '@services/api.service';
 import { useConnectionLost } from '@hooks/useConnectionLost';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { getErrorMessage, isAbortError } from '@utils/error';
+import { failedAttempt, failedWith, type FailureAttempt } from '@utils/failureAttempt';
 import { SCHEDULED_PREFILL_SERVICE_RUN_ORDER } from './constants';
 import type { ScheduledPrefillPersistenceMode } from './types';
 import type { useScheduledPrefillContainers } from './useScheduledPrefillContainers';
@@ -37,14 +38,22 @@ export function ScheduledPrefillSharedSettingsModal({
   const [days, setDays] = useState<number | null>(null);
   const [mode, setMode] = useState<ScheduledPrefillPersistenceMode | null>(null);
   const [overrides, setOverrides] = useState<string[]>([]);
-  const [readErrors, setReadErrors] = useState<{ days?: string; mode?: string }>({});
-  const [saveErrors, setSaveErrors] = useState<{ days?: string; mode?: string }>({});
+  const [readErrors, setReadErrors] = useState<{ days?: FailureAttempt; mode?: FailureAttempt }>(
+    {}
+  );
+  const [saveErrors, setSaveErrors] = useState<{ days?: FailureAttempt; mode?: FailureAttempt }>(
+    {}
+  );
   const [saving, setSaving] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
   // Clearing stored logins is a choice like the other two settings; it runs only on Save.
   const [clearPending, setClearPending] = useState(false);
-  const [clearOutcome, setClearOutcome] = useState<{ failed: boolean; text: string } | null>(null);
+  const [clearOutcome, setClearOutcome] = useState<{
+    failed: boolean;
+    text: string;
+    attempt: number;
+  } | null>(null);
   const [discardOpen, setDiscardOpen] = useState(false);
   const saved = useRef<{ days: number | null; mode: ScheduledPrefillPersistenceMode | null }>({
     days: null,
@@ -102,7 +111,10 @@ export function ScheduledPrefillSharedSettingsModal({
       })
       .catch((error: unknown) => {
         if (current() && revisions.current.days === daysRevision && !isAbortError(error))
-          setReadErrors((previous) => ({ ...previous, days: getErrorMessage(error) }));
+          setReadErrors((previous) => ({
+            ...previous,
+            days: failedAttempt(getErrorMessage(error))(previous.days ?? null)
+          }));
       });
     void ApiService.getScheduledPrefillConfig(controller.signal)
       .then((result) => {
@@ -123,7 +135,10 @@ export function ScheduledPrefillSharedSettingsModal({
       })
       .catch((error: unknown) => {
         if (current() && revisions.current.mode === modeRevision && !isAbortError(error))
-          setReadErrors((previous) => ({ ...previous, mode: getErrorMessage(error) }));
+          setReadErrors((previous) => ({
+            ...previous,
+            mode: failedAttempt(getErrorMessage(error))(previous.mode ?? null)
+          }));
       });
     return () => controller.abort();
   }, [opened, t]);
@@ -151,30 +166,33 @@ export function ScheduledPrefillSharedSettingsModal({
     let clearFailed = false;
     if (clearPending) {
       setClearing(true);
-      setClearOutcome(null);
       try {
         const results = await containers.clearLogins();
         if (!current()) return;
         const failed = results.filter((result) => result.outcome === 'failed');
         clearFailed = failed.length > 0;
         if (!clearFailed) setClearPending(false);
-        setClearOutcome({
-          failed: clearFailed,
-          text: clearFailed
-            ? t(`${baseKey}.settings.clearLogins.partialFailure`, {
-                failedCount: failed.length,
-                total: results.length,
-                services: failed.map((result) => result.service).join(', ')
-              })
-            : t(`${baseKey}.settings.clearLogins.success`)
-        });
+        setClearOutcome(
+          failedWith({
+            failed: clearFailed,
+            text: clearFailed
+              ? t(`${baseKey}.settings.clearLogins.partialFailure`, {
+                  failedCount: failed.length,
+                  total: results.length,
+                  services: failed.map((result) => result.service).join(', ')
+                })
+              : t(`${baseKey}.settings.clearLogins.success`)
+          })
+        );
       } catch (error: unknown) {
         if (!current()) return;
         clearFailed = true;
-        setClearOutcome({
-          failed: true,
-          text: t(`${baseKey}.settings.clearLogins.failed`, { error: getErrorMessage(error) })
-        });
+        setClearOutcome(
+          failedWith({
+            failed: true,
+            text: t(`${baseKey}.settings.clearLogins.failed`, { error: getErrorMessage(error) })
+          })
+        );
       } finally {
         if (current()) {
           setClearing(false);
@@ -215,7 +233,10 @@ export function ScheduledPrefillSharedSettingsModal({
             daysWrite.current.pending -= 1;
             daysWrite.current.serial += 1;
             if (current())
-              setSaveErrors((previous) => ({ ...previous, days: getErrorMessage(error) }));
+              setSaveErrors((previous) => ({
+                ...previous,
+                days: failedAttempt(getErrorMessage(error))(previous.days ?? null)
+              }));
             else closedErrors.push(getErrorMessage(error));
           })
       );
@@ -245,7 +266,10 @@ export function ScheduledPrefillSharedSettingsModal({
             modeWrite.current.pending -= 1;
             modeWrite.current.serial += 1;
             if (current())
-              setSaveErrors((previous) => ({ ...previous, mode: getErrorMessage(error) }));
+              setSaveErrors((previous) => ({
+                ...previous,
+                mode: failedAttempt(getErrorMessage(error))(previous.mode ?? null)
+              }));
             else closedErrors.push(getErrorMessage(error));
           })
       );
@@ -325,13 +349,21 @@ export function ScheduledPrefillSharedSettingsModal({
                       </div>
                     </div>
                     {readErrors.days && !connectionLost && (
-                      <Alert color="red" className="scheduled-prefill-shared-settings__feedback">
-                        {t(`${baseKey}.settings.loadError`, { error: readErrors.days })}
+                      <Alert
+                        color="red"
+                        className="scheduled-prefill-shared-settings__feedback"
+                        key={readErrors.days.attempt}
+                      >
+                        {t(`${baseKey}.settings.loadError`, { error: readErrors.days.text })}
                       </Alert>
                     )}
                     {saveErrors.days && (
-                      <Alert color="red" className="scheduled-prefill-shared-settings__feedback">
-                        {t(`${baseKey}.settings.saveError`, { error: saveErrors.days })}
+                      <Alert
+                        color="red"
+                        className="scheduled-prefill-shared-settings__feedback"
+                        key={saveErrors.days.attempt}
+                      >
+                        {t(`${baseKey}.settings.saveError`, { error: saveErrors.days.text })}
                       </Alert>
                     )}
                   </div>
@@ -365,13 +397,13 @@ export function ScheduledPrefillSharedSettingsModal({
                     </div>
                   </div>
                   {readErrors.mode && !connectionLost && (
-                    <Alert color="red">
-                      {t(`${baseKey}.settings.loadError`, { error: readErrors.mode })}
+                    <Alert color="red" key={readErrors.mode.attempt}>
+                      {t(`${baseKey}.settings.loadError`, { error: readErrors.mode.text })}
                     </Alert>
                   )}
                   {saveErrors.mode && (
-                    <Alert color="red">
-                      {t(`${baseKey}.settings.saveError`, { error: saveErrors.mode })}
+                    <Alert color="red" key={saveErrors.mode.attempt}>
+                      {t(`${baseKey}.settings.saveError`, { error: saveErrors.mode.text })}
                     </Alert>
                   )}
                   {(saveErrors.days || saveErrors.mode) &&
@@ -435,7 +467,9 @@ export function ScheduledPrefillSharedSettingsModal({
                     </div>
                   </div>
                   {clearOutcome && (
-                    <Alert color={clearOutcome.failed ? 'red' : 'green'}>{clearOutcome.text}</Alert>
+                    <Alert color={clearOutcome.failed ? 'red' : 'green'} key={clearOutcome.attempt}>
+                      {clearOutcome.text}
+                    </Alert>
                   )}
                 </section>
               </div>

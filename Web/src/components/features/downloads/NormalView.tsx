@@ -25,7 +25,7 @@ import LoadingSpinner from '@components/common/LoadingSpinner';
 import { useHoldTimer } from '@hooks/useHoldTimer';
 import { useAvailableGameImages } from '@hooks/useAvailableGameImages';
 import { useImageErrors } from '@hooks/useImageErrors';
-import { nameKeyedImageKey } from '@utils/gameBannerSlug';
+import { bannerImageKey } from '@utils/gameBannerKey';
 import { useGroupPagination } from '@hooks/useGroupPagination';
 import { useGroupDownloadAssociations } from '@hooks/useGroupDownloadAssociations';
 import { useDownloadAssociations } from '@contexts/useDownloadAssociations';
@@ -36,7 +36,7 @@ import IpDownloadGroup from './IpDownloadGroup';
 import { useIpExpansion } from './useIpExpansion';
 import { useSessionFilters } from './useSessionFilters';
 import SessionFilterBar from './SessionFilterBar';
-import { resolveGameDetection } from '@utils/gameDetection';
+import { downloadGameKey, resolveGameDetection } from '@utils/gameDetection';
 import type { DownloadAssociations } from '@contexts/DownloadAssociationsContext.types';
 import type { Download, DownloadGroup, EventSummary, GameDetectionSummary } from '../../../types';
 import { useFlatRows } from '@hooks/useFlatRows';
@@ -63,7 +63,7 @@ const getDefaultSectionLabels = (
  * this one pass instead of each keeping its own copy.
  *
  * Takes the ids rather than the group's `downloads`: a collapsed group carries only its newest
- * session, so badging from those rows would drop every event tagged on the rest of the group.
+ * session, so badging from those rows would drop every event that covers only the rest of the group.
  */
 const collectGroupEvents = (
   downloadIds: number[],
@@ -100,7 +100,7 @@ interface NormalViewProps {
   showEventBadges?: boolean;
   bannerOnly?: boolean;
   detectionLookup?: Map<number, GameDetectionSummary> | null;
-  detectionByName?: Map<string, GameDetectionSummary> | null;
+  detectionByKey?: Map<string, GameDetectionSummary> | null;
   detectionByService?: Map<
     string,
     { service_name: string; cache_files_found: number; total_size_bytes: number }
@@ -116,7 +116,7 @@ interface GroupCardProps {
   aestheticMode: boolean;
   fullHeightBanners: boolean;
   imageErrors: Set<string>;
-  handleImageError: (gameAppId: string) => void;
+  handleImageError: (imageKey: string) => void;
   groupPages: Record<string, number>;
   setGroupPages: React.Dispatch<React.SetStateAction<Record<string, number>>>;
   startHoldTimer: (callback: () => void) => void;
@@ -126,9 +126,9 @@ interface GroupCardProps {
   hasMultipleDatasources: boolean;
   showCacheHitBar: boolean;
   showEventBadges: boolean;
-  availableImages: Set<string>;
+  availableImages: ReturnType<typeof useAvailableGameImages>;
   detectionLookup?: Map<number, GameDetectionSummary> | null;
-  detectionByName?: Map<string, GameDetectionSummary> | null;
+  detectionByKey?: Map<string, GameDetectionSummary> | null;
   detectionByService?: Map<
     string,
     { service_name: string; cache_files_found: number; total_size_bytes: number }
@@ -156,7 +156,7 @@ const GroupCard: React.FC<GroupCardProps> = ({
   showEventBadges,
   availableImages,
   detectionLookup,
-  detectionByName,
+  detectionByKey,
   detectionByService
 }) => {
   const { t } = useTranslation();
@@ -204,25 +204,30 @@ const GroupCard: React.FC<GroupCardProps> = ({
   const isXbox = getServiceFilterKey(serviceLower) === 'xbox';
   const isOtherService =
     !isSteam && !isWsus && !isRiot && !isEpic && !isEA && !isBlizzard && !isXbox;
-  const steamAppId = primaryDownload?.gameAppId ? String(primaryDownload.gameAppId) : null;
+  const steamAppId = primaryDownload?.steamAppId ? String(primaryDownload.steamAppId) : null;
   const epicAppId = primaryDownload?.epicAppId ?? null;
   const primaryName = primaryDownload?.gameName ?? '';
   const { isEvicted, isPartiallyEvicted } = group;
   const detection = resolveGameDetection(
-    primaryDownload?.gameAppId,
-    primaryDownload?.gameName,
+    primaryDownload?.steamAppId,
+    primaryDownload ? downloadGameKey(primaryDownload) : null,
     detectionLookup,
-    detectionByName,
+    detectionByKey,
     group.service,
     detectionByService
   );
   const diskSizeBytes = detection?.total_size_bytes;
-  const showSteamImage = isSteam && availableImages.has(String(primaryDownload?.gameAppId ?? ''));
-  const showEpicImage = isEpic && availableImages.has(primaryDownload?.epicAppId ?? '');
-  const nameKeyed = nameKeyedImageKey(group.service, primaryName);
-  const showNameKeyedImage = nameKeyed !== null && availableImages.has(nameKeyed.slug);
-  const storeLink = primaryDownload?.gameAppId
-    ? `https://store.steampowered.com/app/${primaryDownload.gameAppId}`
+  const showSteamImage =
+    isSteam && availableImages.has('steam', String(primaryDownload?.steamAppId ?? ''));
+  const showEpicImage =
+    isEpic && availableImages.has('epicgames', primaryDownload?.epicAppId ?? '');
+  const banner = bannerImageKey(
+    group.service,
+    primaryDownload ? downloadGameKey(primaryDownload) : null
+  );
+  const showKeyedImage = banner !== null && availableImages.has(banner.service, banner.key);
+  const storeLink = primaryDownload?.steamAppId
+    ? `https://store.steampowered.com/app/${primaryDownload.steamAppId}`
     : null;
   const shouldRenderBanner =
     !aestheticMode &&
@@ -231,8 +236,8 @@ const GroupCard: React.FC<GroupCardProps> = ({
     ? steamAppId
     : showEpicImage
       ? `epic-${epicAppId}`
-      : showNameKeyedImage
-        ? `${nameKeyed.service}-${nameKeyed.slug}`
+      : showKeyedImage
+        ? `${banner.service}-${banner.key}`
         : null;
   const hasArtwork = artworkId !== null && !imageErrors.has(artworkId);
   const placeholderIconSize = 64;
@@ -242,7 +247,7 @@ const GroupCard: React.FC<GroupCardProps> = ({
 
   // Fetch associations when group is rendered (not just when expanded)
   // This allows us to show event badges at the group level
-  // refreshVersion triggers re-fetch when cache is invalidated (e.g., DownloadTagged event)
+  // refreshVersion triggers re-fetch when cache is invalidated (e.g., DownloadsRefresh or an event date edit)
   useGroupDownloadAssociations(group.downloadIds, fetchAssociations, refreshVersion);
 
   const groupEvents = React.useMemo(
@@ -256,10 +261,10 @@ const GroupCard: React.FC<GroupCardProps> = ({
     if (hasArtwork && artworkId) {
       bannerContent = (
         <GameImage
-          gameAppId={showNameKeyedImage ? undefined : showEpicImage ? epicAppId! : steamAppId!}
+          steamAppId={showKeyedImage || showEpicImage ? undefined : steamAppId!}
           epicAppId={showEpicImage ? epicAppId! : undefined}
-          nameKeyedService={showNameKeyedImage ? nameKeyed.service : undefined}
-          nameKeyedSlug={showNameKeyedImage ? nameKeyed.slug : undefined}
+          bannerService={showKeyedImage ? banner.service : undefined}
+          bannerKey={showKeyedImage ? banner.key : undefined}
           alt={primaryName || group.name}
           className="dl-card-banner-img"
           sizes={
@@ -642,7 +647,7 @@ interface GridCardProps {
   isExpanded: boolean;
   onItemClick: (id: string) => void;
   imageErrors: Set<string>;
-  handleImageError: (gameAppId: string) => void;
+  handleImageError: (imageKey: string) => void;
   showCacheHitBar: boolean;
   showEventBadges: boolean;
   bannerOnly: boolean;
@@ -652,7 +657,7 @@ interface GridCardProps {
   stopHoldTimer: () => void;
   showDatasourceLabels: boolean;
   hasMultipleDatasources: boolean;
-  availableImages: Set<string>;
+  availableImages: ReturnType<typeof useAvailableGameImages>;
 }
 
 const GridCard: React.FC<GridCardProps> = ({
@@ -688,19 +693,24 @@ const GridCard: React.FC<GridCardProps> = ({
   const isXbox = getServiceFilterKey(serviceLower) === 'xbox';
   const isOtherService =
     !isSteam && !isWsus && !isRiot && !isEpic && !isEA && !isBlizzard && !isXbox;
-  const steamAppId = primaryDownload?.gameAppId ? String(primaryDownload.gameAppId) : null;
+  const steamAppId = primaryDownload?.steamAppId ? String(primaryDownload.steamAppId) : null;
   const epicAppId = primaryDownload?.epicAppId ?? null;
   const primaryName = primaryDownload?.gameName ?? '';
-  const showSteamImage = isSteam && availableImages.has(String(primaryDownload?.gameAppId ?? ''));
-  const showEpicImage = isEpic && availableImages.has(primaryDownload?.epicAppId ?? '');
-  const nameKeyed = nameKeyedImageKey(group.service, primaryName);
-  const showNameKeyedImage = nameKeyed !== null && availableImages.has(nameKeyed.slug);
+  const showSteamImage =
+    isSteam && availableImages.has('steam', String(primaryDownload?.steamAppId ?? ''));
+  const showEpicImage =
+    isEpic && availableImages.has('epicgames', primaryDownload?.epicAppId ?? '');
+  const banner = bannerImageKey(
+    group.service,
+    primaryDownload ? downloadGameKey(primaryDownload) : null
+  );
+  const showKeyedImage = banner !== null && availableImages.has(banner.service, banner.key);
   const artworkId = showSteamImage
     ? steamAppId
     : showEpicImage
       ? `epic-${epicAppId}`
-      : showNameKeyedImage
-        ? `${nameKeyed.service}-${nameKeyed.slug}`
+      : showKeyedImage
+        ? `${banner.service}-${banner.key}`
         : null;
   const hasArtwork = artworkId !== null && !imageErrors.has(artworkId);
   const { isEvicted, isPartiallyEvicted } = group;
@@ -722,10 +732,10 @@ const GridCard: React.FC<GridCardProps> = ({
     if (hasArtwork && artworkId) {
       bannerContent = (
         <GameImage
-          gameAppId={showNameKeyedImage ? undefined : showEpicImage ? epicAppId! : steamAppId!}
+          steamAppId={showKeyedImage || showEpicImage ? undefined : steamAppId!}
           epicAppId={showEpicImage ? epicAppId! : undefined}
-          nameKeyedService={showNameKeyedImage ? nameKeyed.service : undefined}
-          nameKeyedSlug={showNameKeyedImage ? nameKeyed.slug : undefined}
+          bannerService={showKeyedImage ? banner.service : undefined}
+          bannerKey={showKeyedImage ? banner.key : undefined}
           alt={primaryName || group.name}
           className="card-grid-banner-image"
           sizes="(max-width: 639px) 100vw, 360px"
@@ -841,7 +851,7 @@ interface GridCardDrawerContentProps {
   group: DownloadGroup;
   membersReady: boolean;
   imageErrors: Set<string>;
-  handleImageError: (gameAppId: string) => void;
+  handleImageError: (imageKey: string) => void;
   showEventBadges: boolean;
   showDatasourceLabels: boolean;
   hasMultipleDatasources: boolean;
@@ -849,9 +859,9 @@ interface GridCardDrawerContentProps {
   setGroupPages: React.Dispatch<React.SetStateAction<Record<string, number>>>;
   startHoldTimer: (callback: () => void) => void;
   stopHoldTimer: () => void;
-  availableImages: Set<string>;
+  availableImages: ReturnType<typeof useAvailableGameImages>;
   detectionLookup?: Map<number, GameDetectionSummary> | null;
-  detectionByName?: Map<string, GameDetectionSummary> | null;
+  detectionByKey?: Map<string, GameDetectionSummary> | null;
   detectionByService?: Map<
     string,
     { service_name: string; cache_files_found: number; total_size_bytes: number }
@@ -872,7 +882,7 @@ const GridCardDrawerContent: React.FC<GridCardDrawerContentProps> = ({
   stopHoldTimer,
   availableImages,
   detectionLookup,
-  detectionByName,
+  detectionByKey,
   detectionByService
 }) => {
   const { t } = useTranslation();
@@ -912,32 +922,37 @@ const GridCardDrawerContent: React.FC<GridCardDrawerContentProps> = ({
   const isXbox = getServiceFilterKey(serviceLower) === 'xbox';
   const isOtherService =
     !isSteam && !isWsus && !isRiot && !isEpic && !isEA && !isBlizzard && !isXbox;
-  const steamAppId = primaryDownload?.gameAppId ? String(primaryDownload.gameAppId) : null;
+  const steamAppId = primaryDownload?.steamAppId ? String(primaryDownload.steamAppId) : null;
   const epicAppId = primaryDownload?.epicAppId ?? null;
   const primaryName = primaryDownload?.gameName ?? '';
-  const showSteamImage = isSteam && availableImages.has(String(primaryDownload?.gameAppId ?? ''));
-  const showEpicImage = isEpic && availableImages.has(primaryDownload?.epicAppId ?? '');
+  const showSteamImage =
+    isSteam && availableImages.has('steam', String(primaryDownload?.steamAppId ?? ''));
+  const showEpicImage =
+    isEpic && availableImages.has('epicgames', primaryDownload?.epicAppId ?? '');
   const detection = resolveGameDetection(
-    primaryDownload?.gameAppId,
-    primaryDownload?.gameName,
+    primaryDownload?.steamAppId,
+    primaryDownload ? downloadGameKey(primaryDownload) : null,
     detectionLookup,
-    detectionByName,
+    detectionByKey,
     group.service,
     detectionByService
   );
   const diskSizeBytes = detection?.total_size_bytes;
-  const nameKeyed = nameKeyedImageKey(group.service, primaryName);
-  const showNameKeyedImage = nameKeyed !== null && availableImages.has(nameKeyed.slug);
+  const banner = bannerImageKey(
+    group.service,
+    primaryDownload ? downloadGameKey(primaryDownload) : null
+  );
+  const showKeyedImage = banner !== null && availableImages.has(banner.service, banner.key);
   const artworkId = showSteamImage
     ? steamAppId
     : showEpicImage
       ? `epic-${epicAppId}`
-      : showNameKeyedImage
-        ? `${nameKeyed.service}-${nameKeyed.slug}`
+      : showKeyedImage
+        ? `${banner.service}-${banner.key}`
         : null;
   const hasArtwork = artworkId !== null && !imageErrors.has(artworkId);
-  const storeLink = primaryDownload?.gameAppId
-    ? `https://store.steampowered.com/app/${primaryDownload.gameAppId}`
+  const storeLink = primaryDownload?.steamAppId
+    ? `https://store.steampowered.com/app/${primaryDownload.steamAppId}`
     : null;
 
   useGroupDownloadAssociations(group.downloadIds, fetchAssociations, refreshVersion);
@@ -955,10 +970,10 @@ const GridCardDrawerContent: React.FC<GridCardDrawerContentProps> = ({
   if (shouldRenderBanner && hasArtwork && artworkId) {
     drawerBanner = (
       <GameImage
-        gameAppId={showNameKeyedImage ? undefined : showEpicImage ? epicAppId! : steamAppId!}
+        steamAppId={showKeyedImage || showEpicImage ? undefined : steamAppId!}
         epicAppId={showEpicImage ? epicAppId! : undefined}
-        nameKeyedService={showNameKeyedImage ? nameKeyed.service : undefined}
-        nameKeyedSlug={showNameKeyedImage ? nameKeyed.slug : undefined}
+        bannerService={showKeyedImage ? banner.service : undefined}
+        bannerKey={showKeyedImage ? banner.key : undefined}
         alt={primaryName || group.name}
         className="drawer-banner-image"
         sizes="(max-width: 639px) 100vw, 550px"
@@ -1244,7 +1259,7 @@ const NormalView: React.FC<NormalViewProps> = ({
   showEventBadges = true,
   bannerOnly = false,
   detectionLookup = null,
-  detectionByName = null,
+  detectionByKey = null,
   detectionByService = null
 }) => {
   const { t } = useTranslation();
@@ -1449,7 +1464,7 @@ const NormalView: React.FC<NormalViewProps> = ({
       showEventBadges={showEventBadges}
       availableImages={availableImages}
       detectionLookup={detectionLookup}
-      detectionByName={detectionByName}
+      detectionByKey={detectionByKey}
       detectionByService={detectionByService}
     />
   );
@@ -1534,7 +1549,7 @@ const NormalView: React.FC<NormalViewProps> = ({
             stopHoldTimer={stopHoldTimer}
             availableImages={availableImages}
             detectionLookup={detectionLookup}
-            detectionByName={detectionByName}
+            detectionByKey={detectionByKey}
             detectionByService={detectionByService}
           />
         )}

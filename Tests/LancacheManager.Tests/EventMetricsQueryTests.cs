@@ -31,7 +31,7 @@ public class EventMetricsQueryTests
             .Take(LancacheMetricsService.MaxEventCount)
             .ToQueryString();
 
-        Assert.Contains("EventDownloads", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("EventDownloads", sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Events", sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("GROUP BY", sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("ORDER BY", sql, StringComparison.OrdinalIgnoreCase);
@@ -46,14 +46,14 @@ public class EventMetricsQueryTests
 
         var start = DateTime.UtcNow.AddHours(-4);
         context.Events.Add(PartyEvent(1, "LAN Party", start, start.AddHours(8)));
+        var outside = SteamDownload(13, "10.0.0.1", 4000);
+        outside.StartTimeUtc = start.AddHours(9);
+        outside.EndTimeUtc = outside.StartTimeUtc.AddMinutes(10);
         context.Downloads.AddRange(
             SteamDownload(10, "10.0.0.1", 1000),
             SteamDownload(11, "10.0.0.2", 500),
-            SteamDownload(12, "10.0.0.3", 250));
-        context.EventDownloads.AddRange(
-            Tag(1, 10),
-            Tag(1, 11),
-            Tag(1, 12));
+            SteamDownload(12, "10.0.0.3", 250),
+            outside);
         context.SaveChanges();
 
         var downloads = LancacheMetricsService.ExcludedClientsRemoved(
@@ -69,40 +69,6 @@ public class EventMetricsQueryTests
         Assert.Equal(1, totals.Downloads);
     }
 
-    /// <summary>
-    /// The compare chart asks for up to eight events at once. One query has to answer for all of
-    /// them, keyed by event, or the endpoint pays a round trip and a pooled context per event.
-    /// </summary>
-    [Fact]
-    public async Task LoadTaggedDownloadIds_AnswersEveryEventFromOneQuery()
-    {
-        await using var database = await TestDatabase.CreateAsync();
-        await using var context = database.Factory.CreateDbContext();
-
-        var start = DateTime.UtcNow.AddHours(-4);
-        context.Events.Add(PartyEvent(1, "Friday", start, start.AddHours(8)));
-        context.Events.Add(PartyEvent(2, "Saturday", start, start.AddHours(8)));
-        context.Events.Add(PartyEvent(3, "Sunday", start, start.AddHours(8)));
-        context.Downloads.AddRange(
-            SteamDownload(10, "10.0.0.1", 1000),
-            SteamDownload(11, "10.0.0.2", 500),
-            SteamDownload(12, "10.0.0.3", 250));
-        context.EventDownloads.AddRange(
-            Tag(1, 10),
-            Tag(1, 11),
-            Tag(2, 12));
-        context.SaveChanges();
-
-        var tagged = await DashboardBatchService.LoadTaggedDownloadIdsAsync(
-            context,
-            [1, 2, 3],
-            CancellationToken.None);
-
-        Assert.Equal(new[] { 10L, 11L }, tagged[1].Order());
-        Assert.Equal(new[] { 12L }, tagged[2].Order());
-        Assert.False(tagged.ContainsKey(3));
-    }
-
     private static Event PartyEvent(long id, string name, DateTime start, DateTime end) => new()
     {
         Id = id,
@@ -111,14 +77,6 @@ public class EventMetricsQueryTests
         EndTimeUtc = end,
         ColorIndex = 1,
         CreatedAtUtc = start
-    };
-
-    private static EventDownload Tag(long eventId, long downloadId) => new()
-    {
-        EventId = eventId,
-        DownloadId = downloadId,
-        TaggedAtUtc = DateTime.UtcNow,
-        AutoTagged = true
     };
 
     private static Download SteamDownload(long id, string clientIp, long hitBytes)
@@ -134,7 +92,7 @@ public class EventMetricsQueryTests
             CacheHitBytes = hitBytes,
             CacheMissBytes = 0,
             IsActive = false,
-            GameAppId = 730,
+            SteamAppId = 730,
             GameName = "Counter-Strike 2",
             Datasource = "default",
             IsEvicted = false

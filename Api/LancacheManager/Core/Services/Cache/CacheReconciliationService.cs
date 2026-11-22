@@ -31,6 +31,11 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     private const string NoFolderCheckedStageKey = "signalr.evictionScan.noFolderChecked";
     /// <summary>The ending of a scan the datasource capability check refused; the log keeps the reason.</summary>
     private const string CapabilityRefusedStageKey = "signalr.evictionScan.capabilityRefused";
+    /// <summary>How the scan's datasource list and the repair document are written for cache_eviction_scan.</summary>
+    internal static readonly JsonSerializerOptions RepairDocumentJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
     private const string ScanFailedStageKey = "signalr.evictionScan.error.fatal";
 
     private readonly DatasourceService _datasourceService;
@@ -616,8 +621,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     removeMode = isRemoveMode
                 };
             }).ToArray();
-            var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-            await File.WriteAllTextAsync(datasourceConfigPath, JsonSerializer.Serialize(datasourceConfig, jsonOptions), stoppingToken);
+            await File.WriteAllTextAsync(datasourceConfigPath, JsonSerializer.Serialize(datasourceConfig, RepairDocumentJsonOptions), stoppingToken);
 
             // Each source is marked launched only after its scheme is read above: a scan refused or canceled
             // before this point launched nothing, so its repair checks no source's scheme and only finalizes
@@ -1145,10 +1149,6 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         var repairPath = Path.GetTempFileName();
         try
         {
-            var jsonOptions = new JsonSerializerOptions
-            {
-                PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-            };
             var datasourceConfig = _datasourceService.GetDatasources()
                 .Where(source => source.Enabled && !string.IsNullOrWhiteSpace(source.CachePath))
                 .Select(source => new
@@ -1175,11 +1175,11 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             };
             await File.WriteAllTextAsync(
                 datasourcePath,
-                JsonSerializer.Serialize(datasourceConfig, jsonOptions),
+                JsonSerializer.Serialize(datasourceConfig, RepairDocumentJsonOptions),
                 stoppingToken);
             await File.WriteAllTextAsync(
                 repairPath,
-                JsonSerializer.Serialize(document, jsonOptions),
+                JsonSerializer.Serialize(document, RepairDocumentJsonOptions),
                 stoppingToken);
 
             // Not tied to the card's operation: a force stop of the card must not kill a repair,
@@ -1289,9 +1289,9 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             // A normal eviction scan deletes no cache file, so the Cache Files card keeps its scan.
             if (repair.Type != OperationType.EvictionScan)
             {
-                scope.ServiceProvider
+                await scope.ServiceProvider
                     .GetRequiredService<CacheManagementService>()
-                    .InvalidateCachedScan();
+                    .UpdateCachedScanAfterRepairAsync(repair);
             }
 
             if (repair.Type == OperationType.EvictionScan
@@ -1299,7 +1299,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             {
                 await _notifications.NotifyAllAsync(
                     SignalREvents.DownloadsRefresh,
-                    new { reason = "eviction-scan-complete" });
+                    new SignalRNotifications.HistoryRefresh());
             }
 
             if (markFinalized)
@@ -1388,7 +1388,9 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     && download.EndTimeUtc < repair.StartedAt
                     && datasourceNames.Contains(download.Datasource.ToLower()))
                 .ExecuteUpdateAsync(
-                    setters => setters.SetProperty(download => download.IsEvicted, true),
+                    setters => setters
+                        .SetProperty(download => download.IsEvicted, true)
+                        .SetProperty(download => download.EvictedAtUtc, DateTime.UtcNow),
                     stoppingToken);
 
             // The badges record what prefill put on disk and carry no datasource, so a clear
@@ -1454,10 +1456,9 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         await scope.ServiceProvider
             .GetRequiredService<CorruptionDetectionService>()
             .InvalidateRepairAsync(repair, stoppingToken);
+        // An eviction removal deletes rows and log lines of downloads whose files are already gone,
+        // and no cache file, so the Cache Files card keeps its scan.
         await _gameCacheDetectionService.RefreshDiskSummaryAndInvalidateAsync(stoppingToken);
-        scope.ServiceProvider
-            .GetRequiredService<CacheManagementService>()
-            .InvalidateCachedScan();
     }
 
     private static async Task<int> RemoveProvenPrefillAsync(
@@ -1471,16 +1472,14 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             downloads = target switch
             {
                 { SteamAppId: { } appId } => downloads.Where(download =>
-                    download.GameAppId == appId && download.EpicAppId == null),
-                { EpicGame: { } game } => downloads.Where(download =>
-                    download.Service == "epicgames" && download.GameName == game),
-                { GameName: { } game, Service: { } service } => downloads.Where(download =>
-                    download.GameAppId == null
-                    && download.EpicAppId == null
-                    && download.Service == service
-                    && download.GameName == game),
+                    download.SteamAppId == appId && download.EpicAppId == null),
+                // The repair load replaces an Epic target saved without its app id, so every Epic target here has one.
+                { EpicGame: { } } => downloads.Where(download =>
+                    download.Service == "epicgames" && download.EpicAppId == target.GameKey),
+                // The repair load replaces a named target saved without its key, so every named target here has one.
+                { GameName: { }, Service: { } service } => downloads.WhereNamedGame(service, target.GameKey!),
                 { Service: { } service } => downloads.Where(download =>
-                    download.GameAppId == null
+                    download.SteamAppId == null
                     && download.EpicAppId == null
                     && download.Service == service),
                 _ => throw new InvalidDataException("Cache repair target has no selector.")
@@ -1492,7 +1491,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 return 0;
             }
 
-            var appRows = await PrefillCacheService.MatchingCachedApps(context, downloads)
+            var appRows = await PrefillCacheService.MatchingCachedApps(context, downloads, evictedAfterRecorded: true)
                 .Select(app => app.Id)
                 .ToListAsync(stoppingToken);
             var appsRemoved = appRows.Count == 0
@@ -1501,45 +1500,29 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     .Where(app => appRows.Contains(app.Id))
                     .ExecuteDeleteAsync(stoppingToken);
             var depotsRemoved = target.SteamAppId is { } steamAppId
-                ? await context.PrefillCachedDepots
+                ? await PrefillCacheService.EvictedCachedDepots(context)
                     .Where(depot => depot.AppId == steamAppId)
                     .ExecuteDeleteAsync(stoppingToken)
                 : 0;
             return appsRemoved + depotsRemoved;
         }
 
-        var evictedAppRows = await PrefillCacheService.MatchingCachedApps(
-                context,
-                context.Downloads.Where(download => download.IsEvicted))
+        var provenAppRows = await PrefillCacheService.EvictedCachedApps(context)
             .Select(app => app.Id)
             .ToListAsync(stoppingToken);
-        var activeAppRows = await PrefillCacheService.MatchingCachedApps(
-                context,
-                context.Downloads.Where(download => !download.IsEvicted))
-            .Select(app => app.Id)
-            .ToListAsync(stoppingToken);
-        var provenAppRows = evictedAppRows
-            .Except(activeAppRows)
-            .ToList();
         var removedApps = provenAppRows.Count == 0
             ? 0
             : await context.PrefillCachedApps
                 .Where(app => provenAppRows.Contains(app.Id))
                 .ExecuteDeleteAsync(stoppingToken);
 
-        var provenSteamApps = await context.Downloads
-            .Where(download => download.Service == "steam"
-                && download.GameAppId != null
-                && download.GameAppId > 0)
-            .GroupBy(download => download.GameAppId!.Value)
-            .Where(group => group.Any(download => download.IsEvicted)
-                && group.All(download => download.IsEvicted))
-            .Select(group => group.Key)
+        var provenDepotRows = await PrefillCacheService.EvictedCachedDepots(context)
+            .Select(depot => depot.Id)
             .ToListAsync(stoppingToken);
-        var removedDepots = provenSteamApps.Count == 0
+        var removedDepots = provenDepotRows.Count == 0
             ? 0
             : await context.PrefillCachedDepots
-                .Where(depot => provenSteamApps.Contains(depot.AppId))
+                .Where(depot => provenDepotRows.Contains(depot.Id))
                 .ExecuteDeleteAsync(stoppingToken);
         return removedApps + removedDepots;
     }
@@ -2058,7 +2041,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         string? resolvedGameAppId,
         CancellationToken cancellationToken,
         string? resolvedEpicAppId = null,
-        string? namedGameName = null)
+        string? namedGameName = null,
+        string? namedGameKey = null)
     {
         var cts = new CancellationTokenSource();
         var metadata = new EvictionRemovalMetadata
@@ -2067,6 +2051,10 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             Key = key,
             GameName = resolvedGameName
         };
+        if (scope == EvictionScope.Named)
+        {
+            metadata.GameKey = namedGameKey;
+        }
         var terminalState = new EvictionRemovalTerminalState();
         Guid operationId = default;
         operationId = _operationTracker.RegisterOperation(
@@ -2094,7 +2082,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     new Dictionary<string, object?> { ["scope"] = scope.ToString(), ["key"] = key },
                     resolvedGameName,
                     resolvedGameAppId,
-                    resolvedEpicAppId));
+                    resolvedEpicAppId,
+                    GameKey: scope == EvictionScope.Named ? namedGameKey : null));
         }
         catch
         {
@@ -2111,7 +2100,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             {
                 using var scopeLifetime = _serviceProvider.CreateScope();
                 var context = scopeLifetime.ServiceProvider.GetRequiredService<AppDbContext>();
-                await RemoveEvictedRecordsForEntityAsync(context, scope, key, cts.Token, operationId, namedGameName);
+                await RemoveEvictedRecordsForEntityAsync(context, scope, key, cts.Token, operationId, namedGameName, namedGameKey);
             }
             catch (Exception ex)
             {
@@ -2140,7 +2129,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     private IDisposable HoldEvictionRemoval(Guid operationId, EvictionRemovalMetadata selection) =>
         _serviceProvider.GetRequiredService<IOperationConflictChecker>().HoldRun(
             OperationType.EvictionRemoval,
-            [ConflictScope.EvictionSelection(selection.Scope, selection.Key)],
+            [ConflictScope.EvictionSelection(selection)],
             () => operationId);
 
     private async Task ReportRemovalProgressAsync(
@@ -2397,22 +2386,15 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                             .Where(s => s.IsEvicted)
                             .ExecuteDeleteAsync(stoppingToken);
 
-                        // The prefill "Cached" badges are a record of what prefill put on disk for a
-                        // Steam app, and these downloads are being deleted precisely because their cache
-                        // files are gone. Left behind, the prefill game picker keeps calling those games
-                        // cached and the daemon skips them on the next run. Matched through Downloads
-                        // because a prefill row carries only a Steam app id.
-                        var evictedGameAppIds = await context.Downloads
-                            .Where(d => d.IsEvicted && d.Service == "steam" && d.GameAppId != null && d.GameAppId > 0)
-                            .Select(d => d.GameAppId!.Value)
-                            .Distinct()
-                            .ToListAsync(stoppingToken);
-
-                        prefillDepotsDeleted = await context.PrefillCachedDepots
-                            .Where(depot => evictedGameAppIds.Contains(depot.AppId))
+                        // The prefill "Cached" badges are a record of what prefill put on disk, and these
+                        // downloads are being deleted because their cache files are gone. Left behind, the
+                        // prefill game picker keeps calling those games cached and the daemon skips them on
+                        // the next run. Only a record that an eviction after it proves gone is deleted, so a
+                        // game prefilled again after its old files were evicted keeps its badge.
+                        prefillDepotsDeleted = await PrefillCacheService.EvictedCachedDepots(context)
                             .ExecuteDeleteAsync(stoppingToken);
-                        prefillAppsDeleted = await PrefillCacheService.MatchingCachedApps(context,
-                            context.Downloads.Where(d => d.IsEvicted)).ExecuteDeleteAsync(stoppingToken);
+                        prefillAppsDeleted = await PrefillCacheService.EvictedCachedApps(context)
+                            .ExecuteDeleteAsync(stoppingToken);
 
                         // Step 2: delete LogEntries for evicted downloads (FK constraint).
                         await ReportAsync(
@@ -2463,12 +2445,16 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 // Service names are stored lowercase, so the Service and Named queries compare with
                 // plain == (Npgsql cannot translate an ignore-case string.Equals).
                 var keyLower = key.ToLowerInvariant();
-                var namedGameName = scope == EvictionScope.Named ? selection.GameName : null;
+                // The key the start stored, so a restart selects the same game.
+                var namedGameKey = scope == EvictionScope.Named
+                    ? selection.GameKey
+                        ?? throw new InvalidDataException($"Eviction removal {operationId} has no game key for its {selection.Scope} selection.")
+                    : null;
 
                 // Rewrite nginx access.log files before deleting this entity's LogEntries or Downloads.
                 // A failed rewrite blocks the database deletion so the two stores stay consistent.
                 purged = await PurgeLogEntriesForEntityAsync(
-                    context, scope, key, operationId, datasources, reportProgress, stoppingToken, namedGameName);
+                    context, scope, key, operationId, datasources, reportProgress, stoppingToken, namedGameKey);
 
                 await ReportAsync(
                     25,
@@ -2501,16 +2487,24 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         var downloads = context.Downloads.Where(d => d.IsEvicted);
                         downloads = scope switch
                         {
-                            EvictionScope.Steam => downloads.Where(d => d.Service == "steam" && d.GameAppId == long.Parse(key)),
+                            EvictionScope.Steam => downloads.Where(d => d.Service == "steam" && d.SteamAppId == long.Parse(key)),
                             EvictionScope.Epic => downloads.Where(d => d.Service == "epicgames" && d.EpicAppId == key),
-                            EvictionScope.Named => downloads.Where(d => d.GameAppId == null && d.EpicAppId == null
-                                && d.Service == keyLower && d.GameName == namedGameName),
-                            EvictionScope.Service => downloads.Where(d => d.GameAppId == null && d.EpicAppId == null && d.Service == keyLower),
+                            EvictionScope.Named => downloads.WhereNamedGame(keyLower, namedGameKey!),
+                            EvictionScope.Service => downloads.Where(d => d.SteamAppId == null && d.EpicAppId == null && d.Service == keyLower),
                             _ => throw new ArgumentOutOfRangeException(nameof(selection))
                         };
                         deletedFrom = await downloads.Select(d => d.Datasource).Distinct().ToListAsync(stoppingToken);
-                        prefillAppsDeleted = await PrefillCacheService.MatchingCachedApps(context, downloads)
+                        var scopeApps = PrefillCacheService.MatchingCachedApps(context, downloads)
+                            .Select(match => match.Id);
+                        prefillAppsDeleted = await PrefillCacheService.EvictedCachedApps(context)
+                            .Where(app => scopeApps.Contains(app.Id))
                             .ExecuteDeleteAsync(stoppingToken);
+                        var evictedDepotIds = scope == EvictionScope.Steam
+                            ? await PrefillCacheService.EvictedCachedDepots(context)
+                                .Where(depot => depot.AppId == long.Parse(key))
+                                .Select(depot => depot.Id)
+                                .ToListAsync(stoppingToken)
+                            : [];
                         // Step 1: Delete LogEntries for this entity's evicted Downloads (FK constraint).
                         logEntriesDeleted = scope switch
                         {
@@ -2518,7 +2512,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                                 .Where(le => le.DownloadId != null
                                           && le.Download != null
                                           && le.Download.IsEvicted
-                                          && le.Download.GameAppId == long.Parse(key)
+                                          && le.Download.SteamAppId == long.Parse(key)
                                           && le.Download.EpicAppId == null)
                                 .ExecuteDeleteAsync(stoppingToken),
 
@@ -2531,19 +2525,14 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
                             EvictionScope.Named => await context.LogEntries
                                 .Where(le => le.DownloadId != null
-                                          && le.Download != null
-                                          && le.Download.IsEvicted
-                                          && le.Download.GameAppId == null
-                                          && le.Download.EpicAppId == null
-                                          && le.Download.Service == keyLower
-                                          && le.Download.GameName == namedGameName)
+                                          && downloads.Select(d => d.Id).Contains(le.DownloadId.Value))
                                 .ExecuteDeleteAsync(stoppingToken),
 
                             EvictionScope.Service => await context.LogEntries
                                 .Where(le => le.DownloadId != null
                                           && le.Download != null
                                           && le.Download.IsEvicted
-                                          && le.Download.GameAppId == null
+                                          && le.Download.SteamAppId == null
                                           && le.Download.EpicAppId == null
                                           && le.Download.Service == keyLower)
                                 .ExecuteDeleteAsync(stoppingToken),
@@ -2562,7 +2551,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         {
                             EvictionScope.Steam => await context.Downloads
                                 .Where(d => d.IsEvicted
-                                         && d.GameAppId == long.Parse(key)
+                                         && d.SteamAppId == long.Parse(key)
                                          && d.EpicAppId == null)
                                 .ExecuteDeleteAsync(stoppingToken),
 
@@ -2571,16 +2560,13 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                                 .ExecuteDeleteAsync(stoppingToken),
 
                             EvictionScope.Named => await context.Downloads
-                                .Where(d => d.IsEvicted
-                                         && d.GameAppId == null
-                                         && d.EpicAppId == null
-                                         && d.Service == keyLower
-                                         && d.GameName == namedGameName)
+                                .Where(d => d.IsEvicted)
+                                .WhereNamedGame(keyLower, namedGameKey!)
                                 .ExecuteDeleteAsync(stoppingToken),
 
                             EvictionScope.Service => await context.Downloads
                                 .Where(d => d.IsEvicted
-                                         && d.GameAppId == null
+                                         && d.SteamAppId == null
                                          && d.EpicAppId == null
                                          && d.Service == keyLower)
                                 .ExecuteDeleteAsync(stoppingToken),
@@ -2591,12 +2577,12 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         // Drop the prefill "Cached" badge rows for this entity. Only the Steam scope can
                         // match one: a prefill row carries a Steam app id and nothing else. Left behind,
                         // the prefill game picker keeps calling the game cached and the daemon skips it
-                        // on the next run, though the files that row recorded are gone.
-                        prefillDepotsDeleted = scope == EvictionScope.Steam
-                            ? await context.PrefillCachedDepots
-                                .Where(depot => depot.AppId == long.Parse(key))
-                                .ExecuteDeleteAsync(stoppingToken)
-                            : 0;
+                        // on the next run, though the files that row recorded are gone. Step 2 of this
+                        // transaction deleted the evicted downloads that proved them gone, so the depot
+                        // ids were read before Step 1.
+                        prefillDepotsDeleted = await context.PrefillCachedDepots
+                            .Where(depot => evictedDepotIds.Contains(depot.Id))
+                            .ExecuteDeleteAsync(stoppingToken);
 
                         await transaction.CommitAsync(stoppingToken);
                     }
@@ -3195,12 +3181,12 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     {
         int totalEvicted = 0;
 
-        // Steam: rows matched by GameAppId (EpicAppId is null). Exclude named (Blizzard/Riot) rows
-        // (GameAppId==0 && Service set) - those are handled by the named arm below.
+        // Steam: rows matched by SteamAppId (EpicAppId is null). Exclude named (Blizzard/Riot) rows
+        // (SteamAppId==0 && Service set) - those are handled by the named arm below.
         var unevictedSteamGameIds = await context.CachedGameDetections
             .Where(g => !g.IsEvicted && g.EpicAppId == null
-                && !(g.GameAppId == 0 && g.Service != null && g.GameName != ""))
-            .Select(g => g.GameAppId)
+                && !(g.SteamAppId == 0 && g.Service != null && g.GameName != ""))
+            .Select(g => g.SteamAppId)
             .ToListAsync(ct);
 
         if (unevictedSteamGameIds.Count > 0)
@@ -3215,10 +3201,10 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             // Letting 0 through would flag every named (Blizzard/Riot/Xbox) row evicted whenever the
             // unrelated App 0 Downloads happened to be all evicted.
             var steamGamesToEvict = await context.Downloads
-                .Where(d => d.GameAppId != null
-                         && d.GameAppId > 0
-                         && unevictedSteamGameIds.Contains(d.GameAppId.Value))
-                .GroupBy(d => d.GameAppId!.Value)
+                .Where(d => d.SteamAppId != null
+                         && d.SteamAppId > 0
+                         && unevictedSteamGameIds.Contains(d.SteamAppId.Value))
+                .GroupBy(d => d.SteamAppId!.Value)
                 .Where(g => g.Any(d => d.IsEvicted)
                          && g.All(d => d.IsEvicted || (d.CacheHitBytes == 0 && d.CacheMissBytes == 0)))
                 .Select(g => g.Key)
@@ -3227,7 +3213,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             if (steamGamesToEvict.Count > 0)
             {
                 var steamUpdated = await context.CachedGameDetections
-                    .Where(g => g.EpicAppId == null && steamGamesToEvict.Contains(g.GameAppId))
+                    .Where(g => g.EpicAppId == null && steamGamesToEvict.Contains(g.SteamAppId))
                     .ExecuteUpdateAsync(s => s.SetProperty(g => g.IsEvicted, true), ct);
 
                 totalEvicted += steamUpdated;
@@ -3267,9 +3253,11 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             }
         }
 
-        // Named (Blizzard/Riot): rows matched by (Service, GameName); GameAppId always 0.
+        // Named (Blizzard/Riot/Xbox): rows matched by (Service, GameKey); SteamAppId always 0. A
+        // renamed game's rows under both names are one game and two editions sharing a title stay
+        // two. A Download or row without a key belongs to no game here.
         var unevictedNamedRows = await context.CachedGameDetections
-            .Where(g => !g.IsEvicted && g.EpicAppId == null && g.GameAppId == 0 && g.Service != null && g.GameName != "")
+            .Where(g => !g.IsEvicted && g.EpicAppId == null && g.SteamAppId == 0 && g.Service != null && g.GameName != "")
             .Select(g => new { Service = g.Service!.ToLower(), g.GameName })
             .ToListAsync(ct);
 
@@ -3277,34 +3265,49 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         {
             var unevictedNamedServices = unevictedNamedRows.Select(g => g.Service).Distinct().ToList();
 
-            // (Service, GameName) groups where every named Download is now evicted.
-            var namedGroupsAllEvicted = await context.Downloads
-                .Where(d => d.GameAppId == null
+            // (Service, GameName, key) groups of named Downloads with their evicted and live row counts;
+            // a zero-byte row is neither.
+            var nameKeyCounts = await context.Downloads
+                .Where(d => d.SteamAppId == null
                          && d.EpicAppId == null
                          && d.Service != null
                          && d.GameName != null
+                         && (d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId) != null
                          && unevictedNamedServices.Contains(d.Service!.ToLower()))
-                .GroupBy(d => new { Service = d.Service!.ToLower(), GameName = d.GameName! })
-                .Where(g => g.Any(d => d.IsEvicted)
-                         && g.All(d => d.IsEvicted || (d.CacheHitBytes == 0 && d.CacheMissBytes == 0)))
-                .Select(g => new { g.Key.Service, g.Key.GameName })
+                .GroupBy(d => new
+                {
+                    Service = d.Service!.ToLower(),
+                    GameName = d.GameName!,
+                    GameKey = d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId
+                })
+                .Select(g => new
+                {
+                    g.Key.Service,
+                    g.Key.GameName,
+                    g.Key.GameKey,
+                    EvictedCount = g.Count(d => d.IsEvicted),
+                    LiveCount = g.Count(d => !d.IsEvicted && (d.CacheHitBytes != 0 || d.CacheMissBytes != 0))
+                })
                 .ToListAsync(ct);
 
-            var evictTargets = namedGroupsAllEvicted
-                .Select(x => (x.Service, x.GameName))
+            // A game is all evicted when none of its groups holds a live row and one holds an evicted row.
+            var evictTargets = nameKeyCounts
+                .GroupBy(group => NamedGameKey.For(group.Service, group.GameKey!))
+                .Where(game => game.Any(group => group.EvictedCount > 0) && game.All(group => group.LiveCount == 0))
+                .Select(game => game.Key)
                 .ToHashSet();
 
             if (evictTargets.Count > 0)
             {
                 var namedRowsToEvict = await context.CachedGameDetections
-                    .Where(g => !g.IsEvicted && g.EpicAppId == null && g.GameAppId == 0 && g.Service != null && g.GameName != ""
-                        && unevictedNamedServices.Contains(g.Service!.ToLower()))
+                    .Where(g => !g.IsEvicted && g.EpicAppId == null && g.SteamAppId == 0 && g.Service != null && g.GameName != ""
+                        && (g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId) != null && unevictedNamedServices.Contains(g.Service!.ToLower()))
                     .ToListAsync(ct);
 
                 var namedUpdated = 0;
                 foreach (var row in namedRowsToEvict)
                 {
-                    if (evictTargets.Contains((row.Service!.ToLower(), row.GameName)))
+                    if (evictTargets.Contains(NamedGameKey.For(row.Service!, (row.BattleNetAppId ?? row.RiotAppId ?? row.XboxAppId)!)))
                     {
                         row.IsEvicted = true;
                         namedUpdated++;
@@ -3316,7 +3319,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     await context.SaveChangesAsync(ct);
                     totalEvicted += namedUpdated;
                     logger.LogInformation(
-                        "[GameDetection] Marked {Count} named (Blizzard/Riot) games as evicted - all Downloads now evicted",
+                        "[GameDetection] Marked {Count} named (Blizzard/Riot/Xbox) games as evicted - all Downloads now evicted",
                         namedUpdated);
                 }
             }
@@ -3349,7 +3352,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         }
 
         var servicesToEvict = await context.Downloads
-            .Where(d => d.GameAppId == null
+            .Where(d => d.SteamAppId == null
                      && d.EpicAppId == null
                      && d.Service != null
                      && (d.CacheHitBytes > 0 || d.CacheMissBytes > 0)
@@ -3391,7 +3394,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     /// than the stale <see cref="CachedServiceDetection.CacheFilesFound"/> snapshot column (which the
     /// eviction scan never updates and the absence→evict path zeroes), so a re-cached service self-heals
     /// within the eviction scan instead of waiting for the next full detection scan.
-    /// Services DO join Downloads via the <c>Service</c> string (GameAppId/EpicAppId both null).
+    /// Services DO join Downloads via the <c>Service</c> string (SteamAppId/EpicAppId both null).
     /// </summary>
     public static async Task<int> UnevictCachedServiceDetectionsAsync(
         AppDbContext context,
@@ -3435,7 +3438,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         string key,
         CancellationToken stoppingToken,
         Guid? operationId = null,
-        string? namedGameName = null)
+        string? namedGameName = null,
+        string? namedGameKey = null)
     {
         // Revalidate immediately before mutation, same as the bulk path.
         var capabilityDenial = _capabilityService.CheckAllCanMapLogicalObjects();
@@ -3468,17 +3472,22 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             // from inside CompleteOperation) and a cleanup lambda that removes the terminal-state holder.
             cts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             var terminalState = new EvictionRemovalTerminalState();
+            var selfStartSelection = new EvictionRemovalMetadata
+            {
+                Scope = scope.ToString().ToLowerInvariant(),
+                Key = key,
+                GameName = namedGameName
+            };
+            if (scope == EvictionScope.Named)
+            {
+                selfStartSelection.GameKey = namedGameKey;
+            }
             Guid selfRegisteredId = default;
             selfRegisteredId = _operationTracker.RegisterOperation(
                 OperationType.EvictionRemoval,
                 $"Eviction Removal ({scope}: {key})",
                 cts,
-                new EvictionRemovalMetadata
-                {
-                    Scope = scope.ToString().ToLowerInvariant(),
-                    Key = key,
-                    GameName = namedGameName
-                },
+                selfStartSelection,
                 onTerminalCleanup: () => _evictionRemovalTerminalStates.TryRemove(selfRegisteredId, out _),
                 // Terminal EvictionRemovalComplete fires EXACTLY ONCE from inside CompleteOperation.
                 onTerminalEmit: BuildTerminalEmit(() => selfRegisteredId, terminalState),
@@ -3491,7 +3500,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 new EvictionRemovalStarted("signalr.evictionRemove.starting.entity", operationId.Value,
                     new Dictionary<string, object?> { ["scope"] = scope.ToString(), ["key"] = key },
                     GameName: scope == EvictionScope.Named ? namedGameName : null,
-                    EpicAppId: scope == EvictionScope.Epic ? key : null));
+                    EpicAppId: scope == EvictionScope.Epic ? key : null,
+                    GameKey: scope == EvictionScope.Named ? namedGameKey : null));
         }
 
         var opId = operationId.Value;
@@ -3599,20 +3609,28 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             bool anyRemaining = scope switch
             {
                 EvictionScope.Steam => await context.Downloads
-                    .AnyAsync(d => d.GameAppId == long.Parse(key) && d.EpicAppId == null, stoppingToken),
+                    .AnyAsync(d => d.SteamAppId == long.Parse(key) && d.EpicAppId == null, stoppingToken),
                 EvictionScope.Epic => await context.Downloads
                     .AnyAsync(d => d.EpicAppId == key, stoppingToken),
+                // The log step above refused a named selection without its key.
                 EvictionScope.Named => await context.Downloads
-                    .AnyAsync(d => d.GameAppId == null
-                                && d.EpicAppId == null
-                                && d.Service == keyLower
-                                && d.GameName == namedGameName, stoppingToken),
+                    .WhereNamedGame(keyLower, selection.GameKey!)
+                    .AnyAsync(stoppingToken),
                 EvictionScope.Service => await context.Downloads
-                    .AnyAsync(d => d.GameAppId == null
+                    .AnyAsync(d => d.SteamAppId == null
                                 && d.EpicAppId == null
                                 && d.Service == keyLower, stoppingToken),
                 _ => false
             };
+
+            // Named detection rows always carry SteamAppId == 0 (never null) and EpicAppId == null.
+            // Identity is (Service, GameKey); Service is stored lowercase.
+            var namedDetectionRows = context.CachedGameDetections
+                .Where(g => g.SteamAppId == 0
+                         && g.EpicAppId == null
+                         && g.Service != null
+                         && g.Service.ToLower() == keyLower
+                         && (g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId) == selection.GameKey);
 
             int detectionRowsChanged;
             bool deletedActiveDetectionRow = false;
@@ -3627,19 +3645,14 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 {
                     EvictionScope.Steam => await context.CachedGameDetections
                         .AnyAsync(g => !g.IsEvicted
-                                    && g.GameAppId == long.Parse(key)
+                                    && g.SteamAppId == long.Parse(key)
                                     && g.EpicAppId == null, stoppingToken),
 
                     EvictionScope.Epic => await context.CachedGameDetections
                         .AnyAsync(g => !g.IsEvicted && g.EpicAppId == key, stoppingToken),
 
-                    EvictionScope.Named => await context.CachedGameDetections
-                        .AnyAsync(g => !g.IsEvicted
-                                    && g.GameAppId == 0
-                                    && g.EpicAppId == null
-                                    && g.Service != null
-                                    && g.Service.ToLower() == keyLower
-                                    && g.GameName == namedGameName, stoppingToken),
+                    EvictionScope.Named => await namedDetectionRows
+                        .AnyAsync(g => !g.IsEvicted, stoppingToken),
 
                     EvictionScope.Service => await context.CachedServiceDetections
                         .AnyAsync(s => !s.IsEvicted && s.ServiceName == keyLower, stoppingToken),
@@ -3650,21 +3663,14 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 detectionRowsChanged = scope switch
                 {
                     EvictionScope.Steam => await context.CachedGameDetections
-                        .Where(g => g.GameAppId == long.Parse(key) && g.EpicAppId == null)
+                        .Where(g => g.SteamAppId == long.Parse(key) && g.EpicAppId == null)
                         .ExecuteDeleteAsync(stoppingToken),
 
                     EvictionScope.Epic => await context.CachedGameDetections
                         .Where(g => g.EpicAppId == key)
                         .ExecuteDeleteAsync(stoppingToken),
 
-                    // Named detection rows always carry GameAppId == 0 (never null) and EpicAppId == null;
-                    // identity is (Service, GameName). Service is stored lowercase, GameName case-sensitive.
-                    EvictionScope.Named => await context.CachedGameDetections
-                        .Where(g => g.GameAppId == 0
-                                 && g.EpicAppId == null
-                                 && g.Service != null
-                                 && g.Service.ToLower() == keyLower
-                                 && g.GameName == namedGameName)
+                    EvictionScope.Named => await namedDetectionRows
                         .ExecuteDeleteAsync(stoppingToken),
 
                     EvictionScope.Service => await context.CachedServiceDetections
@@ -3680,7 +3686,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 {
                     EvictionScope.Steam => await context.CachedGameDetections
                         .Where(g => g.IsEvicted
-                                 && g.GameAppId == long.Parse(key)
+                                 && g.SteamAppId == long.Parse(key)
                                  && g.EpicAppId == null)
                         .ExecuteUpdateAsync(g => g.SetProperty(x => x.IsEvicted, false), stoppingToken),
 
@@ -3688,13 +3694,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         .Where(g => g.IsEvicted && g.EpicAppId == key)
                         .ExecuteUpdateAsync(g => g.SetProperty(x => x.IsEvicted, false), stoppingToken),
 
-                    EvictionScope.Named => await context.CachedGameDetections
-                        .Where(g => g.IsEvicted
-                                 && g.GameAppId == 0
-                                 && g.EpicAppId == null
-                                 && g.Service != null
-                                 && g.Service.ToLower() == keyLower
-                                 && g.GameName == namedGameName)
+                    EvictionScope.Named => await namedDetectionRows
+                        .Where(g => g.IsEvicted)
                         .ExecuteUpdateAsync(g => g.SetProperty(x => x.IsEvicted, false), stoppingToken),
 
                     EvictionScope.Service => await context.CachedServiceDetections
@@ -3853,12 +3854,12 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         IReadOnlyList<ResolvedDatasource> datasources,
         bool reportProgress,
         CancellationToken stoppingToken,
-        string? namedGameName = null)
+        string? namedGameKey = null)
     {
         // Npgsql cannot translate string.Equals(..., StringComparison.OrdinalIgnoreCase);
         // service names are stored lowercase, so lowercasing `key` here lets the
         // EvictionScope.Service / EvictionScope.Named branches use plain `==` in the LINQ.
-        // For Named scope `key` is the lowercased service; the game name is in `namedGameName`.
+        // For Named scope `key` is the lowercased service and the game is `namedGameKey`.
         var keyLower = key.ToLowerInvariant();
 
         try
@@ -3868,7 +3869,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             {
                 EvictionScope.Steam => await context.Downloads
                     .Where(d => d.IsEvicted
-                             && d.GameAppId == long.Parse(key)
+                             && d.SteamAppId == long.Parse(key)
                              && d.EpicAppId == null)
                     .Select(d => d.Id)
                     .ToListAsync(stoppingToken),
@@ -3879,17 +3880,14 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     .ToListAsync(stoppingToken),
 
                 EvictionScope.Named => await context.Downloads
-                    .Where(d => d.IsEvicted
-                             && d.GameAppId == null
-                             && d.EpicAppId == null
-                             && d.Service == keyLower
-                             && d.GameName == namedGameName)
+                    .Where(d => d.IsEvicted)
+                    .WhereNamedGame(keyLower, namedGameKey!)
                     .Select(d => d.Id)
                     .ToListAsync(stoppingToken),
 
                 EvictionScope.Service => await context.Downloads
                     .Where(d => d.IsEvicted
-                             && d.GameAppId == null
+                             && d.SteamAppId == null
                              && d.EpicAppId == null
                              && d.Service == keyLower)
                     .Select(d => d.Id)
@@ -3920,7 +3918,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             {
                 EvictionScope.Steam => await context.Downloads
                     .Where(d => d.IsEvicted
-                             && d.GameAppId == long.Parse(key)
+                             && d.SteamAppId == long.Parse(key)
                              && d.EpicAppId == null
                              && d.DepotId != null)
                     .Select(d => d.DepotId!.Value)
@@ -3934,19 +3932,15 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     .ToListAsync(stoppingToken),
 
                 EvictionScope.Named => await context.Downloads
-                    .Where(d => d.IsEvicted
-                             && d.GameAppId == null
-                             && d.EpicAppId == null
-                             && d.Service == keyLower
-                             && d.GameName == namedGameName
-                             && d.DepotId != null)
+                    .Where(d => d.IsEvicted && d.DepotId != null)
+                    .WhereNamedGame(keyLower, namedGameKey!)
                     .Select(d => d.DepotId!.Value)
                     .Distinct()
                     .ToListAsync(stoppingToken),
 
                 EvictionScope.Service => await context.Downloads
                     .Where(d => d.IsEvicted
-                             && d.GameAppId == null
+                             && d.SteamAppId == null
                              && d.EpicAppId == null
                              && d.Service == keyLower
                              && d.DepotId != null)
@@ -3974,7 +3968,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 {
                     EvictionScope.Steam => await context.Downloads
                         .Where(d => !d.IsEvicted
-                                 && d.GameAppId == long.Parse(key)
+                                 && d.SteamAppId == long.Parse(key)
                                  && d.EpicAppId == null
                                  && d.DepotId != null)
                         .Select(d => d.DepotId!.Value)
@@ -3988,19 +3982,15 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         .ToListAsync(stoppingToken),
 
                     EvictionScope.Named => await context.Downloads
-                        .Where(d => !d.IsEvicted
-                                 && d.GameAppId == null
-                                 && d.EpicAppId == null
-                                 && d.Service == keyLower
-                                 && d.GameName == namedGameName
-                                 && d.DepotId != null)
+                        .Where(d => !d.IsEvicted && d.DepotId != null)
+                        .WhereNamedGame(keyLower, namedGameKey!)
                         .Select(d => d.DepotId!.Value)
                         .Distinct()
                         .ToListAsync(stoppingToken),
 
                     EvictionScope.Service => await context.Downloads
                         .Where(d => !d.IsEvicted
-                                 && d.GameAppId == null
+                                 && d.SteamAppId == null
                                  && d.EpicAppId == null
                                  && d.Service == keyLower
                                  && d.DepotId != null)

@@ -8,7 +8,7 @@ import { createContext } from 'react';
 export interface UserPresence {
   /** True while the tab is visible and real interaction has been seen within the idle timeout. */
   isActive: boolean;
-  /** Epoch ms of the most recent interaction observed in this tab. */
+  /** Milliseconds since 1970-01-01 UTC of the most recent interaction observed in this tab. */
   lastActivityTime: number;
 }
 

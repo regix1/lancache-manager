@@ -638,7 +638,7 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
             }
 
             case EvictionRemovalMetadata e:
-                return ConflictScope.EvictionSelection(e.Scope, e.Key);
+                return ConflictScope.EvictionSelection(e);
 
             default:
                 // No metadata (global scans / detections / cache-clear / db-reset) - treat as bulk.

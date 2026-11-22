@@ -516,6 +516,31 @@ public sealed class DashboardBatchCacheContractTests
         }
     }
 
+    /// <summary>
+    /// An event's dates decide which downloads it covers and the cached batch is keyed by its id, so a
+    /// date edit expires every range. The test has no hub, so the send fails after the expiry and is caught.
+    /// </summary>
+    [Fact]
+    public async Task AnEventEditExpiresTheDashboardOnEveryRange()
+    {
+        var calls = new List<string>();
+        var batches = CreateProxy<IDashboardBatchService>((method, _) =>
+        {
+            calls.Add(method.Name);
+            return DefaultReturn(method.ReturnType);
+        });
+        using var services = new ServiceCollection()
+            .AddSingleton(batches)
+            .BuildServiceProvider();
+        var notifications = new SignalRNotificationService(
+            null!, null!, null!, null!, null!, null!,
+            NullLogger<SignalRNotificationService>.Instance,
+            services);
+
+        await notifications.NotifyAllAsync(SignalREvents.EventUpdated, new Event { Id = 7 });
+        Assert.Equal(new[] { nameof(IDashboardBatchService.InvalidateAllCache) }, calls);
+    }
+
     [Fact]
     public void CacheHitsNeverMutateTheSharedCachedInstance()
     {
@@ -750,7 +775,6 @@ public sealed class DashboardBatchCacheContractTests
         // sweep below (named arguments, custom helpers, or overloads with other parameters).
         string[] requiredCallSites =
         [
-            "await GetEventDownloadIdsAsync(eventIdList, ct)",
             "await GameNameResolver.ResolveAsync(context, [.. groupRows, .. rows], ct);",
             ".Where(m => m.IsOwner && depotIds.Contains(m.DepotId))",
             ".ToListAsync(ct)",
@@ -941,7 +965,7 @@ public sealed class DashboardBatchCacheContractTests
             "GetDashboardStatsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var batchTask = (Task<object>)getDashboardStats.Invoke(
             batchService,
-            [null, null, new List<long>(), null, new List<string>(), "show", new List<string>(), new List<ClientExclusionRule>(), CancellationToken.None])!;
+            [null, null, new List<long>(), new List<string>(),"show", new List<string>(), new List<ClientExclusionRule>(), CancellationToken.None])!;
         var batchResponse = Assert.IsType<DashboardStatsResponse>(await batchTask);
 
         var stateService = CreateProxy<IStateService>((method, _) => method.Name switch
@@ -992,7 +1016,7 @@ public sealed class DashboardBatchCacheContractTests
             "GetDashboardStatsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var batchTask = (Task<object>)getDashboardStats.Invoke(
             batchService,
-            [null, null, new List<long>(), null, new List<string>(), "show", new List<string>(), new List<ClientExclusionRule>(), CancellationToken.None])!;
+            [null, null, new List<long>(), new List<string>(),"show", new List<string>(), new List<ClientExclusionRule>(), CancellationToken.None])!;
         var batchResponse = Assert.IsType<DashboardStatsResponse>(await batchTask);
 
         var stateService = CreateProxy<IStateService>((method, _) => method.Name switch
@@ -1046,7 +1070,7 @@ public sealed class DashboardBatchCacheContractTests
 
         var serviceOptions = Assert.IsType<List<ServiceFilterOption>>(
             await InvokeSubQuery(BatchServiceOver(options), "GetServiceOptionsAsync",
-                [null, null, new List<long>(), null, new List<string>(), "show", new List<ClientExclusionRule>(), CancellationToken.None]));
+                [null, null, new List<long>(), new List<string>(),"show", new List<ClientExclusionRule>(), CancellationToken.None]));
 
         Assert.False(serviceOptions.Single(o => o.Service == "steam").HasLargeFiles);
         Assert.True(serviceOptions.Single(o => o.Service == "xboxlive").HasLargeFiles);
@@ -1075,7 +1099,7 @@ public sealed class DashboardBatchCacheContractTests
         }
 
         var section = await InvokeSubQuery(BatchServiceOver(options), "GetRecentDownloadsAsync",
-            [null, null, new List<long>(), null, new List<string>(), "show", new List<ClientExclusionRule>(), null,null, CancellationToken.None]);
+            [null, null, new List<long>(), new List<string>(),"show", new List<ClientExclusionRule>(), null,null, CancellationToken.None]);
         var rows = (List<DashboardBatchService.DashboardDownloadRow>)section
             .GetType().GetProperty("rows")!.GetValue(section)!;
 
@@ -1109,7 +1133,7 @@ public sealed class DashboardBatchCacheContractTests
 
         var filtered = Assert.IsType<DownloadTotals>(
             await InvokeSubQuery(BatchServiceOver(options), "GetFilteredDownloadTotalsAsync",
-                [null, null, new List<long>(), null, new List<string>(), "show", new List<ClientExclusionRule>(), null,"10.0.0.1", CancellationToken.None]));
+                [null, null, new List<long>(), new List<string>(),"show", new List<ClientExclusionRule>(), null,"10.0.0.1", CancellationToken.None]));
 
         Assert.Equal(400, filtered.CacheHitBytes);
         Assert.Equal(100, filtered.CacheMissBytes);
@@ -1117,7 +1141,7 @@ public sealed class DashboardBatchCacheContractTests
 
         var plain = Assert.IsType<DownloadTotals>(
             await InvokeSubQuery(BatchServiceOver(options), "GetDownloadTotalsAsync",
-                [null, null, new List<long>(), null, new List<string>(), "show", new List<ClientExclusionRule>(), CancellationToken.None]));
+                [null, null, new List<long>(), new List<string>(),"show", new List<ClientExclusionRule>(), CancellationToken.None]));
 
         Assert.Equal(1000, plain.CacheHitBytes);
         Assert.Equal(1000, plain.CacheMissBytes);
@@ -1146,7 +1170,7 @@ public sealed class DashboardBatchCacheContractTests
 
         var totals = Assert.IsType<DownloadTotals>(
             await InvokeSubQuery(BatchServiceOver(options), "GetFilteredDownloadTotalsAsync",
-                [null, null, new List<long>(), null, new List<string>(), "show", new List<ClientExclusionRule>(), null,"10.0.0.1,10.0.0.2", CancellationToken.None]));
+                [null, null, new List<long>(), new List<string>(),"show", new List<ClientExclusionRule>(), null,"10.0.0.1,10.0.0.2", CancellationToken.None]));
 
         Assert.Equal(400, totals.CacheHitBytes);
         Assert.Equal(2, totals.Count);
@@ -1169,7 +1193,7 @@ public sealed class DashboardBatchCacheContractTests
             IsActive = isActive
         };
 
-    private static DashboardBatchService BatchServiceWith(
+    internal static DashboardBatchService BatchServiceWith(
         BlockingDbContexts contexts,
         MemoryCache cache)
     {
@@ -1279,7 +1303,7 @@ public sealed class DashboardBatchCacheContractTests
             => Task.FromResult(new AppDbContext(options));
     }
 
-    private static T CreateProxy<T>(Func<MethodInfo, object?[]?, object?> handler) where T : class
+    internal static T CreateProxy<T>(Func<MethodInfo, object?[]?, object?> handler) where T : class
     {
         var proxy = DispatchProxy.Create<T, ProxyDispatch<T>>();
         ((ProxyDispatch<T>)(object)proxy).Handler = handler;

@@ -212,9 +212,8 @@ public sealed class SpeedActivityTests
         Assert.Equal(emptyRevision, rawEmptyAgain.Revision);
     }
 
-    // The tracker's resolved flag decides the name tier, not how the title reads: a game whose title
-    // is its service's label keeps its own row, and a title the lookup did not find stays on the
-    // service row.
+    // The store key decides the game tier, not how the title reads: a game whose title is its
+    // service's label keeps its own row, and a row the lookup did not resolve stays on the service row.
     [Fact]
     public async Task ResolvedFlagDecidesTheNameTierAsync()
     {
@@ -246,15 +245,57 @@ public sealed class SpeedActivityTests
             game.DepotId = 0;
             game.GameName = "Riot Games";
             game.GameNameResolved = i == 0;
+            game.RiotAppId = i == 0 ? "valorant" : null;
             game.Sources[0].DepotIds = [];
         }
         await tracker.AcceptNativeSnapshotAsync(frame, runId, CancellationToken.None);
 
         var games = tracker.GetCurrentSnapshot().GameSpeeds;
         var named = Assert.Single(games, game => game.ClientIp == "10.0.0.5");
-        Assert.Equal("riot|10.0.0.5|name:riot games", named.Key);
+        Assert.Equal("riot|10.0.0.5|riot:valorant", named.Key);
         Assert.True(named.GameNameResolved);
         Assert.Equal("riot|10.0.0.6|service", Assert.Single(games, game => game.ClientIp == "10.0.0.6").Key);
+    }
+
+    // Two Xbox games that share a title are two downloads: the product id is the identity.
+    [Fact]
+    public async Task XboxGamesSharingATitleKeepOneRowPerProductIdAsync()
+    {
+        var clock = new MutableClock(new DateTimeOffset(Now));
+        var datasources = PrimaryDatasources();
+        var tracker = CacheScanGateHarness.TrackerWith(new DownloadSpeedSnapshot
+        {
+            Version = 2,
+            StreamId = "public-stream",
+            TimestampUtc = Now,
+            WindowSeconds = 2,
+        }, [], clock, datasources);
+        var runId = Guid.NewGuid();
+        CacheScanGateHarness.SetField(tracker, "_currentRunId", runId);
+        CacheScanGateHarness.SetField(tracker, "_runSources", new Dictionary<Guid, Dictionary<string, string>>
+        {
+            [runId] = CacheScanGateHarness.CaptureRoots(datasources),
+        });
+
+        var frame = Snapshot(Now.AddSeconds(2), Now.AddSeconds(15), isAvailable: true);
+        frame.StreamId = string.Empty;
+        frame.Revision = 1;
+        frame.GameSpeeds.Add(Snapshot(Now.AddSeconds(2), Now.AddSeconds(15), isAvailable: true).GameSpeeds[0]);
+        for (var i = 0; i < frame.GameSpeeds.Count; i++)
+        {
+            var game = frame.GameSpeeds[i];
+            game.Service = "xboxlive";
+            game.ClientIp = "10.0.0.5";
+            game.DepotId = 0;
+            game.GameName = "Halo";
+            game.GameNameResolved = true;
+            game.XboxAppId = i == 0 ? "9N1" : "9N2";
+            game.Sources[0].DepotIds = [];
+        }
+        await tracker.AcceptNativeSnapshotAsync(frame, runId, CancellationToken.None);
+
+        var keys = tracker.GetCurrentSnapshot().GameSpeeds.Select(game => game.Key).Order(StringComparer.Ordinal);
+        Assert.Equal(["xboxlive|10.0.0.5|xbox:9N1", "xboxlive|10.0.0.5|xbox:9N2"], keys);
     }
 
     [Fact]
@@ -559,14 +600,14 @@ public sealed class SpeedActivityTests
         mapped.StreamId = string.Empty;
         mapped.Revision = 1;
         mapped.GameSpeeds[0].Key = "steam|10.0.0.5|app:10";
-        mapped.GameSpeeds[0].GameAppId = 10;
+        mapped.GameSpeeds[0].SteamAppId = 10;
         mapped.GameSpeeds[0].DepotId = 0;
         mapped.GameSpeeds[0].Sources[0].DepotIds = [100, 200];
         await tracker.AcceptNativeSnapshotAsync(mapped, secondRun, CancellationToken.None);
 
         var game = Assert.Single(tracker.GetCurrentSnapshot().GameSpeeds);
         Assert.Equal("steam|10.0.0.5|app:10", game.Key);
-        Assert.Equal(10, game.GameAppId);
+        Assert.Equal(10, game.SteamAppId);
         Assert.Equal(Now.AddSeconds(20), game.ActiveUntilUtc);
         Assert.Equal(new long[] { 100, 200 }, Assert.Single(game.Sources).DepotIds);
     }

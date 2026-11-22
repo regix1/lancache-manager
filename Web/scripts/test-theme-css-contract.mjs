@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { compileToUrl, moduleUrl } from './transpile-module.mjs';
+import { compileToUrl, loadThemeService } from './transpile-module.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '../..');
@@ -85,24 +85,6 @@ test('generated theme CSS does not transition every element', () => {
   assert.doesNotMatch(source, /body\s*\*\s*\{[^}]*\btransition\s*:/s);
 });
 
-const loadThemeService = async () =>
-  compileToUrl('../src/services/theme.service.ts', {
-    '@/i18n': moduleUrl(`export default { t: (k) => k };`),
-    '../utils/constants': moduleUrl(`export const API_BASE = '/api';`),
-    '@utils/constants': moduleUrl(`export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };`),
-    '@utils/error': moduleUrl(`export const getErrorMessage = (error) => error.message;`),
-    '@utils/storage': moduleUrl(
-      `export const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };`
-    ),
-    './auth.service': moduleUrl(`export default { authMode: 'authenticated' };`),
-    './preferences.service': moduleUrl(
-      `export default { setPreference: async () => true, loadPreferences: async () => ({}) };`
-    ),
-    toml: moduleUrl(`export const parse = () => ({});`),
-    './themeSchema': await compileToUrl('../src/services/themeSchema.ts'),
-    './apiError': moduleUrl(`export const assertOk = async (response) => response;`)
-  }).then(async (url) => (await import(url)).default);
-
 /** Returns the theme color key behind the `background-color` token of the rule with this exact selector. */
 const neutralFillKey = (css, tokenKeys, selector) => {
   const start = css.indexOf(`${selector} {`);
@@ -132,7 +114,11 @@ test('neutral buttons rest on a fill that stands off the light surfaces', async 
     '.btn-field-surface:not(.is-open):not(:disabled):hover'
   );
 
-  const themes = (await loadThemeService()).getBuiltInThemes();
+  const themes = (
+    await loadThemeService({
+      './themeSchema': await compileToUrl('../src/services/themeSchema.ts')
+    })
+  ).getBuiltInThemes();
   assert.ok(
     themes.some((theme) => !theme.meta.isDark),
     'expected at least one built-in light theme'

@@ -1,22 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import i18next from 'i18next';
+import { appTranslator as translator } from './transpile-module.mjs';
 
 /**
  * The download history upgrade's failure names how many rows still wait to merge. The server sends
  * the bare key with `count`, so the sentence has to read right for one row as well as several.
  */
-
-const locale = (name) =>
-  JSON.parse(readFileSync(new URL(`../src/i18n/locales/${name}.json`, import.meta.url), 'utf8'));
-
-const translator = i18next.createInstance();
-await translator.init({
-  lng: 'en',
-  resources: { en: { translation: locale('en') }, zh: { translation: locale('zh') } },
-  interpolation: { escapeValue: false }
-});
 
 const KEY = 'signalr.downloadHistoryUpgrade.failedWithRemaining';
 

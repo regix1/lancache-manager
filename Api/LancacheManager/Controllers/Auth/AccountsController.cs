@@ -187,6 +187,19 @@ public class AccountsController : ControllerBase
             });
         }
 
+        // The switch to sign-in off deletes the accounts it finds once its mode is saved. A create whose check
+        // above read sign-in on but whose save landed after that delete is taken back here.
+        if (!_accessService.IsAuthenticationEnabled())
+        {
+            context.UserAccounts.Remove(account);
+            await context.SaveChangesAsync();
+            return Conflict(new AccountRefusalResponse
+            {
+                StageKey = AccountRefusalResponse.SignInOff,
+                Error = "Sign-in is turned off, which keeps no accounts. Turn sign-in on before creating an account"
+            });
+        }
+
         await RecordAsync(IdentityAuditEvent.AccountCreated, caller, session, account.Id);
 
         _logger.LogInformation("Account {Username} created with the {Role} role", account.Username, account.Role);

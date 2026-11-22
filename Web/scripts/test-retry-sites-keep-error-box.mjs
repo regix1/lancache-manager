@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import typescript from 'typescript';
 import React from 'react';
+import { turn } from './component-hooks.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
 import {
   bindLifted,
   findSoleNode,
@@ -31,31 +33,6 @@ const PREFILL_HOOK = 'src/components/features/prefill/hooks/usePrefillSignalR.ts
 const PREFILL_PAGE = 'src/components/features/prefill/PrefillPanel.tsx';
 const ERROR_BLOCK = 'src/components/ui/ErrorBlock.tsx';
 const MESSAGE = 'The read failed';
-
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-/** Every name `path` imports, so a stub stands in for any the test does not bind itself. */
-const importedNames = (path) =>
-  parseSource(path, typescript.ScriptKind.TSX)
-    .statements.filter(typescript.isImportDeclaration)
-    .flatMap((declaration) => {
-      const clause = declaration.importClause;
-      if (!clause || clause.isTypeOnly) return [];
-      const names = clause.name ? [clause.name.text] : [];
-      const bindings = clause.namedBindings;
-      if (bindings && typescript.isNamedImports(bindings))
-        names.push(
-          ...bindings.elements
-            .filter((element) => !element.isTypeOnly)
-            .map((element) => element.name.text)
-        );
-      return names;
-    });
 
 /** One component's hooks; `draw` starts a render and hands back the effects it asked for. */
 const hookStore = () => {
@@ -110,13 +87,11 @@ const hookStore = () => {
 
 const Button = stub('Button');
 
-const turn = () => new Promise((resolve) => setImmediate(resolve));
-
 /** The shipped error block, and the Retry buttons a drawn tree holds. */
 const errorBlockHarness = () => {
   const blockStore = hookStore();
   const ErrorBlock = make(ERROR_BLOCK, 'ErrorBlock', {
-    ...Object.fromEntries(importedNames(ERROR_BLOCK).map((name) => [name, stub(name)])),
+    ...withStubs(ERROR_BLOCK, {}),
     React: { ...React, ...blockStore.hooks },
     ...blockStore.hooks,
     useConnectionLost: () => false,
@@ -294,7 +269,7 @@ const mountRecentRun = () => {
   const block = errorBlockHarness();
   const store = hookStore();
   const RecentRun = make(RECENT_RUN, 'ScheduledPrefillRecentRun', {
-    ...Object.fromEntries(importedNames(RECENT_RUN).map((name) => [name, stub(name)])),
+    ...withStubs(RECENT_RUN, {}),
     React: { ...React, ...store.hooks },
     ...store.hooks,
     useTranslation: () => ({ t: (key) => key }),
@@ -394,7 +369,7 @@ const mountPrefill = (boxIndex) => {
     }
   }
   const usePrefillSignalR = make(PREFILL_HOOK, 'usePrefillSignalR', {
-    ...Object.fromEntries(importedNames(PREFILL_HOOK).map((name) => [name, stub(name)])),
+    ...withStubs(PREFILL_HOOK, {}),
     React: { ...React, ...store.hooks },
     ...store.hooks,
     HubConnectionBuilder: HeldHubSetup,

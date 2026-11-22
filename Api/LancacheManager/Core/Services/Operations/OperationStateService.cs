@@ -90,41 +90,6 @@ public partial class OperationStateService : ScheduledBackgroundService
         PersistState(state);
     }
 
-    public void UpdateState(string key, Dictionary<string, object> updates)
-    {
-        if (updates == null || updates.Count == 0)
-        {
-            return;
-        }
-
-        var state = GetOrCreateState(key);
-        var dataDict = state.GetDictionary();
-
-        foreach (var kvp in updates)
-        {
-            dataDict[kvp.Key] = kvp.Value;
-        }
-
-        // Convert back to JsonElement
-        var json = JsonSerializer.Serialize(dataDict);
-        state.Fields = JsonSerializer.Deserialize<JsonElement>(json);
-
-        if (updates.TryGetValue("status", out var statusObj) && statusObj is string statusString)
-        {
-            state.Status = statusString;
-        }
-
-        if (updates.TryGetValue("message", out var messageObj) && messageObj is string messageString)
-        {
-            state.Message = messageString;
-        }
-
-        state.UpdatedAt = DateTime.UtcNow;
-        state.ExpiresAt = state.UpdatedAt.AddHours(24);
-        _states[key] = state;
-        PersistState(state);
-    }
-
     public void RemoveState(string key)
     {
         if (_states.TryRemove(key, out _))
@@ -141,42 +106,6 @@ public partial class OperationStateService : ScheduledBackgroundService
             .Where(s => s.ExpiresAt > now)
             .OrderByDescending(s => s.CreatedAt)
             .ToList();
-    }
-
-    public List<OperationState> GetStatesByType(string type)
-    {
-        var now = DateTime.UtcNow;
-        return _states.Values
-            .Where(s => s.Type == type && s.ExpiresAt > now)
-            .OrderByDescending(s => s.CreatedAt)
-            .ToList();
-    }
-
-    private OperationState GetOrCreateState(string key)
-    {
-        if (_states.TryGetValue(key, out var existing))
-        {
-            return existing;
-        }
-
-        var hydrated = LoadState(key);
-        if (hydrated != null)
-        {
-            return hydrated;
-        }
-
-        var created = new OperationState
-        {
-            Key = key,
-            Type = "unknown",
-            Fields = JsonSerializer.SerializeToElement(new Dictionary<string, object>()),
-            CreatedAt = DateTime.UtcNow,
-            UpdatedAt = DateTime.UtcNow,
-            ExpiresAt = DateTime.UtcNow.AddHours(24)
-        };
-
-        _states[key] = created;
-        return created;
     }
 
     /// <summary>

@@ -26,7 +26,7 @@ const filterAndSortGames = (games: GameCacheInfo[], searchQuery: string) => {
   const filtered = games.filter(
     (game) =>
       game.game_name.toLowerCase().includes(query) ||
-      game.game_app_id.toString().includes(searchQuery) ||
+      game.steam_app_id.toString().includes(searchQuery) ||
       (game.service && game.service.toLowerCase().includes(query))
   );
 

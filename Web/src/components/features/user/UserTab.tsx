@@ -33,7 +33,7 @@ import SessionDetail from './SessionDetail';
 import SessionDialogs from './SessionDialogs';
 import AccountDetail from './AccountDetail';
 import AccountDialogs from './AccountDialogs';
-import UserListRow from './UserListRow';
+import ListRow from '@components/common/ListRow';
 import { useUserSessions } from './useUserSessions';
 import { useUserAccounts } from './useUserAccounts';
 import { useGuestThreadDefaults } from './useGuestThreadDefaults';
@@ -444,7 +444,7 @@ const UserTab: React.FC = () => {
   const activeRow = (session: Session): React.ReactNode => {
     const status = getSessionStatus(session);
     return (
-      <UserListRow
+      <ListRow
         key={session.id}
         lead={<StatusDot state={status} label={t(`activeSessions.status.${status}`)} />}
         title={sessionName(session, t)}
@@ -482,7 +482,7 @@ const UserTab: React.FC = () => {
             text: t('user.panes.list.endedExpired', { when })
           };
     return (
-      <UserListRow
+      <ListRow
         key={session.id}
         lead={<StatusDot tone={ending.tone} label={ending.label} />}
         title={sessionName(session, t)}
@@ -497,7 +497,7 @@ const UserTab: React.FC = () => {
     const live = activeSessionsOf(account.id);
     const status = live.length > 0 ? getSessionStatus(live[0]) : null;
     return (
-      <UserListRow
+      <ListRow
         key={account.id}
         lead={
           status === null ? (
@@ -727,7 +727,7 @@ const UserTab: React.FC = () => {
   const waitingPane = (list: 'sessions' | 'accounts'): React.ReactNode => {
     const owner = list === 'accounts' ? accountsState : sessionsState;
     return (
-      <div className="users-pane-body">
+      <div className="pane-body">
         {owner.loadError !== null && !owner.loading ? (
           loadErrorBlock(list)
         ) : (
@@ -740,7 +740,7 @@ const UserTab: React.FC = () => {
   const guestAccessPane = (): React.ReactNode => (
     <>
       {guestDefaultsError !== null && (
-        <div className="users-pane-body">
+        <div className="pane-body">
           <ErrorBlock
             title={t('user.guest.errors.loadDefaults')}
             message={guestDefaultsError}
@@ -769,7 +769,7 @@ const UserTab: React.FC = () => {
           availableThemes={availableThemes}
         />
       ) : (
-        <div className="users-pane-body">
+        <div className="pane-body">
           <LoadingState shape="fields" />
         </div>
       )}
@@ -808,11 +808,46 @@ const UserTab: React.FC = () => {
     // App's <main> already pads the page; a second padded container narrowed the card so the four
     // filters no longer fit a 390px phone.
     <div className="animate-fadeIn">
-      <Card padding="none" className="users-card">
-        <div className="users-split" data-phone-view={phoneView}>
-          <section className="users-list-pane" aria-label={t('user.panes.list.aria')}>
-            <div className="users-list-inner">
-              <div className="users-tools">
+      <Card padding="none" className="split-view-card">
+        <div className="split-view" data-phone-view={phoneView}>
+          <section className="split-view-list" aria-label={t('user.panes.list.aria')}>
+            <div className="split-view-list-inner">
+              {/* Page-wide settings sit above the search, which filters only the people below it. */}
+              {(guestAccessVisible || signInVisible) && (
+                <ul className="list-rows list-rows--settings">
+                  {guestAccessVisible && (
+                    <ListRow
+                      quiet
+                      lead={<DoorOpen className="list-row__icon" aria-hidden="true" />}
+                      title={t('activeSessions.access.title')}
+                      line={
+                        guestDuration === null
+                          ? null
+                          : guestModeLocked
+                            ? t('user.panes.list.guestAccessLocked', {
+                                count: guestDuration.durationHours
+                              })
+                            : t('user.panes.list.guestAccessOpen', {
+                                count: guestDuration.durationHours
+                              })
+                      }
+                      selected={shownPick?.kind === 'guestAccess'}
+                      onSelect={() => choose({ kind: 'guestAccess' })}
+                    />
+                  )}
+                  {signInVisible && (
+                    <ListRow
+                      quiet
+                      lead={<KeyRound className="list-row__icon" aria-hidden="true" />}
+                      title={t('user.panes.list.signIn')}
+                      line={t(`accessSetup.modes.${accountMode}.title`)}
+                      selected={shownPick?.kind === 'signIn'}
+                      onSelect={() => choose({ kind: 'signIn' })}
+                    />
+                  )}
+                </ul>
+              )}
+              <div className="split-view-tools">
                 <SearchInput
                   value={query}
                   onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
@@ -842,53 +877,19 @@ const UserTab: React.FC = () => {
                 />
               </div>
               <CustomScrollbar
-                className="users-list-scroll"
+                className="split-view-list-scroll"
                 maxHeight="100%"
                 paddingMode="none"
                 radius="none"
               >
-                {(guestAccessVisible || signInVisible) && (
-                  <ul className="users-rows users-rows--settings">
-                    {guestAccessVisible && (
-                      <UserListRow
-                        quiet
-                        lead={<DoorOpen className="users-row__icon" aria-hidden="true" />}
-                        title={t('activeSessions.access.title')}
-                        line={
-                          guestDuration === null
-                            ? null
-                            : guestModeLocked
-                              ? t('user.panes.list.guestAccessLocked', {
-                                  count: guestDuration.durationHours
-                                })
-                              : t('user.panes.list.guestAccessOpen', {
-                                  count: guestDuration.durationHours
-                                })
-                        }
-                        selected={shownPick?.kind === 'guestAccess'}
-                        onSelect={() => choose({ kind: 'guestAccess' })}
-                      />
-                    )}
-                    {signInVisible && (
-                      <UserListRow
-                        quiet
-                        lead={<KeyRound className="users-row__icon" aria-hidden="true" />}
-                        title={t('user.panes.list.signIn')}
-                        line={t(`accessSetup.modes.${accountMode}.title`)}
-                        selected={shownPick?.kind === 'signIn'}
-                        onSelect={() => choose({ kind: 'signIn' })}
-                      />
-                    )}
-                  </ul>
-                )}
-                <ul className="users-rows users-rows--people" aria-label={filterLabels[filter]}>
+                <ul className="list-rows list-rows--items" aria-label={filterLabels[filter]}>
                   {listContent()}
                 </ul>
               </CustomScrollbar>
               {/* With sign-in off no account exists, and the server refuses to create one; it also
                   refuses a user-role account. */}
               {authenticationEnabled && sessionType !== 'user' && (
-                <div className="users-list-foot">
+                <div className="split-view-list-foot">
                   <Button
                     variant="filled"
                     color="primary"
@@ -902,9 +903,9 @@ const UserTab: React.FC = () => {
               )}
             </div>
           </section>
-          <div className="users-detail-pane">
+          <div className="split-view-detail">
             {!isDesktop && (
-              <div className="users-back">
+              <div className="split-view-back">
                 <Button
                   variant="default"
                   size="sm"
@@ -918,7 +919,7 @@ const UserTab: React.FC = () => {
             )}
             <CustomScrollbar
               key={paneKey}
-              className="users-detail-scroll"
+              className="split-view-detail-scroll"
               maxHeight="100%"
               paddingMode="none"
               radius="none"

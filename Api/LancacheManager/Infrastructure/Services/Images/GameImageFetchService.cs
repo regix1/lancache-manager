@@ -339,8 +339,8 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         // Same filter as the Steam phase, so a trigger never starts a pass that finds nothing.
         var steamAppIds = await db.Downloads
             .AsNoTracking()
-            .Where(d => d.GameAppId != null && d.GameAppId != 0 && !string.IsNullOrEmpty(d.GameName))
-            .Select(d => d.GameAppId!.Value)
+            .Where(d => d.SteamAppId != null && d.SteamAppId != 0 && !string.IsNullOrEmpty(d.GameName))
+            .Select(d => d.SteamAppId!.Value)
             .Distinct()
             .ToListAsync(ct);
 
@@ -487,13 +487,13 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         }
     }
 
-    // Progress runs over four equal-weight bands in phase order: Steam, Epic, name-keyed, stale
+    // Progress runs over four equal-weight bands in phase order: Steam, Epic, keyed, stale
     // refresh. Each phase reports its own 0-to-1 fraction and the run maps that into the phase's
     // band, so no phase has to know where its slice of the bar starts.
     private const double PhaseBandPercent = 25;
     private const int SteamBand = 0;
     private const int EpicBand = 1;
-    private const int NameKeyedBand = 2;
+    private const int KeyedBand = 2;
     private const int StaleBand = 3;
 
     /// <summary>
@@ -619,8 +619,8 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
 
         try
         {
-            var nameKeyedDownloads = await LoadNameKeyedDownloadsAsync(db, stoppingToken);
-            var (steamMappedAppIds, steamCoveredSlugs) = ResolveNameKeyedSteamApps(nameKeyedDownloads);
+            var keyedDownloads = await LoadKeyedDownloadsAsync(db, stoppingToken);
+            var (steamMappedAppIds, steamCoveredKeys) = ResolveKeyedSteamApps(keyedDownloads);
 
             // A phase answers null when cancellation stopped it partway. The run ends there: no
             // summary log and no reporter completion, but the finally below still emits once so a
@@ -635,17 +635,17 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
             if (missingEpicCount == null) return PassEnd.Stopped;
             await ReportBandAsync(reporter, EpicBand, 1, missingEpicCount.Value, missingEpicCount.Value);
 
-            var nameKeyed = await FetchMissingNameKeyedImagesAsync(
-                scopedServices, reporter, db, client, nameKeyedDownloads, steamCoveredSlugs, InBand(NameKeyedBand), stoppingToken);
-            if (nameKeyed == null) return PassEnd.Stopped;
-            await ReportBandAsync(reporter, NameKeyedBand, 1, nameKeyed.Value.Attempted, nameKeyed.Value.Attempted);
+            var keyed = await FetchMissingKeyedImagesAsync(
+                scopedServices, reporter, db, client, keyedDownloads, steamCoveredKeys, InBand(KeyedBand), stoppingToken);
+            if (keyed == null) return PassEnd.Stopped;
+            await ReportBandAsync(reporter, KeyedBand, 1, keyed.Value.Attempted, keyed.Value.Attempted);
 
             var staleRefreshed = await RefreshStaleImagesAsync(db, client, InBand(StaleBand), stoppingToken);
             if (staleRefreshed == null) return PassEnd.Stopped;
 
             _logger.LogInformation(
-                "[GameImageFetch] Complete: {NewSteam} new Steam, {NewEpic} new Epic, {NewNameKeyed} new Blizzard/Riot, {Stale} refreshed",
-                missingSteamCount.Value, missingEpicCount.Value, nameKeyed.Value.Stored, staleRefreshed.Value);
+                "[GameImageFetch] Complete: {NewSteam} new Steam, {NewEpic} new Epic, {NewKeyed} new Blizzard/Riot, {Stale} refreshed",
+                missingSteamCount.Value, missingEpicCount.Value, keyed.Value.Stored, staleRefreshed.Value);
 
             return PassEnd.Finished;
         }
@@ -669,78 +669,79 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
     }
 
     /// <summary>
-    /// Reads the name-keyed (Blizzard/Riot/Xbox) downloads once for the whole run: the Steam phase
-    /// needs the ones that also exist on Steam, and the name-keyed phase needs all of them.
+    /// Reads the keyed (Blizzard/Riot/Xbox) downloads once for the whole run, each with its game
+    /// key (product code, patchline or Store product id): the Steam phase needs the ones that also
+    /// exist on Steam, and the keyed phase needs all of them.
     /// </summary>
-    private static async Task<List<(string Service, string GameName)>> LoadNameKeyedDownloadsAsync(
+    private static async Task<List<(string Service, string GameKey)>> LoadKeyedDownloadsAsync(
         AppDbContext db,
         CancellationToken ct)
     {
         var rows = await db.Downloads
             .AsNoTracking()
-            .Where(d => d.GameAppId == null
-                && !string.IsNullOrEmpty(d.GameName)
+            .Where(d => d.SteamAppId == null
+                && (d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId) != null
                 && (d.Service == "blizzard" || d.Service == "battle.net" || d.Service == "battlenet"
                     || d.Service == "riot" || d.Service == "riotgames"
                     || d.Service == "xbox" || d.Service == "xboxlive" || d.Service == "microsoft"))
-            .Select(d => new { d.Service, d.GameName })
+            .Select(d => new { d.Service, GameKey = d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId })
             .Distinct()
             .ToListAsync(ct);
 
-        return rows.Select(r => (r.Service, GameName: r.GameName!)).ToList();
+        return rows.Select(r => (r.Service, GameKey: r.GameKey!)).ToList();
     }
 
     /// <summary>
-    /// Name-keyed downloads have GameAppId == null but some of those games ALSO exist on Steam.
+    /// Keyed downloads have SteamAppId == null but some of those games ALSO exist on Steam.
     /// Resolving them up front lets them ride the SAME Steam fetch path ("Steam-first"): the row lands
     /// under Service="steam", AppId=&lt;steamAppId&gt; and reuses all the Steam CDN/store URL logic.
     /// </summary>
     /// <returns>
     /// The Steam appIds to fetch on top of the ones the Downloads table already carries, and the
-    /// (canonical service, slug) pairs the name-keyed phase must skip because Steam now covers them.
+    /// (canonical service, game key) pairs Steam now covers.
     /// </returns>
-    private static (List<long> SteamAppIds, HashSet<(string Service, string Slug)> CoveredSlugs) ResolveNameKeyedSteamApps(
-        IReadOnlyList<(string Service, string GameName)> nameKeyedDownloads)
+    private static (List<long> SteamAppIds, HashSet<(string Service, string GameKey)> CoveredKeys) ResolveKeyedSteamApps(
+        IReadOnlyList<(string Service, string GameKey)> keyedDownloads)
     {
         var steamAppIds = new List<long>();
-        var coveredSlugs = new HashSet<(string Service, string Slug)>();
+        var coveredKeys = new HashSet<(string Service, string GameKey)>();
 
-        foreach (var t in nameKeyedDownloads)
+        foreach (var t in keyedDownloads)
         {
-            var steamAppId = NameKeyedSteamAppIds.TryGetSteamAppId(t.Service, t.GameName);
+            var steamAppId = SteamAppIds.TryGetSteamAppId(t.Service, t.GameKey);
             if (steamAppId == null) continue;
 
             steamAppIds.Add(steamAppId.Value);
-            var canonicalService = NameKeyedBannerSource.NormalizeService(t.Service);
+            var canonicalService = BannerSource.NormalizeService(t.Service);
             if (canonicalService != null)
             {
-                coveredSlugs.Add((canonicalService, NameKeyedBannerSource.Slug(t.GameName)));
+                coveredKeys.Add((canonicalService, t.GameKey));
             }
         }
 
-        return (steamAppIds, coveredSlugs);
+        return (steamAppIds, coveredKeys);
     }
 
     /// <summary>
     /// Fetches a banner for every Steam appId in the Downloads table that has no GameImage row yet,
-    /// plus the name-keyed games that resolved to a Steam appId.
+    /// plus the keyed games that resolved to a Steam appId.
     /// </summary>
     /// <returns>How many images the phase set out to fetch, or null when cancellation stopped it.</returns>
     private async Task<int?> FetchMissingSteamImagesAsync(
         AppDbContext db,
         HttpClient client,
-        IReadOnlyList<long> nameKeyedSteamAppIds,
+        IReadOnlyList<long> keyedSteamAppIds,
         ReportPhaseProgress report,
         CancellationToken ct)
     {
         var steamAppIds = await db.Downloads
             .AsNoTracking()
-            .Where(d => d.GameAppId != null && d.GameAppId != 0 && !string.IsNullOrEmpty(d.GameName))
-            .Select(d => d.GameAppId!.Value)
+            .Where(d => d.SteamAppId != null && d.SteamAppId != 0 && !string.IsNullOrEmpty(d.GameName))
+            .Select(d => d.SteamAppId!.Value)
             .Distinct()
             .ToListAsync(ct);
 
-        steamAppIds.AddRange(nameKeyedSteamAppIds);
+        steamAppIds.AddRange(keyedSteamAppIds);
 
         var existingSteamIds = await db.GameImages
             .AsNoTracking()
@@ -793,8 +794,8 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         // Pre-load download depot IDs per app (for Strategy 2 fallback)
         var downloadDepotMap = await db.Downloads
             .AsNoTracking()
-            .Where(d => d.GameAppId != null && missingAppIdLongs.Contains(d.GameAppId.Value) && d.DepotId.HasValue)
-            .Select(d => new { AppId = d.GameAppId!.Value, DepotId = d.DepotId!.Value })
+            .Where(d => d.SteamAppId != null && missingAppIdLongs.Contains(d.SteamAppId.Value) && d.DepotId.HasValue)
+            .Select(d => new { AppId = d.SteamAppId!.Value, DepotId = d.DepotId!.Value })
             .Distinct()
             .ToListAsync(ct);
 
@@ -871,70 +872,71 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
     }
 
     /// <summary>
-    /// Fetches banners for downloads identified only by GameName (Blizzard/Riot/Xbox), stored under
-    /// (AppId = slug(GameName), Service = "blizzard"|"riot"|"xbox"). Source URLs come from the curated
-    /// official-CDN banner map keyed on the exact GameName (Blizzard/Riot) or from the DisplayCatalog
-    /// ImageUrl (Xbox). Games in <paramref name="steamCoveredSlugs"/> are SKIPPED - they render
-    /// Steam's header.jpg (Steam-first), so only unmapped name-keyed games fall back to the curated
-    /// or DisplayCatalog banner.
+    /// Fetches banners for downloads that carry a game key and no Steam appId (Blizzard/Riot/Xbox),
+    /// stored under (AppId = game key, Service = "blizzard"|"riot"|"xbox"). Source URLs come from the
+    /// curated banner map keyed by product code or patchline (Blizzard/Riot) or from the
+    /// DisplayCatalog ImageUrl of the Store product id (Xbox). Blizzard and Riot games in
+    /// <paramref name="steamCoveredKeys"/> are SKIPPED - they render Steam's header.jpg
+    /// (Steam-first), with the shipped banner behind it.
     /// </summary>
     /// <returns>
     /// How many images the phase set out to fetch and how many it stored, or null when canceled.
     /// </returns>
-    private async Task<(int Attempted, int Stored)?> FetchMissingNameKeyedImagesAsync(
+    private async Task<(int Attempted, int Stored)?> FetchMissingKeyedImagesAsync(
         IServiceProvider scopedServices,
         ScheduledRunReporter? reporter,
         AppDbContext db,
         HttpClient client,
-        IReadOnlyList<(string Service, string GameName)> nameKeyedDownloads,
-        HashSet<(string Service, string Slug)> steamCoveredSlugs,
+        IReadOnlyList<(string Service, string GameKey)> keyedDownloads,
+        HashSet<(string Service, string GameKey)> steamCoveredKeys,
         ReportPhaseProgress report,
         CancellationToken ct)
     {
         await BackfillXboxBannerUrlsAsync(scopedServices, reporter, ct);
 
-        var xboxImageUrlBySlug = await LoadXboxBannerUrlsBySlugAsync(db, nameKeyedDownloads, ct);
+        var xboxImageUrlByProductId = await LoadXboxBannerUrlsByProductIdAsync(db, keyedDownloads, ct);
 
-        var nameKeyedJobs = nameKeyedDownloads
+        var keyedJobs = keyedDownloads
             .Select(t =>
             {
-                var service = NameKeyedBannerSource.NormalizeService(t.Service);
-                var slug = NameKeyedBannerSource.Slug(t.GameName);
-                var url = service == NameKeyedBannerSource.XboxService
-                    ? (xboxImageUrlBySlug.TryGetValue(slug, out var xboxUrl) ? xboxUrl : null)
-                    : NameKeyedBannerSource.TryGetUrl(t.Service, t.GameName);
-                return new { Service = service, Slug = slug, Url = url };
+                var service = BannerSource.NormalizeService(t.Service);
+                var url = service == BannerSource.XboxService
+                    ? (xboxImageUrlByProductId.TryGetValue(t.GameKey, out var xboxUrl) ? xboxUrl : null)
+                    : BannerSource.TryGetUrl(t.Service, t.GameKey);
+                return new { Service = service, t.GameKey, Url = url };
             })
+            // An Xbox game also stores its own art, so a failed Steam fetch still leaves a banner;
+            // the serve route answers the stored Steam header first.
             .Where(j => j.Service != null && j.Url != null
-                && !steamCoveredSlugs.Contains((j.Service!, j.Slug)))
-            .GroupBy(j => (j.Service!, j.Slug))
+                && (j.Service == BannerSource.XboxService || !steamCoveredKeys.Contains((j.Service!, j.GameKey))))
+            .GroupBy(j => (j.Service!, j.GameKey))
             .Select(g => g.First())
             .ToList();
 
-        var existingNameKeyedIds = await db.GameImages
+        var existingKeyedIds = await db.GameImages
             .AsNoTracking()
-            .Where(g => g.Service == NameKeyedBannerSource.BlizzardService
-                || g.Service == NameKeyedBannerSource.RiotService
-                || g.Service == NameKeyedBannerSource.XboxService)
+            .Where(g => g.Service == BannerSource.BlizzardService
+                || g.Service == BannerSource.RiotService
+                || g.Service == BannerSource.XboxService)
             .Select(g => new { g.Service, g.AppId })
             .ToListAsync(ct);
 
-        var existingNameKeyedSet = existingNameKeyedIds
+        var existingKeyedSet = existingKeyedIds
             .Select(g => (g.Service, g.AppId))
             .ToHashSet();
 
-        var missingNameKeyedJobs = nameKeyedJobs
-            .Where(j => !existingNameKeyedSet.Contains((j.Service!, j.Slug)))
+        var missingKeyedJobs = keyedJobs
+            .Where(j => !existingKeyedSet.Contains((j.Service!, j.GameKey)))
             .ToList();
 
         var stored = 0;
         var done = 0;
-        foreach (var batch in missingNameKeyedJobs.Chunk(50))
+        foreach (var batch in missingKeyedJobs.Chunk(50))
         {
             if (ct.IsCancellationRequested) return null;
 
             var tasks = batch.Select(job =>
-                FetchNameKeyedImageAsync(db, client, job.Service!, job.Slug, job.Url!, ct));
+                FetchKeyedImageAsync(db, client, job.Service!, job.GameKey, job.Url!, ct));
 
             var added = await Task.WhenAll(tasks);
             var storedInBatch = added.Count(a => a);
@@ -944,10 +946,10 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
             await EmitIncrementalBannerUpdateAsync(storedInBatch);
 
             done += batch.Length;
-            await report(done / (double)missingNameKeyedJobs.Count, done, missingNameKeyedJobs.Count);
+            await report(done / (double)missingKeyedJobs.Count, done, missingKeyedJobs.Count);
         }
 
-        return (missingNameKeyedJobs.Count, stored);
+        return (missingKeyedJobs.Count, stored);
     }
 
     /// <summary>
@@ -987,42 +989,29 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
     /// <summary>
     /// Xbox banners are NOT curated/embedded - they are fetched from the Microsoft Store
     /// DisplayCatalog at mapping time and stored on XboxGameMapping.ImageUrl. This reads that
-    /// GameName-slug -> ImageUrl map so the name-keyed phase can fetch + store an Xbox GameImage under
-    /// (Service = "xbox", AppId = slug), the same way it does for Blizzard/Riot.
+    /// Store product id -> ImageUrl map so the keyed phase can fetch + store an Xbox GameImage
+    /// under (Service = "xbox", AppId = product id), the same way it does for Blizzard/Riot. Two
+    /// editions sharing a title have two product ids, so each gets its own banner.
     /// </summary>
-    private static async Task<Dictionary<string, string>> LoadXboxBannerUrlsBySlugAsync(
+    private static async Task<Dictionary<string, string>> LoadXboxBannerUrlsByProductIdAsync(
         AppDbContext db,
-        IReadOnlyList<(string Service, string GameName)> nameKeyedDownloads,
+        IReadOnlyList<(string Service, string GameKey)> keyedDownloads,
         CancellationToken ct)
     {
-        var xboxImageUrlBySlug = new Dictionary<string, string>(StringComparer.Ordinal);
-        var xboxGameNames = nameKeyedDownloads
-            .Where(t => NameKeyedBannerSource.NormalizeService(t.Service) == NameKeyedBannerSource.XboxService
-                        && !string.IsNullOrEmpty(t.GameName))
-            .Select(t => t.GameName)
+        var xboxProductIds = keyedDownloads
+            .Where(t => BannerSource.NormalizeService(t.Service) == BannerSource.XboxService)
+            .Select(t => t.GameKey)
             .Distinct()
             .ToList();
-        if (xboxGameNames.Count == 0)
+        if (xboxProductIds.Count == 0)
         {
-            return xboxImageUrlBySlug;
+            return new Dictionary<string, string>(StringComparer.Ordinal);
         }
 
-        var xboxMappings = await db.XboxGameMappings
+        return await db.XboxGameMappings
             .AsNoTracking()
-            .Where(m => m.ImageUrl != null && m.ImageUrl != "" && xboxGameNames.Contains(m.Title))
-            .Select(m => new { m.Title, m.ImageUrl })
-            .ToListAsync(ct);
-
-        foreach (var m in xboxMappings)
-        {
-            var slug = NameKeyedBannerSource.Slug(m.Title);
-            if (!xboxImageUrlBySlug.ContainsKey(slug))
-            {
-                xboxImageUrlBySlug[slug] = m.ImageUrl!;
-            }
-        }
-
-        return xboxImageUrlBySlug;
+            .Where(m => m.ImageUrl != null && m.ImageUrl != "" && xboxProductIds.Contains(m.ProductId))
+            .ToDictionaryAsync(m => m.ProductId, m => m.ImageUrl!, StringComparer.Ordinal, ct);
     }
 
     /// <summary>
@@ -1061,7 +1050,8 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
 
             // The Epic URL refresh moves a game's art by rewriting its mapping, never this row, so an
             // Epic banner is re-fetched from the mapping's URL. The stored one would bring back the
-            // art Refresh banners was pressed to replace.
+            // art Refresh banners was pressed to replace. A game the Steam list names by its Epic app
+            // id refreshes from Steam's header instead, the order the first fetch uses.
             var epicAppIds = images.Where(g => g.Service == "epicgames").Select(g => g.AppId).ToList();
             var epicImageUrls = await db.EpicGameMappings
                 .AsNoTracking()
@@ -1071,7 +1061,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
             {
                 if (image.Service == "epicgames" && epicImageUrls.TryGetValue(image.AppId, out var currentUrl))
                 {
-                    image.SourceUrl = currentUrl;
+                    image.SourceUrl = GetEpicImageUrl(SteamAppIds.TryGetSteamAppIdForSection("epic", image.AppId), currentUrl);
                 }
             }
 
@@ -1104,8 +1094,8 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
     }
 
     /// <summary>
-    /// Fetches a curated official-CDN banner for a name-keyed service (Blizzard/Riot) and stores
-    /// it under (AppId = slug, Service = service). Applies the same MinImageBytes quality gate as
+    /// Loads a keyed banner (embedded bytes for Blizzard/Riot, an HTTP fetch of the Xbox DisplayCatalog image URL) and stores
+    /// it under (AppId = game key, Service = service). Applies the same MinImageBytes quality gate as
     /// the Steam/Epic passes. Returns true if an image was stored.
     /// </summary>
     /// <returns>
@@ -1113,23 +1103,23 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
     /// inside a bulk pass, so the caller counts the falses and reports a total rather than
     /// stopping; that is why the failure is logged at debug and not per-image at warning.
     /// </returns>
-    private async Task<bool> FetchNameKeyedImageAsync(
+    private async Task<bool> FetchKeyedImageAsync(
         AppDbContext db,
         HttpClient client,
         string service,
-        string slug,
+        string gameKey,
         string url,
         CancellationToken ct)
     {
         try
         {
-            // Hard-coded embedded banners (embedded://{slug}): bytes come from the embedded JPEG
-            // resource, never the network. These 20 name-keyed banners are NEVER fetched at runtime.
-            if (NameKeyedBannerSource.TryGetEmbeddedBytes(url, out var embeddedBytes, out var embeddedContentType))
+            // Hard-coded embedded banners (embedded://{file}): bytes come from the embedded JPEG
+            // resource, never the network. These Blizzard and Riot banners are NEVER fetched at runtime.
+            if (BannerSource.TryGetEmbeddedBytes(url, out var embeddedBytes, out var embeddedContentType))
             {
                 if (embeddedBytes.Length < MinImageBytes)
                 {
-                    _logger.LogDebug("[GameImageFetch] Skipping tiny embedded image ({Size} bytes) for {Service} {Slug} from {Url}", embeddedBytes.Length, service, slug, url);
+                    _logger.LogDebug("[GameImageFetch] Skipping tiny embedded image ({Size} bytes) for {Service} {GameKey} from {Url}", embeddedBytes.Length, service, gameKey, url);
                     return false;
                 }
 
@@ -1137,7 +1127,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
                 {
                     db.GameImages.Add(new GameImage
                     {
-                        AppId = slug,
+                        AppId = gameKey,
                         Service = service,
                         ImageData = embeddedBytes,
                         ContentType = embeddedContentType,
@@ -1158,7 +1148,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
                 var bytes = await response.Content.ReadAsByteArrayAsync(ct);
                 if (bytes.Length < MinImageBytes)
                 {
-                    _logger.LogDebug("[GameImageFetch] Skipping tiny image ({Size} bytes) for {Service} {Slug} from {Url}", bytes.Length, service, slug, url);
+                    _logger.LogDebug("[GameImageFetch] Skipping tiny image ({Size} bytes) for {Service} {GameKey} from {Url}", bytes.Length, service, gameKey, url);
                     return false;
                 }
 
@@ -1166,7 +1156,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
                 {
                     db.GameImages.Add(new GameImage
                     {
-                        AppId = slug,
+                        AppId = gameKey,
                         Service = service,
                         ImageData = bytes,
                         // Some official CDNs (e.g. callofduty.com) serve real JPEG/PNG bytes as
@@ -1186,7 +1176,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "[GameImageFetch] Failed to fetch {Service} image {Slug} from {Url}", service, slug, url);
+            _logger.LogDebug(ex, "[GameImageFetch] Failed to fetch {Service} image {GameKey} from {Url}", service, gameKey, url);
             return false;
         }
     }
@@ -1227,7 +1217,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
 
     /// <summary>
     /// Picks the image URL for an Epic game: Steam's header.jpg when a curated Steam appId exists
-    /// for this game's name (Steam-first, wins over Epic's own art), otherwise Epic's own
+    /// for this game's Epic app id (Steam-first, wins over Epic's own art), otherwise Epic's own
     /// <paramref name="epicImageUrl"/>. A pure branch so it is testable without a live HTTP call or
     /// the embedded Steam appId map.
     /// </summary>
@@ -1548,11 +1538,12 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
 
     /// <summary>
     /// Fetches an Epic banner for one mapping and stores it, applying the same size gate as the
-    /// Steam pass.
+    /// Steam pass. A game the Steam list names tries Steam's header first and falls back to its own
+    /// Epic art when that request fails, so a Steam id with no plain header.jpg still leaves a banner.
     /// </summary>
     /// <returns>
     /// False both when Epic had no usable image and when the fetch failed. Same bulk-pass
-    /// contract as the name-keyed fetch above.
+    /// contract as the keyed fetch above.
     /// </returns>
     private async Task<bool> FetchEpicImageAsync(
         AppDbContext db,
@@ -1562,52 +1553,59 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
     {
         if (string.IsNullOrEmpty(mapping.ImageUrl)) return false;
 
-        // Steam-first: a curated Steam appId for this Epic game's name wins over Epic's own art.
+        // Steam-first: a curated Steam appId for this Epic app id wins over Epic's own art.
         // The GameImage row below still keys off the Epic appId/service - only the fetched bytes'
-        // source changes. Epic is appId-keyed rather than name-keyed, so it looks up the "epic"
-        // section directly instead of going through NameKeyedBannerSource.NormalizeService.
-        var steamAppId = NameKeyedSteamAppIds.TryGetSteamAppIdForSection("epic", mapping.Name);
-        var url = GetEpicImageUrl(steamAppId, mapping.ImageUrl);
+        // source changes. Epic is keyed by its own store id, not by a game key, so it looks up the "epic"
+        // section directly instead of going through BannerSource.NormalizeService.
+        var epicUrl = EpicApiDirectClient.EnsureResizeParams(mapping.ImageUrl);
+        var steamAppId = SteamAppIds.TryGetSteamAppIdForSection("epic", mapping.AppId);
+        var urls = steamAppId != null
+            ? new[] { GetSteamHeaderImageUrl(steamAppId.Value), epicUrl }
+            : new[] { epicUrl };
 
-        try
+        foreach (var url in urls)
         {
-            await _httpThrottle.WaitAsync(ct);
             try
             {
-                var response = await client.GetAsync(url, ct);
-                if (!response.IsSuccessStatusCode) return false;
-
-                var bytes = await response.Content.ReadAsByteArrayAsync(ct);
-                if (bytes.Length < MinImageBytes)
+                await _httpThrottle.WaitAsync(ct);
+                try
                 {
-                    _logger.LogDebug("[GameImageFetch] Skipping tiny image ({Size} bytes) for Epic {AppId} from {Url}", bytes.Length, mapping.AppId, url);
-                    return false;
-                }
+                    var response = await client.GetAsync(url, ct);
+                    if (!response.IsSuccessStatusCode) continue;
 
-                lock (db)
-                {
-                    db.GameImages.Add(new GameImage
+                    var bytes = await response.Content.ReadAsByteArrayAsync(ct);
+                    if (bytes.Length < MinImageBytes)
                     {
-                        AppId = mapping.AppId,
-                        Service = "epicgames",
-                        ImageData = bytes,
-                        ContentType = response.Content.Headers.ContentType?.MediaType ?? "image/jpeg",
-                        SourceUrl = url,
-                        FetchedAtUtc = DateTime.UtcNow
-                    });
+                        _logger.LogDebug("[GameImageFetch] Skipping tiny image ({Size} bytes) for Epic {AppId} from {Url}", bytes.Length, mapping.AppId, url);
+                        continue;
+                    }
+
+                    lock (db)
+                    {
+                        db.GameImages.Add(new GameImage
+                        {
+                            AppId = mapping.AppId,
+                            Service = "epicgames",
+                            ImageData = bytes,
+                            ContentType = response.Content.Headers.ContentType?.MediaType ?? "image/jpeg",
+                            SourceUrl = url,
+                            FetchedAtUtc = DateTime.UtcNow
+                        });
+                    }
+                    return true;
                 }
-                return true;
+                finally
+                {
+                    _httpThrottle.Release();
+                }
             }
-            finally
+            catch (Exception ex)
             {
-                _httpThrottle.Release();
+                _logger.LogDebug(ex, "[GameImageFetch] Failed to fetch Epic image {AppId} from {Url}", mapping.AppId, url);
             }
         }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "[GameImageFetch] Failed to fetch Epic image {AppId} from {Url}", mapping.AppId, url);
-            return false;
-        }
+
+        return false;
     }
 
     /// <summary>
@@ -1655,9 +1653,9 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
     {
         if (string.IsNullOrEmpty(image.SourceUrl)) return false;
 
-        // Hard-coded embedded banners (embedded://{slug}): re-seed from the embedded JPEG bytes,
-        // never the network. These name-keyed banners are NEVER auto-updated over HTTP.
-        if (NameKeyedBannerSource.TryGetEmbeddedBytes(image.SourceUrl, out var embeddedBytes, out var embeddedContentType))
+        // Hard-coded embedded banners (embedded://{file}): re-seed from the embedded JPEG bytes,
+        // never the network. These keyed banners are NEVER auto-updated over HTTP.
+        if (BannerSource.TryGetEmbeddedBytes(image.SourceUrl, out var embeddedBytes, out var embeddedContentType))
         {
             if (embeddedBytes.Length < MinImageBytes)
             {

@@ -28,14 +28,19 @@ import { HelpPopover, HelpSection } from '@components/ui/HelpPopover';
 import { useAccordionGroupItem } from '@contexts/AccordionGroupContext';
 import { EnhancedDropdown, type DropdownOption } from '@components/ui/EnhancedDropdown';
 import { useNotifications } from '@contexts/notifications';
+import { FAILED_TO_REMOVE_GAME_I18N_KEY } from '@contexts/notifications/constants';
 import { useErrorHandler } from '@/hooks/useErrorHandler';
 import { getErrorMessage, isAbortError } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { ApiError } from '@services/apiError';
 import { isConfirmedScanRefusalStatus } from './scanAdmission';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import {
+  failedResetIncludes,
   isSkippedRun,
   type DatabaseResetCompleteEvent,
+  type DatabaseResetProgressEvent,
+  type DatabaseResetTableId,
   type GameDetectionCompleteEvent,
   type LogProcessingCompleteEvent
 } from '@contexts/SignalRContext/types';
@@ -101,6 +106,12 @@ const COUNT_POLL_INTERVAL_MS = 1000;
 
 /** How long a failed count cancel waits before its one retry. */
 const COUNT_CANCEL_RETRY_MS = 2000;
+
+/** The reset tables whose rows these lists hold; a failed reset of any of them reads them again. */
+const SHOWN_TABLES: readonly DatabaseResetTableId[] = [
+  'CachedGameDetections',
+  'CachedServiceDetections'
+];
 
 const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   mockMode = false,
@@ -185,17 +196,21 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     context: Record<string, string | number | boolean | null>;
   } | null>(null);
   const [countFailed, setCountFailed] = useState(false);
+  // Moves on every failed count, so a Retry that fails the same way draws a new failure box.
+  const [countFailures, setCountFailures] = useState(0);
+  // True while a count's start request is out, so a failed count's Retry shows the run.
+  const [countStarting, setCountStarting] = useState(false);
   const [cacheFileBytes, setCacheFileBytes] = useState<number | null>(null);
   // The unmapped dialog shares the count flow above. Its per-service breakdown comes with the same
   // answer as the file count, and a Retry bumps the attempt to start the count again.
   const [unmappedRemovalOpen, setUnmappedRemovalOpen] = useState(false);
   const [countedUnmappedServices, setCountedUnmappedServices] = useState<UnmappedService[]>([]);
   const [countAttempt, setCountAttempt] = useState(0);
-  const [unmappedRemovalError, setUnmappedRemovalError] = useState<string | null>(null);
+  const [unmappedRemovalError, setUnmappedRemovalError] = useState<FailureAttempt | null>(null);
   const [unmappedRemoving, setUnmappedRemoving] = useState(false);
   // The game and service removal dialogs: the request in flight, and why the server refused it.
   const [removalConfirming, setRemovalConfirming] = useState(false);
-  const [removalError, setRemovalError] = useState<string | null>(null);
+  const [removalError, setRemovalError] = useState<FailureAttempt | null>(null);
   const [lastDetectionTime, setLastDetectionTime] = useState<string | null>(null);
   const [scanType, setScanType] = useState<'full' | 'incremental' | 'load' | null>(null);
   const datasources = config.dataSources;
@@ -451,18 +466,29 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
       refreshSetupStatus();
     };
 
+    // A reset can fail after its delete was committed, so the list is read again rather than kept or
+    // emptied, and only when the reset named a table it shows.
+    const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
+      if (mockMode || !failedResetIncludes(event, SHOWN_TABLES)) return;
+      void syncCachedDetection('Failed to refresh cached results after a database reset', {
+        onError: (error) => setLoadError(getErrorMessage(error))
+      });
+    };
+
     const handleLogProcessingComplete = (event: LogProcessingCompleteEvent) => {
       if (!event.success) return;
       refreshSetupStatus();
     };
 
     on('DatabaseResetComplete', handleDatabaseResetComplete);
+    on('DatabaseResetProgress', handleDatabaseResetProgress);
     on('LogProcessingComplete', handleLogProcessingComplete);
     return () => {
       off('DatabaseResetComplete', handleDatabaseResetComplete);
+      off('DatabaseResetProgress', handleDatabaseResetProgress);
       off('LogProcessingComplete', handleLogProcessingComplete);
     };
-  }, [on, off, refreshSetupStatus]);
+  }, [on, off, refreshSetupStatus, mockMode, syncCachedDetection]);
 
   // Reloads results whoever started the scan: this page, a schedule or another browser tab.
   useEffect(() => {
@@ -557,7 +583,12 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         // the GameDetectionComplete listener reloads the results.
         await ApiService.startGameCacheDetection(forceRefresh);
       } catch (err: unknown) {
-        if (err instanceof ApiError && isConfirmedScanRefusalStatus(err.status)) {
+        // A server error answered before the run row exists has no card to say it, so it is
+        // shown here like a refusal.
+        if (
+          err instanceof ApiError &&
+          (isConfirmedScanRefusalStatus(err.status) || err.status >= 500)
+        ) {
           notifyError(t('management.gameDetection.errors.startFailed'), err);
         } else if (!isAbortError(err)) {
           // A timeout or dropped connection may still have started the scan; its run row says so.
@@ -643,7 +674,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         game,
         notifyError: (_message: string, err?: unknown) => {
           refused = true;
-          setRemovalError(getErrorMessage(err));
+          setRemovalError(failedAttempt(getErrorMessage(err)));
         },
         t,
         scheduleRemovalRefresh,
@@ -678,7 +709,14 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   // The server gives every start its own count, so a dialog cancels only the count it started and
   // a Retry or reopen never waits on the one it replaced.
   useEffect(() => {
-    if (!gameToRemove && !serviceToRemove && !unmappedRemovalOpen) return;
+    // A closed dialog drops the last count's failure, so the next dialog opens without it; a dialog
+    // fading out keeps drawing what it showed. A Retry keeps the failure until its start answers.
+    if (!gameToRemove && !serviceToRemove && !unmappedRemovalOpen) {
+      setCountStage(null);
+      setCountFailed(false);
+      setCountStarting(false);
+      return;
+    }
 
     // One start call per removal route, chosen the same way the removal itself is routed, so the
     // count always walks the entity the confirm button will delete.
@@ -692,12 +730,20 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
 
       const entity = classifyGameFromCacheInfo(game);
       if (entity.kind === 'epicGame') {
-        return ApiService.startEpicGameCacheFileCount(game.game_name);
+        // Rejected, not thrown: the rejection handler below shows the failure in the open dialog.
+        if (!entity.epicAppId) {
+          return Promise.reject(new Error(t(FAILED_TO_REMOVE_GAME_I18N_KEY)));
+        }
+        return ApiService.startEpicGameCacheFileCount(game.game_name, entity.epicAppId);
       }
       if (entity.kind === 'namedGame') {
-        return ApiService.startNamedGameCacheFileCount(entity.service, entity.gameName);
+        return ApiService.startNamedGameCacheFileCount(
+          entity.service,
+          entity.gameName,
+          entity.gameKey
+        );
       }
-      return ApiService.startGameCacheFileCount(entity.gameAppId);
+      return ApiService.startGameCacheFileCount(entity.steamAppId);
     };
 
     let stopped = false;
@@ -707,8 +753,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
     setCacheFileCount(null);
-    setCountStage(null);
-    setCountFailed(false);
+    setCountStarting(true);
     setCacheFileBytes(null);
     setCountedUnmappedServices([]);
     setUnmappedRemovalError(null);
@@ -743,12 +788,14 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
             status.stageKey ? { key: status.stageKey, context: status.context ?? {} } : null
           );
           setCountFailed(true);
+          setCountFailures((failures: number) => failures + 1);
         }
       } catch (err) {
         console.error('[GameCacheDetector] Cache file count failed:', err);
         if (!stopped) {
           setCountStage(null);
           setCountFailed(true);
+          setCountFailures((failures: number) => failures + 1);
         }
       }
     };
@@ -778,13 +825,18 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
           return;
         }
         startedOperationId = started.operationId;
+        setCountStarting(false);
+        setCountStage(null);
+        setCountFailed(false);
         void poll(started.operationId);
       },
       (err: unknown) => {
         console.error('[GameCacheDetector] Could not start the cache file count:', err);
         if (!stopped) {
+          setCountStarting(false);
           setCountStage(null);
           setCountFailed(true);
+          setCountFailures((failures: number) => failures + 1);
         }
       }
     );
@@ -796,7 +848,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         cancelCount(startedOperationId);
       }
     };
-  }, [gameToRemove, serviceToRemove, unmappedRemovalOpen, countAttempt]);
+  }, [gameToRemove, serviceToRemove, unmappedRemovalOpen, countAttempt, t]);
 
   // Translated at render rather than inside the effect, so switching language cannot restart a
   // walk that has been running for minutes.
@@ -816,7 +868,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
       await ApiService.removeUnmappedFiles(cacheFileCount, cacheFileBytes);
       setUnmappedRemovalOpen(false);
     } catch (err) {
-      setUnmappedRemovalError(getErrorMessage(err));
+      setUnmappedRemovalError(failedAttempt(getErrorMessage(err)));
     } finally {
       setUnmappedRemoving(false);
     }
@@ -833,7 +885,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         service,
         notifyError: (_message: string, err?: unknown) => {
           refused = true;
-          setRemovalError(getErrorMessage(err));
+          setRemovalError(failedAttempt(getErrorMessage(err)));
         },
         t,
         scheduleRemovalRefresh,
@@ -1244,11 +1296,6 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         title={t('management.gameDetection.title')}
         shortTitle={t('management.gameDetection.titleShort')}
         titleAccessory={helpAccessory}
-        count={
-          hasResults
-            ? filteredGames.length + filteredServices.length + (unmappedServices?.length ?? 0)
-            : undefined
-        }
         icon={HardDrive}
         isExpanded={sectionExpanded}
         onToggle={() => setSectionExpanded((prev) => !prev)}
@@ -1484,6 +1531,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         onClose={() => setGameToRemove(null)}
         onConfirm={confirmRemoval}
         onRetry={countFailed ? () => setCountAttempt(countAttempt + 1) : undefined}
+        retryBusy={countStarting}
         fileCount={cacheFileCount ?? undefined}
         fileBytes={cacheFileBytes}
         statusMessage={countStatusMessage}
@@ -1503,6 +1551,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         onClose={() => setServiceToRemove(null)}
         onConfirm={confirmServiceRemoval}
         onRetry={countFailed ? () => setCountAttempt(countAttempt + 1) : undefined}
+        retryBusy={countStarting}
         fileCount={cacheFileCount ?? undefined}
         fileBytes={cacheFileBytes}
         statusMessage={countStatusMessage}
@@ -1522,10 +1571,12 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         onClose={() => setUnmappedRemovalOpen(false)}
         onConfirm={confirmUnmappedRemoval}
         onRetry={() => setCountAttempt(countAttempt + 1)}
+        retryBusy={countStarting}
         files={cacheFileCount}
         bytes={cacheFileBytes}
         services={countedUnmappedServices}
         failed={countFailed}
+        failures={countFailures}
         statusMessage={countStatusMessage}
         failureReason={countFailed && countStage !== null ? countStatusMessage : null}
         confirming={unmappedRemoving}
@@ -1542,9 +1593,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
       >
         <p className="text-themed-secondary">
           {t('management.sections.data.gameCacheRemoveAllConfirmMessage', {
-            count: filteredGames.length + filteredServices.length,
-            defaultValue:
-              'This will permanently delete cache files, log entries, and database records for all {{count}} currently-cached games and services. Items are removed one at a time. The operation cannot be undone.'
+            count: filteredGames.length + filteredServices.length
           })}
         </p>
         {removalScopeNote && <p className="text-themed-secondary">{removalScopeNote}</p>}

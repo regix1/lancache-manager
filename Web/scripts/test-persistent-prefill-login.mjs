@@ -10,6 +10,7 @@ import {
   compileToUrl,
   moduleUrl
 } from './transpile-module.mjs';
+import { failedAttempt, shownTexts } from './failure-attempt.mjs';
 
 const { supportsConcurrentPrefill, canStartPrefill, getPrefillRunProgress } = await import(
   await compileToUrl('../src/components/features/prefill/hooks/prefillTypes.ts')
@@ -344,6 +345,7 @@ test('same-account availability keeps settled services and reports only failed r
       integrationLoginRequestRef: { current: null },
       integrationLoginAvailabilityIdentityRef: availabilityIdentity,
       integrationLoginErrorsIdentityRef: errorsIdentity,
+      failedAttempt,
       canUseSavedLogin: true,
       requiresIndividualAccount: false,
       SCHEDULED_PREFILL_ACCOUNT_SERVICE_IDS: ['steam', 'epicGames'],
@@ -379,7 +381,7 @@ test('same-account availability keeps settled services and reports only failed r
   assert.equal(loading, false);
   assert.equal(visible.get('steam').account, 'settled-steam');
   assert.equal(visible.get('epicGames').account, 'current-epic');
-  assert.deepEqual(errors, { steam: 'steam unavailable' });
+  assert.deepEqual(shownTexts(errors), { steam: 'steam unavailable' });
   assert.equal(availabilityIdentity.current, 'current-account');
   assert.equal(errorsIdentity.current, 'current-account');
 });

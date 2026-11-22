@@ -57,8 +57,8 @@ public static class GameNameResolver
             : new Dictionary<string, string>();
 
         var xboxProductIds = rows
-            .Where(r => !string.IsNullOrEmpty(r.XboxProductId))
-            .Select(r => r.XboxProductId!)
+            .Where(r => !string.IsNullOrEmpty(r.XboxAppId))
+            .Select(r => r.XboxAppId!)
             .Distinct()
             .ToList();
 
@@ -75,7 +75,7 @@ public static class GameNameResolver
                 && steamMappings.TryGetValue(r.DepotId.Value, out var steamMapping))
             {
                 r.GameName = steamMapping.AppName;
-                r.GameAppId = steamMapping.AppId;
+                r.SteamAppId = steamMapping.AppId;
             }
 
             if (string.IsNullOrEmpty(r.GameName) && !string.IsNullOrEmpty(r.EpicAppId)
@@ -84,8 +84,8 @@ public static class GameNameResolver
                 r.GameName = epicName;
             }
 
-            if (string.IsNullOrEmpty(r.GameName) && !string.IsNullOrEmpty(r.XboxProductId)
-                && xboxMappings.TryGetValue(r.XboxProductId, out var xboxTitle))
+            if (string.IsNullOrEmpty(r.GameName) && !string.IsNullOrEmpty(r.XboxAppId)
+                && xboxMappings.TryGetValue(r.XboxAppId, out var xboxTitle))
             {
                 r.GameName = xboxTitle;
             }

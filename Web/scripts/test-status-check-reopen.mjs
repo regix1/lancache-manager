@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import ts from 'typescript';
+import { deferred } from './login-hook-drivers.mjs';
 import { bindLifted, findSoleNode, liftHookCallback, parseSource } from './transpile-module.mjs';
 
 /**
@@ -22,15 +23,6 @@ class ApiError extends Error {
     this.kind = kind;
   }
 }
-
-/** A promise with its resolve function, for a reply the test answers when it chooses. */
-const deferred = () => {
-  let resolve;
-  const promise = new Promise((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-};
 
 /**
  * Lifts the page's handlers around one cached status. `statusReads` answers each status read in

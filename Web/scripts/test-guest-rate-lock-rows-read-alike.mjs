@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
-import { featureTree, inert } from './component-tree.mjs';
+import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import { compileToUrl, compileTree, moduleUrl } from './transpile-module.mjs';
 
 /**
@@ -52,20 +52,6 @@ const { PREFILL_SERVICES, prefillServiceRecord } = await import(
     )
   )
 );
-
-/** Every element in a drawn tree that `matches`, children and element props included. */
-const elementsIn = (node, matches) => {
-  const found = [];
-  const walk = (value) => {
-    if (Array.isArray(value)) value.forEach(walk);
-    else if (React.isValidElement(value)) {
-      if (matches(value)) found.push(value);
-      Object.values(value.props).forEach(walk);
-    }
-  };
-  walk(node);
-  return found;
-};
 
 /** A SignalR hub that keeps every handler. */
 const handlerHub = () => {
@@ -158,7 +144,7 @@ const rateSwitchRows = async (locale, pick) => {
     String(url).endsWith('/system/default-guest-refresh-rate')
       ? Promise.resolve(Response.json({ ...guestRate }))
       : never();
-  const UserSettingRow = inert('UserSettingRow');
+  const PaneSettingRow = inert('PaneSettingRow');
   const ToggleSwitch = inert('ToggleSwitch');
   const tree = await featureTree(USERS, 'UserTab', {
     React: { ...React, ...hooks },
@@ -235,7 +221,7 @@ const rateSwitchRows = async (locale, pick) => {
     DEFAULT_PREFERENCES,
     PREFILL_SERVICES,
     prefillServiceRecord,
-    UserSettingRow,
+    PaneSettingRow,
     ToggleSwitch,
     // The dialogs draw after the pane and hold hooks of their own; neither is open here, and leaving
     // them out keeps each hook in its slot when the Guest access pane appears after its first load.
@@ -247,16 +233,17 @@ const rateSwitchRows = async (locale, pick) => {
     await turn();
     view();
   }
-  return elementsIn(
-    view(),
-    (element) =>
-      element.type === UserSettingRow &&
-      RATE_WORDS[locale].test(String(element.props.label)) &&
-      elementsIn(element, (inner) => inner.type === ToggleSwitch).length > 0
-  ).map((row) => ({
-    label: String(row.props.label),
-    value: elementsIn(row, (inner) => inner.type === ToggleSwitch)[0].props.value
-  }));
+  return elementsIn(view())
+    .filter(
+      (element) =>
+        element.type === PaneSettingRow &&
+        RATE_WORDS[locale].test(String(element.props.label)) &&
+        elementsIn(element).filter((inner) => inner.type === ToggleSwitch).length > 0
+    )
+    .map((row) => ({
+      label: String(row.props.label),
+      value: elementsIn(row).filter((inner) => inner.type === ToggleSwitch)[0].props.value
+    }));
 };
 
 test("Guest access and a guest session's refresh-rate switch read alike, Off while every guest is locked", async () => {

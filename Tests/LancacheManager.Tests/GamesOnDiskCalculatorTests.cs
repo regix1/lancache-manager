@@ -50,7 +50,7 @@ public class GamesOnDiskCalculatorTests
         bool isEvicted = false)
         => new CachedGameDetection
         {
-            GameAppId = 0,
+            SteamAppId = 0,
             EpicAppId = null,
             Service = service,
             GameName = gameName,

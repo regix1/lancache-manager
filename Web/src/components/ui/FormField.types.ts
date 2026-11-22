@@ -22,6 +22,11 @@ export interface FormFieldProps {
    * `string | null`.
    */
   error?: string | null;
+  /**
+   * Moves on each check of the form that sets `error`. The error line is keyed on it, so a check
+   * that fails the same way again draws a new alert and is read out again.
+   */
+  attempt?: number;
   /** Explanatory line under the control. */
   hint?: string;
   /** Adds the asterisk and `aria-required`. */

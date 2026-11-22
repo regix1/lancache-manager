@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { make, parseSource } from './transpile-module.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
+import { make } from './transpile-module.mjs';
 
 /**
  * A user-role account changes nobody but itself, and the server refuses the rest. So the Users page
@@ -18,29 +18,7 @@ import { make, parseSource } from './transpile-module.mjs';
 const USER_FOLDER = 'src/components/features/user/';
 const SESSION_DETAIL = `${USER_FOLDER}SessionDetail.tsx`;
 
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-const importedNames = parseSource(SESSION_DETAIL)
-  .statements.filter(typescript.isImportDeclaration)
-  .flatMap((declaration) => {
-    const clause = declaration.importClause;
-    if (!clause || clause.isTypeOnly) return [];
-    const names = clause.name ? [clause.name.text] : [];
-    const bindings = clause.namedBindings;
-    if (bindings && typescript.isNamedImports(bindings))
-      names.push(
-        ...bindings.elements
-          .filter((element) => !element.isTypeOnly)
-          .map((element) => element.name.text)
-      );
-    return names;
-  });
-
-const stubs = Object.fromEntries(importedNames.map((name) => [name, stub(name)]));
+const stubs = withStubs(SESSION_DETAIL, {});
 
 const otherAccount = {
   id: 'other-account',
@@ -183,7 +161,7 @@ const drawSessionDetail = (session, account, viewer) => {
 };
 
 const renderAccountDetail = (account, viewer) => {
-  const UserPaneHeader = make(`${USER_FOLDER}UserPaneHeader.tsx`, 'UserPaneHeader', { React });
+  const PaneHeader = make('src/components/common/PaneHeader.tsx', 'PaneHeader', { React });
   const AccountDetail = make(`${USER_FOLDER}AccountDetail.tsx`, 'AccountDetail', {
     React,
     useState: React.useState,
@@ -193,7 +171,7 @@ const renderAccountDetail = (account, viewer) => {
     useReaderClock: () => ({}),
     formatTimestamp: () => 'created',
     formatLastSeen: () => 'last seen',
-    UserPaneHeader,
+    PaneHeader,
     Button: ({ children }) => React.createElement('button', null, children),
     RowActionsMenu: ({ children }) =>
       React.createElement(

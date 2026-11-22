@@ -31,10 +31,25 @@ public sealed class DockerPrefillContainerGateway : IPrefillContainerGateway
 
     public bool IsAvailable => _client != null;
 
+    public bool IsDockerDesktop { get; private set; }
+
     public async Task<VersionResponse> ConnectAsync(Uri dockerUri, CancellationToken cancellationToken)
     {
         var client = new DockerClientConfiguration(dockerUri).CreateClient();
         var version = await WithinLimitAsync(limitedToken => client.System.GetVersionAsync(limitedToken), cancellationToken);
+        // Read before the client is kept, so no caller sees the gateway available with the engine kind unset.
+        try
+        {
+            var system = await WithinLimitAsync(limitedToken => client.System.GetSystemInfoAsync(limitedToken), cancellationToken);
+            IsDockerDesktop = system.OperatingSystem?.StartsWith("Docker Desktop", StringComparison.Ordinal) == true;
+        }
+        catch (Exception ex) when (ex is DockerApiException or DockerTimeoutException)
+        {
+            // An engine that answered the version check but refuses or ignores this read (a socket proxy may
+            // allow only the container calls) still runs prefill. It is counted as Docker Desktop, where a
+            // gateway stands for every LAN client, so no old run is given a gateway on a guess.
+            IsDockerDesktop = true;
+        }
         _client = client;
         // Docker.DotNet has no distribution call, so that one request goes over the same endpoint directly.
         _engine = new HttpClient(new SocketsHttpHandler

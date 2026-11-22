@@ -89,7 +89,7 @@ public sealed class OrphanedDownloadRecordsTests
 
     private static Download Row(
         string service,
-        string? xboxProductId,
+        string? xboxAppId,
         bool isActive = false,
         bool isEvicted = false,
         TimeSpan? endedAgo = null,
@@ -103,7 +103,7 @@ public sealed class OrphanedDownloadRecordsTests
             CacheHitBytes = hitBytes,
             IsActive = isActive,
             IsEvicted = isEvicted,
-            XboxProductId = xboxProductId,
+            XboxAppId = xboxAppId,
             LastUrl = "http://assets1.xboxlive.com/some/manifest"
         };
 

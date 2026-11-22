@@ -1,5 +1,5 @@
 import { noAutofill } from '@utils/autofill';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CheckCircle, XCircle, ChevronDown, ChevronUp } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
@@ -48,6 +48,7 @@ export function DatabaseImportForm({
   const [validating, setValidating] = useState(false);
   const [importing, setImporting] = useState(false);
   const [validationResult, setValidationResult] = useState<ValidationResult | null>(null);
+  const validationRequestRef = useRef(0);
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
   const [progress, setProgress] = useState<{
     processed: number;
@@ -75,12 +76,19 @@ export function DatabaseImportForm({
     };
   }, [importing, on, off]);
 
+  // An edit ends the running check: its answer is for a connection no longer in the form.
+  const resetValidation = () => {
+    validationRequestRef.current += 1;
+    setValidating(false);
+    setValidationResult(null);
+  };
+
   const handlePostgresFieldChange = (field: PostgresConnectionField, value: string) => {
     setPgConfig((prev) => ({
       ...prev,
       [field]: field === 'port' ? parseInt(value) || 5432 : value
     }));
-    setValidationResult(null);
+    resetValidation();
   };
 
   const getEffectiveConnectionString = (): string => {
@@ -101,19 +109,21 @@ export function DatabaseImportForm({
     }
 
     setValidating(true);
-    setValidationResult(null);
+    const request = ++validationRequestRef.current;
 
     try {
       const result = await ApiService.validateMigrationConnection(cs);
+      if (validationRequestRef.current !== request) return;
       setValidationResult(result);
     } catch (error: unknown) {
+      if (validationRequestRef.current !== request) return;
       setValidationResult({
         valid: false,
         message: getErrorMessage(error),
         stageKey: 'management.database.import.connectionFailed'
       });
     } finally {
-      setValidating(false);
+      if (validationRequestRef.current === request) setValidating(false);
     }
   };
 
@@ -182,7 +192,7 @@ export function DatabaseImportForm({
                   value={rawConnectionString}
                   onChange={(e) => {
                     setRawConnectionString(e.target.value);
-                    setValidationResult(null);
+                    resetValidation();
                   }}
                   placeholder="Host=localhost;Port=5432;Database=lancache;Username=postgres;Password=..."
                   className="w-full px-3 py-2.5 themed-input"
@@ -197,7 +207,10 @@ export function DatabaseImportForm({
           type="button"
           variant="transparent"
           size="xs"
-          onClick={() => setShowRawConnectionString((prev) => !prev)}
+          onClick={() => {
+            setShowRawConnectionString((prev) => !prev);
+            resetValidation();
+          }}
           className="text-xs text-themed-muted hover:text-themed-secondary transition-colors text-left"
           disabled={isDisabled}
         >
@@ -354,7 +367,7 @@ export function DatabaseImportForm({
             color="run"
             onClick={handleImport}
             loading={importing}
-            disabled={!validationResult?.valid || importing}
+            disabled={!validationResult?.valid || importing || validating}
           >
             {importing
               ? t('initialization.importHistorical.importing')

@@ -98,6 +98,7 @@ const openStep = (start) => {
     setProgress,
     sessionStore: { setItem: () => undefined },
     setIsLoading: () => undefined,
+    progressRequestRef: { current: 0 },
     console
   });
   const handleDepotMappingComplete = bindLifted(handleCompleteSource, { setProgress });

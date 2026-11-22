@@ -1,6 +1,7 @@
 using System.Reflection;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Core.Services.BattleNet;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Utilities;
@@ -65,7 +66,14 @@ public sealed class GameDetectionFailureKeyTests : IAsyncDisposable
             tracker,
             CacheScanGateHarness.Idle(),
             repairs.StateService,
-            new OperationConflictChecker(tracker, repairs.Owner, NullLogger<OperationConflictChecker>.Instance));
+            new OperationConflictChecker(tracker, repairs.Owner, NullLogger<OperationConflictChecker>.Instance),
+            new BattleNetMappingStartupResolveService(
+                new BattleNetMappingService(
+                    null!,
+                    DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
+                    tracker,
+                    NullLogger<BattleNetMappingService>.Instance),
+                NullLogger<BattleNetMappingStartupResolveService>.Instance));
 
         var state = DispatchProxy.Create<IStateService, HybridDetectionHoldTests.HybridModeState>();
         ((HybridDetectionHoldTests.HybridModeState)(object)state).LastFullScanUtc = DateTime.UtcNow.AddDays(-1);

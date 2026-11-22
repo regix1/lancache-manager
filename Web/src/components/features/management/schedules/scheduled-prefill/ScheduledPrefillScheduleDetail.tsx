@@ -144,8 +144,8 @@ function ScheduledPrefillServiceRow({
           {containerFact.label}
         </span>
         {startError && (
-          <p role="alert" className="scheduled-prefill-services__error">
-            {startError}
+          <p role="alert" className="scheduled-prefill-services__error" key={startError.attempt}>
+            {startError.text}
           </p>
         )}
       </div>
@@ -1096,7 +1096,7 @@ export function ScheduledPrefillScheduleDetail({
         {containers.persistentError && (
           <ErrorBlock
             title={t(`${baseKey}.serviceStatus.loadFailed`)}
-            message={containers.persistentError}
+            message={containers.persistentError.text}
             retryLabel={t('common.retry')}
             onRetry={() => containers.loadPersistentContainers()}
           />

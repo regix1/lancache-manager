@@ -1,12 +1,13 @@
-using System.Data.Common;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Net;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using LancacheManager.Configuration;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
@@ -16,7 +17,6 @@ using LancacheManager.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -33,7 +33,14 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
     private const string Device = "10.0.0.1";
     private const string Container = "172.17.0.2";
     private const string OtherContainer = "172.17.0.3";
+    // Host mode: the LANCACHE_IP alias the cache logs (production), and the one a daemon moved from.
+    private const string HostAlias = "172.16.2.104";
+    private const string MovedAlias = "172.16.2.98";
+    // Bridge mode: a container's own address, and the gateway of a bridge cache's other network.
+    private const string BridgeOwn = "172.21.0.2";
+    private const string CacheGateway = "172.22.0.1";
     private static readonly DateTime Start = new(2026, 10, 1, 12, 0, 0, DateTimeKind.Utc);
+    private static readonly IReadOnlyDictionary<Guid, string> NoMeasured = new Dictionary<Guid, string>();
     private readonly string _root = Path.Combine(Path.GetTempPath(), "prefill-rules-" + Guid.NewGuid().ToString("N"));
 
     public void Dispose()
@@ -117,9 +124,9 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
         await SeedAsync(database, Row("steam", Device, 1000, 200), Row("steam", Container, 0, 5000, isPrefill: true));
 
         var on = Assert.IsType<SparklineDataResponse>(await InvokeSectionAsync(database, "GetSparklineDataAsync",
-            [null, null, new List<long>(), null, new List<string>(), "show", new List<string>(), new List<ClientExclusionRule> { CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Hide) }, CancellationToken.None]));
+            [null, null, new List<long>(), new List<string>(),"show", new List<string>(), new List<ClientExclusionRule> { CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Hide) }, CancellationToken.None]));
         var off = Assert.IsType<SparklineDataResponse>(await InvokeSectionAsync(database, "GetSparklineDataAsync",
-            [null, null, new List<long>(), null, new List<string>(), "show", new List<string>(), new List<ClientExclusionRule>(), CancellationToken.None]));
+            [null, null, new List<long>(), new List<string>(),"show", new List<string>(), new List<ClientExclusionRule>(), CancellationToken.None]));
 
         Assert.Equal(5200, on.AddedToCache.Data.Sum(), 0);
         Assert.Equal(1200, on.TotalServed.Data.Sum(), 0);
@@ -134,7 +141,7 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
         await SeedAsync(database, Row("steam", Device, 1000, 200), Row("epicgames", Container, 0, 5000, isPrefill: true));
 
         object?[] Totals(bool separate) =>
-            [null, null, new List<long>(), null, new List<string>(), "show",
+            [null, null, new List<long>(), new List<string>(),"show",
                 separate ? new List<ClientExclusionRule> { CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Hide) } : new List<ClientExclusionRule>(),
                 CancellationToken.None];
 
@@ -164,20 +171,17 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
             seed.PrefillSessions.Add(Session("xbox-session", PrefillPlatform.Xbox));
             seed.PrefillRuns.Add(Run("steam-session", Start, Start.AddHours(1)));
             seed.PrefillRuns.Add(Run("xbox-session", Start, Start.AddHours(1)));
-            // Started before the setting was turned on, so it marks nothing.
-            seed.PrefillRuns.Add(Run("steam-session", Start.AddDays(-2), Start.AddDays(-2).AddHours(1)));
             seed.Downloads.AddRange(
                 Row("steam", Container, 0, 100, start: Start.AddMinutes(10)),
                 Row("xboxlive", Container, 0, 100, start: Start.AddMinutes(10)),
                 Row("steam", Device, 0, 100, start: Start.AddMinutes(10)),
                 Row("epicgames", Container, 0, 100, start: Start.AddMinutes(10)),
-                Row("steam", Container, 0, 100, start: Start.AddHours(3)),
-                Row("steam", Container, 0, 100, start: Start.AddDays(-2).AddMinutes(10)));
+                Row("steam", Container, 0, 100, start: Start.AddHours(3)));
             await seed.SaveChangesAsync();
         }
 
         var sessions = new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance);
-        await sessions.MarkPrefillRowsAsync(Start.AddDays(-1), "default", DateTime.UtcNow, CancellationToken.None);
+        await sessions.MarkPrefillRowsAsync("default", DateTime.UtcNow, null, NoMeasured, CancellationToken.None);
 
         await using var read = new AppDbContext(database.Options);
         var marked = await read.Downloads
@@ -188,184 +192,435 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
         Assert.Equal(["steam", "xboxlive"], marked);
     }
 
-    [Fact]
-    public async Task AMarkingPassReadsOnlyRunsStillOpenOrEndedSinceThePreviousIngestPass()
+    // With no prefill rule the pass still marks, and the numbers stay as they were; a Stats only
+    // rule for Any address saved afterwards leaves the marked run out at once. Host mode: the cache
+    // logs the LANCACHE_IP alias; bridge mode: the container's own address.
+    [Theory]
+    [InlineData(HostAlias)]
+    [InlineData(BridgeOwn)]
+    public async Task APassWithNoRuleChangesNoNumberAndASavedStatsOnlyRuleLeavesTheMarkedRunOut(string address)
     {
         await using var database = await TestDatabase.CreateAsync();
-        var window = Start.AddDays(-1);
-        await using (var seed = new AppDbContext(database.Options))
-        {
-            seed.PrefillSessions.Add(Session("steam-session", PrefillPlatform.Steam));
-            seed.PrefillRuns.Add(Run("steam-session", Start, Start.AddHours(1)));
-            seed.PrefillRuns.Add(Run("steam-session", Start, null, OtherContainer));
-            await seed.SaveChangesAsync();
-        }
-        var sessions = new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance);
+        await SeedRunsAsync(database, Run("steam-session", Start, Start.AddHours(1), address));
+        var prefill = Row("steam", address, 0, 5000, start: Start.AddMinutes(10));
+        await SeedAsync(database, Row("steam", Device, 1000, 200), prefill);
+        var state = StateTestMethods.CreateStateService(_root);
+        var unmarked = await StatsDashboardAsync(database, state);
 
-        await sessions.MarkPrefillRowsAsync(window, "default", Start.AddHours(2), CancellationToken.None);
+        await new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance)
+            .MarkPrefillRowsAsync("default", Start.AddHours(2), null, NoMeasured, CancellationToken.None);
+        var marked = await StatsDashboardAsync(database, state);
+        var (controller, _) = ExclusionsController(new AppDbContext(database.Options), state);
+        await controller.UpdateExcludedClientsAsync(new UpdateStatsExclusionsRequest
+        {
+            Rules = [CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Exclude)]
+        });
+        var ruled = await StatsDashboardAsync(database, state);
+
+        Assert.True(await IsMarkedAsync(database, prefill.Id));
+        foreach (var response in new[] { unmarked, marked })
+        {
+            Assert.Equal(6200, response.TotalServed);
+            Assert.Equal(1000, response.TotalBandwidthSaved);
+            Assert.Equal(2, response.Period.Downloads);
+            Assert.Equal(2, response.UniqueClients);
+            Assert.Equal(5200, response.TotalAddedToCache);
+        }
+        Assert.Equal(1200, ruled.TotalServed);
+        Assert.Equal(1000, ruled.TotalBandwidthSaved);
+        Assert.Equal(1000.0 / 1200, ruled.CacheHitRatio, 3);
+        Assert.Equal(1, ruled.Period.Downloads);
+        Assert.Equal(1, ruled.UniqueClients);
+        Assert.Equal(5200, ruled.TotalAddedToCache);
+    }
+
+    // No marking window: a run that ended before the first rule was saved is marked too.
+    [Fact]
+    public async Task ARunThatEndedBeforeTheFirstRuleWasSavedIsStillMarked()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        await SeedRunsAsync(database, Run("steam-session", Start.AddDays(-2), Start.AddDays(-2).AddHours(1)));
+        var row = Row("steam", Container, 0, 100, start: Start.AddDays(-2).AddMinutes(10));
+        await SeedAsync(database, row);
+        var state = StateTestMethods.CreateStateService(_root);
+        var (controller, _) = ExclusionsController(new AppDbContext(database.Options), state);
+        await controller.UpdateExcludedClientsAsync(new UpdateStatsExclusionsRequest
+        {
+            Rules = [CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Hide)]
+        });
+
+        await new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance)
+            .MarkPrefillRowsAsync("default", DateTime.UtcNow, state.GetPrefillMarkingCursorUtc("default"), NoMeasured, CancellationToken.None);
+
+        Assert.True(await IsMarkedAsync(database, row.Id));
+    }
+
+    [Fact]
+    public async Task ARunWithNoStoredAddressColumnIsSkippedAndThePassMarksTheRest()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        await SeedRunsAsync(database,
+            RunStoring("steam-session", Start, Start.AddHours(1), null),
+            Run("steam-session", Start, Start.AddHours(1)));
+        var row = Row("steam", Container, 0, 100, start: Start.AddMinutes(10));
+        await SeedAsync(database, row);
+
+        await new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance)
+            .MarkPrefillRowsAsync("default", DateTime.UtcNow, null, NoMeasured, CancellationToken.None);
+
+        Assert.True(await IsMarkedAsync(database, row.Id));
+    }
+
+    // A restart builds a new service and passes the cursor the state stored, so a run that ended
+    // before it is not read again; an open run is.
+    [Fact]
+    public async Task ARestartedServicePassedTheStoredCursorDoesNotReadRunsThatEndedBeforeIt()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        await SeedRunsAsync(database,
+            Run("steam-session", Start, Start.AddHours(1)),
+            Run("steam-session", Start, null, OtherContainer));
+        var state = StateTestMethods.CreateStateService(_root);
+        var cursor = await new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance)
+            .MarkPrefillRowsAsync("default", Start.AddHours(2), null, NoMeasured, CancellationToken.None);
+        state.SetPrefillMarkingCursorUtc("default", cursor!.Value);
         var ended = Row("steam", Container, 0, 100, start: Start.AddMinutes(10));
         var open = Row("steam", OtherContainer, 0, 100, start: Start.AddMinutes(10));
         await SeedAsync(database, ended, open);
-        await sessions.MarkPrefillRowsAsync(window, "default", Start.AddHours(3), CancellationToken.None);
 
+        var stored = StateTestMethods.CreateStateService(_root).GetPrefillMarkingCursorUtc("default");
+        await new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance)
+            .MarkPrefillRowsAsync("default", Start.AddHours(3), stored, NoMeasured, CancellationToken.None);
+
+        Assert.Equal(Start.AddHours(2), cursor);
+        Assert.Equal(cursor, stored);
         Assert.True(await IsMarkedAsync(database, open.Id));
         Assert.False(await IsMarkedAsync(database, ended.Id));
+    }
 
-        sessions.ResetMarkingPass();
-        await sessions.MarkPrefillRowsAsync(window, "default", Start.AddHours(4), CancellationToken.None);
-        Assert.True(await IsMarkedAsync(database, ended.Id));
+    // With no stored cursor a catch-up pass marks the open run and every completed run, and
+    // returns the ingest start; a pass that did not read to the end of its logs returns none.
+    // The budget stop itself has no test seam.
+    [Fact]
+    public async Task ACatchUpPassMarksOpenAndCompletedRunsAndReturnsTheIngestStart()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        string[] addresses = ["172.17.0.10", "172.17.0.11", "172.17.0.12", "172.17.0.13"];
+        await SeedRunsAsync(database,
+            Run("steam-session", Start, null, addresses[0]),
+            Run("steam-session", Start, Start.AddHours(3), addresses[1]),
+            Run("steam-session", Start, Start.AddHours(1), addresses[2]),
+            Run("steam-session", Start, Start.AddHours(2), addresses[3]));
+        var rows = addresses.Select(address => Row("steam", address, 0, 100, start: Start.AddMinutes(10))).ToArray();
+        await SeedAsync(database, rows);
+        var sessions = new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance);
+        var ingest = Start.AddHours(5);
 
-        // Back to a bounded pass, then a new window start reads the whole window again.
-        await UnmarkAsync(database, ended.Id);
-        await sessions.MarkPrefillRowsAsync(window, "default", Start.AddHours(5), CancellationToken.None);
-        Assert.False(await IsMarkedAsync(database, ended.Id));
-        await sessions.MarkPrefillRowsAsync(window.AddMinutes(-1), "default", Start.AddHours(6), CancellationToken.None);
-        Assert.True(await IsMarkedAsync(database, ended.Id));
+        Assert.Equal(ingest, await sessions.MarkPrefillRowsAsync("default", ingest, null, NoMeasured, CancellationToken.None));
+        foreach (var row in rows)
+        {
+            Assert.True(await IsMarkedAsync(database, row.Id));
+        }
+        Assert.Null(await sessions.MarkPrefillRowsAsync("default", null, null, NoMeasured, CancellationToken.None));
+    }
+
+    // Host mode, the production shape: two services share the LANCACHE_IP alias and one daemon
+    // moved from .98 to .104. Each run marks only its own service's rows on its own address
+    // inside its own window; the loopback address is never marked.
+    [Fact]
+    public async Task HostModeRunsSharingOrMovingAnAliasMarkOnlyTheirOwnServicesRows()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        await SeedRunsAsync(database,
+            Run("steam-session", Start, Start.AddMinutes(30), HostAlias),
+            Run("xbox-session", Start.AddHours(1), Start.AddHours(1).AddMinutes(30), HostAlias),
+            Run("xbox-session", Start.AddHours(2), Start.AddHours(2).AddMinutes(30), MovedAlias));
+        var steamInside = Row("steam", HostAlias, 0, 100, start: Start.AddMinutes(10));
+        var steamInXboxWindow = Row("steam", HostAlias, 0, 100, start: Start.AddHours(1).AddMinutes(10));
+        var xboxInside = Row("xboxlive", HostAlias, 0, 100, start: Start.AddHours(1).AddMinutes(10));
+        var xboxInSteamWindow = Row("xboxlive", HostAlias, 0, 100, start: Start.AddMinutes(10));
+        var movedInside = Row("xboxlive", MovedAlias, 0, 100, start: Start.AddHours(2).AddMinutes(10));
+        var movedBefore = Row("xboxlive", MovedAlias, 0, 100, start: Start.AddHours(1).AddMinutes(10));
+        var loopback = Row("steam", "127.0.0.1", 0, 100, start: Start.AddMinutes(10));
+        await SeedAsync(database, steamInside, steamInXboxWindow, xboxInside, xboxInSteamWindow, movedInside, movedBefore, loopback);
+
+        await new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance)
+            .MarkPrefillRowsAsync("default", DateTime.UtcNow, null, NoMeasured, CancellationToken.None);
+
+        foreach (var row in new[] { steamInside, xboxInside, movedInside })
+        {
+            Assert.True(await IsMarkedAsync(database, row.Id));
+        }
+        foreach (var row in new[] { steamInXboxWindow, xboxInSteamWindow, movedBefore, loopback })
+        {
+            Assert.False(await IsMarkedAsync(database, row.Id));
+        }
+    }
+
+    // Bridge mode, an old run the startup rewrite fixed: its own address and the cache network's
+    // gateway mark that service's rows inside the window, and no other service's.
+    [Fact]
+    public async Task ABridgeRunWithItsOwnAddressAndTheCacheGatewayMarksOnlyItsServicesRows()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        await SeedRunsAsync(database,
+            RunStoring("steam-session", Start, Start.AddHours(1), $"[\"{BridgeOwn}\",\"{CacheGateway}\"]"));
+        var own = Row("steam", BridgeOwn, 0, 100, start: Start.AddMinutes(10));
+        var gateway = Row("steam", CacheGateway, 0, 100, start: Start.AddMinutes(10));
+        var otherService = Row("xboxlive", CacheGateway, 0, 100, start: Start.AddMinutes(10));
+        await SeedAsync(database, own, gateway, otherService);
+
+        await new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance)
+            .MarkPrefillRowsAsync("default", DateTime.UtcNow, null, NoMeasured, CancellationToken.None);
+
+        Assert.True(await IsMarkedAsync(database, own.Id));
+        Assert.True(await IsMarkedAsync(database, gateway.Id));
+        Assert.False(await IsMarkedAsync(database, otherService.Id));
+    }
+
+    [Fact]
+    public async Task APassMarksOnlyRowsOfItsOwnDatasource()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        await SeedRunsAsync(database, Run("steam-session", Start, Start.AddHours(1)));
+        var alpha = Row("steam", Container, 0, 100, start: Start.AddMinutes(10), datasource: "a");
+        var beta = Row("steam", Container, 0, 100, start: Start.AddMinutes(10), datasource: "b");
+        await SeedAsync(database, alpha, beta);
+
+        await new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance)
+            .MarkPrefillRowsAsync("a", DateTime.UtcNow, null, NoMeasured, CancellationToken.None);
+
+        Assert.True(await IsMarkedAsync(database, alpha.Id));
+        Assert.False(await IsMarkedAsync(database, beta.Id));
+    }
+
+    // Old bridge runs get the cache network's gateway; a run already on a cache network, a host-mode
+    // run, a run with no address column and another service's run are left alone, and a second call
+    // changes nothing. The next pass marks the gateway's rows.
+    [Fact]
+    public async Task AddingRunGatewaysFixesOnlyOldBridgeRunsOfThePlatformOnce()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var bridge = Run("steam-session", Start, Start.AddHours(1), BridgeOwn);
+        var onCacheNetwork = Run("steam-session", Start, Start.AddHours(1), "172.22.0.7");
+        var host = Run("steam-session", Start, Start.AddHours(1), HostAlias);
+        var noColumn = RunStoring("steam-session", Start, Start.AddHours(1), null);
+        var otherPlatform = Run("xbox-session", Start, Start.AddHours(1), BridgeOwn);
+        await SeedRunsAsync(database, bridge, onCacheNetwork, host, noColumn, otherPlatform);
+        var sessions = new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance);
+        List<IPNetwork> bridgeSubnets = [IPNetwork.Parse("172.21.0.0/16"), IPNetwork.Parse("172.22.0.0/16")];
+        List<(IPNetwork Subnet, string Gateway)> cacheNetworks = [(IPNetwork.Parse("172.22.0.0/16"), CacheGateway)];
+
+        Assert.Equal(1, await sessions.AddRunGatewaysAsync(PrefillPlatform.Steam, bridgeSubnets, cacheNetworks, CancellationToken.None));
+        Assert.Equal(0, await sessions.AddRunGatewaysAsync(PrefillPlatform.Steam, bridgeSubnets, cacheNetworks, CancellationToken.None));
+
+        Assert.Equal($"[\"{BridgeOwn}\",\"{CacheGateway}\"]", await AddressesOfAsync(database, bridge.Id));
+        Assert.Equal("[\"172.22.0.7\"]", await AddressesOfAsync(database, onCacheNetwork.Id));
+        Assert.Equal($"[\"{HostAlias}\"]", await AddressesOfAsync(database, host.Id));
+        Assert.Null(await AddressesOfAsync(database, noColumn.Id));
+        Assert.Equal($"[\"{BridgeOwn}\"]", await AddressesOfAsync(database, otherPlatform.Id));
+
+        var gatewayRow = Row("steam", CacheGateway, 0, 100, start: Start.AddMinutes(10));
+        await SeedAsync(database, gatewayRow);
+        await sessions.MarkPrefillRowsAsync("default", DateTime.UtcNow, null, NoMeasured, CancellationToken.None);
+        Assert.True(await IsMarkedAsync(database, gatewayRow.Id));
+    }
+
+    // A probing run is saved with no address. Rows ingested before its measured address arrived
+    // are marked in the pass that reads the address, over the run's whole window whatever the
+    // stored cursor, on its own service only; the commit then stores the address and deletes the
+    // hit. Host mode: the LANCACHE_IP alias; bridge mode with a cache on another network: that
+    // network's gateway.
+    [Theory]
+    [InlineData(HostAlias)]
+    [InlineData(CacheGateway)]
+    public async Task RowsIngestedBeforeTheMeasuredAddressArrivedAreMarkedInThePassThatReadsIt(string logged)
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var run = RunStoring("steam-session", Start, Start.AddMinutes(5), "[]");
+        await SeedRunsAsync(database, run);
+        var steam = Row("steam", logged, 0, 100, start: Start.AddMinutes(1));
+        var xbox = Row("xboxlive", logged, 0, 100, start: Start.AddMinutes(1));
+        await SeedAsync(database, steam, xbox);
+        var sessions = new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance);
+
+        var none = await sessions.ReadMeasuredAddressesAsync("default", CancellationToken.None);
+        var cursor = await sessions.MarkPrefillRowsAsync("default", Start.AddMinutes(6), null, none.Addresses, CancellationToken.None);
+        Assert.False(await IsMarkedAsync(database, steam.Id));
+
+        await ProbeAsync(database, run.Id, logged, "default");
+        var measured = await sessions.ReadMeasuredAddressesAsync("default", CancellationToken.None);
+        await sessions.MarkPrefillRowsAsync("default", Start.AddMinutes(7), cursor, measured.Addresses, CancellationToken.None);
+        await sessions.CommitMeasuredAddressesAsync(measured, CancellationToken.None);
+
+        Assert.Equal(Start.AddMinutes(6), cursor);
+        Assert.Equal(logged, Assert.Single(measured.Addresses).Value);
+        Assert.True(await IsMarkedAsync(database, steam.Id));
+        Assert.False(await IsMarkedAsync(database, xbox.Id));
+        Assert.Equal($"[\"{logged}\"]", await AddressesOfAsync(database, run.Id));
+        Assert.Equal(0, await ProbeCountAsync(database));
+    }
+
+    // An older daemon image sends no tagged request: its run keeps the addresses it started with and
+    // is marked as before. Host mode stores the alias, bridge mode the container's own address.
+    [Theory]
+    [InlineData(HostAlias)]
+    [InlineData(BridgeOwn)]
+    public async Task AnOlderDaemonRunWithNoHitKeepsItsAddressesAndIsMarkedAsBefore(string address)
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var run = Run("steam-session", Start, Start.AddMinutes(5), address);
+        await SeedRunsAsync(database, run);
+        var row = Row("steam", address, 0, 100, start: Start.AddMinutes(1));
+        await SeedAsync(database, row);
+        var sessions = new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance);
+
+        var measured = await sessions.ReadMeasuredAddressesAsync("default", CancellationToken.None);
+        await sessions.MarkPrefillRowsAsync("default", Start.AddMinutes(6), null, measured.Addresses, CancellationToken.None);
+        await sessions.CommitMeasuredAddressesAsync(measured, CancellationToken.None);
+
+        Assert.True(await IsMarkedAsync(database, row.Id));
+        Assert.Equal($"[\"{address}\"]", await AddressesOfAsync(database, run.Id));
+    }
+
+    // A hit of another datasource waits for that datasource's pass; a hit whose token matches no run
+    // is deleted and changes nothing; a probing run with no hit keeps no address, is never marked
+    // and nothing throws.
+    [Fact]
+    public async Task AnotherDatasourcesHitWaitsAnUnmatchedHitIsDeletedAndARunWithNoHitStaysUnmarked()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var unmeasured = RunStoring("steam-session", Start, Start.AddMinutes(5), "[]");
+        var otherDatasource = RunStoring("steam-session", Start, Start.AddMinutes(5), "[]");
+        await SeedRunsAsync(database, unmeasured, otherDatasource);
+        var hostRow = Row("steam", HostAlias, 0, 100, start: Start.AddMinutes(1), datasource: "a");
+        var bridgeRow = Row("steam", BridgeOwn, 0, 100, start: Start.AddMinutes(1), datasource: "b");
+        await SeedAsync(database, hostRow, bridgeRow);
+        await ProbeAsync(database, otherDatasource.Id, BridgeOwn, "b");
+        await ProbeAsync(database, Guid.NewGuid(), HostAlias, "a");
+        var sessions = new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance);
+
+        var measured = await sessions.ReadMeasuredAddressesAsync("a", CancellationToken.None);
+        await sessions.MarkPrefillRowsAsync("a", Start.AddMinutes(6), null, measured.Addresses, CancellationToken.None);
+        await sessions.CommitMeasuredAddressesAsync(measured, CancellationToken.None);
+
+        Assert.Single(measured.Tokens);
+        Assert.Empty(measured.Addresses);
+        Assert.Equal(1, await ProbeCountAsync(database));
+        Assert.Equal("[]", await AddressesOfAsync(database, unmeasured.Id));
+        Assert.Equal("[]", await AddressesOfAsync(database, otherDatasource.Id));
+        Assert.False(await IsMarkedAsync(database, hostRow.Id));
+        Assert.False(await IsMarkedAsync(database, bridgeRow.Id));
+    }
+
+    // A marking that fails (here a canceled token on the marking only) is never followed by the
+    // commit, so the hit and the stored address stay and the next pass marks, then writes.
+    [Theory]
+    [InlineData(HostAlias)]
+    [InlineData(CacheGateway)]
+    public async Task AMarkingThatFailsLeavesTheHitAndTheNextPassMarksThenWrites(string logged)
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var run = RunStoring("steam-session", Start, Start.AddMinutes(5), "[]");
+        await SeedRunsAsync(database, run);
+        var row = Row("steam", logged, 0, 100, start: Start.AddMinutes(1));
+        await SeedAsync(database, row);
+        await ProbeAsync(database, run.Id, logged, "default");
+        var sessions = new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance);
+
+        var first = await sessions.ReadMeasuredAddressesAsync("default", CancellationToken.None);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sessions.MarkPrefillRowsAsync(
+            "default", Start.AddMinutes(6), Start.AddMinutes(6), first.Addresses, new CancellationToken(canceled: true)));
+        Assert.Equal("[]", await AddressesOfAsync(database, run.Id));
+        Assert.Equal(1, await ProbeCountAsync(database));
+
+        var second = await sessions.ReadMeasuredAddressesAsync("default", CancellationToken.None);
+        await sessions.MarkPrefillRowsAsync("default", Start.AddMinutes(7), Start.AddMinutes(6), second.Addresses, CancellationToken.None);
+        await sessions.CommitMeasuredAddressesAsync(second, CancellationToken.None);
+
+        Assert.True(await IsMarkedAsync(database, row.Id));
+        Assert.Equal($"[\"{logged}\"]", await AddressesOfAsync(database, run.Id));
+        Assert.Equal(0, await ProbeCountAsync(database));
+    }
+
+    // A hit re-read after a log reprocess finds its address already stored: the read leaves the run
+    // out of the unbudgeted marking but keeps its token, and the commit deletes the hit and writes
+    // nothing. Host mode alias and bridge mode own address.
+    [Theory]
+    [InlineData(HostAlias)]
+    [InlineData(BridgeOwn)]
+    public async Task AHitWhoseAddressIsAlreadyStoredIsDeletedWithoutJoiningTheUnbudgetedMarking(string address)
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var run = Run("steam-session", Start, Start.AddMinutes(5), address);
+        await SeedRunsAsync(database, run);
+        await ProbeAsync(database, run.Id, address, "default");
+        var sessions = new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance);
+
+        var measured = await sessions.ReadMeasuredAddressesAsync("default", CancellationToken.None);
+        await sessions.CommitMeasuredAddressesAsync(measured, CancellationToken.None);
+
+        Assert.Equal([run.Id], measured.Tokens);
+        Assert.Empty(measured.Addresses);
+        Assert.Equal(0, await ProbeCountAsync(database));
+        Assert.Equal($"[\"{address}\"]", await AddressesOfAsync(database, run.Id));
+    }
+
+    // A progress save of the same run between the read and the commit raises its Revision; the
+    // commit writes past it without a concurrency failure.
+    [Theory]
+    [InlineData(HostAlias)]
+    [InlineData(CacheGateway)]
+    public async Task AProgressSaveBetweenTheReadAndTheCommitNeverMakesTheCommitThrow(string logged)
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        await SeedRunsAsync(database);
+        var sessions = new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance);
+        var runId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var run = new DaemonRun
+        {
+            PrefillRunId = runId,
+            SessionId = "steam-session",
+            DaemonInstanceId = "instance",
+            Options = new DaemonRunOptions(),
+            Snapshot = new DaemonRunSnapshot
+            {
+                OperationId = runId.ToString(),
+                DaemonInstanceId = "instance",
+                StartedAt = now,
+                UpdatedAt = now,
+                State = "running"
+            }
+        };
+        await sessions.CreateRunAsync(run, "manual", CancellationToken.None);
+        await ProbeAsync(database, runId, logged, "default");
+
+        var measured = await sessions.ReadMeasuredAddressesAsync("default", CancellationToken.None);
+        Assert.True((await sessions.SaveRunAsync(run, run.Snapshot with { Sequence = 1, UpdatedAt = now },
+            [], false, CancellationToken.None)).Applied);
+        await sessions.CommitMeasuredAddressesAsync(measured, CancellationToken.None);
+
+        Assert.Equal($"[\"{logged}\"]", await AddressesOfAsync(database, runId));
+        Assert.Equal(0, await ProbeCountAsync(database));
     }
 
     [Fact]
     public async Task AMarkingPassThatThrowsRecordsNothingSoTheNextPassReadsEveryRun()
     {
         await using var database = await TestDatabase.CreateAsync();
-        var window = Start.AddDays(-1);
-        await using (var seed = new AppDbContext(database.Options))
-        {
-            seed.PrefillSessions.Add(Session("steam-session", PrefillPlatform.Steam));
-            seed.PrefillRuns.Add(Run("steam-session", Start, Start.AddHours(1)));
-            await seed.SaveChangesAsync();
-        }
+        await SeedRunsAsync(database, Run("steam-session", Start, Start.AddHours(1)));
         var ended = Row("steam", Container, 0, 100, start: Start.AddMinutes(10));
         await SeedAsync(database, ended);
         var contexts = new SwitchableDbContextFactory();
         var sessions = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            sessions.MarkPrefillRowsAsync(window, "default", Start.AddHours(2), CancellationToken.None));
+            sessions.MarkPrefillRowsAsync("default", Start.AddHours(2), null, NoMeasured, CancellationToken.None));
         contexts.Recover(database.Factory);
-        await sessions.MarkPrefillRowsAsync(window, "default", Start.AddHours(3), CancellationToken.None);
+        await sessions.MarkPrefillRowsAsync("default", Start.AddHours(3), null, NoMeasured, CancellationToken.None);
 
         Assert.True(await IsMarkedAsync(database, ended.Id));
-    }
-
-    [Fact]
-    public async Task ARunThatEndedWhileThePreviousIngestPassRanIsMarkedByTheNextPassOfItsDatasource()
-    {
-        await using var database = await TestDatabase.CreateAsync();
-        var window = Start.AddDays(-1);
-        var firstIngest = Start.AddHours(2);
-        await using (var seed = new AppDbContext(database.Options))
-        {
-            seed.PrefillSessions.Add(Session("steam-session", PrefillPlatform.Steam));
-            seed.PrefillRuns.Add(Run("steam-session", Start, firstIngest.AddSeconds(1)));
-            await seed.SaveChangesAsync();
-        }
-        var sessions = new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance);
-
-        await sessions.MarkPrefillRowsAsync(window, "default", firstIngest, CancellationToken.None);
-        var row = Row("steam", Container, 0, 100, start: Start.AddMinutes(10));
-        await SeedAsync(database, row);
-        // Another datasource's later pass must not move this datasource's cutoff.
-        await sessions.MarkPrefillRowsAsync(window, "other", firstIngest.AddHours(2), CancellationToken.None);
-        await UnmarkAsync(database, row.Id);
-        await sessions.MarkPrefillRowsAsync(window, "default", firstIngest.AddHours(3), CancellationToken.None);
-
-        Assert.True(await IsMarkedAsync(database, row.Id));
-    }
-
-    [Fact]
-    public async Task APassRunningAcrossTwoSavesNeverMarksTheEndedWindowAfterTheClear()
-    {
-        await using var database = await TestDatabase.CreateAsync();
-        var state = StateTestMethods.CreateStateService(_root);
-        var pause = new PauseSecondPrefillMark();
-        var sessions = new PrefillSessionService(
-            new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>(database.Options).AddInterceptors(pause).Options),
-            NullLogger<PrefillSessionService>.Instance);
-        var (controller, _) = ExclusionsController(new AppDbContext(database.Options), state, sessions);
-        var withRule = new UpdateStatsExclusionsRequest { Rules = [CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Hide)] };
-        await controller.UpdateExcludedClientsAsync(withRule);
-        var window = state.GetPrefillMarkingSinceUtc()!.Value;
-        await using (var seed = new AppDbContext(database.Options))
-        {
-            seed.PrefillSessions.Add(Session("steam-session", PrefillPlatform.Steam));
-            seed.PrefillRuns.Add(Run("steam-session", window.AddSeconds(1), window.AddSeconds(2)));
-            seed.PrefillRuns.Add(Run("steam-session", window.AddSeconds(1), window.AddSeconds(2), OtherContainer));
-            await seed.SaveChangesAsync();
-        }
-        var first = Row("steam", Container, 0, 100, start: window.AddSeconds(1));
-        var second = Row("steam", OtherContainer, 0, 100, start: window.AddSeconds(1));
-        await SeedAsync(database, first, second);
-
-        pause.Armed = true;
-        var pass = sessions.MarkPrefillRowsAsync(window, "default", DateTime.UtcNow, CancellationToken.None);
-        await pause.Paused.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        var saves = Task.Run(async () =>
-        {
-            await controller.UpdateExcludedClientsAsync(new UpdateStatsExclusionsRequest { Rules = [] });
-            await controller.UpdateExcludedClientsAsync(withRule);
-        });
-        // The saves either finish here or wait for the pass; both orders must end the same way.
-        await Task.WhenAny(saves, Task.Delay(TimeSpan.FromSeconds(2)));
-        pause.Release.SetResult();
-        await pass.WaitAsync(TimeSpan.FromSeconds(10));
-        await saves.WaitAsync(TimeSpan.FromSeconds(10));
-
-        Assert.False(await IsMarkedAsync(database, first.Id));
-        Assert.False(await IsMarkedAsync(database, second.Id));
-    }
-
-    [Fact]
-    public async Task APassThatReadItsWindowBeforeTheClearMarksNoRunOfTheEndedWindow()
-    {
-        await using var database = await TestDatabase.CreateAsync();
-        var state = StateTestMethods.CreateStateService(_root);
-        var sessions = new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance);
-        var (controller, _) = ExclusionsController(new AppDbContext(database.Options), state, sessions);
-        var withRule = new UpdateStatsExclusionsRequest { Rules = [CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Hide)] };
-        await controller.UpdateExcludedClientsAsync(withRule);
-        var endedWindow = state.GetPrefillMarkingSinceUtc()!.Value;
-        await using (var seed = new AppDbContext(database.Options))
-        {
-            seed.PrefillSessions.Add(Session("steam-session", PrefillPlatform.Steam));
-            seed.PrefillRuns.Add(Run("steam-session", endedWindow, endedWindow.AddMilliseconds(1)));
-            await seed.SaveChangesAsync();
-        }
-        var row = Row("steam", Container, 0, 100, start: endedWindow);
-        await SeedAsync(database, row);
-        await controller.UpdateExcludedClientsAsync(new UpdateStatsExclusionsRequest { Rules = [] });
-        await controller.UpdateExcludedClientsAsync(withRule);
-
-        // The ingest pass read the window start before the saves above.
-        await sessions.MarkPrefillRowsAsync(endedWindow, "default", DateTime.UtcNow, CancellationToken.None);
-
-        Assert.False(await IsMarkedAsync(database, row.Id));
-    }
-
-    /// <summary>Holds the second prefill mark of a pass until <see cref="Release"/> is set.</summary>
-    private sealed class PauseSecondPrefillMark : DbCommandInterceptor
-    {
-        private int _marks;
-
-        public volatile bool Armed;
-        public TaskCompletionSource Paused { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
-            DbCommand command,
-            CommandEventData commandEvent,
-            InterceptionResult<int> result,
-            CancellationToken cancellationToken = default)
-        {
-            if (Armed
-                && command.CommandText.StartsWith("UPDATE", StringComparison.OrdinalIgnoreCase)
-                && Interlocked.Increment(ref _marks) == 2)
-            {
-                Paused.SetResult();
-                await Release.Task;
-            }
-
-            return result;
-        }
     }
 
     private static async Task<bool> IsMarkedAsync(TestDatabase database, long id)
@@ -374,12 +629,24 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
         return await read.Downloads.Where(d => d.Id == id).Select(d => d.IsPrefill).SingleAsync();
     }
 
-    private static async Task UnmarkAsync(TestDatabase database, long id)
+    private static async Task<string?> AddressesOfAsync(TestDatabase database, Guid runId)
+    {
+        await using var read = new AppDbContext(database.Options);
+        return await read.PrefillRuns.Where(run => run.Id == runId).Select(run => run.ClientAddressesJson).SingleAsync();
+    }
+
+    // A tagged request as the Rust log ingest records it.
+    private static async Task ProbeAsync(TestDatabase database, Guid token, string clientIp, string datasource)
     {
         await using var write = new AppDbContext(database.Options);
-        await write.Downloads
-            .Where(d => d.Id == id)
-            .ExecuteUpdateAsync(setters => setters.SetProperty(d => d.IsPrefill, false));
+        write.PrefillAddressProbes.Add(new PrefillAddressProbe { Token = token, ClientIp = clientIp, Datasource = datasource });
+        await write.SaveChangesAsync();
+    }
+
+    private static async Task<int> ProbeCountAsync(TestDatabase database)
+    {
+        await using var read = new AppDbContext(database.Options);
+        return await read.PrefillAddressProbes.CountAsync();
     }
 
     [Fact]
@@ -418,10 +685,7 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
             CacheScanGateHarness.PrefillRule("10.0.0.5", ClientExclusionModes.Hide, PrefillPlatform.Steam),
             CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Exclude)
         ];
-        var (controller, recorder) = ExclusionsController(
-            new AppDbContext(database.Options),
-            state,
-            new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance));
+        var (controller, recorder) = ExclusionsController(new AppDbContext(database.Options), state);
 
         state.SetExcludedClientRules(rules);
         var stored = state.GetExcludedClientRules();
@@ -442,7 +706,7 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
         state.SetExcludedClientRules([CacheScanGateHarness.PrefillRule("10.0.0.5", ClientExclusionModes.Hide, PrefillPlatform.Steam)]);
         var before = state.GetExcludedClientRules().Select(rule => rule.RuleKey).ToList();
         // The 400 answers before any database work, so no context is needed.
-        var (controller, recorder) = ExclusionsController(null!, state, prefillSessions: null!);
+        var (controller, recorder) = ExclusionsController(null!, state);
 
         foreach (var (rule, reported) in new[]
                  {
@@ -634,9 +898,6 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
         await using (var seed = new AppDbContext(database.Options))
         {
             seed.Events.Add(new Event { Id = 7, Name = "LAN Party", StartTimeUtc = Start, EndTimeUtc = Start.AddHours(1), CreatedAtUtc = Start, ColorIndex = 1 });
-            seed.EventDownloads.AddRange(
-                new EventDownload { EventId = 7, DownloadId = device.Id, TaggedAtUtc = Start },
-                new EventDownload { EventId = 7, DownloadId = prefill.Id, TaggedAtUtc = Start });
             await seed.SaveChangesAsync();
         }
         var service = BatchOver(database);
@@ -720,15 +981,13 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
     }
 
     [Fact]
-    public void AnUpgradedInstallWithTheSwitchOnReadsOneHiddenPrefillRuleAndKeepsItsStart()
+    public void AnUpgradedInstallWithTheSwitchOnReadsOneHiddenPrefillRule()
     {
-        var since = new DateTime(2026, 9, 1, 8, 0, 0, DateTimeKind.Utc);
-        WriteState(new AppState { SeparatePrefillTraffic = true, SeparatePrefillTrafficSinceUtc = since });
+        WriteState(new AppState { SeparatePrefillTraffic = true });
 
         var state = StateTestMethods.CreateStateService(_root);
         var migrated = Assert.Single(state.GetExcludedClientRules());
         Assert.Equal(CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Hide).RuleKey, migrated.RuleKey);
-        Assert.Equal(since, state.GetPrefillMarkingSinceUtc());
 
         // An unrelated save while the switch is still on stores the migrated rule; the next load
         // must not read a second copy of it.
@@ -737,16 +996,14 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
 
         state.SetExcludedClientRules(state.GetExcludedClientRules());
         Assert.False(state.GetState().SeparatePrefillTraffic);
-        Assert.Equal(since, state.GetPrefillMarkingSinceUtc());
         var reloaded = StateTestMethods.CreateStateService(_root);
         Assert.Single(reloaded.GetHiddenPrefillRules());
-        Assert.Equal(since, reloaded.GetPrefillMarkingSinceUtc());
     }
 
     [Fact]
     public void DeletingTheMigratedRuleTurnsPrefillHidingOffForGood()
     {
-        WriteState(new AppState { SeparatePrefillTraffic = true, SeparatePrefillTrafficSinceUtc = Start });
+        WriteState(new AppState { SeparatePrefillTraffic = true });
         var state = StateTestMethods.CreateStateService(_root);
 
         state.SetExcludedClientRules([new ClientExclusionRule { Ip = "10.0.0.5", Mode = ClientExclusionModes.Hide }]);
@@ -756,8 +1013,18 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
             var kept = Assert.Single(read.GetExcludedClientRules());
             Assert.Equal(("10.0.0.5", ClientExclusionTraffic.All), (kept.Ip, kept.Traffic));
             Assert.Empty(read.GetHiddenPrefillRules());
-            Assert.Null(read.GetPrefillMarkingSinceUtc());
         }
+    }
+
+    // With no prefill rule nothing is created at first start: a fresh state stores no exclusion
+    // rule, and the marking cursors start empty.
+    [Fact]
+    public void AFreshStateStoresNoExclusionRuleAndNoMarkingCursor()
+    {
+        var state = StateTestMethods.CreateStateService(_root);
+
+        Assert.Empty(state.GetExcludedClientRules());
+        Assert.Null(state.GetPrefillMarkingCursorUtc("default"));
     }
 
     [Fact]
@@ -772,36 +1039,6 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
 
         Assert.Equal([Device], stats.Select(client => client.ClientIp));
         Assert.Equal([Device, Container], pickers.Select(client => client.ClientIp).Order());
-    }
-
-    [Fact]
-    public async Task AFirstPrefillRuleStartsANewWindowAndClearsMarksFromAnEarlierOne()
-    {
-        await using var database = await TestDatabase.CreateAsync();
-        var earlier = Row("steam", Container, 0, 5000, isPrefill: true);
-        await SeedAsync(database, Row("steam", Device, 1000, 200), earlier);
-        var state = StateTestMethods.CreateStateService(_root);
-        var (controller, _) = ExclusionsController(
-            new AppDbContext(database.Options),
-            state,
-            new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance));
-        var withRule = new UpdateStatsExclusionsRequest { Rules = [CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Hide)] };
-
-        await controller.UpdateExcludedClientsAsync(withRule);
-        var first = state.GetPrefillMarkingSinceUtc();
-
-        await using (var read = new AppDbContext(database.Options))
-        {
-            Assert.False(await read.Downloads.Where(d => d.Id == earlier.Id).Select(d => d.IsPrefill).SingleAsync());
-        }
-        Assert.IsType<OkObjectResult>((await DownloadByIdAsync(database, state, earlier.Id)).Result);
-        Assert.NotNull(first);
-
-        await controller.UpdateExcludedClientsAsync(new UpdateStatsExclusionsRequest { Rules = [] });
-        Assert.Null(state.GetPrefillMarkingSinceUtc());
-
-        await controller.UpdateExcludedClientsAsync(withRule);
-        Assert.True(state.GetPrefillMarkingSinceUtc() > first);
     }
 
     /// <summary>
@@ -870,9 +1107,10 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
     }
 
     /// <summary>
-    /// Ingest runs in a child process, so the order is read from the source: the marking runs before
-    /// the refresh the dashboard reloads on, and its own catch closes before the refresh and the
-    /// checkpoint save, so a failed marking costs neither.
+    /// Ingest runs in a child process, so the order is read from the source: the measured addresses
+    /// are read, the rows marked, then the addresses committed and applied; no prefill rule gates the
+    /// marking; the marking runs before the refresh the dashboard reloads on, and its own catch
+    /// closes before the refresh and the checkpoint save, so a failed marking costs neither.
     /// </summary>
     [Fact]
     public void IngestMarksPrefillRowsBeforeTheRefreshAndAFailedMarkingStillRefreshes()
@@ -881,13 +1119,20 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
             EndpointAuthorizationHost.FindRepositoryRoot(),
             "Api", "LancacheManager", "Infrastructure", "Services", "Rust", "RustLogProcessorService.cs"));
 
-        var mark = source.IndexOf(".MarkPrefillRowsAsync(since, datasourceName, riotSuccess ? ingestStartedUtc : null, CancellationToken.None);", StringComparison.Ordinal);
+        var block = source.IndexOf("var prefillSessions = _serviceProvider.GetRequiredService<PrefillSessionService>();", StringComparison.Ordinal);
+        var read = source.IndexOf(".ReadMeasuredAddressesAsync(datasourceName, CancellationToken.None);", StringComparison.Ordinal);
+        var mark = source.IndexOf(".MarkPrefillRowsAsync(datasourceName, riotSuccess ? ingestStartedUtc : null,", StringComparison.Ordinal);
+        var commit = source.IndexOf(".CommitMeasuredAddressesAsync(measured, CancellationToken.None);", StringComparison.Ordinal);
+        var apply = source.IndexOf("PrefillDaemonServiceBase.ApplyMeasuredAddresses(_serviceProvider, measured.Addresses);", StringComparison.Ordinal);
         var markCatch = source.IndexOf("Prefill row marking failed after an accepted log-processing checkpoint", StringComparison.Ordinal);
         var refresh = source.IndexOf("await NotifyCommittedDownloadsAsync(finalProgress);", StringComparison.Ordinal);
         var save = source.IndexOf("await SaveProcessingSourceAsync(", refresh, StringComparison.Ordinal);
 
-        Assert.True(mark >= 0, "ingest must mark prefill rows");
-        Assert.True(markCatch > mark, "a failed marking must be caught on its own");
+        Assert.True(block >= 0 && read > block, "ingest must read the measured addresses");
+        Assert.True(mark > read, "the marking follows the read");
+        Assert.True(commit > mark && apply > commit, "the commit and the apply follow the marking");
+        Assert.DoesNotContain("GetPrefillRules", source[block..markCatch], StringComparison.Ordinal);
+        Assert.True(markCatch > apply, "a failed marking must be caught on its own");
         Assert.True(refresh > markCatch, "the refresh must follow the marking and its catch");
         Assert.True(save > refresh, "the checkpoint save must follow the refresh");
     }
@@ -898,7 +1143,8 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
         long hitBytes,
         long missBytes,
         bool isPrefill = false,
-        DateTime? start = null) => new()
+        DateTime? start = null,
+        string datasource = "default") => new()
         {
             Service = service,
             ClientIp = clientIp,
@@ -906,7 +1152,8 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
             EndTimeUtc = (start ?? Start).AddMinutes(5),
             CacheHitBytes = hitBytes,
             CacheMissBytes = missBytes,
-            IsPrefill = isPrefill
+            IsPrefill = isPrefill,
+            Datasource = datasource
         };
 
     private static PrefillSession Session(string sessionId, PrefillPlatform platform) => new()
@@ -918,17 +1165,30 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
         ExpiresAtUtc = Start.AddDays(3)
     };
 
-    private static PrefillRun Run(string sessionId, DateTime startedAtUtc, DateTime? completedAtUtc, string address = Container) => new()
+    private static PrefillRun Run(string sessionId, DateTime startedAtUtc, DateTime? completedAtUtc, string address = Container)
+        => RunStoring(sessionId, startedAtUtc, completedAtUtc, $"[\"{address}\"]");
+
+    private static PrefillRun RunStoring(string sessionId, DateTime startedAtUtc, DateTime? completedAtUtc, string? addressesJson) => new()
     {
         Id = Guid.NewGuid(),
         SessionId = sessionId,
         DaemonInstanceId = Guid.NewGuid().ToString(),
         OptionsJson = "{}",
         SnapshotJson = "{}",
-        ClientAddressesJson = $"[\"{address}\"]",
+        ClientAddressesJson = addressesJson,
         StartedAtUtc = startedAtUtc,
         CompletedAtUtc = completedAtUtc
     };
+
+    // The Steam and Xbox sessions every marking test's runs belong to, and those runs.
+    private static async Task SeedRunsAsync(TestDatabase database, params PrefillRun[] runs)
+    {
+        await using var seed = new AppDbContext(database.Options);
+        seed.PrefillSessions.Add(Session("steam-session", PrefillPlatform.Steam));
+        seed.PrefillSessions.Add(Session("xbox-session", PrefillPlatform.Xbox));
+        seed.PrefillRuns.AddRange(runs);
+        await seed.SaveChangesAsync();
+    }
 
     internal static async Task SeedAsync(TestDatabase database, params Download[] rows)
     {
@@ -955,7 +1215,7 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
         List<ClientExclusionRule> prefillRules,
         List<string>? statsExcluded = null)
         => Assert.IsType<DashboardStatsResponse>(await InvokeSectionAsync(database, "GetDashboardStatsAsync",
-            [null, null, new List<long>(), null, new List<string>(), "show", statsExcluded ?? [], prefillRules, CancellationToken.None]));
+            [null, null, new List<long>(), new List<string>(),"show", statsExcluded ?? [], prefillRules, CancellationToken.None]));
 
     private static async Task<DashboardStatsResponse> StatsDashboardAsync(TestDatabase database, IStateService state)
     {
@@ -1024,14 +1284,12 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
 
     private static (StatsController Controller, RecordingNotifications Recorder) ExclusionsController(
         AppDbContext context,
-        IStateService state,
-        PrefillSessionService prefillSessions)
+        IStateService state)
     {
         var notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotifications>();
         var controller = (StatsController)RuntimeHelpers.GetUninitializedObject(typeof(StatsController));
         CacheScanGateHarness.SetField(controller, "_context", context);
         CacheScanGateHarness.SetField(controller, "_stateRepository", state);
-        CacheScanGateHarness.SetField(controller, "_prefillSessions", prefillSessions);
         CacheScanGateHarness.SetField(controller, "_notifications", notifications);
         return (controller, (RecordingNotifications)(object)notifications);
     }

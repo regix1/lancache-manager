@@ -119,6 +119,7 @@ public partial class CacheManagementService
         {
             var lockTaken = false;
             var success = false;
+            var filesRemoved = false;
             try
             {
                 // Inside the try so a Stop while another removal holds the lock ends this card.
@@ -181,8 +182,6 @@ public partial class CacheManagementService
                     }
                 }
 
-                InvalidateCachedScan();
-
                 var pass = await _gameCacheDetectionService.RunUnmappedFilesPassAsync(
                     operationId,
                     limits,
@@ -192,7 +191,8 @@ public partial class CacheManagementService
                         _operationTracker.UpdateProgress(operationId, percentComplete, "signalr.unmappedRemove.running");
                         return Task.CompletedTask;
                     },
-                    token);
+                    token,
+                    () => filesRemoved = true);
 
                 if (pass.OverLimit)
                 {
@@ -234,6 +234,12 @@ public partial class CacheManagementService
                     _cacheLock.Release();
                 }
                 hold.Dispose();
+
+                // Before the completion event, which the Cache Size cards refetch on.
+                if (filesRemoved)
+                {
+                    await MarkCachedScanOutdatedAsync();
+                }
 
                 await _notifications.NotifyAllAsync(
                     SignalREvents.UnmappedFileRemovalComplete,

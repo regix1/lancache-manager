@@ -81,6 +81,7 @@ public class CacheController : ControllerBase
     private readonly CacheSizeScanScheduledService _cacheSizeScan;
     private readonly OperationStateService _operationStateService;
     private readonly IStateService _stateService;
+    private readonly IServiceProvider _services;
 
     public CacheController(
         CacheManagementService cacheService,
@@ -101,8 +102,10 @@ public class CacheController : ControllerBase
         CacheScanGate cacheScanGate,
         CacheSizeScanScheduledService cacheSizeScan,
         OperationStateService operationStateService,
-        IStateService stateService)
+        IStateService stateService,
+        IServiceProvider services)
     {
+        _services = services;
         _operationStateService = operationStateService;
         _stateService = stateService;
         _capabilityService = capabilityService;
@@ -315,11 +318,16 @@ public class CacheController : ControllerBase
             });
         }
 
+        // Read now: the request's services are gone when the wait-queue starts a parked clear.
+        var prefillDaemons = PrefillDaemonServiceBase.ResolveAllDaemons(_services).ToArray();
+
         // Wait-queue model: conflicting requests are parked (visible waiting card), never 409'd.
         async Task<Guid?> StartClearAllAsync()
         {
-            _cacheService.InvalidateCachedScan();
-            return await _cacheClearingService.StartCacheClearAsync();
+            // The clear deletes every prefill cached record when it ends, so it waits for every prefill run to end.
+            foreach (var prefillDaemon in prefillDaemons)
+                prefillDaemon.BlockWhileRunning(ConflictScope.Bulk());
+            return await _cacheClearingService.StartCacheClearAsync(onEnded: _cacheService.UpdateCachedScanAfterRunAsync);
         }
 
         // The queue checks and starts under one lock, so a clear and a waiting job sent at the same
@@ -377,11 +385,17 @@ public class CacheController : ControllerBase
             return BadRequest(ApiResponse.Error(errorMessage));
         }
 
+        // Read now: the request's services are gone when the wait-queue starts a parked clear.
+        var prefillDaemons = PrefillDaemonServiceBase.ResolveAllDaemons(_services).ToArray();
+
         // Wait-queue model: conflicting requests are parked (visible waiting card), never 409'd.
         async Task<Guid?> StartClearDatasourceAsync()
         {
-            _cacheService.InvalidateCachedScan();
-            return await _cacheClearingService.StartCacheClearAsync(name);
+            // The prefill cached records carry no datasource, so this clear deletes all of them too and waits for
+            // every prefill run to end.
+            foreach (var prefillDaemon in prefillDaemons)
+                prefillDaemon.BlockWhileRunning(ConflictScope.Bulk());
+            return await _cacheClearingService.StartCacheClearAsync(name, _cacheService.UpdateCachedScanAfterRunAsync);
         }
 
         // The queue checks and starts under one lock, so a clear and a waiting job sent at the same
@@ -890,7 +904,6 @@ public class CacheController : ControllerBase
                 throw currentPermissionRefusal;
             }
 
-            _cacheService.InvalidateCachedScan();
             var operationIdReady = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
             _ = Task.Run(async () =>
             {
@@ -1135,7 +1148,6 @@ public class CacheController : ControllerBase
                 "[CorruptionRemoval] Starting scan-bound removal for {Count} service(s): {Services}",
                 selections.Count,
                 string.Join(", ", selections.Select(selection => selection.Service)));
-            _cacheService.InvalidateCachedScan();
 
             // The run is admitted once for every service it removes. No step is registered between two
             // services, so without the hold a parked removal that conflicts with the run starts in that gap
@@ -1158,9 +1170,21 @@ public class CacheController : ControllerBase
                 {
                     var canceled = false;
                     Exception? serviceError = null;
+                    // The waiting card this run was promoted from, named by its first step; null for a run the queue did
+                    // not start.
+                    Guid? waitingId = null;
 
                     for (var serviceIndex = 0; serviceIndex < selections.Count; serviceIndex++)
                     {
+                        // A cancel on the waiting card that lands after the first step registered and before the queue
+                        // links the card to it is forwarded only to that step, and is lost once that step has ended. Only
+                        // set from the first registered step on, so the first service never reads it.
+                        if (waitingId is { } waiting && _operationTracker.GetOperation(waiting)?.Canceled == true)
+                        {
+                            canceled = true;
+                            break;
+                        }
+
                         var selection = selections[serviceIndex];
                         bulkState.ServiceIndex = serviceIndex + 1;
                         var serviceDatasources = ResolveDatasourcesForSelection(selection, currentDatasources);
@@ -1175,6 +1199,26 @@ public class CacheController : ControllerBase
                                 {
                                     RememberRemoveAllRun(bulkState, operationId);
                                     firstStep.TrySetResult(operationId);
+                                    // A cancel that reaches this step after it ended and before the next step registers
+                                    // must stop the next step. Marked before any cancel below can reach this step.
+                                    _operationTracker.ExpectNextStep(operationId);
+                                    if (registeredOperationId == Guid.Empty)
+                                    {
+                                        // A cancel that reached the waiting card before the queue recorded its handoff is
+                                        // never forwarded to a step that has already ended, so the first step reads it.
+                                        waitingId = _operationTracker.GetOperation(operationId)?.PreviousOperationId;
+                                        if (waitingId is { } waitingCard
+                                            && _operationTracker.GetOperation(waitingCard)?.Canceled == true)
+                                        {
+                                            _operationTracker.CancelOperation(operationId);
+                                        }
+                                    }
+                                    // An X on the previous service's card can reach the server after that service ended:
+                                    // without the link it answers "already finished" while this service runs.
+                                    else if (_operationTracker.HandOffStep(registeredOperationId, operationId))
+                                    {
+                                        _operationTracker.CancelOperation(operationId);
+                                    }
                                 },
                                 bulk: bulkState);
                         }
@@ -1332,6 +1376,12 @@ public class CacheController : ControllerBase
                     }
 
                     _removeAllRunScans.TryRemove(bulkState, out _);
+                    // No step follows the last one, so a cancel that reached it after it ended stopped nothing, and its
+                    // row may now be reaped.
+                    if (bulkState.LastOperationId != Guid.Empty)
+                    {
+                        _operationTracker.HandOffStep(bulkState.LastOperationId, null);
+                    }
                     hold.Dispose();
                 }
             });
@@ -2183,6 +2233,7 @@ public class CacheController : ControllerBase
                 finalCanceled,
                 finalError,
                 terminalWon ? (finalError is null ? null : operation!.FailureReason) : failureReason);
+            await _cacheService.UpdateCachedScanAfterRunAsync(operationId);
 
             var finalCounts = CopyRemovalCounts(totals);
             _operationTracker.CompleteOperation(
@@ -2636,11 +2687,19 @@ public class CacheController : ControllerBase
             return permissionError;
         }
 
+        // Read now: the request's services are gone when the wait-queue starts a parked removal, and the
+        // daemon is a singleton that outlives them.
+        var prefillDaemon = name.ToPrefillPlatform() is { } prefillPlatform
+            ? PrefillDaemonServiceBase.ResolveDaemon(_services, prefillPlatform)
+            : null;
+
         // The whole start path lives in this local function so the wait-queue can run it
         // verbatim at promotion time.
         async Task<Guid?> StartServiceRemovalAsync()
         {
-        _cacheService.InvalidateCachedScan();
+        // The removal deletes every prefill cached record of its platform when it ends, so it waits for a prefill run
+        // of that platform to end first.
+        prefillDaemon?.BlockWhileRunning(ConflictScope.Service(name));
 
         _logger.LogInformation("Starting background service removal for: {Service}", name);
 
@@ -2775,7 +2834,8 @@ public class CacheController : ControllerBase
         }
 
         // Wait-queue model: the queue checks and starts under one lock, so two requests sent
-        // together cannot both start; a conflicting one is parked (visible waiting card), never 409'd.
+        // together cannot both start; one that conflicts with another operation, or that arrives while a
+        // prefill run of its platform runs, is parked (visible waiting card), never 409'd.
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.ServiceRemoval, ConflictScope.Service(name),
             $"Service Removal ({name})", StartServiceRemovalAsync, requestCt, OperationRequestKey.Plain, target: name);
@@ -2841,25 +2901,40 @@ public class CacheController : ControllerBase
     /// Starts a background count of the cache files a removal of this Epic game would delete.
     /// </summary>
     /// <remarks>See <see cref="StartServiceCacheFileCountAsync"/>. Deletes nothing.</remarks>
+    /// <param name="epicAppId">The game's Epic app id; required, because two Epic games can share a title.</param>
     [Authorize(Policy = "AccountHolder")]
     [HttpPost("count/game/epic/{gameName}")]
     [ProducesResponseType(typeof(CacheOperationResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
-    public Task<IActionResult> StartEpicGameCacheFileCountAsync(string gameName, CancellationToken requestCt) =>
-        StartCacheFileCountAsync(
-            ConflictScope.EpicGame(null, gameName),
+    public Task<IActionResult> StartEpicGameCacheFileCountAsync(
+        string gameName,
+        CancellationToken requestCt,
+        [FromQuery] string? epicAppId = null)
+    {
+        if (string.IsNullOrWhiteSpace(epicAppId))
+        {
+            return Task.FromResult<IActionResult>(
+                BadRequest(ApiResponse.Error("Query parameter 'epicAppId' is required and must not be empty.")));
+        }
+
+        // One scope for the run and its queue entry, the same value a removal of this game uses.
+        var scope = ConflictScope.EpicGame(epicAppId);
+        return StartCacheFileCountAsync(
+            scope,
             "epic",
-            gameName,
+            scope.Key,
             gameName,
             "signalr.epicRemove.counting.starting",
             (operationId, onProgress, ct) =>
-                _cacheService.CountEpicGameCacheFilesAsync(gameName, operationId, onProgress, ct),
+                _cacheService.CountEpicGameCacheFilesAsync(gameName, epicAppId, operationId, onProgress, ct),
             requestCt);
+    }
 
     /// <summary>
     /// Starts a background count of the cache files a removal of this named game would delete.
     /// </summary>
     /// <remarks>See <see cref="StartServiceCacheFileCountAsync"/>. Deletes nothing.</remarks>
+    /// <param name="gameKey">The detection row's key; required, because two editions can share a title.</param>
     [Authorize(Policy = "AccountHolder")]
     [HttpPost("count/game/named/{service}/{gameName}")]
     [ProducesResponseType(typeof(CacheOperationResponse), StatusCodes.Status202Accepted)]
@@ -2867,16 +2942,27 @@ public class CacheController : ControllerBase
     public Task<IActionResult> StartNamedGameCacheFileCountAsync(
         string service,
         string gameName,
-        CancellationToken requestCt) =>
-        StartCacheFileCountAsync(
-            ConflictScope.NamedGame(service, gameName),
+        CancellationToken requestCt,
+        [FromQuery] string? gameKey = null)
+    {
+        if (string.IsNullOrWhiteSpace(gameKey))
+        {
+            return Task.FromResult<IActionResult>(
+                BadRequest(ApiResponse.Error("Query parameter 'gameKey' is required and must not be empty.")));
+        }
+
+        // One scope for the run and its queue entry, the same value a removal of this game uses.
+        var scope = ConflictScope.NamedGame(service, gameKey);
+        return StartCacheFileCountAsync(
+            scope,
             "named",
-            $"{service.ToLowerInvariant()}:{gameName}",
+            scope.Key,
             gameName,
             "signalr.gameRemove.counting.starting",
             (operationId, onProgress, ct) =>
-                _cacheService.CountNamedGameCacheFilesAsync(service, gameName, operationId, onProgress, ct),
+                _cacheService.CountNamedGameCacheFilesAsync(service, gameName, gameKey, operationId, onProgress, ct),
             requestCt);
+    }
 
     /// <summary>
     /// Starts a background count of the unmapped cache files a removal would delete now.
@@ -2931,7 +3017,7 @@ public class CacheController : ControllerBase
                 OperationType.CacheFileCount,
                 $"Cache file count: {entityName}",
                 cts,
-                // EntityKind must be set explicitly: the tracker's index only infers a kind for the
+                // EntityKind must be set explicitly: the conflict checker only infers a kind for the
                 // removal operation kinds, so without it every count would be filed under "bulk".
                 new RemovalMetrics
                 {
@@ -3215,9 +3301,9 @@ public class CacheController : ControllerBase
             {
                 var metrics = op.Metadata as RemovalMetrics;
 
-                // Scope-aware identity: steam populates GameAppId, epic populates EpicAppId.
+                // Scope-aware identity: steam populates SteamAppId, epic populates EpicAppId.
                 // Legacy rows without EntityKind fall back to numeric parse for Steam compat.
-                long? gameAppId = null;
+                long? steamAppId = null;
                 string? epicAppId = null;
 
                 switch (metrics?.EntityKind)
@@ -3225,7 +3311,7 @@ public class CacheController : ControllerBase
                     case "steam":
                         if (long.TryParse(metrics.EntityKey, out var parsedSteamId))
                         {
-                            gameAppId = parsedSteamId;
+                            steamAppId = parsedSteamId;
                         }
                         break;
                     case "epic":
@@ -3234,20 +3320,22 @@ public class CacheController : ControllerBase
                     default:
                         if (long.TryParse(metrics?.EntityKey, out var legacySteamId))
                         {
-                            gameAppId = legacySteamId;
+                            steamAppId = legacySteamId;
                         }
                         break;
                 }
 
                 return new GameRemovalInfo
                 {
-                    GameAppId = gameAppId,
+                    SteamAppId = steamAppId,
                     EpicAppId = epicAppId,
-                    EntityKind = metrics?.EntityKind ?? (epicAppId != null ? "epic" : gameAppId.HasValue ? "steam" : null),
+                    EntityKind = metrics?.EntityKind ?? (epicAppId != null ? "epic" : steamAppId.HasValue ? "steam" : null),
                     GameName = metrics?.EntityName ?? op.Name,
                     // The service a named or Epic game belongs to, so a reload marks only this
                     // game busy and not a same-named game on another service.
                     Service = metrics?.Service,
+                    // Two editions sharing a title: only the one this removal holds shows busy.
+                    GameKey = metrics?.GameKey,
                     OperationId = op.Id,
                     Status = op.Status,
                     Message = op.Message,
@@ -3290,6 +3378,7 @@ public class CacheController : ControllerBase
                     Scope = meta?.Scope,
                     Key = meta?.Key,
                     GameName = meta?.GameName,
+                    GameKey = meta?.GameKey,
                     OperationId = op.Id,
                     Status = op.Status,
                     Message = op.Message,
@@ -3348,7 +3437,7 @@ public class CacheController : ControllerBase
     /// <remarks>
     /// Leaves any active Downloads for the same entity intact.
     /// scope: "steam" | "epic" | "service"
-    /// key: Steam gameAppId (long), Epic epicAppId (string), or service name (string)
+    /// key: Steam steamAppId (long), Epic epicAppId (string), or service name (string)
     /// Returns 202 Accepted with { operationId, scope, key }. Returns 409 Conflict if a global
     /// eviction removal is already in progress.
     /// </remarks>
@@ -3387,7 +3476,7 @@ public class CacheController : ControllerBase
         {
             if (!long.TryParse(key, out steamAppId) || steamAppId <= 0)
             {
-                return BadRequest(ApiResponse.Error($"For scope 'steam', key must be a positive integer (GameAppId). Received: '{key}'."));
+                return BadRequest(ApiResponse.Error($"For scope 'steam', key must be a positive integer (SteamAppId). Received: '{key}'."));
             }
         }
 
@@ -3409,7 +3498,7 @@ public class CacheController : ControllerBase
         var conflictScope = scopeLower switch
         {
             "steam" => ConflictScope.SteamGame(steamAppId),
-            "epic" => ConflictScope.EpicGame(key, key),
+            "epic" => ConflictScope.EpicGame(key),
             "service" => ConflictScope.Service(key),
             _ => ConflictScope.Bulk()
         };
@@ -3431,25 +3520,25 @@ public class CacheController : ControllerBase
             await using var lookupDb = await _dbContextFactory.CreateDbContextAsync();
             var detection = await lookupDb.CachedGameDetections
                 .Where(g => g.EpicAppId == key)
-                .Select(g => new { g.GameName, g.GameAppId })
+                .Select(g => new { g.GameName, g.SteamAppId })
                 .FirstOrDefaultAsync();
             if (detection != null)
             {
                 resolvedGameName = detection.GameName;
-                resolvedGameAppId = detection.GameAppId.ToString();
+                resolvedGameAppId = detection.SteamAppId.ToString();
             }
         }
         else if (evictionScope == EvictionScope.Steam)
         {
             await using var lookupDb = await _dbContextFactory.CreateDbContextAsync();
             var detection = await lookupDb.CachedGameDetections
-                .Where(g => g.GameAppId == steamAppId)
-                .Select(g => new { g.GameName, g.GameAppId })
+                .Where(g => g.SteamAppId == steamAppId)
+                .Select(g => new { g.GameName, g.SteamAppId })
                 .FirstOrDefaultAsync();
             if (detection != null)
             {
                 resolvedGameName = detection.GameName;
-                resolvedGameAppId = detection.GameAppId.ToString();
+                resolvedGameAppId = detection.SteamAppId.ToString();
             }
         }
 
@@ -3484,17 +3573,18 @@ public class CacheController : ControllerBase
     /// <remarks>
     /// Removes the evicted Downloads, their LogEntries, and the evicted detection row for the
     /// game, leaving any still-cached Downloads for the same game intact. Named games have no
-    /// Steam AppId and no Epic AppId; their identity is (Service, GameName), so they need a
+    /// Steam AppId and no Epic AppId; their identity is (Service, GameKey), so they need a
     /// dedicated two-segment route (the generic <c>evicted/{scope}</c> endpoint cannot carry both
     /// halves of the key).
     /// Returns 202 Accepted with { operationId, scope = "named", service, gameName }. Returns 202
     /// Accepted with a waiting operationId if a conflicting removal is already in progress.
     /// </remarks>
+    /// <param name="gameKey">The detection row's key; required, because two editions can share a title.</param>
     [Authorize(Policy = "AccountHolder")]
     [HttpDelete("evicted/named/{service}/{gameName}")]
     [ProducesResponseType(typeof(EvictionRemovalNamedGameStartResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
-    public async Task<IActionResult> RemoveEvictedForNamedGameAsync(string service, string gameName, CancellationToken cancellationToken = default)
+    public async Task<IActionResult> RemoveEvictedForNamedGameAsync(string service, string gameName, CancellationToken cancellationToken = default, [FromQuery] string? gameKey = null)
     {
         var capabilityError = DenyIfKeyDependentUnavailable(_capabilityService);
         if (capabilityError != null)
@@ -3510,9 +3600,13 @@ public class CacheController : ControllerBase
         {
             return BadRequest(ApiResponse.Error("Route parameter 'gameName' is required and must not be empty."));
         }
+        if (string.IsNullOrWhiteSpace(gameKey))
+        {
+            return BadRequest(ApiResponse.Error("Query parameter 'gameKey' is required and must not be empty."));
+        }
 
         // Service is stored lowercase; the eviction key carries the lowercased service while the
-        // game name (case-sensitive, as stored in CachedGameDetection) travels alongside.
+        // game key travels alongside.
         var serviceLower = service.ToLowerInvariant();
 
         var permissionError = EnsureDirectoriesWritable(
@@ -3523,7 +3617,7 @@ public class CacheController : ControllerBase
         }
 
         // Scope-aware concurrency check - reuse the same NamedGame conflict scope as full removal.
-        var conflictScope = ConflictScope.NamedGame(serviceLower, gameName);
+        var conflictScope = ConflictScope.NamedGame(serviceLower, gameKey);
 
         // Wait-queue model: the queue checks and starts under one lock, so two requests sent
         // together cannot both start; a conflicting one is parked (visible waiting card), never 409'd.
@@ -3537,7 +3631,8 @@ public class CacheController : ControllerBase
                 resolvedGameAppId: "0",
                 CancellationToken.None,
                 resolvedEpicAppId: null,
-                namedGameName: gameName);
+                namedGameName: gameName,
+                namedGameKey: gameKey);
 
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.EvictionRemoval, conflictScope,

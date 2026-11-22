@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import typescript from 'typescript';
+import { createComponent, reactUrl, turn } from './component-hooks.mjs';
 import {
   bindLifted,
   collectNodes,
@@ -28,76 +29,6 @@ import {
  * kept telling them for as long as the call kept failing. Those cases are driven here too.
  */
 
-const tick = () => new Promise((resolve) => setImmediate(resolve));
-
-/**
- * The smallest React that can run this hook: ordered slots for `useState`, `useCallback` and
- * `useEffect`, a post-render effect flush, and a re-render when a setter changes a slot. A
- * data-URL import resolves no bare specifier, so the hook is compiled against this in place of
- * the real one.
- */
-const reactStubSource = `
-let slots = null;
-let cursor = 0;
-let pendingEffects = [];
-
-export const useState = (initial) => {
-  const owner = slots;
-  if (!owner[cursor]) {
-    owner[cursor] = { value: initial };
-  }
-  const slot = owner[cursor++];
-  return [slot.value, (next) => {
-    if (Object.is(next, slot.value)) return;
-    slot.value = next;
-    owner.rerender();
-  }];
-};
-
-export const useCallback = (fn, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { fn, deps };
-  }
-  const slot = slots[cursor++];
-  if (deps.some((value, index) => !Object.is(value, slot.deps[index]))) {
-    slot.fn = fn;
-    slot.deps = deps;
-  }
-  return slot.fn;
-};
-
-export const useEffect = (run, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { deps: null, ran: false };
-  }
-  const slot = slots[cursor++];
-  const changed = !slot.ran || deps.some((value, index) => !Object.is(value, slot.deps[index]));
-  slot.ran = true;
-  slot.deps = deps;
-  if (changed) {
-    pendingEffects.push(run);
-  }
-};
-
-export const createComponent = (body) => {
-  const componentSlots = [];
-  let last;
-  const run = () => {
-    slots = componentSlots;
-    cursor = 0;
-    pendingEffects = [];
-    last = body();
-    const effects = pendingEffects;
-    pendingEffects = [];
-    slots = null;
-    effects.forEach((effect) => effect());
-  };
-  componentSlots.rerender = run;
-  run();
-  return { get value() { return last; } };
-};
-`;
-
 /** The scan-blocked read, held open until a test answers it. */
 const apiStubSource = `
 export const control = { calls: 0, settle: null };
@@ -111,9 +42,7 @@ export default {
 };
 `;
 
-const reactUrl = moduleUrl(reactStubSource);
 const apiUrl = moduleUrl(apiStubSource);
-const { createComponent } = await import(reactUrl);
 const { control } = await import(apiUrl);
 
 const { useCacheScanBlocked } = await import(
@@ -139,10 +68,18 @@ const DOWNLOADING =
 const TRACKER_SILENT =
   'The download tracker has not reported yet, so a scan cannot tell whether the cache is being written to. Try again in a few seconds.';
 
+/** The gate on a fresh component; each read of `value` draws it again, as a state change would. */
 const mount = () => {
   control.calls = 0;
   control.settle = null;
-  return createComponent(() => useCacheScanBlocked());
+  const component = createComponent();
+  const draw = () => component.render(() => useCacheScanBlocked());
+  draw();
+  return {
+    get value() {
+      return draw();
+    }
+  };
 };
 
 test('the window before the first answer is neither ready nor blocked', async () => {
@@ -162,7 +99,7 @@ test('a blocked answer carries the sentence the server sent, not a client one', 
   const gate = mount();
 
   control.settle.resolve({ blocked: true, reason: DOWNLOADING });
-  await tick();
+  await turn();
 
   assert.equal(gate.value.available, false);
   assert.equal(gate.value.blocked, true);
@@ -173,7 +110,7 @@ test('the tracker having no answer yet is not reported as a download', async () 
   const gate = mount();
 
   control.settle.resolve({ blocked: true, reason: TRACKER_SILENT });
-  await tick();
+  await turn();
 
   assert.equal(gate.value.blocked, true, 'the server still refuses a scan');
   assert.equal(
@@ -187,7 +124,7 @@ test('a clear answer offers the control with no explanation attached', async () 
   const gate = mount();
 
   control.settle.resolve({ blocked: false });
-  await tick();
+  await turn();
 
   assert.equal(gate.value.available, true);
   assert.equal(gate.value.blocked, false);
@@ -198,7 +135,7 @@ test('a failed read opens the gate rather than holding it shut on an unestablish
   const gate = mount();
 
   control.settle.reject(new Error('network down'));
-  await tick();
+  await turn();
 
   assert.equal(
     gate.value.available,

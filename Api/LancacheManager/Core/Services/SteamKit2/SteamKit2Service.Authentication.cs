@@ -3,6 +3,7 @@ using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using SteamKit2;
 using SteamKit2.Authentication;
+using System.Threading.Channels;
 using static LancacheManager.Infrastructure.Utilities.SignalRNotifications;
 
 namespace LancacheManager.Core.Services.SteamKit2;
@@ -14,6 +15,34 @@ public partial class SteamKit2Service
     private string? _pendingLoginUsername;
     private string? _pendingLoginPrompt;
     private IntegrationLogin? _loginAttempt;
+    private PhoneApproval? _phoneApproval;
+
+    /// <summary>
+    /// A Steam Guard code typed while the phone approval waits, whether Steam took it, and whether the Steam session it
+    /// went to (or was waiting for) ended while the sign-in goes on, so the code cannot finish the sign-in.
+    /// </summary>
+    internal sealed record PhoneApprovalCode(string Code, TaskCompletionSource<bool> Accepted, TaskCompletionSource Dropped);
+
+    /// <summary>
+    /// A sign-in waiting for the phone approval. Codes typed meanwhile go into its live Steam session, and their requests
+    /// answer with the sign-in's own outcome.
+    /// </summary>
+    private sealed class PhoneApproval(IntegrationLogin login)
+    {
+        public IntegrationLogin Login { get; } = login;
+        public Channel<PhoneApprovalCode> Codes { get; } = Channel.CreateUnbounded<PhoneApprovalCode>();
+        public List<PhoneApprovalCode> Sent { get; } = [];
+        public TaskCompletionSource<AuthenticationResult> Outcome { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>The codes typed during the running phone approval, read by the Steam session that waits for it.</summary>
+    internal ChannelReader<PhoneApprovalCode>? PhoneApprovalCodes
+    {
+        get
+        {
+            lock (_loginOwnerLock) return _phoneApproval?.Codes.Reader;
+        }
+    }
 
     /// <summary>
     /// Authenticate with Steam using username and password. Authentication remains separate from
@@ -40,6 +69,27 @@ public partial class SteamKit2Service
         // The nullable-owner entry is retained for trusted internal callers. HTTP callers supply
         // the server-resolved identity, including the initiating LANCache session.
         caller ??= new(ownerAccountId, ownerAccountId, ownerAccountId is not null);
+        if (!string.IsNullOrWhiteSpace(twoFactorCode) && attemptId is not null)
+        {
+            PhoneApproval? phone = null;
+            PhoneApprovalCode? sent = null;
+            lock (_loginOwnerLock)
+            {
+                if (_phoneApproval is { } waiting && waiting.Login.AttemptId == attemptId)
+                {
+                    _steamAuthRepository.ContinueIntegrationLogin(caller, attemptId);
+                    if (!string.Equals(_pendingLoginUsername, username, StringComparison.OrdinalIgnoreCase))
+                        IntegrationLease.Refuse("attempt-expired");
+                    phone = waiting;
+                    sent = new PhoneApprovalCode(twoFactorCode,
+                        new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously),
+                        new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+                    phone.Sent.Add(sent);
+                    phone.Codes.Writer.TryWrite(sent);
+                }
+            }
+            if (phone is not null && await AnswerPhoneApprovalCodeAsync(phone, sent!) is { } answer) return answer;
+        }
         lock (_loginOwnerLock)
             if (_loginReporter is not null) IntegrationLease.Refuse("login-in-progress");
         var access = _steamAuthRepository.GetIntegrationAccess(caller);
@@ -53,6 +103,8 @@ public partial class SteamKit2Service
         MappingOperationReporter? reporter = null;
         var admitted = false;
         var keepPendingLoginOwner = false;
+        PhoneApproval? phoneApproval = null;
+        AuthenticationResult? outcome = null;
         // The sign-in window has its own timer, so a cancel is the window running out exactly when that timer fired;
         // a wall-clock check can read a moment early, because the timer counts whole milliseconds on a monotonic clock.
         using var window = new CancellationTokenSource();
@@ -69,6 +121,8 @@ public partial class SteamKit2Service
                     _pendingLoginUsername = username;
                     _pendingLoginPrompt = null;
                     _loginAttempt = login;
+                    if (allowMobileConfirmation && string.IsNullOrWhiteSpace(twoFactorCode) && string.IsNullOrWhiteSpace(emailCode))
+                        _phoneApproval = phoneApproval = new PhoneApproval(login);
                     Interlocked.Exchange(ref _loginActive, 1);
                     // Never started: the reporter is only the sign-in's cancellation handle, so the
                     // sign-in has no run of its own and draws nothing.
@@ -104,7 +158,7 @@ public partial class SteamKit2Service
                 if (pollResult.Result.RequiresTwoFactor || pollResult.Result.RequiresEmailCode || pollResult.Result.SessionExpired)
                     lock (_loginOwnerLock)
                         if (_loginAttempt == login) _pendingLoginPrompt = pollResult.Result.RequiresEmailCode ? "email" : "twoFactor";
-                return await CompleteLoginAsync(login, pollResult.Result);
+                return outcome = await CompleteLoginAsync(login, pollResult.Result);
             }
 
             await _sessionGate.WaitAsync(lifetime.Token);
@@ -149,7 +203,7 @@ public partial class SteamKit2Service
             }
             finally { _sessionGate.Release(); }
 
-            return await CompleteLoginAsync(login,
+            return outcome = await CompleteLoginAsync(login,
                 new AuthenticationResult { Success = true, Message = "Authentication successful" });
         }
         // The window ran out: its own timer fired, or a check that reads the clock found it over before the timer's
@@ -158,7 +212,7 @@ public partial class SteamKit2Service
         {
             // The sign-in window ran out, not a person: say it expired, as a late code is told.
             _logger.LogInformation("Steam sign-in expired");
-            return await EndLoginAsync(login, OperationStatus.Failed, "errors.integration.attemptExpired", new AuthenticationResult
+            return outcome = await EndLoginAsync(login, OperationStatus.Failed, "errors.integration.attemptExpired", new AuthenticationResult
             {
                 Success = false,
                 Message = "This sign-in has ended or expired. Start a new sign-in."
@@ -167,7 +221,7 @@ public partial class SteamKit2Service
         catch (OperationCanceledException)
         {
             _logger.LogInformation("Steam sign-in canceled");
-            return await EndLoginAsync(login, OperationStatus.Canceled, "errors.steam.signInCanceled", new AuthenticationResult
+            return outcome = await EndLoginAsync(login, OperationStatus.Canceled, "errors.steam.signInCanceled", new AuthenticationResult
             {
                 Success = false, Message = "Sign-in was canceled."
             });
@@ -179,7 +233,7 @@ public partial class SteamKit2Service
         catch (Exception ex) when (ex is AsyncJobFailedException or SteamConnectionLostException)
         {
             _logger.LogWarning(ex, "Steam authentication could not reach a usable connection");
-            return await EndLoginAsync(login, OperationStatus.Failed, "errors.steam.serversBusy", new AuthenticationResult
+            return outcome = await EndLoginAsync(login, OperationStatus.Failed, "errors.steam.serversBusy", new AuthenticationResult
             {
                 Success = false, Message = "Steam's servers are busy right now. Please try again."
             });
@@ -187,7 +241,7 @@ public partial class SteamKit2Service
         catch (SteamLogonException ex)
         {
             if (_steamAuthRepository.IsIntegrationLoginCurrent(login)) NotifySessionError(ex);
-            return await EndLoginAsync(login, OperationStatus.Failed, ex.StageKey, new AuthenticationResult
+            return outcome = await EndLoginAsync(login, OperationStatus.Failed, ex.StageKey, new AuthenticationResult
             {
                 Success = false, Message = ex.Message
             }, new Dictionary<string, object?> { ["result"] = ex.Result });
@@ -195,7 +249,7 @@ public partial class SteamKit2Service
         catch (Exception ex)
         {
             _logger.LogError(ex, "Steam authentication failed");
-            return await EndLoginAsync(login, OperationStatus.Failed, "modals.steamAuth.errors.authenticationFailed", new AuthenticationResult
+            return outcome = await EndLoginAsync(login, OperationStatus.Failed, "modals.steamAuth.errors.authenticationFailed", new AuthenticationResult
             {
                 Success = false, Message = "Steam sign-in could not be completed. Please try again."
             });
@@ -210,6 +264,16 @@ public partial class SteamKit2Service
                     Interlocked.Exchange(ref _loginActive, 0);
                     if (!keepPendingLoginOwner) ReleaseLoginOwner(login);
                 }
+                if (phoneApproval is not null && ReferenceEquals(_phoneApproval, phoneApproval)) _phoneApproval = null;
+            }
+            if (phoneApproval is not null)
+            {
+                // A code nobody answered waits for the sign-in's outcome; with no outcome its request starts over.
+                phoneApproval.Codes.Writer.TryComplete();
+                lock (_loginOwnerLock)
+                    foreach (var code in phoneApproval.Sent) code.Accepted.TrySetCanceled();
+                if (outcome is not null) phoneApproval.Outcome.TrySetResult(outcome);
+                else phoneApproval.Outcome.TrySetCanceled();
             }
             if (reporter is not null) await reporter.DisposeAsync();
             // A browser that lost this sign-in's answer reads how it ended, or the code prompt it was kept for, when this arrives.
@@ -224,6 +288,72 @@ public partial class SteamKit2Service
                     _logger.LogDebug(ex, "Failed to send the Steam sign-in ending for {AttemptId}", login.AttemptId);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Answers a code typed while <paramref name="phone"/> waits: Steam refused it, its Steam session ended before it
+    /// could finish the sign-in, or the sign-in's own outcome once the code went in. Null when no Steam session read the
+    /// code and the sign-in was kept for a code, so the request goes on as a code for that kept attempt.
+    /// </summary>
+    private static async Task<AuthenticationResult?> AnswerPhoneApprovalCodeAsync(PhoneApproval phone, PhoneApprovalCode sent)
+    {
+        bool? accepted = null;
+        var dropped = false;
+        try
+        {
+            dropped = await Task.WhenAny(sent.Accepted.Task, sent.Dropped.Task) == sent.Dropped.Task;
+            if (!dropped) accepted = await sent.Accepted.Task;
+        }
+        catch (OperationCanceledException)
+        {
+            // The sign-in ended before a Steam session answered the code.
+        }
+        if (accepted == false)
+        {
+            return await CompleteLoginAsync(phone.Login, new AuthenticationResult
+            {
+                Success = false,
+                RequiresTwoFactor = true,
+                StageKey = "modals.steamAuth.errors.codeRejected",
+                Message = "Steam did not accept that two-factor code. Codes expire quickly and each one works once, so open your authenticator and enter the current code."
+            });
+        }
+        // A code Steam took finishes the sign-in only in its own Steam session; a later session never saw it.
+        if (accepted == true) dropped = await Task.WhenAny(phone.Outcome.Task, sent.Dropped.Task) == sent.Dropped.Task;
+        if (dropped)
+        {
+            return await CompleteLoginAsync(phone.Login, new AuthenticationResult
+            {
+                Success = false,
+                RequiresTwoFactor = true,
+                StageKey = "modals.steamAuth.errors.codeNotUsed",
+                Message = "The connection to Steam dropped before that code could finish signing you in. Enter the current code from your authenticator."
+            });
+        }
+        AuthenticationResult outcome;
+        try
+        {
+            outcome = await phone.Outcome.Task;
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+        return accepted is null && (outcome.SessionExpired || outcome.RequiresTwoFactor) ? null : outcome;
+    }
+
+    /// <summary>
+    /// A Steam session of <paramref name="login"/> ended without an answer and a new one starts, so the first
+    /// <paramref name="count"/> codes, the ones typed before it ended, cannot finish the sign-in: each one is dropped, and
+    /// its request asks for the current code. A code Steam refused already has its answer.
+    /// </summary>
+    private void RefusePhoneApprovalCodes(IntegrationLogin login, int count)
+    {
+        lock (_loginOwnerLock)
+        {
+            if (_phoneApproval is not { } phone || phone.Login != login) return;
+            foreach (var code in phone.Sent.Take(count)) code.Dropped.TrySetResult();
         }
     }
 
@@ -352,14 +482,30 @@ public partial class SteamKit2Service
                     ct);
             }
 
+            // Codes typed before the last Steam session ended; the retry's new session never saw them.
+            var codesBeforeDrop = 0;
             return await RetryOnBusyCmLockedAsync(
-                () => PollCredentialsAuthAsync(
-                    username,
-                    password,
-                    twoFactorCode,
-                    emailCode,
-                    allowMobileConfirmation,
-                    ct),
+                async () =>
+                {
+                    if (codesBeforeDrop > 0) RefusePhoneApprovalCodes(login, codesBeforeDrop);
+                    try
+                    {
+                        return await PollCredentialsAuthAsync(
+                            username,
+                            password,
+                            twoFactorCode,
+                            emailCode,
+                            allowMobileConfirmation,
+                            ct);
+                    }
+                    catch
+                    {
+                        // Dropped only once a new session starts: a last attempt ends the sign-in, which answers them.
+                        lock (_loginOwnerLock)
+                            codesBeforeDrop = _phoneApproval is { } phone && phone.Login == login ? phone.Sent.Count : 0;
+                        throw;
+                    }
+                },
                 stepName,
                 ct);
         }
@@ -465,6 +611,11 @@ public partial class SteamKit2Service
         });
 
         global::SteamKit2.Authentication.AuthPollResult pollResponse;
+        // While Steam waits for the phone approval it also takes a Steam Guard code into the same session; the next poll
+        // then returns the tokens.
+        using var codesDone = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var codes = allowMobileConfirmation && string.IsNullOrEmpty(twoFactorCode) ? PhoneApprovalCodes : null;
+        var sendingCodes = codes is null ? Task.CompletedTask : SendPhoneApprovalCodesAsync(authSession, codes, codesDone.Token);
         try
         {
             pollResponse = await authSession.PollingWaitForResultAsync(ct);
@@ -520,7 +671,8 @@ public partial class SteamKit2Service
                         RequiresTwoFactor = true,
                         Message = authenticator.CodeWasRejected
                             ? "Steam did not accept that two-factor code. Codes expire quickly and each one works once, so open your authenticator and enter the current code."
-                            : "Two-factor authentication code required"
+                            : "Two-factor authentication code required",
+                        StageKey = authenticator.CodeWasRejected ? "modals.steamAuth.errors.codeRejected" : null
                     }
                 };
             }
@@ -543,6 +695,11 @@ public partial class SteamKit2Service
 
             throw;
         }
+        finally
+        {
+            await codesDone.CancelAsync();
+            await sendingCodes;
+        }
 
         if (pollResponse == null)
         {
@@ -555,6 +712,44 @@ public partial class SteamKit2Service
             AccountName = pollResponse.AccountName,
             RefreshToken = pollResponse.RefreshToken
         };
+    }
+
+    /// <summary>
+    /// Sends each code typed during the phone approval into <paramref name="session"/> and answers whether Steam took it,
+    /// until the poll ends.
+    /// </summary>
+    private static async Task SendPhoneApprovalCodesAsync(
+        CredentialsAuthSession session, ChannelReader<PhoneApprovalCode> codes, CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var code in codes.ReadAllAsync(ct))
+            {
+                // Answered already: dropped when an earlier session ended, or its sign-in is over.
+                if (code.Accepted.Task.IsCompleted || code.Dropped.Task.IsCompleted) continue;
+                try
+                {
+                    await session.SendSteamGuardCodeAsync(code.Code, global::SteamKit2.Internal.EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceCode);
+                    code.Accepted.TrySetResult(true);
+                }
+                // Steam refused the code (a wrong or spent code, or a session that takes none).
+                catch (AuthenticationException)
+                {
+                    code.Accepted.TrySetResult(false);
+                }
+                // The send's job failed the way the poll's own jobs do (see the poll's catches above), so Steam gave no
+                // answer about the code.
+                catch (Exception ex) when (ex is AsyncJobFailedException
+                    || (ex is TaskCanceledException && !ct.IsCancellationRequested))
+                {
+                    code.Dropped.TrySetResult();
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The poll ended.
+        }
     }
 
     /// <summary>

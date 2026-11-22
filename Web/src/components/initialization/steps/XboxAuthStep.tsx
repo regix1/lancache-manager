@@ -8,6 +8,7 @@ import { StepHeader } from '@components/initialization/StepHeader';
 import { SignInReason } from '@components/initialization/SignInReason';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { useXboxMappingAuth } from '@hooks/useXboxMappingAuth';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { getIntegrationReasonKey } from '../../../types';
 
 interface XboxAuthStepProps {
@@ -22,7 +23,7 @@ export const XboxAuthStep: React.FC<XboxAuthStepProps> = ({
   onAuthStateChange
 }) => {
   const { t } = useTranslation();
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<FailureAttempt | null>(null);
   const [succeeded, setSucceeded] = useState<string | null>(null);
 
   const handleSuccess = () => {
@@ -30,7 +31,7 @@ export const XboxAuthStep: React.FC<XboxAuthStepProps> = ({
   };
 
   const handleError = (message: string) => {
-    setError(message);
+    setError(failedAttempt(message));
   };
 
   const { state, actions, startLogin, cancelLogin, authStatus, identity, refreshStatus } =
@@ -97,8 +98,7 @@ export const XboxAuthStep: React.FC<XboxAuthStepProps> = ({
 
   const handleStartLogin = async () => {
     if (state.canAuthenticate === false) return;
-    setError(null);
-    await startLogin();
+    if (await startLogin()) setError(null);
   };
 
   const handleBackFromDeviceCode = () => {
@@ -206,7 +206,11 @@ export const XboxAuthStep: React.FC<XboxAuthStepProps> = ({
           onRetry={state.canAuthenticate === false ? () => void refreshStatus() : undefined}
         />
       )}
-      {error && <Alert color="error">{error}</Alert>}
+      {error && (
+        <Alert color="error" key={error.attempt}>
+          {error.text}
+        </Alert>
+      )}
 
       {/* Connect Button */}
       <Button

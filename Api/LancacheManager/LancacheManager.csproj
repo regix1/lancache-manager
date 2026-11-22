@@ -35,8 +35,8 @@
   </ItemGroup>
 
   <!--
-    Single-source GameName -> Steam appId map for name-keyed games (Blizzard, Epic, Xbox, Riot)
-    that ALSO exist on Steam. Consulted by NameKeyedSteamAppIds before each service's own art so
+    Single-source game key -> Steam appId map for keyed games (Blizzard, Epic, Xbox, Riot)
+    that ALSO exist on Steam. Consulted by SteamAppIds before each service's own art so
     those games render Steam's header.jpg ("Steam-first, service fallback"). Read at runtime via
     Assembly.GetManifestResourceStream with the LogicalName below. Do NOT copy the data into a
     second file.
@@ -48,7 +48,7 @@
   </ItemGroup>
 
   <!--
-    Curated GameName -> official publisher-CDN banner URL map for name-keyed services
+    Curated game key -> embedded banner map for keyed services
     (Blizzard/Battle.net + Riot) that have no Steam appId / Epic catalog id. Read at runtime by
     GameImageFetchService via Assembly.GetManifestResourceStream with the LogicalName below.
   -->
@@ -59,11 +59,11 @@
   </ItemGroup>
 
   <!--
-    Hard-coded, curated banner JPEGs for the name-keyed services (Blizzard/Battle.net + Riot).
-    These are composited/curated OFFLINE and embedded as the SOLE source for those 20 banners -
-    game_banners.json maps each GameName to an embedded://{slug} sentinel and GameImageFetchService
+    Hard-coded, curated banner JPEGs for the keyed services (Blizzard/Battle.net + Riot).
+    These are composited/curated OFFLINE and embedded as the SOLE source for those banners -
+    game_banners.json maps each game key to an embedded://{file} sentinel and GameImageFetchService
     loads the bytes from these resources (it NEVER fetches or auto-updates them over the network).
-    Read at runtime via Assembly.GetManifestResourceStream("LancacheManager.banners.{slug}.jpg").
+    Read at runtime via Assembly.GetManifestResourceStream("LancacheManager.banners.{file}.jpg").
   -->
   <ItemGroup>
     <EmbeddedResource Include="Infrastructure\Data\banners\*.jpg">

@@ -46,6 +46,7 @@ import {
 import { APP_EVENTS } from '@utils/constants';
 import { formatCount } from '@utils/formatters';
 import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { translateStageKeyMessage } from '@utils/stageKeyMessage';
 import { formatLastRun } from './scheduleFormatting';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
@@ -336,15 +337,19 @@ const GameDetectionModeDropdown = memo(function GameDetectionModeDropdown({
   );
 });
 
+/** How the last check ended: Steam's answer, or the request never reaching one. */
+type EndedIncrementalCheck =
+  | { phase: 'answered'; check: IncrementalViabilityCheck }
+  | { phase: 'failed' };
+
 /** Nothing is requested until the user asks, so idle is the state this starts and stays in. */
 type IncrementalCheckState =
   | { phase: 'idle' }
-  // Carries the answer already on screen, if there is one. A checking phase that held nothing
-  // pulled the result panel out of the open accordion on every press and put it back when the
-  // reply landed, which reads as the accordion closing and reopening.
-  | { phase: 'checking'; previous: IncrementalViabilityCheck | null }
-  | { phase: 'answered'; check: IncrementalViabilityCheck }
-  | { phase: 'failed' };
+  // Carries the answer or the "did not finish" note already on screen, if there is one. A
+  // checking phase that held nothing pulled the panel out of the open accordion on every press
+  // and put it back when the reply landed, which reads as the accordion closing and reopening.
+  | { phase: 'checking'; previous: EndedIncrementalCheck | null }
+  | EndedIncrementalCheck;
 
 /** Which of the three things Steam can say about an incremental scan the answer amounts to. */
 type IncrementalCheckOutcome = 'unreachable' | 'viable' | 'fullRequired';
@@ -415,11 +420,11 @@ const DepotIncrementalCheck = memo(function DepotIncrementalCheck({
   const runCheck = useCallback(async (): Promise<void> => {
     const request = currentRequest.current + 1;
     currentRequest.current = request;
-    // The answer already on screen stays there until the new one replaces it in place, so a
-    // second press never changes the height of the panel this row sits in.
+    // The answer or note already on screen stays there until the new outcome replaces it, so a
+    // second press never empties the panel this row sits in only to fill it again.
     setState((prev) => ({
       phase: 'checking',
-      previous: prev.phase === 'answered' ? prev.check : null
+      previous: prev.phase === 'answered' || prev.phase === 'failed' ? prev : null
     }));
     try {
       const check = await ApiService.checkIncrementalViability();
@@ -451,10 +456,10 @@ const DepotIncrementalCheck = memo(function DepotIncrementalCheck({
   }, []);
 
   const isChecking = state.phase === 'checking';
-  // The previous answer counts as the one to show while a new one is on its way, so the panel
-  // holds its size across a press instead of emptying and refilling.
-  const check =
-    state.phase === 'answered' ? state.check : state.phase === 'checking' ? state.previous : null;
+  // The previous outcome counts as the one to show while a new one is on its way, so the panel
+  // holds its content across a press instead of emptying and refilling.
+  const shown = state.phase === 'checking' ? state.previous : state;
+  const check = shown?.phase === 'answered' ? shown.check : null;
   const outcome = check ? getIncrementalCheckOutcome(check) : null;
 
   // The same control closes the answer and the "check did not finish" note, so it is written
@@ -564,7 +569,7 @@ const DepotIncrementalCheck = memo(function DepotIncrementalCheck({
         </div>
       )}
 
-      {state.phase === 'failed' && (
+      {shown?.phase === 'failed' && (
         <div className="well-surface incremental-check-result">
           <div className="incremental-check-verdict">
             <div className="incremental-check-verdict-text">
@@ -1395,8 +1400,8 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
   // first rather than acting on the click.
   const [runAllConfirmOpen, setRunAllConfirmOpen] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
-  const [runAllError, setRunAllError] = useState<string | null>(null);
-  const [resetError, setResetError] = useState<string | null>(null);
+  const [runAllError, setRunAllError] = useState<FailureAttempt | null>(null);
+  const [resetError, setResetError] = useState<FailureAttempt | null>(null);
   // Map of schedule key -> glow variant. `navigate` is the default (2-pulse attention
   // grab) used by Run Now and external View Schedule navigation. `subtle` is used by
   // Reset to Defaults where every row flashes at once and needs to feel like an
@@ -1783,7 +1788,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
       flashAll();
       setResetConfirmOpen(false);
     } catch (err) {
-      setResetError(getErrorMessage(err));
+      setResetError(failedAttempt(getErrorMessage(err)));
       notifyError(t('management.schedules.resetFailed'), err, { silent: true });
     } finally {
       setResetting(false);
@@ -1808,7 +1813,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
       }
       setRunAllConfirmOpen(false);
     } catch (err: unknown) {
-      setRunAllError(getErrorMessage(err));
+      setRunAllError(failedAttempt(getErrorMessage(err)));
       notifyError(t('management.schedules.runAllFailed'), err, { silent: true });
     } finally {
       setRunningAll(false);
@@ -2053,11 +2058,14 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
           {t('management.schedules.runAllConfirmBody', { count: schedules.length })}
         </p>
         {runAllError !== null && (
-          <div role="alert">
-            <Alert color="error" icon={null} title={t('management.schedules.runAllFailed')}>
-              {runAllError}
-            </Alert>
-          </div>
+          <Alert
+            key={runAllError.attempt}
+            color="error"
+            icon={null}
+            title={t('management.schedules.runAllFailed')}
+          >
+            {runAllError.text}
+          </Alert>
         )}
       </ConfirmationModal>
 
@@ -2072,11 +2080,14 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
       >
         <p className="text-sm text-themed-muted">{t('management.schedules.resetConfirmBody')}</p>
         {resetError !== null && (
-          <div role="alert">
-            <Alert color="error" icon={null} title={t('management.schedules.resetFailed')}>
-              {resetError}
-            </Alert>
-          </div>
+          <Alert
+            key={resetError.attempt}
+            color="error"
+            icon={null}
+            title={t('management.schedules.resetFailed')}
+          >
+            {resetError.text}
+          </Alert>
         )}
       </ConfirmationModal>
     </TabPanel>

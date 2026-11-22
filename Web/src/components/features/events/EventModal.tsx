@@ -14,6 +14,7 @@ import { formatTimestamp, type TimestampSettings } from '@utils/dateTimeFormat';
 import { getEventColorVar } from '@utils/eventColors';
 import DateTimePicker from '@components/common/DateTimePicker';
 import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import type { Event, CreateEventRequest, UpdateEventRequest } from '../../../types';
 import { APP_EVENTS } from '@utils/constants';
 
@@ -50,8 +51,8 @@ const EventModal: React.FC<EventModalProps> = ({
   const savingRef = useRef(false);
   const deletingRef = useRef(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<FailureAttempt | null>(null);
+  const [error, setError] = useState<FailureAttempt | null>(null);
   // Set only for a failed save; a validation message has no title.
   const [errorTitle, setErrorTitle] = useState<string>();
   const [showStartPicker, setShowStartPicker] = useState(false);
@@ -118,13 +119,13 @@ const EventModal: React.FC<EventModalProps> = ({
       // The previous error stays on screen until this attempt's result replaces it.
       if (!name.trim()) {
         setErrorTitle(undefined);
-        setError(t('events.modal.errors.nameRequired'));
+        setError(failedAttempt(t('events.modal.errors.nameRequired')));
         return;
       }
 
       if (isBeforeToday(startDateTime)) {
         setErrorTitle(undefined);
-        setError(t('events.modal.errors.startInPast'));
+        setError(failedAttempt(t('events.modal.errors.startInPast')));
         return;
       }
 
@@ -133,7 +134,7 @@ const EventModal: React.FC<EventModalProps> = ({
 
       if (endTime <= startTime) {
         setErrorTitle(undefined);
-        setError(t('events.modal.errors.endAfterStart'));
+        setError(failedAttempt(t('events.modal.errors.endAfterStart')));
         return;
       }
 
@@ -156,7 +157,7 @@ const EventModal: React.FC<EventModalProps> = ({
         onSave();
       } catch (err) {
         setErrorTitle(t('events.modal.errors.saveFailed'));
-        setError(getErrorMessage(err));
+        setError(failedAttempt(getErrorMessage(err)));
       } finally {
         savingRef.current = false;
         setSaving(false);
@@ -195,7 +196,7 @@ const EventModal: React.FC<EventModalProps> = ({
       onSave();
     } catch (err) {
       // The confirm stays open with the reason, and Confirm is the retry.
-      setDeleteError(getErrorMessage(err));
+      setDeleteError(failedAttempt(getErrorMessage(err)));
     } finally {
       deletingRef.current = false;
       setDeleting(false);
@@ -210,7 +211,7 @@ const EventModal: React.FC<EventModalProps> = ({
   const handleViewOnDashboard = useCallback(() => {
     if (!event) return;
 
-    // Set the event filter to show only downloads tagged to this event
+    // Set the event filter to show only downloads inside this event's dates
     // Use 'live' time range to show all stats for the event
     setSelectedEventIds([event.id]);
     setTimeRange('live');
@@ -254,8 +255,8 @@ const EventModal: React.FC<EventModalProps> = ({
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           {error && (
-            <Alert color="error" title={errorTitle}>
-              {error}
+            <Alert key={error.attempt} color="error" title={errorTitle}>
+              {error.text}
             </Alert>
           )}
 
@@ -450,11 +451,14 @@ const EventModal: React.FC<EventModalProps> = ({
         </p>
         <p className="text-sm text-[var(--theme-text-muted)]">{t('events.modal.deleteWarning')}</p>
         {deleteError && (
-          <div role="alert">
-            <Alert color="error" icon={null} title={t('events.modal.errors.deleteFailed')}>
-              {deleteError}
-            </Alert>
-          </div>
+          <Alert
+            key={deleteError.attempt}
+            color="error"
+            icon={null}
+            title={t('events.modal.errors.deleteFailed')}
+          >
+            {deleteError.text}
+          </Alert>
         )}
       </ConfirmationModal>
     </>

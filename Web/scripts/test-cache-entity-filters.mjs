@@ -7,7 +7,7 @@ const { getActiveGames, getActiveServices, getEvictedGames, getEvictedServices }
 );
 
 const game = (overrides = {}) => ({
-  game_app_id: 730,
+  steam_app_id: 730,
   game_name: 'Counter-Strike 2',
   cache_files_found: 900,
   total_size_bytes: 3_000_000,

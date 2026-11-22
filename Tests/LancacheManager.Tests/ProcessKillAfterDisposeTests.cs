@@ -224,10 +224,10 @@ public sealed class ProcessKillAfterDisposeTests
             "monolithic");
 
         Assert.Equal(
-            "remove-logs \"C:/logs\" \"C:/cache\" \"steam\" \"C:/ops/progress.json\" --evidence-file \"C:/ops/evidence.json\" --progress --key-scheme bare_metal --stem-positions \"C:/ops/positions.json\" --resume \"C:/data/rust_resume_default.json\"",
+            ["remove-logs", "--evidence-file", "C:/ops/evidence.json", "--progress", "--key-scheme", "bare_metal", "--stem-positions", "C:/ops/positions.json", "--resume", "C:/data/rust_resume_default.json", "--", "C:/logs", "C:/cache", "steam", "C:/ops/progress.json"],
             withPositions);
         Assert.Equal(
-            "remove-logs \"C:/logs\" \"C:/cache\" \"steam\" \"C:/ops/progress.json\" --evidence-file \"C:/ops/evidence.json\" --progress --key-scheme monolithic",
+            ["remove-logs", "--evidence-file", "C:/ops/evidence.json", "--progress", "--key-scheme", "monolithic", "--", "C:/logs", "C:/cache", "steam", "C:/ops/progress.json"],
             withoutPositions);
     }
 
@@ -249,7 +249,7 @@ public sealed class ProcessKillAfterDisposeTests
             operationId);
 
         Assert.Equal(
-            $"remove \"C:/logs\" \"C:/cache\" \"steam\" \"C:/ops/progress.json\" --evidence-file \"C:/ops/evidence.json\" --progress --key-scheme bare_metal --operation-id \"{operationId}\"",
+            ["remove", "--evidence-file", "C:/ops/evidence.json", "--progress", "--key-scheme", "bare_metal", "--operation-id", operationId.ToString(), "--", "C:/logs", "C:/cache", "steam", "C:/ops/progress.json"],
             arguments);
     }
 

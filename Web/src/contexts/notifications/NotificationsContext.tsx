@@ -436,11 +436,9 @@ export const NotificationsProvider: React.FC<NotificationsProviderProps> = ({ ch
 
   const addNotification = useCallback(
     (notification: LocalNotificationInput): string => {
-      // A generic card's id comes from its message, so the same message never stacks twice.
-      const id =
-        notification.type === 'generic' && notification.message
-          ? `generic_${notification.message.replace(/[^a-zA-Z0-9]/g, '_').substring(0, 50)}`
-          : `notification_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+      // Every call opens its own card: a caller that keeps the id updates only the card it opened,
+      // and two notices never replace each other because their text matches.
+      const id = `notification_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
       localRef.current = [
         ...localRef.current.filter((n) => n.id !== id),
         { ...notification, id, startedAt: new Date() }

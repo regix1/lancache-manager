@@ -69,6 +69,7 @@ const loadWithServerZone = async (timeZone) => {
   await runLoad({
     configRequestRef: { current: 0 },
     setError: (failure) => failures.push(failure),
+    setIsLoading: () => undefined,
     window: { setTimeout: () => 0, clearTimeout: (id) => id },
     CONFIG_TIMEOUT_MS: 8000,
     API_BASE: '/api',

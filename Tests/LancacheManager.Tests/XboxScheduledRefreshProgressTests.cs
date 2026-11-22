@@ -212,7 +212,7 @@ public partial class XboxScheduledRefreshProgressTests
             "await _authClient.PollForTokenAsync(deviceCode, login.ExpiresAtUtc, attempt.Token)",
             StringComparison.Ordinal);
         var harvestIndex = source.IndexOf(
-            "var harvest = await _authClient.HarvestCatalogAsync(",
+            "var account = await _authClient.AuthenticateAccountAsync(",
             StringComparison.Ordinal);
         var startIndex = source.IndexOf(
             "await reporter.StartAsync(CreateXboxMappingContext(), login: login)",
@@ -231,9 +231,9 @@ public partial class XboxScheduledRefreshProgressTests
         Assert.True(pollIndex > waitIndex,
             "the wait for approval must happen under the shared refresh gate");
         Assert.True(harvestIndex > pollIndex,
-            "the Xbox authentication chain and catalog fetch must follow device approval");
+            "the Xbox authentication chain must follow device approval");
         Assert.True(startIndex > harvestIndex,
-            "mapping must not start until the Xbox authentication chain and catalog fetch succeed");
+            "mapping must not start until the Xbox authentication chain succeeds");
         Assert.True(releaseIndex > startIndex && releaseIndex < logoutIndex,
             "the shared refresh gate must be acquired and released inside RunLoginPollAsync, or an early exit leaks it");
     }
@@ -347,7 +347,7 @@ public partial class XboxScheduledRefreshProgressTests
         {
             TokenBody = """{"access_token":"access-token","refresh_token":"new-refresh"}""",
             CompleteHarvest = true,
-            HoldFirstHarvest = true
+            HoldFirstAccountCheck = true
         };
         using var harness = new Harness(authHandler: auth);
         var owner = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);
@@ -450,7 +450,7 @@ public partial class XboxScheduledRefreshProgressTests
         {
             TokenBody = """{"access_token":"access-token","refresh_token":"new-refresh"}""",
             CompleteHarvest = true,
-            HoldFirstHarvest = true,
+            HoldFirstAccountCheck = true,
             DeviceCodeExpiresIn = 3
         };
         using var harness = new Harness(authHandler: auth);
@@ -647,6 +647,7 @@ public partial class XboxScheduledRefreshProgressTests
         private readonly TaskCompletionSource _firstHarvestReached = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _firstHarvestReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _titleHubCalls;
+        private int _xstsCalls;
         public int DeviceRequests { get; private set; }
 
         /// <summary>What the token endpoint answers. Pending keeps the poll waiting for approval.</summary>
@@ -658,6 +659,14 @@ public partial class XboxScheduledRefreshProgressTests
         public bool CompleteHarvest { get; init; }
 
         public bool HoldFirstHarvest { get; init; }
+
+        /// <summary>Holds the first XSTS request, an account check before the sign-in is saved, on the same
+        /// <see cref="FirstHarvestReached"/> / <see cref="ReleaseFirstHarvest"/> pair as <see cref="HoldFirstHarvest"/>.</summary>
+        public bool HoldFirstAccountCheck { get; init; }
+
+        /// <summary>Store product ids the titlehub lists as owned. Each one resolves through DisplayCatalog and
+        /// GetBasePackage to one file, so the harvest yields one fragment per title. Left empty titlehub lists none.</summary>
+        public IReadOnlyList<string> OwnedProductIds { get; init; } = [];
 
         /// <summary>Completes once the login is past approval and into the XBL token chain.</summary>
         public Task ChainReached => _chainReached.Task;
@@ -703,6 +712,12 @@ public partial class XboxScheduledRefreshProgressTests
 
                 if (url == XboxAuthConstants.XstsAuthUrl)
                 {
+                    if (HoldFirstAccountCheck && Interlocked.Increment(ref _xstsCalls) == 1)
+                    {
+                        _firstHarvestReached.TrySetResult();
+                        await _firstHarvestReleased.Task;
+                    }
+
                     return JsonResponse(
                         """{"Token":"xsts-token","DisplayClaims":{"xui":[{"uhs":"uhs","xid":"xuid"}]}}""");
                 }
@@ -721,7 +736,34 @@ public partial class XboxScheduledRefreshProgressTests
                         await _firstHarvestReleased.Task;
                     }
 
-                    return JsonResponse("""{"titles":[]}""");
+                    return JsonResponse(JsonSerializer.Serialize(new
+                    {
+                        titles = OwnedProductIds.Select(id => new { titleId = id, pfn = $"pfn.{id}", name = $"Title {id}", productId = id })
+                    }));
+                }
+
+                if (url.StartsWith(XboxAuthConstants.DisplayCatalogBaseUrl, StringComparison.Ordinal))
+                {
+                    var productId = OwnedProductIds.Single(id => url.Contains($"bigIds={id}", StringComparison.Ordinal));
+                    return JsonResponse(JsonSerializer.Serialize(new
+                    {
+                        Products = new[]
+                        {
+                            new { ProductId = productId, DisplaySkuAvailabilities = new[] { new { Sku = new { Properties = new { Packages = new[] { new { ContentId = $"content-{productId}" } } } } } } }
+                        }
+                    }));
+                }
+
+                if (url.StartsWith(XboxAuthConstants.PackageServiceBaseUrl, StringComparison.Ordinal))
+                {
+                    var file = new
+                    {
+                        FileName = "game.msixvc",
+                        FileSize = 1,
+                        RelativeUrl = $"/filestreamingservice/files/{Guid.NewGuid()}",
+                        CdnRootPaths = new[] { "http://assets1.xboxlive.com" }
+                    };
+                    return JsonResponse(JsonSerializer.Serialize(new { PackageFound = true, PackageFiles = new[] { file } }));
                 }
             }
 
@@ -992,10 +1034,13 @@ public partial class XboxScheduledRefreshProgressTests
         /// driven without a Microsoft account. Left null nothing in the harness starts a login.</param>
         /// <param name="saveInterceptor">Runs on every database save, so a test can make one save fail the way a
         /// database error would. Left null every save succeeds.</param>
+        /// <param name="database">The database the run reads and writes, for a pass that needs a real one (the
+        /// rename runs a bulk update the in-memory provider cannot). Left null each harness gets its own in-memory database.</param>
         public Harness(
             HttpMessageHandler? catalogHandler = null,
             HttpMessageHandler? authHandler = null,
-            SaveChangesInterceptor? saveInterceptor = null)
+            SaveChangesInterceptor? saveInterceptor = null,
+            DbContextOptions<AppDbContext>? database = null)
         {
             _apiHttp = catalogHandler is null ? new HttpClient() : new HttpClient(catalogHandler);
             _authHttp = authHandler is null ? new HttpClient() : new HttpClient(authHandler);
@@ -1027,8 +1072,9 @@ public partial class XboxScheduledRefreshProgressTests
             var authClient = new XboxAuthClient(_authHttp, NullLogger<XboxAuthClient>.Instance);
             var apiClient = new XboxApiDirectClient(_apiHttp, NullLogger<XboxApiDirectClient>.Instance);
 
-            var dbOptions = new DbContextOptionsBuilder<AppDbContext>()
-                .UseInMemoryDatabase($"xbox_sched_{Guid.NewGuid():N}");
+            var dbOptions = database is null
+                ? new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase($"xbox_sched_{Guid.NewGuid():N}")
+                : new DbContextOptionsBuilder<AppDbContext>(database);
             if (saveInterceptor is not null) dbOptions.AddInterceptors(saveInterceptor);
             DbFactory = new InMemoryDbContextFactory(dbOptions.Options);
             var mappingService = new XboxMappingService(

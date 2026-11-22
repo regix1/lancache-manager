@@ -29,6 +29,9 @@ export const useSignalR = () => ({
   const apiUrl = moduleUrl(`// ${nonce}
 export default {};`);
 
+  const notificationsUrl = moduleUrl(`// ${nonce}
+export const useNotifications = () => ({ runs: [] });`);
+
   const constantsUrl = moduleUrl(`// ${nonce}
 export const FAILED_TO_REMOVE_GAME_I18N_KEY = 'failed';
 export const FULL_PROGRESS_PERCENT = 100;`);
@@ -53,6 +56,7 @@ export const classifyGameFromCacheInfo = () => 'steam';`);
       '@services/api.service': apiUrl,
       '@contexts/notifications/constants': constantsUrl,
       '@contexts/SignalRContext/useSignalR': signalRUrl,
+      '@contexts/notifications': notificationsUrl,
       '@/hooks/useTimeoutCallback': timeoutUrl,
       './cacheDetectionData': detectionUrl,
       './cacheEntityFilters': filtersUrl,
@@ -77,7 +81,7 @@ export const classifyGameFromCacheInfo = () => 'steam';`);
 
 const gameEvent = (overrides = {}) => ({
   success: true,
-  gameAppId: 570,
+  steamAppId: 570,
   epicAppId: null,
   gameName: 'Dota 2',
   operationId: 'a',

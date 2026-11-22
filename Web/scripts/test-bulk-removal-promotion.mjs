@@ -24,7 +24,9 @@ const BULK_CONTEXT = 'src/contexts/BulkRemovalContext/BulkRemovalContext.tsx';
 const BATCH_QUEUE = 'src/hooks/useBatchQueue.ts';
 
 const gameRemovalEntity = await import(
-  await compileToUrl('../src/components/features/management/game-detection/gameRemovalEntity.ts')
+  await compileToUrl('../src/components/features/management/game-detection/gameRemovalEntity.ts', {
+    '@utils/gameDetection': await compileToUrl('../src/utils/gameDetection.ts')
+  })
 );
 
 const scriptKindOf = (relativePath) =>
@@ -92,14 +94,14 @@ const settleBatchItem = bindLifted(liftFunction(BULK_CONTEXT, 'settleBatchItem')
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const GAME_FIXTURES = [
-  { label: 'steam', game: { game_app_id: 570, game_name: 'Dota 2', service: 'steam' } },
+  { label: 'steam', game: { steam_app_id: 570, game_name: 'Dota 2', service: 'steam' } },
   {
     label: 'epic',
-    game: { game_app_id: 0, game_name: 'Fortnite', service: 'epicgames', epic_app_id: 'cat-fn' }
+    game: { steam_app_id: 0, game_name: 'Fortnite', service: 'epicgames', epic_app_id: 'cat-fn' }
   },
   {
     label: 'named blizzard',
-    game: { game_app_id: 0, game_name: 'Diablo IV', service: 'blizzard' }
+    game: { steam_app_id: 0, game_name: 'Diablo IV', service: 'blizzard' }
   }
 ];
 

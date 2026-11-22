@@ -7,6 +7,8 @@ interface StartupErrorCardProps {
   title: string;
   message: string;
   onRetry: () => void;
+  /** A retry is running: the card stays drawn and only its Retry shows busy. */
+  retrying?: boolean;
   children?: React.ReactNode;
 }
 
@@ -19,6 +21,7 @@ const StartupErrorCard: React.FC<StartupErrorCardProps> = ({
   title,
   message,
   onRetry,
+  retrying = false,
   children
 }) => {
   const { t } = useTranslation();
@@ -30,7 +33,7 @@ const StartupErrorCard: React.FC<StartupErrorCardProps> = ({
           title={title}
           className="w-full text-left"
           action={
-            <Button size="sm" className="pointer-target-44" onClick={onRetry}>
+            <Button size="sm" className="pointer-target-44" onClick={onRetry} loading={retrying}>
               {t('common.retry')}
             </Button>
           }

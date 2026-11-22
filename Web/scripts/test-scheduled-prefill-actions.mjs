@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
+import { deferred } from './login-hook-drivers.mjs';
+import { failedAttempt, failedWith, shownTexts } from './failure-attempt.mjs';
 
 import {
   bindLifted,
@@ -692,14 +694,6 @@ const configuration = (records = [record()]) => ({
     ])
   )
 });
-const deferred = () => {
-  let resolve, reject;
-  const promise = new Promise((yes, no) => {
-    resolve = yes;
-    reject = no;
-  });
-  return { promise, resolve, reject };
-};
 const flush = async () => {
   await Promise.resolve();
   await Promise.resolve();
@@ -1378,7 +1372,10 @@ test('a service row shows its error only when the failed action was Start', () =
     walk(
       render({
         serviceKey: 'steam',
-        containers: rowContainers({ errors: { steam: 'Start failed' }, errorActions }),
+        containers: rowContainers({
+          errors: { steam: { text: 'Start failed', attempt: 1 } },
+          errorActions
+        }),
         disabled: false,
         onOpen: () => undefined
       }),
@@ -1573,6 +1570,8 @@ function modalSession() {
     t: (key) => key,
     isAbortError: (error) => error.name === 'AbortError',
     getErrorMessage: (error) => error.message,
+    failedAttempt,
+    failedWith,
     ApiService: {
       getScheduledPrefillConfig: () => {
         const read = deferred();
@@ -1832,6 +1831,7 @@ test('partial settings save retains only the failed dirty field for retry', asyn
     },
     onClose: () => closes++,
     getErrorMessage: (error) => error.message,
+    failedAttempt,
     containers: { loadPersistentContainers: () => undefined },
     ApiService: {
       updatePersistentPrefillValidity: async () => {
@@ -1847,7 +1847,7 @@ test('partial settings save retains only the failed dirty field for retry', asyn
   await arrow(sharedSource, 'save', bindings)();
   assert.deepEqual(dirty.current, { days: false, mode: true });
   assert.equal(closes, 0);
-  assert.equal(errors.mode, 'mode failed');
+  assert.equal(errors.mode.text, 'mode failed');
   await arrow(sharedSource, 'save', bindings)();
   assert.equal(dayWrites, 1);
   assert.equal(modeWrites, 2);
@@ -1881,11 +1881,12 @@ test('clearing stored logins waits for Save and runs before the other settings',
       state.clearPending = value;
     },
     setClearOutcome: (value) => {
-      state.outcome = value;
+      state.outcome = typeof value === 'function' ? value(state.outcome) : value;
     },
     setDiscardOpen: (value) => calls.push(['discard', value]),
     onClose: () => calls.push(['close']),
     getErrorMessage: (error) => error.message,
+    failedWith,
     containers: {
       clearLogins: async () => {
         calls.push(['clear']);
@@ -2068,9 +2069,14 @@ test('Activity lists running and recent runs across services and cancels the exa
     opened: true,
     disabled: false,
     onClose: () => undefined,
-    containers: containers({ persistentError: 'refresh failed' })
+    containers: containers({ persistentError: { text: 'refresh failed', attempt: 1 } })
   });
   assert.equal(walk(tree, 'Alert').length, 1);
+  assert.equal(
+    walk(tree, 'Alert')[0].props.key,
+    1,
+    'the refresh failure alert is not keyed on its attempt, so a repeat is not read out'
+  );
   assert.equal(walk(tree, 'ErrorBlock').length, 0);
   // Recent runs come newest first across services, one line each, keyed by run.
   assert.deepEqual(
@@ -2094,7 +2100,10 @@ test('Activity lists running and recent runs across services and cancels the exa
     opened: true,
     disabled: false,
     onClose: () => undefined,
-    containers: containers({ persistentContainers: null, persistentError: 'refresh failed' })
+    containers: containers({
+      persistentContainers: null,
+      persistentError: { text: 'refresh failed', attempt: 1 }
+    })
   });
   assert.equal(walk(unread, 'ErrorBlock').length, 1);
   assert.equal(walk(unread, 'RecentRun').length, 0);
@@ -3547,6 +3556,32 @@ test('account and container session replacement revoke the matching admission', 
   assert.equal(sessionTarget, null);
 });
 
+test('an account change drops the leaving account sign-in failure that no session holds', () => {
+  const resets = [];
+  effect(containerSource, 'privateAvailabilityIdentityAppliedRef.current ===', {
+    privateAvailabilityIdentityAppliedRef: { current: 'owner-a' },
+    privateAvailabilityIdentity: 'owner-b',
+    login: {
+      current: {
+        serviceKey: 'steam',
+        sessionId: 'steam-session',
+        identity: 'owner-a',
+        visible: true
+      }
+    },
+    getPersistentServiceId: () => 'Steam',
+    // The open-tab clock ended the sign-in: the store is at rest with its failure and no session.
+    getPersistentLoginState: () => ({ sessionId: null, error: 'prefill.persistent.loginTimedOut' }),
+    getPersistentLoginStartRequest: () => undefined,
+    resetPersistentLoginState: (service) => resets.push(service),
+    setPersistentLoginTarget: () => undefined,
+    SCHEDULED_PREFILL_ACCOUNT_SERVICE_IDS: ['steam', 'epic', 'xbox'],
+    isPersistentLoginIntegrationReuse: () => false,
+    isScheduledPrefillAccountService: () => true
+  })();
+  assert.deepEqual(resets, ['Steam'], 'the next account would see the leaving account failure');
+});
+
 test('same-session authenticated status completes the admitted login without retiring its identity', () => {
   const admission = {
     serviceKey: 'steam',
@@ -3629,8 +3664,9 @@ test('logout keeps the shared container running on refusal and succeeds on retry
       actions = update(actions);
     },
     setErrors: (update) => {
-      errors = update(errors);
+      errors = shownTexts(update(errors));
     },
+    failedAttempt,
     setErrorActions: (update) => {
       errorActions = update(errorActions);
     },
@@ -3711,8 +3747,9 @@ test('a failed Stop keeps its error when a list reload no longer holds the stopp
       getPersistentServiceId: () => 'Steam',
       setActions: () => undefined,
       setErrors: (update) => {
-        errors = update(errors);
+        errors = shownTexts(update(errors));
       },
+      failedAttempt,
       setErrorActions: (update) => {
         errorActions = update(errorActions);
       },
@@ -3799,11 +3836,13 @@ const mountContainers = (initial) => {
     ),
     usePersistentLoginChallengeSignalR: () => undefined,
     isAbortError: () => false,
-    getErrorMessage: (error) => error.message
+    getErrorMessage: (error) => error.message,
+    failedAttempt
   });
   const draw = () => {
     reconnectRefetches = [];
-    return runtime.render(() => hook(null));
+    const drawn = runtime.render(() => hook(null));
+    return { ...drawn, errors: shownTexts(drawn.errors) };
   };
   return {
     api,
@@ -4038,6 +4077,7 @@ test('availability retains same-owner snapshots and isolates one service failure
     privateAvailabilityIdentityRef: { current: 'owner' },
     integrationLoginAvailabilityIdentityRef: { current: 'owner' },
     integrationLoginErrorsIdentityRef: { current: 'owner' },
+    failedAttempt,
     canUseSavedLogin: true,
     requiresIndividualAccount: false,
     SCHEDULED_PREFILL_ACCOUNT_SERVICE_IDS: ['steam', 'epic', 'xbox'],
@@ -4069,7 +4109,7 @@ test('availability retains same-owner snapshots and isolates one service failure
   assert.equal(availability.get('steam').available, false);
   assert.equal(availability.get('epic').available, true);
   assert.equal(availability.get('xbox').available, true);
-  assert.equal(errors.epic, 'epic unavailable');
+  assert.equal(errors.epic?.text, 'epic unavailable');
   assert.equal(availabilityIdentity, 'owner');
   assert.equal(errorsIdentity, 'owner');
   assert.equal(loading[0], false);
@@ -4078,7 +4118,7 @@ test('availability retains same-owner snapshots and isolates one service failure
   replies.set('Epic', () => retry.promise);
   const pending = load();
   await flush();
-  assert.equal(errors.epic, 'epic unavailable');
+  assert.equal(errors.epic?.text, 'epic unavailable');
   retry.resolve({ available: false });
   await pending;
   assert.equal(availability.get('epic').available, false);

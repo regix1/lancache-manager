@@ -398,6 +398,7 @@ public sealed class AccountHolderHubAccessTests
     [InlineData(nameof(SteamDaemonHub.CancelLoginAsync))]
     [InlineData(nameof(SteamDaemonHub.CancelLoginAttemptAsync))]
     [InlineData(nameof(SteamDaemonHub.EndSessionAsync))]
+    [InlineData(nameof(SteamDaemonHub.EndReconnectingRunAsync))]
     public async Task AGrantedGuestCannotControlAnotherSessionsPrefill(string method)
     {
         using var host = new EndpointAuthorizationHost();
@@ -439,6 +440,7 @@ public sealed class AccountHolderHubAccessTests
             nameof(SteamDaemonHub.CancelLoginAsync) => sessionId => connection.Hub.CancelLoginAsync(sessionId),
             nameof(SteamDaemonHub.CancelLoginAttemptAsync) => sessionId => connection.Hub.CancelLoginAttemptAsync(sessionId, null),
             nameof(SteamDaemonHub.EndSessionAsync) => connection.Hub.EndSessionAsync,
+            nameof(SteamDaemonHub.EndReconnectingRunAsync) => sessionId => connection.Hub.EndReconnectingRunAsync(sessionId, runId),
             _ => throw new ArgumentOutOfRangeException(nameof(method), method, null)
         };
 

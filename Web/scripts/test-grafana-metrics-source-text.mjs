@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
-import { compileTree, make, parseSource } from './transpile-module.mjs';
+import { withStubs } from './component-tree.mjs';
+import { compileTree, make } from './transpile-module.mjs';
 
 /**
  * The Grafana card's Endpoint Access row says where the metrics sign-in rule comes from: a UI
@@ -29,30 +29,6 @@ const translate = (key) => {
   const text = key.split('.').reduce((node, part) => node?.[part], english);
   return typeof text === 'string' ? text : `no en text for ${key}`;
 };
-
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-/** Every name the card imports, so a stub stands in for any the test does not bind itself. */
-const importedNames = parseSource(COMPONENT)
-  .statements.filter(typescript.isImportDeclaration)
-  .flatMap((declaration) => {
-    const clause = declaration.importClause;
-    if (!clause || clause.isTypeOnly) return [];
-    const names = clause.name ? [clause.name.text] : [];
-    const bindings = clause.namedBindings;
-    if (bindings && typescript.isNamedImports(bindings))
-      names.push(
-        ...bindings.elements
-          .filter((element) => !element.isTypeOnly)
-          .map((element) => element.name.text)
-      );
-    return names;
-  });
 
 /** Lets every handler continuation that is already due run. */
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -106,7 +82,7 @@ const endpointAccessSource = async (security) => {
     }
   };
   const Card = make(COMPONENT, 'GrafanaEndpoints', {
-    ...Object.fromEntries(importedNames.map((name) => [name, stub(name)])),
+    ...withStubs(COMPONENT, {}),
     METRICS_SOURCE_KEYS,
     React: { ...React, ...hooks },
     ...hooks,

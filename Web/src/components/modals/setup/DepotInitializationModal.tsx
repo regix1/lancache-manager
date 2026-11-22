@@ -222,8 +222,8 @@ const DepotInitializationModal: React.FC<DepotInitializationModalProps> = ({
       steps={{ current: stepInfo.number, total: stepInfo.total, label: t('aria.progressLabel') }}
     >
       {syncError && (
-        <Alert color="error" className="mb-4">
-          {syncError}
+        <Alert color="error" className="mb-4" key={syncError.attempt}>
+          {syncError.text}
         </Alert>
       )}
       {renderStep(currentStep)}

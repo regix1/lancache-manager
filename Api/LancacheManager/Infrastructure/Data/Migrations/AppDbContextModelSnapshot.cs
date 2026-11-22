@@ -277,6 +277,9 @@ namespace LancacheManager.Infrastructure.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
+                    b.Property<string>("BattleNetAppId")
+                        .HasColumnType("text");
+
                     b.Property<int>("CacheFilesFound")
                         .HasColumnType("integer");
 
@@ -294,9 +297,6 @@ namespace LancacheManager.Infrastructure.Data.Migrations
                     b.Property<string>("EpicAppId")
                         .HasColumnType("text");
 
-                    b.Property<long>("GameAppId")
-                        .HasColumnType("bigint");
-
                     b.Property<string>("GameName")
                         .IsRequired()
                         .HasColumnType("text");
@@ -310,6 +310,9 @@ namespace LancacheManager.Infrastructure.Data.Migrations
                     b.Property<DateTime>("LastDetectedUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("RiotAppId")
+                        .HasColumnType("text");
+
                     b.Property<string>("SampleUrlsJson")
                         .IsRequired()
                         .HasColumnType("text");
@@ -320,17 +323,23 @@ namespace LancacheManager.Infrastructure.Data.Migrations
                     b.Property<string>("SliceSizes")
                         .HasColumnType("text");
 
+                    b.Property<long>("SteamAppId")
+                        .HasColumnType("bigint");
+
                     b.Property<decimal>("TotalSizeBytes")
                         .HasColumnType("numeric(20,0)");
+
+                    b.Property<string>("XboxAppId")
+                        .HasColumnType("text");
 
                     b.HasKey("Id");
 
                     b.HasIndex("LastDetectedUtc")
                         .HasDatabaseName("IX_CachedGameDetection_LastDetectedUtc");
 
-                    b.HasIndex("GameAppId", "EpicAppId")
+                    b.HasIndex("SteamAppId", "EpicAppId")
                         .IsUnique()
-                        .HasDatabaseName("IX_CachedGameDetection_GameAppId_EpicAppId");
+                        .HasDatabaseName("IX_CachedGameDetection_SteamAppId_EpicAppId");
 
                     b.ToTable("CachedGameDetections");
                 });
@@ -454,6 +463,9 @@ namespace LancacheManager.Infrastructure.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
+                    b.Property<string>("BattleNetAppId")
+                        .HasColumnType("text");
+
                     b.Property<long>("CacheHitBytes")
                         .HasColumnType("bigint");
 
@@ -477,8 +489,8 @@ namespace LancacheManager.Infrastructure.Data.Migrations
                     b.Property<string>("EpicAppId")
                         .HasColumnType("text");
 
-                    b.Property<long?>("GameAppId")
-                        .HasColumnType("bigint");
+                    b.Property<DateTime?>("EvictedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("GameImageUrl")
                         .HasColumnType("text");
@@ -500,6 +512,9 @@ namespace LancacheManager.Infrastructure.Data.Migrations
                     b.Property<string>("LastUrl")
                         .HasColumnType("text");
 
+                    b.Property<string>("RiotAppId")
+                        .HasColumnType("text");
+
                     b.Property<string>("Service")
                         .IsRequired()
                         .HasColumnType("text");
@@ -507,10 +522,16 @@ namespace LancacheManager.Infrastructure.Data.Migrations
                     b.Property<DateTime>("StartTimeUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("XboxProductId")
+                    b.Property<long?>("SteamAppId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("XboxAppId")
                         .HasColumnType("text");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("BattleNetAppId")
+                        .HasDatabaseName("IX_Downloads_BattleNetAppId");
 
                     b.HasIndex("Datasource")
                         .HasDatabaseName("IX_Downloads_Datasource");
@@ -524,21 +545,27 @@ namespace LancacheManager.Infrastructure.Data.Migrations
                     b.HasIndex("EpicAppId")
                         .HasDatabaseName("IX_Downloads_EpicAppId");
 
-                    b.HasIndex("GameAppId")
-                        .HasDatabaseName("IX_Downloads_GameAppId");
-
                     b.HasIndex("GameName")
                         .HasDatabaseName("IX_Downloads_GameName");
 
                     b.HasIndex("IsActive")
                         .HasDatabaseName("IX_Downloads_IsActive");
 
+                    b.HasIndex("RiotAppId")
+                        .HasDatabaseName("IX_Downloads_RiotAppId");
+
                     b.HasIndex("StartTimeUtc")
                         .IsDescending()
                         .HasDatabaseName("IX_Downloads_StartTime");
 
-                    b.HasIndex("XboxProductId")
-                        .HasDatabaseName("IX_Downloads_XboxProductId");
+                    b.HasIndex("SteamAppId")
+                        .HasDatabaseName("IX_Downloads_SteamAppId");
+
+                    b.HasIndex("XboxAppId")
+                        .HasDatabaseName("IX_Downloads_XboxAppId");
+
+                    b.HasIndex("ClientIp", "Service", "EndTimeUtc")
+                        .HasDatabaseName("IX_Downloads_Client_Service_EndTime");
 
                     b.HasIndex("ClientIp", "Service", "IsActive")
                         .HasDatabaseName("IX_Downloads_Client_Service_Active");
@@ -678,41 +705,6 @@ namespace LancacheManager.Infrastructure.Data.Migrations
                         .HasDatabaseName("IX_Events_StartTimeUtc");
 
                     b.ToTable("Events");
-                });
-
-            modelBuilder.Entity("LancacheManager.Models.EventDownload", b =>
-                {
-                    b.Property<long>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("bigint");
-
-                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
-
-                    b.Property<bool>("AutoTagged")
-                        .HasColumnType("boolean");
-
-                    b.Property<long>("DownloadId")
-                        .HasColumnType("bigint");
-
-                    b.Property<long>("EventId")
-                        .HasColumnType("bigint");
-
-                    b.Property<DateTime>("TaggedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("DownloadId")
-                        .HasDatabaseName("IX_EventDownloads_DownloadId");
-
-                    b.HasIndex("TaggedAtUtc")
-                        .HasDatabaseName("IX_EventDownloads_TaggedAtUtc");
-
-                    b.HasIndex("EventId", "DownloadId")
-                        .IsUnique()
-                        .HasDatabaseName("IX_EventDownloads_EventId_DownloadId");
-
-                    b.ToTable("EventDownloads");
                 });
 
             modelBuilder.Entity("LancacheManager.Models.EvictionScanCheckpoint", b =>
@@ -891,6 +883,24 @@ namespace LancacheManager.Infrastructure.Data.Migrations
                     b.ToTable("LogEntries");
                 });
 
+            modelBuilder.Entity("LancacheManager.Models.PrefillAddressProbe", b =>
+                {
+                    b.Property<Guid>("Token")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ClientIp")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Datasource")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Token");
+
+                    b.ToTable("PrefillAddressProbes", (string)null);
+                });
+
             modelBuilder.Entity("LancacheManager.Models.PrefillCachedApp", b =>
                 {
                     b.Property<long>("Id")
@@ -1049,6 +1059,9 @@ namespace LancacheManager.Infrastructure.Data.Migrations
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<int?>("AutoConcurrencyCap")
+                        .HasColumnType("integer");
 
                     b.Property<bool>("CancelRequested")
                         .HasColumnType("boolean");
@@ -1549,6 +1562,9 @@ namespace LancacheManager.Infrastructure.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("SignInMethod")
+                        .HasColumnType("text");
+
                     b.Property<bool>("SignedOut")
                         .HasColumnType("boolean");
 
@@ -1693,25 +1709,6 @@ namespace LancacheManager.Infrastructure.Data.Migrations
                     b.Navigation("ClientGroup");
                 });
 
-            modelBuilder.Entity("LancacheManager.Models.EventDownload", b =>
-                {
-                    b.HasOne("LancacheManager.Models.Download", "Download")
-                        .WithMany()
-                        .HasForeignKey("DownloadId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
-                    b.HasOne("LancacheManager.Models.Event", "Event")
-                        .WithMany("EventDownloads")
-                        .HasForeignKey("EventId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
-                    b.Navigation("Download");
-
-                    b.Navigation("Event");
-                });
-
             modelBuilder.Entity("LancacheManager.Models.LogEntryRecord", b =>
                 {
                     b.HasOne("LancacheManager.Models.Download", "Download")
@@ -1771,11 +1768,6 @@ namespace LancacheManager.Infrastructure.Data.Migrations
             modelBuilder.Entity("LancacheManager.Models.ClientGroup", b =>
                 {
                     b.Navigation("Members");
-                });
-
-            modelBuilder.Entity("LancacheManager.Models.Event", b =>
-                {
-                    b.Navigation("EventDownloads");
                 });
 
             modelBuilder.Entity("LancacheManager.Models.PrefillSession", b =>

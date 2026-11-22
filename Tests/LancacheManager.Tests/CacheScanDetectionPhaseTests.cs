@@ -7,6 +7,7 @@ using LancacheManager.Configuration;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Core.Services.BattleNet;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Infrastructure.Data;
@@ -62,10 +63,13 @@ public sealed class CacheScanDetectionPhaseTests
             context.Downloads.Add(new Download
             {
                 Service = platform.ToService(), ClientIp = "127.0.0.1", Datasource = "Default",
-                GameAppId = platform == PrefillPlatform.Steam ? 123 : null,
+                SteamAppId = platform == PrefillPlatform.Steam ? 123 : null,
                 EpicAppId = platform == PrefillPlatform.Epic ? "123" : null,
-                XboxProductId = platform == PrefillPlatform.Xbox ? "123" : null,
-                GameName = "Removed", IsEvicted = true, StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow
+                XboxAppId = platform == PrefillPlatform.Xbox ? "123" : null,
+                BattleNetAppId = platform == PrefillPlatform.BattleNet ? "123" : null,
+                RiotAppId = platform == PrefillPlatform.Riot ? "123" : null,
+                GameName = "Removed", IsEvicted = true, StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow,
+                EvictedAtUtc = DateTime.UtcNow.AddHours(1)
             });
         }
         await context.SaveChangesAsync();
@@ -131,7 +135,7 @@ public sealed class CacheScanDetectionPhaseTests
         await using var context = new AppDbContext(database.Options);
         context.Downloads.Add(new Download
         {
-            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "Default", GameAppId = 123,
+            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "Default", SteamAppId = 123,
             GameName = "Removed", IsEvicted = true, StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow
         });
         await context.SaveChangesAsync();
@@ -164,7 +168,7 @@ public sealed class CacheScanDetectionPhaseTests
         await using var context = new AppDbContext(database.Options);
         context.Downloads.Add(new Download
         {
-            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "Default", GameAppId = 123,
+            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "Default", SteamAppId = 123,
             GameName = "Removed", IsEvicted = true, StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow
         });
         await context.SaveChangesAsync();
@@ -202,7 +206,7 @@ public sealed class CacheScanDetectionPhaseTests
         await using var context = new AppDbContext(database.Options);
         context.Downloads.Add(new Download
         {
-            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "other", GameAppId = 123,
+            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "other", SteamAppId = 123,
             GameName = "Removed", IsEvicted = true, StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow
         });
         await context.SaveChangesAsync();
@@ -233,7 +237,7 @@ public sealed class CacheScanDetectionPhaseTests
         await using var context = new AppDbContext(database.Options);
         context.Downloads.Add(new Download
         {
-            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "Default", GameAppId = 123,
+            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "Default", SteamAppId = 123,
             GameName = "Removed", IsEvicted = true, StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow
         });
         await context.SaveChangesAsync();
@@ -290,10 +294,11 @@ public sealed class CacheScanDetectionPhaseTests
                 Service = "steam",
                 ClientIp = "127.0.0.1",
                 Datasource = source.Name,
-                GameAppId = 123,
+                SteamAppId = 123,
                 GameName = "Removed",
                 CacheHitBytes = 1,
                 IsEvicted = true,
+                EvictedAtUtc = DateTime.UtcNow.AddHours(1),
                 StartTimeUtc = DateTime.UtcNow,
                 EndTimeUtc = DateTime.UtcNow
             };
@@ -302,7 +307,7 @@ public sealed class CacheScanDetectionPhaseTests
                 Service = "steam",
                 ClientIp = "127.0.0.2",
                 Datasource = source.Name,
-                GameAppId = 456,
+                SteamAppId = 456,
                 GameName = "Kept",
                 CacheHitBytes = 1,
                 IsEvicted = false,
@@ -337,14 +342,14 @@ public sealed class CacheScanDetectionPhaseTests
             seed.CachedGameDetections.AddRange(
                 new CachedGameDetection
                 {
-                    GameAppId = 123,
+                    SteamAppId = 123,
                     GameName = "Removed",
                     Service = "steam",
                     IsEvicted = true
                 },
                 new CachedGameDetection
                 {
-                    GameAppId = 456,
+                    SteamAppId = 456,
                     GameName = "Kept",
                     Service = "steam",
                     IsEvicted = false
@@ -434,7 +439,14 @@ public sealed class CacheScanDetectionPhaseTests
             tracker,
             gate,
             new StateService(NullLogger<StateService>.Instance, paths, null!, null!),
-            new OperationConflictChecker(tracker, operationState, NullLogger<OperationConflictChecker>.Instance));
+            new OperationConflictChecker(tracker, operationState, NullLogger<OperationConflictChecker>.Instance),
+            new BattleNetMappingStartupResolveService(
+                new BattleNetMappingService(
+                    database.Factory,
+                    (ISignalRNotificationService)(object)ctx.Notifications,
+                    tracker,
+                    NullLogger<BattleNetMappingService>.Instance),
+                NullLogger<BattleNetMappingStartupResolveService>.Instance));
         var conflicts = new OperationConflictChecker(
             tracker,
             operationState,
@@ -530,8 +542,7 @@ public sealed class CacheScanDetectionPhaseTests
             clientHostnameService: null!,
             eventsService: null!,
             speedTracker,
-            operationState,
-            prefillSessions: null!)
+            operationState)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -1054,7 +1065,7 @@ public sealed class CacheScanDetectionPhaseTests
         await using var context = ctx.CreateContext();
         context.Downloads.Add(new Download
         {
-            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "Default", GameAppId = 123,
+            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "Default", SteamAppId = 123,
             GameName = "Removed", IsEvicted = true, StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow
         });
         await context.SaveChangesAsync();
@@ -1120,8 +1131,7 @@ public sealed class CacheScanDetectionPhaseTests
             clientHostnameService: null!,
             eventsService: null!,
             (RustSpeedTrackerService)RuntimeHelpers.GetUninitializedObject(typeof(RustSpeedTrackerService)),
-            operationStateService: null!,
-            prefillSessions: null!)
+            operationStateService: null!)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -1570,7 +1580,7 @@ public sealed class CacheScanDetectionPhaseTests
         await using var context = ctx.CreateContext();
         context.Downloads.Add(new Download
         {
-            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "Default", GameAppId = 123,
+            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "Default", SteamAppId = 123,
             GameName = "Removed", IsEvicted = true, StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow
         });
         await context.SaveChangesAsync();
@@ -1632,7 +1642,7 @@ public sealed class CacheScanDetectionPhaseTests
         await using var context = ctx.CreateContext();
         context.Downloads.Add(new Download
         {
-            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "Default", GameAppId = 123,
+            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "Default", SteamAppId = 123,
             GameName = "Removed", IsEvicted = true, StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow
         });
         await context.SaveChangesAsync();
@@ -1686,7 +1696,7 @@ public sealed class CacheScanDetectionPhaseTests
         await using var context = ctx.CreateContext();
         context.Downloads.Add(new Download
         {
-            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "Default", GameAppId = 123,
+            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "Default", SteamAppId = 123,
             GameName = "Removed", IsEvicted = true, StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow
         });
         await context.SaveChangesAsync();
@@ -1756,7 +1766,7 @@ public sealed class CacheScanDetectionPhaseTests
         await using var context = ctx.CreateContext();
         context.Downloads.Add(new Download
         {
-            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "Default", GameAppId = 123,
+            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "Default", SteamAppId = 123,
             GameName = "Removed", IsEvicted = true, StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow
         });
         await context.SaveChangesAsync();
@@ -1825,7 +1835,7 @@ public sealed class CacheScanDetectionPhaseTests
         await using var context = ctx.CreateContext();
         context.Downloads.Add(new Download
         {
-            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "Default", GameAppId = 123,
+            Service = PrefillPlatform.Steam.ToService(), ClientIp = "127.0.0.1", Datasource = "Default", SteamAppId = 123,
             GameName = "Removed", IsEvicted = true, StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow
         });
         await context.SaveChangesAsync();
@@ -2010,8 +2020,7 @@ public sealed class CacheScanDetectionPhaseTests
             clientHostnameService: null!,
             eventsService: null!,
             (RustSpeedTrackerService)RuntimeHelpers.GetUninitializedObject(typeof(RustSpeedTrackerService)),
-            operationStateService: null!,
-            prefillSessions: null!)
+            operationStateService: null!)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -2050,8 +2059,7 @@ public sealed class CacheScanDetectionPhaseTests
             clientHostnameService: null!,
             eventsService: null!,
             (RustSpeedTrackerService)RuntimeHelpers.GetUninitializedObject(typeof(RustSpeedTrackerService)),
-            operationStateService: null!,
-            prefillSessions: null!)
+            operationStateService: null!)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -2075,7 +2083,8 @@ public sealed class CacheScanDetectionPhaseTests
             cacheScanGate: Idle(),
             cacheSizeScan: null!,
             operationStateService: null!,
-            stateService: null!);
+            stateService: null!,
+            services: null!);
         var request = new UpdateEvictionSettingsRequest { EvictedDataMode = EvictedDataMode.Remove.ToWireString() };
         async Task<IActionResult> SaveAgainAsync() => (await save.UpdateEvictionSettingsAsync(request)).Result!;
 
@@ -2208,13 +2217,13 @@ public sealed class CacheScanDetectionPhaseTests
             // 'default' has no key scheme, so no scan can reach it; 'secondary' has a receipt and
             // a key scheme, so only a skipped scan leaves it to this evict.
             seed.Downloads.AddRange(
-                ClearedDownload("unscanned-before", "Default", clearStartedAt.AddMinutes(-1), gameAppId: 10),
-                ClearedDownload("unscanned-after", "Default", clearStartedAt.AddMinutes(1), gameAppId: 11),
-                ClearedDownload("unscanned-active", "Default", clearStartedAt.AddMinutes(-1), gameAppId: 12, isActive: true),
-                ClearedDownload("unscanned-zero-byte", "Default", clearStartedAt.AddMinutes(-1), gameAppId: 13, bytes: 0),
+                ClearedDownload("unscanned-before", "Default", clearStartedAt.AddMinutes(-1), steamAppId: 10),
+                ClearedDownload("unscanned-after", "Default", clearStartedAt.AddMinutes(1), steamAppId: 11),
+                ClearedDownload("unscanned-active", "Default", clearStartedAt.AddMinutes(-1), steamAppId: 12, isActive: true),
+                ClearedDownload("unscanned-zero-byte", "Default", clearStartedAt.AddMinutes(-1), steamAppId: 13, bytes: 0),
                 ClearedDownload("unscanned-service", "Default", clearStartedAt.AddMinutes(-1), service: "wsus"),
-                ClearedDownload("receipt-before", "secondary", clearStartedAt.AddMinutes(-1), gameAppId: 20),
-                ClearedDownload("not-cleared", "third", clearStartedAt.AddMinutes(-1), gameAppId: 30));
+                ClearedDownload("receipt-before", "secondary", clearStartedAt.AddMinutes(-1), steamAppId: 20),
+                ClearedDownload("not-cleared", "third", clearStartedAt.AddMinutes(-1), steamAppId: 30));
             seed.CachedGameDetections.AddRange(
                 CachedGame(10, totalSizeBytes: 1024),
                 CachedGame(20, totalSizeBytes: 2048),
@@ -2259,7 +2268,7 @@ public sealed class CacheScanDetectionPhaseTests
         Assert.True(evicted["unscanned-service"]);
         Assert.Equal(skipsCacheScan, evicted["receipt-before"]);
         Assert.False(evicted["not-cleared"]);
-        var games = await verify.CachedGameDetections.ToDictionaryAsync(row => row.GameAppId, row => row.IsEvicted);
+        var games = await verify.CachedGameDetections.ToDictionaryAsync(row => row.SteamAppId, row => row.IsEvicted);
         Assert.True(games[10]);
         Assert.Equal(skipsCacheScan, games[20]);
         Assert.False(games[30]);
@@ -2284,7 +2293,7 @@ public sealed class CacheScanDetectionPhaseTests
         var clearStartedAt = DateTime.UtcNow.AddMinutes(-10);
         await using (var seed = new AppDbContext(database.Options))
         {
-            seed.Downloads.Add(ClearedDownload("before", "default", clearStartedAt.AddMinutes(-1), gameAppId: 10));
+            seed.Downloads.Add(ClearedDownload("before", "default", clearStartedAt.AddMinutes(-1), steamAppId: 10));
             AddPrefillRows(seed);
             await seed.SaveChangesAsync();
         }
@@ -2310,8 +2319,8 @@ public sealed class CacheScanDetectionPhaseTests
         await using (var seed = new AppDbContext(database.Options))
         {
             seed.Downloads.AddRange(
-                ClearedDownload("failed-source", "failed", clearStartedAt.AddMinutes(-1), gameAppId: 10),
-                ClearedDownload("cleared-unscannable", "mixed", clearStartedAt.AddMinutes(-1), gameAppId: 20));
+                ClearedDownload("failed-source", "failed", clearStartedAt.AddMinutes(-1), steamAppId: 10),
+                ClearedDownload("cleared-unscannable", "mixed", clearStartedAt.AddMinutes(-1), steamAppId: 20));
             await seed.SaveChangesAsync();
         }
         // The first datasource's clear failed; the second has no key scheme and its clear finished.
@@ -2337,7 +2346,7 @@ public sealed class CacheScanDetectionPhaseTests
         var clearStartedAt = DateTime.UtcNow.AddMinutes(-10);
         await using (var seed = new AppDbContext(database.Options))
         {
-            seed.Downloads.Add(ClearedDownload("kept-files", "default", clearStartedAt.AddMinutes(-1), gameAppId: 10));
+            seed.Downloads.Add(ClearedDownload("kept-files", "default", clearStartedAt.AddMinutes(-1), steamAppId: 10));
             await seed.SaveChangesAsync();
         }
         // The clear kept files of this source, and no scan can check a source without a key scheme.
@@ -2360,7 +2369,7 @@ public sealed class CacheScanDetectionPhaseTests
         var clearStartedAt = DateTime.UtcNow.AddMinutes(-10);
         await using (var seed = new AppDbContext(database.Options))
         {
-            seed.Downloads.Add(ClearedDownload("before", "default", clearStartedAt.AddMinutes(-1), gameAppId: 10));
+            seed.Downloads.Add(ClearedDownload("before", "default", clearStartedAt.AddMinutes(-1), steamAppId: 10));
             AddPrefillRows(seed);
             await seed.SaveChangesAsync();
             await seed.Database.ExecuteSqlRawAsync(
@@ -2694,6 +2703,48 @@ public sealed class CacheScanDetectionPhaseTests
         Assert.Equal(10, run.State.GetLogSourcePositions("alpha")["access.log"]);
         await using var verify = new AppDbContext(run.Database.Options);
         Assert.True(await verify.Downloads.AnyAsync(download => download.IsEvicted));
+    }
+
+    [Theory]
+    [InlineData(false, true, -1, true)]
+    [InlineData(false, true, 1, true)]
+    [InlineData(false, false, 1, false)]
+    [InlineData(true, false, 1, false)]
+    [InlineData(true, false, -1, true)]
+    public async Task AnEvictionRemovalDeletesOnlyPrefillRecordsAnEvictionAfterThemProvesGoneAsync(
+        bool scoped, bool liveDownload, int evictedHoursAfterRecord, bool kept)
+    {
+        var recordedAt = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        await using var run = await RepairRun.CreateAsync(("alpha", ["access.log"], false));
+        await using (var seed = new AppDbContext(run.Database.Options))
+        {
+            var evicted = ClearedDownload("evicted", "alpha", recordedAt.AddHours(-2), steamAppId: 123, isEvicted: true);
+            evicted.EvictedAtUtc = recordedAt.AddHours(evictedHoursAfterRecord);
+            seed.Downloads.Add(evicted);
+            if (liveDownload)
+            {
+                seed.Downloads.Add(ClearedDownload("live", "alpha", recordedAt.AddHours(-2), steamAppId: 123));
+            }
+            seed.PrefillCachedDepots.Add(new PrefillCachedDepot
+            {
+                AppId = 123, DepotId = 124, ManifestId = 125, CachedAtUtc = recordedAt
+            });
+            seed.PrefillCachedApps.Add(new PrefillCachedApp
+            {
+                Platform = PrefillPlatform.Steam, AppId = "123", AppName = "Game 123", CachedAtUtc = recordedAt
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var removalId = scoped
+            ? await run.Scan.StartScopedEvictionRemovalAsync(EvictionScope.Steam, "123", null, null, CancellationToken.None)
+            : await run.Scan.StartBulkEvictionRemovalAsync(CancellationToken.None);
+
+        Assert.Equal(OperationStatus.Completed, (await WaitForTerminalAsync(run.Tracker, removalId)).Status);
+        await using var verify = new AppDbContext(run.Database.Options);
+        Assert.False(await verify.Downloads.AnyAsync(download => download.IsEvicted));
+        Assert.Equal(kept, await verify.PrefillCachedDepots.AnyAsync());
+        Assert.Equal(kept, await verify.PrefillCachedApps.AnyAsync());
     }
 
     [Theory]
@@ -3032,8 +3083,8 @@ public sealed class CacheScanDetectionPhaseTests
         {
             // Downloads.Datasource drifts in case from the configured name.
             seed.Downloads.AddRange(
-                ClearedDownload("before", "Alpha", DateTime.UtcNow.AddHours(-1), gameAppId: 10),
-                ClearedDownload("after", "Alpha", DateTime.UtcNow.AddHours(1), gameAppId: 11));
+                ClearedDownload("before", "Alpha", DateTime.UtcNow.AddHours(-1), steamAppId: 10),
+                ClearedDownload("after", "Alpha", DateTime.UtcNow.AddHours(1), steamAppId: 11));
             await seed.SaveChangesAsync();
         }
 
@@ -3856,15 +3907,29 @@ public sealed class CacheScanDetectionPhaseTests
         Assert.Equal(1, harness.Notifications.Count(SignalREvents.PrefillCacheChanged));
     }
 
+    // A partial removal keeps the scan (marked outdated); only a finished Clear all, which leaves no file the
+    // scan counted, deletes it. clearsAll: null for a repair with no clear metrics, false for one
+    // datasource's clear, true for Clear all.
     [Theory]
-    [InlineData(OperationType.EvictionScan, true)]
-    [InlineData(OperationType.CacheClearing, false)]
-    [InlineData(OperationType.ServiceRemoval, false)]
-    public async Task OnlyAFinalizedEvictionScanKeepsTheCacheFilesScan(OperationType type, bool kept)
+    [InlineData(OperationType.EvictionScan, null, true)]
+    [InlineData(OperationType.ServiceRemoval, null, true)]
+    [InlineData(OperationType.CacheClearing, false, true)]
+    [InlineData(OperationType.CacheClearing, true, false)]
+    public async Task OnlyClearAllDeletesTheCacheFilesScan(OperationType type, bool? clearsAll, bool kept)
     {
         await using var database = await TestDatabase.CreateAsync();
         using var harness = new DatabaseReconciliation(database, database.Options);
         var scanId = await AddCheckpointAsync(database, evicted: 0, unEvicted: 0);
+        foreach (var (field, value) in new (string, object)[]
+                 {
+                     ("_logger", NullLogger<CacheManagementService>.Instance),
+                     ("_cachedScanFilePath", Path.Combine(harness.Root, "cached_cache_scan.json"))
+                 })
+        {
+            typeof(CacheManagementService)
+                .GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(harness.CacheFiles, value);
+        }
         var cachedScan = typeof(CacheManagementService)
             .GetField("_cachedCacheScan", BindingFlags.Instance | BindingFlags.NonPublic)!;
         cachedScan.SetValue(harness.CacheFiles, RuntimeHelpers.GetUninitializedObject(cachedScan.FieldType));
@@ -3876,7 +3941,14 @@ public sealed class CacheScanDetectionPhaseTests
                 Id = Guid.NewGuid(),
                 Type = type,
                 Name = type.ToString(),
-                StartedAt = DateTime.UtcNow.AddMinutes(-3)
+                StartedAt = DateTime.UtcNow.AddMinutes(-3),
+                Outcome = OperationStatus.Completed,
+                CacheClearing = clearsAll switch
+                {
+                    true => new CacheClearingRepair { EntityKey = "all" },
+                    false => new CacheClearingRepair { EntityKey = "default", DatasourceName = "default" },
+                    null => null
+                }
             },
             scanId);
 
@@ -4036,7 +4108,7 @@ public sealed class CacheScanDetectionPhaseTests
         string identity,
         string datasource,
         DateTime endTimeUtc,
-        long? gameAppId = null,
+        long? steamAppId = null,
         string service = "steam",
         string? gameName = null,
         long bytes = 1024,
@@ -4046,8 +4118,8 @@ public sealed class CacheScanDetectionPhaseTests
         Service = service,
         ClientIp = identity,
         Datasource = datasource,
-        GameAppId = gameAppId,
-        GameName = gameAppId is null ? gameName : $"Game {gameAppId}",
+        SteamAppId = steamAppId,
+        GameName = steamAppId is null ? gameName : $"Game {steamAppId}",
         StartTimeUtc = endTimeUtc.AddMinutes(-1),
         EndTimeUtc = endTimeUtc,
         CacheHitBytes = bytes,
@@ -4055,10 +4127,10 @@ public sealed class CacheScanDetectionPhaseTests
         IsEvicted = isEvicted
     };
 
-    private static CachedGameDetection CachedGame(long gameAppId, ulong totalSizeBytes) => new()
+    private static CachedGameDetection CachedGame(long steamAppId, ulong totalSizeBytes) => new()
     {
-        GameAppId = gameAppId,
-        GameName = $"Game {gameAppId}",
+        SteamAppId = steamAppId,
+        GameName = $"Game {steamAppId}",
         Service = "steam",
         CacheFilesFound = 1,
         TotalSizeBytes = totalSizeBytes,
@@ -4150,13 +4222,13 @@ public sealed class CacheScanDetectionPhaseTests
         Assert.Equal(removed ? 1 : 2, await context.LogEntries.CountAsync());
         Assert.Equal(removed ? 1 : 2, await context.CachedGameDetections.CountAsync());
         Assert.Equal(removed ? 1 : 2, await context.PrefillCachedApps.CountAsync());
-        Assert.True(await context.Downloads.AnyAsync(row => row.GameAppId == 456 && !row.IsEvicted));
+        Assert.True(await context.Downloads.AnyAsync(row => row.SteamAppId == 456 && !row.IsEvicted));
         Assert.True(await context.LogEntries.AnyAsync(row => row.Url == "/keep"));
-        Assert.True(await context.CachedGameDetections.AnyAsync(row => row.GameAppId == 456 && !row.IsEvicted));
+        Assert.True(await context.CachedGameDetections.AnyAsync(row => row.SteamAppId == 456 && !row.IsEvicted));
         Assert.True(await context.PrefillCachedApps.AnyAsync(row => row.AppId == "456"));
-        Assert.Equal(!removed, await context.Downloads.AnyAsync(row => row.GameAppId == 123 && row.IsEvicted));
+        Assert.Equal(!removed, await context.Downloads.AnyAsync(row => row.SteamAppId == 123 && row.IsEvicted));
         Assert.Equal(!removed, await context.LogEntries.AnyAsync(row => row.Url == "/remove"));
-        Assert.Equal(!removed, await context.CachedGameDetections.AnyAsync(row => row.GameAppId == 123 && row.IsEvicted));
+        Assert.Equal(!removed, await context.CachedGameDetections.AnyAsync(row => row.SteamAppId == 123 && row.IsEvicted));
         Assert.Equal(!removed, await context.PrefillCachedApps.AnyAsync(row => row.AppId == "123"));
     }
 
@@ -4475,7 +4547,14 @@ public sealed class CacheScanDetectionPhaseTests
                 operationTracker: null!,
                 Idle(),
                 new StateService(NullLogger<StateService>.Instance, paths, null!, null!),
-                conflictChecker: null!);
+                conflictChecker: null!,
+                battleNetStartupPass: new BattleNetMappingStartupResolveService(
+                    new BattleNetMappingService(
+                        database.Factory,
+                        notifications,
+                        operationTracker: null!,
+                        NullLogger<BattleNetMappingService>.Instance),
+                    NullLogger<BattleNetMappingStartupResolveService>.Instance));
             var registrations = new ServiceCollection();
             registrations.AddScoped(_ => new AppDbContext(scopedOptions));
             registrations.AddSingleton(new CorruptionDetectionService(
@@ -4720,7 +4799,14 @@ public sealed class CacheScanDetectionPhaseTests
                 tracker,
                 Idle(),
                 new StateService(NullLogger<StateService>.Instance, paths, null!, null!),
-                new OperationConflictChecker(tracker, operationState, NullLogger<OperationConflictChecker>.Instance));
+                new OperationConflictChecker(tracker, operationState, NullLogger<OperationConflictChecker>.Instance),
+                new BattleNetMappingStartupResolveService(
+                    new BattleNetMappingService(
+                        database.Factory,
+                        notifications,
+                        tracker,
+                        NullLogger<BattleNetMappingService>.Instance),
+                    NullLogger<BattleNetMappingStartupResolveService>.Instance));
             await operationState.StartAsync(CancellationToken.None);
             return new RepairRun(root, database, services, lifetime, state, rust, nginx, notificationState);
         }
@@ -4926,7 +5012,14 @@ public sealed class CacheScanDetectionPhaseTests
                 Idle(),
                 new StateService(NullLogger<StateService>.Instance, pathResolver, null!, null!),
                 new OperationConflictChecker(
-                    (IUnifiedOperationTracker)(object)Tracker, operationStateService, NullLogger<OperationConflictChecker>.Instance));
+                    (IUnifiedOperationTracker)(object)Tracker, operationStateService, NullLogger<OperationConflictChecker>.Instance),
+                new BattleNetMappingStartupResolveService(
+                    new BattleNetMappingService(
+                        contexts,
+                        (ISignalRNotificationService)(object)Notifications,
+                        (IUnifiedOperationTracker)(object)Tracker,
+                        NullLogger<BattleNetMappingService>.Instance),
+                    NullLogger<BattleNetMappingStartupResolveService>.Instance));
             _operationStateService.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
 
             _scan = reconciliationService = new PhaseReconciliation(

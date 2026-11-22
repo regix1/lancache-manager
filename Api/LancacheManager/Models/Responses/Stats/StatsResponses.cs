@@ -229,11 +229,20 @@ public class CacheSnapshotResponse
 /// Response for stats exclusions.
 /// <see cref="Ips"/> is the legacy stats-excluded-only list kept for backward compatibility.
 /// <see cref="Rules"/> is the full mode-aware rule set (hide + exclude).
+/// <see cref="UnmeasuredPrefillPlatforms"/> names each service whose last prefill run recorded no
+/// address, so prefill rules cannot cover that run's downloads; the save answer leaves it empty.
+/// <see cref="LastRunBeforeAddressesUtc"/> is the start of the newest run this install recorded before
+/// it began recording run addresses, null when it has none; the save answer leaves it null.
+/// <see cref="PrefillRunAddresses"/> is every address a prefill run was recorded under, the only
+/// addresses a prefill rule for one address can match; the save answer leaves it empty.
 /// </summary>
 public class StatsExclusionsResponse
 {
     public List<string> Ips { get; set; } = new();
     public List<ClientExclusionRule> Rules { get; set; } = new();
+    public List<PrefillPlatform> UnmeasuredPrefillPlatforms { get; set; } = new();
+    public DateTime? LastRunBeforeAddressesUtc { get; set; }
+    public List<string> PrefillRunAddresses { get; set; } = new();
 }
 
 /// <summary>

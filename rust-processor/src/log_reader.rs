@@ -45,18 +45,6 @@ impl LogFileReader {
         Self::build(path, Box::new(file))
     }
 
-    /// Opens a log file like [`LogFileReader::open`], but wraps the underlying file
-    /// handle in a counting reader that adds every raw (compressed) byte read from
-    /// disk to `byte_counter`. Used for byte-based progress reporting.
-    #[allow(dead_code)]
-    pub fn open_with_byte_counter<P: AsRef<Path>>(
-        path: P,
-        byte_counter: Arc<AtomicU64>,
-    ) -> Result<Self> {
-        Self::open_with_byte_counter_identity(path, byte_counter, None)
-            .map(|(reader, _, _, _)| reader)
-    }
-
     /// Opens a counted reader and validates an optional saved prefix on the same handle.
     pub fn open_with_byte_counter_identity<P: AsRef<Path>>(
         path: P,

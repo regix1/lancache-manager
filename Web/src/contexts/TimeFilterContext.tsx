@@ -49,7 +49,7 @@ export const TimeFilterProvider: React.FC<TimeFilterProviderProps> = ({ children
     return null;
   });
 
-  // Selected event IDs for filtering by tagged downloads (independent of time range)
+  // Selected event IDs for filtering to the downloads inside each event's dates (independent of time range)
   // Not persisted to localStorage - resets on page refresh to prevent zero-data bug
   const [selectedEventIds, setSelectedEventIdsState] = useState<number[]>([]);
 

@@ -138,7 +138,7 @@ test('the header stale dot lights only while a failed section still shows a conf
             'downloadGroups',
             'downloadTotals',
             'filteredDownloadTotals',
-            'gameDetectionByName',
+            'gameDetectionByKey',
             'gameDetectionByService',
             'gameDetectionData',
             'gameDetectionLookup',

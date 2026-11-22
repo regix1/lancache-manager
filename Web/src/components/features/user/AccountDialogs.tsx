@@ -8,6 +8,7 @@ import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { useHeldValue } from '@hooks/useHeldValue';
 import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import type { AccountConfirmation, AccountEditor } from './types';
 import type { UserAccountsState } from './useUserAccounts';
 
@@ -39,8 +40,8 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
   const shownConfirmation = useHeldValue(confirmation);
   const shownEditor = useHeldValue(editor);
   const [saving, setSaving] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<FailureAttempt | null>(null);
+  const [deleteError, setDeleteError] = useState<FailureAttempt | null>(null);
   const [busyAccountId, setBusyAccountId] = useState<string | null>(null);
   // True while the delete dialog's request is out, so a repeat confirm sends nothing.
   const deleteInProgressRef = useRef(false);
@@ -61,13 +62,12 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
   const submitEditor = async (open: AccountEditor) => {
     try {
       setSaving(true);
-      setFormError(null);
       await saveAccount(open);
       onEditorClose();
     } catch (err: unknown) {
       // Shown in the form rather than as a notification: the refusal names the field the user is
       // looking at ("that username is already taken"), and the form stays open to be corrected.
-      setFormError(getErrorMessage(err));
+      setFormError(failedAttempt(getErrorMessage(err)));
     } finally {
       setSaving(false);
     }
@@ -85,7 +85,7 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
       onConfirmationClose();
     } catch (err: unknown) {
       // The open dialog shows the reason, so a popup would repeat it.
-      setDeleteError(getErrorMessage(err));
+      setDeleteError(failedAttempt(getErrorMessage(err)));
       notifyError(t('user.accounts.errors.delete'), err, {
         silent: true,
         logLabel: 'Failed to delete an account'
@@ -154,7 +154,11 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
               </FormField>
             </div>
 
-            {formError && <p className="text-sm text-themed-error">{formError}</p>}
+            {formError && (
+              <p key={formError.attempt} className="text-sm text-themed-error" role="alert">
+                {formError.text}
+              </p>
+            )}
 
             <div className="confirmation-modal__actions">
               <Button variant="default" disabled={saving} onClick={onEditorClose}>
@@ -194,11 +198,14 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
               })}
             </p>
             {deleteError && (
-              <div role="alert">
-                <Alert color="error" icon={null} title={t('user.accounts.errors.delete')}>
-                  {deleteError}
-                </Alert>
-              </div>
+              <Alert
+                key={deleteError.attempt}
+                color="error"
+                icon={null}
+                title={t('user.accounts.errors.delete')}
+              >
+                {deleteError.text}
+              </Alert>
             )}
           </div>
         )}

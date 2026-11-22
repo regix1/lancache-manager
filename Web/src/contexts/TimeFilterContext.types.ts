@@ -1,7 +1,7 @@
 import { createContext } from 'react';
 
 // Time range controls WHEN to look at data
-// Event filter (selectedEventId) controls WHAT data to show (all or only tagged to event)
+// Event filter (selectedEventId) controls WHAT data to show (all, or only the downloads inside the event's dates)
 export type TimeRange = '1h' | '6h' | '12h' | '24h' | '7d' | '30d' | 'live' | 'custom';
 
 interface TimeFilterContextType {
@@ -15,7 +15,7 @@ interface TimeFilterContextType {
   getTimeRangeParams: () => { startTime?: number; endTime?: number };
   // Anchor time for rolling time ranges - prevents time drift between fetches
   rangeAnchorTime: number | null;
-  // Event filter: optional filter to show only downloads tagged to specific events
+  // Event filter: optional filter to show only downloads inside the picked events' dates
   // This is independent of time range - you can combine any time range with an event filter
   selectedEventIds: number[];
   setSelectedEventIds: (ids: number[]) => void;

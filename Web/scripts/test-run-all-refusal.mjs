@@ -8,6 +8,7 @@ import {
   liftHookCallback,
   parseSource
 } from './transpile-module.mjs';
+import { failedAttempt, shownText } from './failure-attempt.mjs';
 
 /**
  * Run All fans a trigger out across every schedule. Each service's own lifecycle or retained-run
@@ -45,7 +46,8 @@ const runAll = async ({ response, failure } = {}) => {
     t: (key) => key,
     setRunningAll: (value) => running.push(value),
     setRunAllConfirmOpen: (value) => confirmations.push(value),
-    setRunAllError: (value) => shownErrors.push(value),
+    setRunAllError: (update) => shownErrors.push(shownText(update)),
+    failedAttempt,
     getErrorMessage: (error) => error.message
   });
 

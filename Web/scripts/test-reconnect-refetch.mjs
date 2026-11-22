@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
+import { createComponent, reactUrl } from './component-hooks.mjs';
 import {
   bulkRemovalCard,
   compileToUrl,
@@ -28,57 +29,8 @@ const hookSource = readFileSync(
   'utf8'
 );
 
-/**
- * The smallest React that can run one hook: ordered slots for `useRef`, dependency comparison and
- * a post-render flush for `useEffect`. A data-URL import resolves no bare specifier, so the hook is
- * compiled against this module in place of the real one.
- */
-const reactStubSource = `
-let slots = null;
-let cursor = 0;
-let pendingEffects = [];
-
-export const useRef = (initial) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { current: initial };
-  }
-  return slots[cursor++];
-};
-
-export const useEffect = (run, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { deps: null, ran: false };
-  }
-  const slot = slots[cursor++];
-  const changed = !slot.ran || deps.some((value, index) => !Object.is(value, slot.deps[index]));
-  slot.ran = true;
-  slot.deps = deps;
-  if (changed) {
-    pendingEffects.push(run);
-  }
-};
-
-export const createComponent = () => {
-  const componentSlots = [];
-  return {
-    render(body) {
-      slots = componentSlots;
-      cursor = 0;
-      pendingEffects = [];
-      body();
-      const effects = pendingEffects;
-      pendingEffects = [];
-      slots = null;
-      effects.forEach((run) => run());
-    }
-  };
-};
-`;
-
-const reactStubUrl = `data:text/javascript;base64,${Buffer.from(reactStubSource).toString('base64')}`;
-const { createComponent } = await import(reactStubUrl);
 const reconnectRefetchUrl = await compileToUrl('../src/hooks/useReconnectRefetch.ts', {
-  react: reactStubUrl
+  react: reactUrl
 });
 const { useReconnectRefetch } = await import(reconnectRefetchUrl);
 

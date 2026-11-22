@@ -6,7 +6,7 @@ import { ActionMenuDivider, ActionMenuItem } from '@components/ui/ActionMenu';
 import { useAuth } from '@contexts/useAuth';
 import { useReaderClock } from '@hooks/useReaderClock';
 import { formatTimestamp } from '@utils/dateTimeFormat';
-import UserPaneHeader from './UserPaneHeader';
+import PaneHeader from '@components/common/PaneHeader';
 import { formatLastSeen } from './sessionTime';
 import type { AccountActions, UserAccount } from './types';
 
@@ -45,7 +45,7 @@ const AccountDetail: React.FC<AccountDetailProps> = ({ account, accountActions }
   if (primaryAdmin) lines.push(t('user.panes.help.primaryAdmin'));
 
   return (
-    <UserPaneHeader
+    <PaneHeader
       title={account.username}
       lines={lines}
       actions={
@@ -55,7 +55,7 @@ const AccountDetail: React.FC<AccountDetailProps> = ({ account, accountActions }
               <Button
                 variant="default"
                 size="sm"
-                className="users-pane-btn pointer-target-44"
+                className="pane-btn pointer-target-44"
                 loading={accountActions.disablingAccountId === account.id}
                 onClick={() => accountActions.onSetDisabled(account, !account.isDisabled)}
               >

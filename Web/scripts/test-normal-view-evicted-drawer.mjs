@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
+import { tagNameOf } from './source-contracts.mjs';
 
 /**
  * The client-IP session group is rendered twice: once in the expanded card and once in the drawer.
@@ -41,12 +42,6 @@ const collect = (sourceFile, matches) => {
   };
   ts.forEachChild(sourceFile, visit);
   return found;
-};
-
-const tagNameOf = (node) => {
-  if (ts.isJsxSelfClosingElement(node)) return node.tagName.getText(node.getSourceFile());
-  if (ts.isJsxElement(node)) return node.openingElement.tagName.getText(node.getSourceFile());
-  return null;
 };
 
 const elementsNamed = (sourceFile, tagName) =>

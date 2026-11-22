@@ -75,7 +75,7 @@ public sealed class CorruptionDetectionPersistenceTests
             .GetField("_operationTracker", BindingFlags.Instance | BindingFlags.NonPublic)!
             .SetValue(detection, tracker);
         var controller = new CacheController(null!, null!, detection, NullLogger<CacheController>.Instance,
-            null!, null!, null!, null!, tracker, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!);
+            null!, null!, null!, null!, tracker, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!);
 
         var result = Assert.IsType<OkObjectResult>(controller.GetCorruptionDetectionStatus());
 

@@ -199,6 +199,7 @@
 | `ConnectionStrings__DefaultConnection` | （自动） | 完整的 PostgreSQL 连接字符串覆盖项。面向单个 `POSTGRES_*` 变量无法满足的复杂配置的高级用户。 |
 | `CacheSnapshots__RetentionDays` | `90` | 缓存快照的保留时长。更早的快照会被自动删除。 |
 | `CacheSnapshots__IntervalMinutes` | `60` | 高级设置。记录一次缓存大小快照的频率。 |
+| `GitHubMappings__HttpsProxy` | （未设置） | 仅用于 GitHub depot 映射下载的代理。只对访问 `github.com` 和 `*.githubusercontent.com` 的 443 端口 HTTPS 请求（包括重定向）生效；其他主机一律直连。必须是绝对 HTTP 或 HTTPS URL，例如 `http://proxy:3128`；`http://user:pass@proxy:3128` 会使用该用户名和密码登录代理。未设置时，下载与应用其他部分一样使用 `HTTPS_PROXY`、`HTTP_PROXY` 和 `NO_PROXY`。 |
 
 ### 缓存切片大小 { #cache-slice-size }
 

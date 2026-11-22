@@ -73,13 +73,23 @@ import type {
   ScheduledPrefillConfigDto,
   ScheduledPrefillSchedule
 } from '@components/features/management/schedules/scheduled-prefill/types';
-import type {
-  DaemonSessionCreatedEvent,
-  DaemonSessionUpdatedEvent,
-  DaemonSessionTerminatedEvent,
-  PrefillHistoryUpdatedEvent
+import {
+  failedResetIncludes,
+  type DaemonSessionCreatedEvent,
+  type DaemonSessionUpdatedEvent,
+  type DaemonSessionTerminatedEvent,
+  type DatabaseResetProgressEvent,
+  type DatabaseResetTableId,
+  type PrefillHistoryUpdatedEvent
 } from '@contexts/SignalRContext/types';
 import './PrefillSessionsSection.css';
+
+/** The reset tables whose rows this page lists; a failed reset of any of them reads again. */
+const SHOWN_TABLES: readonly DatabaseResetTableId[] = [
+  'PrefillSessions',
+  'PrefillHistoryEntries',
+  'BannedPrefillUsers'
+];
 
 interface PrefillSessionsSectionProps {
   isAdmin: boolean;
@@ -756,12 +766,7 @@ const PersistentContainerCard: React.FC<{
               className="prefill-session-detail__schedules"
               aria-label={t(`${baseKey}.schedules`)}
             >
-              <h4 className="prefill-runs__label">
-                {t(`${baseKey}.schedules`)}
-                <Badge variant="neutral" className="badge-count">
-                  {schedules.length}
-                </Badge>
-              </h4>
+              <h4 className="prefill-runs__label">{t(`${baseKey}.schedules`)}</h4>
               {schedules.length === 0 ? (
                 <EmptyState variant="text" title={t(`${baseKey}.noSchedules`)} />
               ) : (
@@ -1165,6 +1170,15 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
       });
     };
 
+    // A reset sends no event of these tables' own, and a failed one can still have committed its
+    // delete, so both endings read the lists again.
+    const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
+      if (event.status !== 'completed' && !failedResetIncludes(event, SHOWN_TABLES)) return;
+      void loadSessions();
+      void loadBans();
+    };
+
+    on('DatabaseResetProgress', handleDatabaseResetProgress);
     on('DaemonSessionCreated', handleSessionCreated);
     on('DaemonSessionUpdated', handleSessionUpdated);
     on('DaemonSessionTerminated', handleSessionTerminated);
@@ -1187,6 +1201,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
     on('XboxPrefillHistoryUpdated', handlePrefillHistoryUpdated);
 
     return () => {
+      off('DatabaseResetProgress', handleDatabaseResetProgress);
       off('DaemonSessionCreated', handleSessionCreated);
       off('DaemonSessionUpdated', handleSessionUpdated);
       off('DaemonSessionTerminated', handleSessionTerminated);
@@ -1208,7 +1223,17 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
       off('XboxDaemonSessionTerminated', handleSessionTerminated);
       off('XboxPrefillHistoryUpdated', handlePrefillHistoryUpdated);
     };
-  }, [on, off, loadSessions, scheduleHistoryRefresh, onError, t, storeHistory, finishHistoryRead]);
+  }, [
+    on,
+    off,
+    loadSessions,
+    loadBans,
+    scheduleHistoryRefresh,
+    onError,
+    t,
+    storeHistory,
+    finishHistoryRead
+  ]);
 
   // Action handlers
   const handleTerminateSession = async (sessionId: string) => {
@@ -1353,7 +1378,11 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
           <AccordionSection
             title={t('management.prefillSessions.liveSessions')}
             titleAccessory={liveSessionsHelpAccessory}
-            count={hasLoadedSessions ? guestActiveSessions.length : undefined}
+            count={
+              hasLoadedSessions && guestActiveSessions.length > 0
+                ? guestActiveSessions.length
+                : undefined
+            }
             icon={Play}
             isExpanded={liveSessionsExpanded}
             onToggle={() => setLiveSessionsExpanded(!liveSessionsExpanded)}
@@ -1458,7 +1487,6 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
           <AccordionSection
             title={t('management.prefillSessions.persistentSessions.title')}
             titleAccessory={persistentSessionsHelpAccessory}
-            count={scheduledPrefillConfig !== null ? persistentContainers.length : undefined}
             icon={Server}
             isExpanded={persistentExpanded}
             onToggle={() => setPersistentExpanded(!persistentExpanded)}
@@ -1521,7 +1549,6 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
           <AccordionSection
             title={t('management.prefillSessions.sessionHistory')}
             titleAccessory={historyHelpAccessory}
-            count={hasLoadedSessions ? totalCount : undefined}
             icon={Clock}
             isExpanded={historyExpanded}
             onToggle={() => setHistoryExpanded(!historyExpanded)}
@@ -1679,7 +1706,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
           <AccordionSection
             title={t('management.prefillSessions.bannedUsers.title')}
             titleAccessory={bannedUsersHelpAccessory}
-            count={hasLoadedBans ? activeBansCount : undefined}
+            count={hasLoadedBans && activeBansCount > 0 ? activeBansCount : undefined}
             icon={Ban}
             isExpanded={bansExpanded}
             onToggle={() => setBansExpanded(!bansExpanded)}

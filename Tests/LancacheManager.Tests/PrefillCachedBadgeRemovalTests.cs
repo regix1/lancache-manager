@@ -80,8 +80,8 @@ public sealed class PrefillCachedBadgeRemovalTests
         await using (var context = new AppDbContext(database.Options))
         {
             var evictedGameAppIds = await context.Downloads
-                .Where(d => d.IsEvicted && d.GameAppId != null && d.GameAppId > 0)
-                .Select(d => d.GameAppId!.Value)
+                .Where(d => d.IsEvicted && d.SteamAppId != null && d.SteamAppId > 0)
+                .Select(d => d.SteamAppId!.Value)
                 .Distinct()
                 .ToListAsync();
 
@@ -131,7 +131,7 @@ public sealed class PrefillCachedBadgeRemovalTests
     [InlineData(true)]
     public async Task AGameRemovalThatFailedOnOneDatasourceKeepsThePrefillCachedRowsAsync(bool betaSucceeds)
     {
-        const long gameAppId = 570;
+        const long steamAppId = 570;
         var root = Path.Combine(Path.GetTempPath(), "lm-prefill-badge-removal-" + Guid.NewGuid().ToString("N"));
         await using var harness = await RemovalRepairHarness.CreateProducerAsync(root, OperationType.GameRemoval);
         var rust = harness.Rust;
@@ -147,7 +147,7 @@ public sealed class PrefillCachedBadgeRemovalTests
                     Service = "steam",
                     ClientIp = "10.0.0.5",
                     Datasource = datasource,
-                    GameAppId = gameAppId,
+                    SteamAppId = steamAppId,
                     DepotId = 2,
                     StartTimeUtc = now.AddMinutes(-1),
                     EndTimeUtc = now
@@ -163,7 +163,7 @@ public sealed class PrefillCachedBadgeRemovalTests
                     CreatedAt = now
                 });
             }
-            seed.PrefillCachedDepots.Add(NewCachedDepot(gameAppId, depotId: 2));
+            seed.PrefillCachedDepots.Add(NewCachedDepot(steamAppId, depotId: 2));
             seed.PrefillCachedApps.Add(new PrefillCachedApp
             {
                 Platform = PrefillPlatform.Steam,
@@ -182,11 +182,12 @@ public sealed class PrefillCachedBadgeRemovalTests
             operationTracker: harness.Tracker,
             operationQueue: null!,
             capabilityService: null!,
-            cacheScanGate: CacheScanGateHarness.Idle());
+            cacheScanGate: CacheScanGateHarness.Idle(),
+            services: null!);
         Func<Guid, CancellationToken, Func<double, string, Dictionary<string, object?>?, int, long, Task>,
             Task<CacheManagementService.GameCacheRemovalReport>> removeFunc =
             (operationId, cancellationToken, onProgress) => harness.Manager.RemoveGameFromCacheAsync(
-                gameAppId,
+                steamAppId,
                 cancellationToken,
                 onProgress,
                 operationId);
@@ -196,23 +197,23 @@ public sealed class PrefillCachedBadgeRemovalTests
             .GetMethod("StartRemovalAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(
                 controller,
-                [gameAppId.ToString(), "Dota 2", "Game Removal: Dota 2", gameAppId, "steam", null, null, removeFunc, onSuccess])!;
+                [steamAppId.ToString(), "Dota 2", "Game Removal: Dota 2", steamAppId, "steam", null, null, null, removeFunc, onSuccess])!;
         var terminal = await harness.WaitForTerminalAsync(operationId);
 
         Assert.Equal(OperationStatus.Completed, terminal.Status);
         await using var assertContext = rust.Contexts.CreateDbContext();
         var expectedRows = betaSucceeds ? 0 : 1;
-        Assert.Equal(expectedRows, await assertContext.PrefillCachedDepots.CountAsync(depot => depot.AppId == gameAppId));
+        Assert.Equal(expectedRows, await assertContext.PrefillCachedDepots.CountAsync(depot => depot.AppId == steamAppId));
         Assert.Equal(expectedRows, await assertContext.PrefillCachedApps
             .CountAsync(app => app.Platform == PrefillPlatform.Steam && app.AppId == "570"));
     }
 
-    private static Download NewDownload(long gameAppId, bool isEvicted) => new()
+    private static Download NewDownload(long steamAppId, bool isEvicted) => new()
     {
         Service = "steam",
-        ClientIp = gameAppId.ToString(),
+        ClientIp = steamAppId.ToString(),
         Datasource = "Default",
-        GameAppId = gameAppId,
+        SteamAppId = steamAppId,
         StartTimeUtc = DateTime.UtcNow.AddMinutes(-1),
         EndTimeUtc = DateTime.UtcNow,
         CacheHitBytes = 1024,

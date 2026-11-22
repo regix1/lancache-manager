@@ -10,7 +10,7 @@ import { getErrorMessage, isAbortError } from '@utils/error';
 import type { MetricsSecurityResponse } from '../management/grafana/GrafanaEndpoints.types';
 import MetricsAccessSwitch from '../management/grafana/MetricsAccessSwitch';
 import { METRICS_SOURCE_KEYS } from '../management/grafana/metricsSourceKeys';
-import UserSettingRow from './UserSettingRow';
+import PaneSettingRow from '@components/common/PaneSettingRow';
 
 /**
  * Whether the Prometheus endpoint asks for the API key, shown and changed beside the sign-in method
@@ -87,7 +87,7 @@ const MetricsAccessRow: React.FC = () => {
   }
 
   return (
-    <UserSettingRow
+    <PaneSettingRow
       label={t('management.grafana.prometheusMetrics')}
       help={
         <HelpPopover aria-label={t('user.panes.help.metricsAria')}>
@@ -105,7 +105,7 @@ const MetricsAccessRow: React.FC = () => {
           <MetricsAccessSwitch security={security} setSecurity={changeSecurity} size="md" />
         </>
       )}
-    </UserSettingRow>
+    </PaneSettingRow>
   );
 };
 

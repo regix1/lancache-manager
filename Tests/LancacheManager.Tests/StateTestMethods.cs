@@ -1,6 +1,9 @@
 using System.Reflection;
+using System.Text.Json;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Configuration;
@@ -35,4 +38,36 @@ internal static class StateTestMethods
         return new StateService(
             NullLogger<StateService>.Instance, pathResolver, encryption, steamAuthStorage);
     }
+
+    /// <summary>
+    /// Saves a Cache Size scan, in the file the given cache service reads, at the used space its card
+    /// reads now, so the used space alone does not mark it outdated. Returns why a case proves nothing
+    /// when the card does not then show that scan as current, or null when it does.
+    /// </summary>
+    internal static async Task<string?> SaveScanAtTodaysUsageAsync(CacheManagementService cache)
+    {
+        var live = await cache.GetCacheInfoAsync();
+        var scanFile = (string)typeof(CacheManagementService)
+            .GetField("_cachedScanFilePath", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(cache)!;
+        Directory.CreateDirectory(Path.GetDirectoryName(scanFile)!);
+        await File.WriteAllTextAsync(scanFile, ScanJson(live.UsedCacheSize));
+        var before = await cache.GetCacheInfoAsync();
+        return before.HasCacheScan && !before.ScanStale
+            ? null
+            : $"before the removal the card showed scan {before.HasCacheScan}, outdated {before.ScanStale}, so this case proves nothing";
+    }
+
+    /// <summary>
+    /// A saved Cache Size scan of 18 files at the given used space, taken at <paramref name="scannedAtUtc"/>,
+    /// or five minutes ago when no time is given.
+    /// </summary>
+    internal static string ScanJson(long usedCacheSize, DateTime? scannedAtUtc = null) => JsonSerializer.Serialize(
+        new CacheManagementService.CachedCacheScan
+        {
+            ScanResult = new CacheSizeResponse { TotalBytes = 4096, TotalFiles = 18, FormattedSize = "4 KB" },
+            UsedCacheSizeAtScan = usedCacheSize,
+            ScannedAtUtc = scannedAtUtc ?? DateTime.UtcNow.AddMinutes(-5)
+        },
+        new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
 }

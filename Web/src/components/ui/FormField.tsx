@@ -18,7 +18,14 @@ import type { FormFieldProps } from './FormField.types';
  * Renders no wrapper element: callers already sit inside a layout div, and adding
  * a second one would change spacing at every site.
  */
-export default function FormField({ label, error, hint, required, children }: FormFieldProps) {
+export default function FormField({
+  label,
+  error,
+  attempt,
+  hint,
+  required,
+  children
+}: FormFieldProps) {
   const id = useId();
   const errorId = `${id}-error`;
   const hintId = `${id}-hint`;
@@ -44,7 +51,7 @@ export default function FormField({ label, error, hint, required, children }: Fo
       {/* Announced on appearance: a validation failure that only shows visually never
           reaches someone who is not looking at the field. */}
       {error && (
-        <p id={errorId} role="alert" className="text-xs text-themed-error mt-1">
+        <p key={attempt} id={errorId} role="alert" className="text-xs text-themed-error mt-1">
           {error}
         </p>
       )}

@@ -1,8 +1,10 @@
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.EntityFrameworkCore;
+using System.Net;
 using System.Text.Json;
 
 namespace LancacheManager.Core.Services;
@@ -15,15 +17,16 @@ public class PrefillSessionService
 {
     private readonly IDbContextFactory<AppDbContext> _contextFactory;
     private readonly ILogger<PrefillSessionService> _logger;
-    private readonly object _markingPassLock = new();
-    // Per datasource, the last marking pass that finished: its window start and the time its
-    // ingest pass began. A run that ended before that time had all its lines read by that pass
-    // and was marked then.
-    private readonly Dictionary<string, (DateTime Since, DateTime IngestStartedUtc)> _lastMarkingPass = new();
-    // Held by a marking pass for its whole run and by a rule save, so no mark from an ended window
-    // is written after the clear that starts the next one.
+    // Held by a marking pass for its whole run and by the measured-address read and commit, so a
+    // commit never lands between a pass's read of the runs and its marking.
     private readonly SemaphoreSlim _markingGate = new(1, 1);
-    private DateTime _marksClearedAtUtc;
+    // Bounds the catch-up over completed runs in one marking pass, so a pass after an update or a
+    // reset never holds the live ingest for long; open and measured runs are marked outside it.
+    private static readonly TimeSpan _markingPassBudget = TimeSpan.FromSeconds(2);
+    // Raised by a log reprocess, a LogEntries clear and the old-run rewrite, which also clear every
+    // stored marking cursor. The pass clears them again when it moved, for a cursor a pass stored
+    // while the reset ran, and never stores a cursor from a pass a reset overlapped.
+    private long _markingResetGeneration;
 
     public PrefillSessionService(
         IDbContextFactory<AppDbContext> contextFactory,
@@ -716,6 +719,7 @@ public class PrefillSessionService
             OptionsJson = JsonSerializer.Serialize(run.Options),
             SnapshotJson = JsonSerializer.Serialize(run.Snapshot),
             ClientAddressesJson = JsonSerializer.Serialize(run.PrefillAddresses),
+            AutoConcurrencyCap = run.AutoConcurrencyCap,
             StartedAtUtc = run.Snapshot.StartedAt.UtcDateTime,
             State = run.Snapshot.State
         });
@@ -723,66 +727,86 @@ public class PrefillSessionService
     }
 
     /// <summary>
-    /// Marks the downloads that came from prefill runs started at or after
-    /// <paramref name="separateSinceUtc"/>: rows on the run's service, from one of its container's
-    /// addresses, active inside the run's window (to now for a run still going). It only sets
-    /// <see cref="Download.IsPrefill"/>, a column log ingest never writes, so it never contends
-    /// with the live ingest for the same values. <paramref name="ingestStartedUtc"/> is null for an
-    /// ingest pass that did not read to the end of its logs: such a pass records nothing, so the
-    /// next pass still reads every run that ended since the last pass that did.
+    /// Marks the downloads of <paramref name="datasourceName"/> that came from prefill runs: rows on
+    /// the run's own service, from one of its stored addresses, active inside the run's window (to
+    /// now for a run still going). It runs whether or not a prefill rule exists, and only sets
+    /// <see cref="Download.IsPrefill"/>, a column log ingest never writes, so it never contends with
+    /// the live ingest for the same values. A run with no stored address column is skipped.
+    /// <para>
+    /// The runs read are the open ones, the ones that ended at or after
+    /// <paramref name="storedCursorUtc"/> (every run when it is null), and the ones in
+    /// <paramref name="measuredAddresses"/>, which are marked on that address over their whole window.
+    /// Open and measured runs go first on the caller's token; completed runs follow oldest first
+    /// until <see cref="_markingPassBudget"/> runs out.
+    /// </para>
+    /// Returns the cursor the caller stores: null when <paramref name="ingestStartedUtc"/> is null (an
+    /// ingest pass that did not read to the end of its logs); the end time of the first run left
+    /// unmarked when the budget stopped the pass, or <paramref name="ingestStartedUtc"/> if that is
+    /// earlier; else <paramref name="ingestStartedUtc"/>.
     /// </summary>
-    internal async Task MarkPrefillRowsAsync(DateTime separateSinceUtc, string datasourceName, DateTime? ingestStartedUtc, CancellationToken cancellationToken)
+    internal async Task<DateTime?> MarkPrefillRowsAsync(string datasourceName, DateTime? ingestStartedUtc,
+        DateTime? storedCursorUtc, IReadOnlyDictionary<Guid, string> measuredAddresses, CancellationToken cancellationToken)
     {
         await _markingGate.WaitAsync(cancellationToken);
         try
         {
-            DateTime? endedAfter;
-            lock (_markingPassLock)
-            {
-                endedAfter = _lastMarkingPass.TryGetValue(datasourceName, out var last) && last.Since == separateSinceUtc
-                    ? last.IngestStartedUtc
-                    : null;
-            }
-
-            // A pass that read its window start before a clear belongs to the window that ended, so
-            // it marks only runs of the window the clear started.
-            var startedFrom = separateSinceUtc > _marksClearedAtUtc ? separateSinceUtc : _marksClearedAtUtc;
+            var measuredRunIds = measuredAddresses.Keys.ToList();
             await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
             var runs = await context.PrefillRuns
                 .AsNoTracking()
-                .Where(run => run.StartedAtUtc >= startedFrom
-                    && (endedAfter == null || run.CompletedAtUtc == null || run.CompletedAtUtc >= endedAfter))
-                .Select(run => new { run.StartedAtUtc, run.CompletedAtUtc, run.ClientAddressesJson, run.Session!.Platform })
+                .Where(run => run.ClientAddressesJson != null
+                    && (storedCursorUtc == null || run.CompletedAtUtc == null || run.CompletedAtUtc >= storedCursorUtc
+                        || measuredRunIds.Contains(run.Id)))
+                .Select(run => new { run.Id, run.StartedAtUtc, run.CompletedAtUtc, run.ClientAddressesJson, run.Session!.Platform })
                 .ToListAsync(cancellationToken);
 
             var now = DateTime.UtcNow;
-            foreach (var run in runs)
-            {
-                // Every run row created since the setting existed carries the column (CreateRunAsync).
-                var addresses = JsonSerializer.Deserialize<List<string>>(run.ClientAddressesJson!)
-                    ?? throw new JsonException("Persisted run addresses are null.");
-                var services = run.Platform.ToRawServices();
-                var start = run.StartedAtUtc;
-                var end = run.CompletedAtUtc ?? now;
+            var marks = runs.Select(run => (
+                run.CompletedAtUtc,
+                Unbudgeted: run.CompletedAtUtc == null || measuredAddresses.ContainsKey(run.Id),
+                Addresses: measuredAddresses.TryGetValue(run.Id, out var measured)
+                    ? new List<string> { measured }
+                    : JsonSerializer.Deserialize<List<string>>(run.ClientAddressesJson!)
+                        ?? throw new JsonException("Persisted run addresses are null."),
+                Services: run.Platform.ToRawServices(),
+                Start: run.StartedAtUtc,
+                End: run.CompletedAtUtc ?? now)).ToList();
 
-                await context.Downloads
+            Task MarkAsync(List<string> addresses, IReadOnlyList<string> services, DateTime start, DateTime end, CancellationToken token)
+                => context.Downloads
                     .Where(d => !d.IsPrefill
+                        && d.Datasource == datasourceName
                         && services.Contains(d.Service)
                         && addresses.Contains(d.ClientIp)
                         && d.StartTimeUtc <= end
                         && d.EndTimeUtc >= start)
-                    .ExecuteUpdateAsync(setters => setters.SetProperty(d => d.IsPrefill, true), cancellationToken);
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(d => d.IsPrefill, true), token);
+
+            foreach (var mark in marks.Where(mark => mark.Unbudgeted))
+            {
+                await MarkAsync(mark.Addresses, mark.Services, mark.Start, mark.End, cancellationToken);
             }
 
-            // Recorded only after every run was marked, so a pass that throws records nothing and the
-            // next pass reads the whole set again.
-            if (ingestStartedUtc is { } readToEndFrom)
+            DateTime? firstUnmarkedUtc = null;
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            budget.CancelAfter(_markingPassBudget);
+            foreach (var mark in marks.Where(mark => !mark.Unbudgeted).OrderBy(mark => mark.CompletedAtUtc))
             {
-                lock (_markingPassLock)
+                try
                 {
-                    _lastMarkingPass[datasourceName] = (separateSinceUtc, readToEndFrom);
+                    await MarkAsync(mark.Addresses, mark.Services, mark.Start, mark.End, budget.Token);
+                }
+                catch (OperationCanceledException) when (budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    // The run the budget stopped counts as not marked; the next pass starts at it.
+                    firstUnmarkedUtc = mark.CompletedAtUtc;
+                    break;
                 }
             }
+
+            return ingestStartedUtc is { } readToEndFrom && firstUnmarkedUtc < readToEndFrom
+                ? firstUnmarkedUtc
+                : ingestStartedUtc;
         }
         finally
         {
@@ -791,27 +815,39 @@ public class PrefillSessionService
     }
 
     /// <summary>
-    /// Runs a rule save under the marking gate. When the save starts a new marking window, every
-    /// mark from the earlier window is cleared first: the marking pass only ever sets the flag, so
-    /// those rows would otherwise stay hidden in the new window. They are cleared while no prefill
-    /// rule exists, so no read filters on them mid-clear, and the next pass marks only runs from
-    /// the new window.
+    /// The addresses the cache logged for the tagged start request of new prefill runs, read from
+    /// <see cref="AppDbContext.PrefillAddressProbes"/> for one datasource. Writes nothing: the caller
+    /// marks with <see cref="MeasuredAddresses.Addresses"/>, then passes the result to
+    /// <see cref="CommitMeasuredAddressesAsync"/>.
     /// </summary>
-    internal async Task SaveRulesAsync(Func<bool> startsNewWindow, Action save)
+    internal async Task<MeasuredAddresses> ReadMeasuredAddressesAsync(string datasourceName, CancellationToken cancellationToken)
     {
-        await _markingGate.WaitAsync();
+        await _markingGate.WaitAsync(cancellationToken);
         try
         {
-            if (startsNewWindow())
+            await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+            var hits = await context.PrefillAddressProbes
+                .AsNoTracking()
+                .Where(probe => probe.Datasource == datasourceName)
+                .ToListAsync(cancellationToken);
+            if (hits.Count == 0)
             {
-                _marksClearedAtUtc = DateTime.UtcNow;
-                await using var context = await _contextFactory.CreateDbContextAsync();
-                await context.Downloads
-                    .Where(d => d.IsPrefill)
-                    .ExecuteUpdateAsync(setters => setters.SetProperty(d => d.IsPrefill, false));
+                return new MeasuredAddresses([], new Dictionary<Guid, string>());
             }
 
-            save();
+            var tokens = hits.Select(hit => hit.Token).ToList();
+            var stored = await context.PrefillRuns
+                .AsNoTracking()
+                .Where(run => tokens.Contains(run.Id))
+                .ToDictionaryAsync(run => run.Id, run => run.ClientAddressesJson, cancellationToken);
+            // A hit re-read after a log reprocess or a LogEntries clear finds its address stored and
+            // stays out of the unbudgeted marking; the reset that re-read it cleared every cursor, so
+            // the budgeted catch-up marks that run.
+            var addresses = hits
+                .Where(hit => stored.TryGetValue(hit.Token, out var json)
+                    && json != JsonSerializer.Serialize(new[] { hit.ClientIp }))
+                .ToDictionary(hit => hit.Token, hit => hit.ClientIp);
+            return new MeasuredAddresses(tokens, addresses);
         }
         finally
         {
@@ -819,12 +855,56 @@ public class PrefillSessionService
         }
     }
 
-    public void ResetMarkingPass()
+    /// <summary>
+    /// Stores each measured address as its run's only address and deletes the hits that were read.
+    /// Called only after the marking returned, so a throw or a stop before this commit leaves the
+    /// hits and the next pass marks those runs again. A token that matches no run (a run deleted by
+    /// a history clear after its tagged request, or a line re-read after a reprocess) is deleted too.
+    /// </summary>
+    internal async Task CommitMeasuredAddressesAsync(MeasuredAddresses measured, CancellationToken cancellationToken)
     {
-        lock (_markingPassLock)
+        if (measured.Tokens.Count == 0)
         {
-            _lastMarkingPass.Clear();
+            return;
         }
+
+        await _markingGate.WaitAsync(cancellationToken);
+        try
+        {
+            await using var executionContext = await _contextFactory.CreateDbContextAsync(cancellationToken);
+            var execution = executionContext.Database.CreateExecutionStrategy();
+            // ExecuteUpdateAsync skips the run's Revision check, so a progress save of the same run
+            // between the read and this commit never makes it throw.
+            await execution.ExecuteAsync(async attemptToken =>
+            {
+                await using var context = await _contextFactory.CreateDbContextAsync(attemptToken);
+                await using var transaction = await context.Database.BeginTransactionAsync(attemptToken);
+                foreach (var (runId, address) in measured.Addresses)
+                {
+                    var addressesJson = JsonSerializer.Serialize(new[] { address });
+                    await context.PrefillRuns
+                        .Where(run => run.Id == runId)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(run => run.ClientAddressesJson, addressesJson), attemptToken);
+                }
+                await context.PrefillAddressProbes
+                    .Where(probe => measured.Tokens.Contains(probe.Token))
+                    .ExecuteDeleteAsync(attemptToken);
+                await transaction.CommitAsync(attemptToken);
+            }, cancellationToken);
+        }
+        finally
+        {
+            _markingGate.Release();
+        }
+    }
+
+    internal long MarkingResetGeneration => Interlocked.Read(ref _markingResetGeneration);
+
+    public void ResetMarkingPass(IStateService stateService)
+    {
+        Interlocked.Increment(ref _markingResetGeneration);
+        // Cleared here and not only by the next pass, so a restart before that pass still reads every run.
+        stateService.ClearPrefillMarkingCursors();
     }
 
     internal async Task InterruptRunsAsync(string sessionId, string reason, CancellationToken cancellationToken)
@@ -852,6 +932,83 @@ public class PrefillSessionService
                 UpdatedAt = DateTimeOffset.UtcNow
             }, [], true, cancellationToken);
         }
+    }
+
+    /// <summary>
+    /// Closes with <c>instance-changed</c> the open runs of this platform's sessions that are not
+    /// Active and whose id is not in <paramref name="listedSessionIds"/>, the sessions whose
+    /// persistent container the startup re-adopt listed and did not remove.
+    /// </summary>
+    internal async Task InterruptRunsOfEndedSessionsAsync(PrefillPlatform platform, IReadOnlySet<string> listedSessionIds,
+        CancellationToken cancellationToken)
+    {
+        var listed = listedSessionIds.ToList();
+        List<string> ended;
+        await using (var context = await _contextFactory.CreateDbContextAsync(cancellationToken))
+        {
+            ended = await context.PrefillRuns
+                .AsNoTracking()
+                .Where(run => run.CompletedAtUtc == null
+                    && run.Session!.Platform == platform
+                    && run.Session.Status != PrefillSessionStatus.Active
+                    && !listed.Contains(run.SessionId))
+                .Select(run => run.SessionId)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+        }
+
+        foreach (var sessionId in ended)
+        {
+            await InterruptRunsAsync(sessionId, "instance-changed", cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Adds the cache network gateways to old bridge-mode runs of <paramref name="platform"/>: a run
+    /// with a stored address inside a Docker bridge subnet and none inside a cache network's subnet
+    /// gets each cache network's gateway it lacks. The cache's current networks are taken to be the
+    /// ones it had during the old run. Host-mode runs (an alias outside every Docker subnet) and runs
+    /// with no stored address are left as they are, so a second call changes nothing. Returns the
+    /// number of runs changed.
+    /// </summary>
+    internal async Task<int> AddRunGatewaysAsync(PrefillPlatform platform, IReadOnlyList<IPNetwork> bridgeSubnets,
+        IReadOnlyList<(IPNetwork Subnet, string Gateway)> cacheNetworks, CancellationToken cancellationToken)
+    {
+        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        var runs = await context.PrefillRuns
+            .AsNoTracking()
+            .Where(run => run.ClientAddressesJson != null && run.Session!.Platform == platform)
+            .Select(run => new { run.Id, run.ClientAddressesJson })
+            .ToListAsync(cancellationToken);
+
+        var changed = 0;
+        foreach (var run in runs)
+        {
+            var addresses = JsonSerializer.Deserialize<List<string>>(run.ClientAddressesJson!)
+                ?? throw new JsonException("Persisted run addresses are null.");
+            // A host-mode run stores the container's LANCACHE_IP env value as written; one that is not an
+            // address lies in no subnet.
+            var parsed = addresses
+                .Select(address => IPAddress.TryParse(address, out var ip) ? ip : null)
+                .OfType<IPAddress>()
+                .ToList();
+            if (!parsed.Any(ip => bridgeSubnets.Any(subnet => subnet.Contains(ip)))
+                || parsed.Any(ip => cacheNetworks.Any(network => network.Subnet.Contains(ip))))
+            {
+                continue;
+            }
+
+            var addressesJson = JsonSerializer.Serialize(addresses
+                .Concat(cacheNetworks.Select(network => network.Gateway))
+                .Distinct(StringComparer.Ordinal)
+                .ToList());
+            await context.PrefillRuns
+                .Where(saved => saved.Id == run.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(saved => saved.ClientAddressesJson, addressesJson), cancellationToken);
+            changed++;
+        }
+
+        return changed;
     }
 
     internal async Task<List<PrefillRun>> GetRunsAsync(string sessionId, CancellationToken cancellationToken)

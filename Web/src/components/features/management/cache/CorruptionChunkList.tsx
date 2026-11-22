@@ -344,9 +344,7 @@ const CorruptionChunkList: React.FC<CorruptionChunkListProps> = ({ chunks }) => 
     const physicalSlice =
       evidence.cacheSlice.kind === 'ranged'
         ? `bytes=${evidence.cacheSlice.start}-${evidence.cacheSlice.end}`
-        : t(`management.corruption.sliceKinds.${evidence.cacheSlice.kind}`, {
-            defaultValue: evidence.cacheSlice.kind
-          });
+        : t(`management.corruption.sliceKinds.${evidence.cacheSlice.kind}`);
     return (
       <div key={chunk.candidateId} className="mgmt-evidence">
         <div className="mgmt-evidence__head">

@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using LancacheManager.Core.Services.SteamKit2;
+using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Security;
 
 
@@ -923,23 +924,27 @@ public class SystemController : ControllerBase
             return BadRequest(ApiResponse.Invalid($"Unknown prefill service: {service}"));
         }
 
+        // A per-user guest limit is stored as the admin sent it, so it can read above the daemon ceiling, and
+        // every daemon refuses more than the ceiling, so the ceiling caps it for every caller.
         var maxThreadLimit = GetSession() is { } session
-            ? GuestThreadLimit.Resolve(platform.Value, session, _userPreferencesService, _stateService)
-            : null;
+            && GuestThreadLimit.Resolve(platform.Value, session, _userPreferencesService, _stateService) is int guestLimit
+            ? Math.Min(guestLimit, DaemonStatus.RequestCeiling)
+            : (int?)null;
+        var requestLimit = maxThreadLimit ?? DaemonStatus.RequestCeiling;
         var maxConcurrency = ClampConcurrency(
-            _stateService.GetDefaultPrefillMaxConcurrency(), maxThreadLimit);
+            _stateService.GetDefaultPrefillMaxConcurrency(), requestLimit);
 
         return Ok(new PrefillDefaultsResponse
         {
             OperatingSystems = _stateService.GetDefaultPrefillOperatingSystems(),
             MaxConcurrency = maxConcurrency,
-            MaxThreadLimit = maxThreadLimit
+            MaxThreadLimit = maxThreadLimit,
+            AutoMaxConcurrency = requestLimit
         });
     }
 
     /// <summary>
-    /// Updates the default prefill panel settings. <c>epicDefaultPrefillMaxConcurrency</c> is still accepted and
-    /// stored, but nothing reads it: every service's prefill panel, Epic included, uses <c>maxConcurrency</c>.
+    /// Updates the default prefill panel settings.
     /// </summary>
     /// <remarks>
     /// Broadcasts the change so open prefill panels pick up the new defaults without a reload.
@@ -957,10 +962,6 @@ public class SystemController : ControllerBase
         {
             _stateService.SetDefaultPrefillMaxConcurrency(request.MaxConcurrency);
         }
-        if (request.EpicDefaultPrefillMaxConcurrency != null)
-        {
-            _stateService.SetEpicDefaultPrefillMaxConcurrency(request.EpicDefaultPrefillMaxConcurrency);
-        }
 
         var steamMaxThreadLimit = GetSession() is { } session
             ? GuestThreadLimit.Resolve(PrefillPlatform.Steam, session, _userPreferencesService, _stateService)
@@ -977,7 +978,8 @@ public class SystemController : ControllerBase
         {
             OperatingSystems = _stateService.GetDefaultPrefillOperatingSystems(),
             MaxConcurrency = _stateService.GetDefaultPrefillMaxConcurrency(),
-            MaxThreadLimit = steamMaxThreadLimit
+            MaxThreadLimit = steamMaxThreadLimit,
+            AutoMaxConcurrency = steamMaxThreadLimit ?? DaemonStatus.RequestCeiling
         });
     }
 

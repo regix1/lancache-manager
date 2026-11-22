@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import i18next from 'i18next';
 import typescript from 'typescript';
 
 /**
@@ -128,6 +129,80 @@ export const compileTree = async (relativePath, aliasUrls = {}) => {
     return pending;
   };
   return compile(new URL(relativePath, import.meta.url));
+};
+
+/**
+ * The URL of `preferences.service.ts` compiled with its edges stubbed. `aliases` replaces any of
+ * them, so another module compiled with this URL as its `./preferences.service` shares the instance.
+ */
+export const preferencesServiceUrl = async (aliases = {}) => {
+  const constants = moduleUrl(
+    `export const API_BASE = '/api';
+     export const APP_EVENTS = { PREFERENCES_RESET: 'preferences-reset' };`
+  );
+  return compileToUrl('../src/services/preferences.service.ts', {
+    '../utils/constants': constants,
+    '@utils/constants': constants,
+    './api.service': moduleUrl('export default class ApiService {}'),
+    '@/types/userPreferences': await compileToUrl('../src/types/userPreferences.ts'),
+    '../contexts/SignalRContext/types': await compileTree(
+      '../src/contexts/SignalRContext/types.ts'
+    ),
+    ...aliases
+  });
+};
+
+export const loadPreferencesService = async () => {
+  const { default: preferencesService } = await import(await preferencesServiceUrl());
+  return preferencesService;
+};
+
+/** `theme.service.ts` with its edges stubbed; `aliases` replaces any of them. */
+export const loadThemeService = (aliases = {}) =>
+  compileToUrl('../src/services/theme.service.ts', {
+    '@/i18n': moduleUrl(`export default { t: (k) => k };`),
+    '../utils/constants': moduleUrl(`export const API_BASE = '/api';`),
+    '@utils/constants': moduleUrl(`export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };`),
+    '@utils/error': moduleUrl(`export const getErrorMessage = (error) => error.message;`),
+    '@utils/storage': moduleUrl(
+      `export const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };`
+    ),
+    './auth.service': moduleUrl(`export default { authMode: 'authenticated' };`),
+    './preferences.service': moduleUrl(
+      `export default { setPreference: async () => true, loadPreferences: async () => ({}) };`
+    ),
+    toml: moduleUrl(`export const parse = () => ({});`),
+    './themeSchema': moduleUrl(
+      `export const parseThemeColors = () => ({});
+       export const hexToRgba = () => '';
+       export const readableTextColor = () => '';
+       export const indicatorColor = () => '';`
+    ),
+    './apiError': moduleUrl(
+      `export const assertOk = async (response) => {
+         if (!response.ok) throw new Error(\`HTTP \${response.status}\`);
+         return response;
+       };`
+    ),
+    ...aliases
+  }).then(async (url) => (await import(url)).default);
+
+/** A stand-in for an import nothing here reads: callable, any field is another stand-in. */
+export const inert = () => {
+  const fields = new Map();
+  let result;
+  return new Proxy(() => undefined, {
+    get: (_target, key) => {
+      if (key === Symbol.iterator) return () => [][Symbol.iterator]();
+      if (key === Symbol.toPrimitive) return () => '';
+      if (key === 'length') return 0;
+      if (key === 'then' || key === '$$typeof') return undefined;
+      if (!fields.has(key)) fields.set(key, inert());
+      return fields.get(key);
+    },
+    apply: () => (result ??= inert()),
+    construct: () => inert()
+  });
 };
 
 export const loadNotificationModules = async (
@@ -305,10 +380,15 @@ export class MemoryStorage {
   }
 }
 
-const locales = {
-  en: JSON.parse(readFileSync(new URL('../src/i18n/locales/en.json', import.meta.url), 'utf8')),
-  zh: JSON.parse(readFileSync(new URL('../src/i18n/locales/zh.json', import.meta.url), 'utf8'))
-};
+const LOCALE_FOLDER = new URL('../src/i18n/locales/', import.meta.url);
+const locales = Object.fromEntries(
+  readdirSync(LOCALE_FOLDER)
+    .filter((file) => file.endsWith('.json'))
+    .map((file) => [
+      file.slice(0, -'.json'.length),
+      JSON.parse(readFileSync(new URL(file, LOCALE_FOLDER), 'utf8'))
+    ])
+);
 
 /**
  * The i18next lookup a component gets, for one locale: dotted key, then `{{var}}` filled in. Unlike
@@ -325,6 +405,22 @@ export const translator =
     assert.equal(typeof text, 'string', `${locale}.json has no string at ${key}`);
     return text.replace(/{{(\w+)}}/g, (_, name) => String(vars[name]));
   };
+
+/**
+ * i18next itself over every locale file, initialized the way `src/i18n/index.ts` initializes it, so
+ * plurals, interpolation, `defaultValue` and the English fallback behave here as they do in the app.
+ * Unlike `translator`, a key a locale has no string for reads as the app shows it.
+ */
+export const appTranslator = i18next.createInstance();
+await appTranslator.init({
+  resources: Object.fromEntries(
+    Object.entries(locales).map(([name, translation]) => [name, { translation }])
+  ),
+  lng: 'en',
+  fallbackLng: 'en',
+  supportedLngs: Object.keys(locales),
+  interpolation: { escapeValue: false }
+});
 
 /**
  * Parses a TypeScript file into a syntax tree the lifting helpers can walk.
@@ -379,6 +475,29 @@ export const findSoleNode = (sourceFile, label, matches) => {
   const found = collectNodes(sourceFile, matches);
   assert.equal(found.length, 1, `expected exactly one ${label} in ${sourceFile.fileName}`);
   return found[0];
+};
+
+/** The function a file declares under `name` (`const name = ...`, `function name`), or null. */
+export const localFunction = (sourceFile, name) => {
+  const [found] = collectNodes(
+    sourceFile,
+    (node) =>
+      (typescript.isVariableDeclaration(node) &&
+        node.name.getText(sourceFile) === name &&
+        node.initializer !== undefined) ||
+      (typescript.isFunctionDeclaration(node) && node.name?.text === name)
+  );
+  if (!found) return null;
+  if (typescript.isFunctionDeclaration(found)) return found;
+  const initializer = found.initializer;
+  if (typescript.isArrowFunction(initializer) || typescript.isFunctionExpression(initializer))
+    return initializer;
+  // useCallback(async () => {...}, deps)
+  if (typescript.isCallExpression(initializer) && initializer.arguments.length > 0) {
+    const [first] = initializer.arguments;
+    if (typescript.isArrowFunction(first) || typescript.isFunctionExpression(first)) return first;
+  }
+  return null;
 };
 
 /**
@@ -504,15 +623,30 @@ export const liftHookCallback = (relativePath, hookName, contains) => {
  * @param {string} arrowSource Source text of the arrow, from one of the lift helpers.
  * @param {Record<string, unknown>} bindings Free variable name to the value it should read.
  * @param {typescript.CompilerOptions} [compilerOptions] Optional compilation overrides.
+ * @param {(name: string) => unknown} [unbound] When given, a free name that is neither in
+ *   `bindings` nor a global reads `unbound(name)` (once per name) instead of throwing, so a test can
+ *   run an arrow whose free names it does not all know in advance.
  * @returns {Function} The arrow, ready to call.
  */
-export const bindLifted = (arrowSource, bindings, compilerOptions = {}) => {
+export const bindLifted = (arrowSource, bindings, compilerOptions = {}, unbound = undefined) => {
   const names = Object.keys(bindings);
   const compiled = transpile(
     `const lifted = (${arrowSource});`,
     typescript.ModuleKind.CommonJS,
     compilerOptions
   );
+  if (unbound) {
+    const known = { ...bindings };
+    const scope = new Proxy(known, {
+      has: (target, name) => typeof name === 'string' && (name in target || !(name in globalThis)),
+      get: (target, name) => {
+        if (typeof name !== 'string') return undefined;
+        if (!(name in target)) target[name] = unbound(name);
+        return target[name];
+      }
+    });
+    return new Function('scope', `with (scope) {\n${compiled}\nreturn lifted;\n}`)(scope);
+  }
   return new Function(...names, `${compiled}\nreturn lifted;`)(
     ...names.map((name) => bindings[name])
   );
@@ -534,7 +668,7 @@ export const make = (path, name, bindings) => {
     .filter((node) => !typescript.isImportDeclaration(node) && !typescript.isExportAssignment(node))
     .map((node) => node.getText(source))
     .join('\n')
-    .replace(/\bexport\s+/g, '');
+    .replace(/\bexport\s+(default\s+)?/g, '');
   const code = transpile(body, typescript.ModuleKind.CommonJS, { jsx: typescript.JsxEmit.React });
   const names = Object.keys(bindings).filter((key) => key !== name);
   return new Function(...names, `${code}\nreturn ${name};`)(...names.map((key) => bindings[key]));

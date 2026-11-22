@@ -38,10 +38,10 @@ pub async fn service_bytes_on_disk(cache: &Path, url: &str) -> u64 {
         .await
         .expect("connect to test schema");
     for statement in [
-        r#"CREATE TABLE "Downloads" ("Id" BIGINT PRIMARY KEY, "Service" TEXT, "GameAppId" BIGINT, "EpicAppId" TEXT, "GameName" TEXT, "IsEvicted" BOOLEAN NOT NULL DEFAULT false, "CacheHitBytes" BIGINT NOT NULL DEFAULT 0, "CacheMissBytes" BIGINT NOT NULL DEFAULT 0)"#,
+        r#"CREATE TABLE "Downloads" ("Id" BIGINT PRIMARY KEY, "Service" TEXT, "SteamAppId" BIGINT, "EpicAppId" TEXT, "GameName" TEXT, "BattleNetAppId" TEXT, "RiotAppId" TEXT, "XboxAppId" TEXT, "IsEvicted" BOOLEAN NOT NULL DEFAULT false, "CacheHitBytes" BIGINT NOT NULL DEFAULT 0, "CacheMissBytes" BIGINT NOT NULL DEFAULT 0)"#,
         r#"CREATE TABLE "LogEntries" ("Service" TEXT, "Url" TEXT, "BytesServed" BIGINT, "DownloadId" BIGINT, "DepotId" BIGINT)"#,
         r#"CREATE TABLE "SteamDepotMappings" ("DepotId" BIGINT, "AppId" BIGINT, "AppName" TEXT, "DepotName" TEXT, "IsOwner" BOOLEAN, "Source" TEXT)"#,
-        r#"CREATE TABLE "CachedGameDetections" ("GameAppId" BIGINT)"#,
+        r#"CREATE TABLE "CachedGameDetections" ("SteamAppId" BIGINT)"#,
     ] {
         sqlx::query(statement).execute(&pool).await.unwrap();
     }

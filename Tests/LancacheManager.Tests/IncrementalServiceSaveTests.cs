@@ -56,7 +56,7 @@ public class IncrementalServiceSaveTests
             CacheMissBytes = 1,
             IsActive = false,
             IsEvicted = true,
-            GameAppId = null,
+            SteamAppId = null,
             EpicAppId = null,
             Datasource = "default"
         };

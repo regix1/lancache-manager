@@ -154,10 +154,11 @@ export interface UnifiedNotification {
     linesRemoved?: number;
 
     // For game_removal
-    gameAppId?: number;
+    steamAppId?: number;
     gameName?: string;
     epicAppId?: string;
-    steamAppId?: string;
+    // Blizzard, Riot or Xbox game key: two Xbox editions can share a gameName.
+    gameKey?: string;
     bytesFreed?: number;
     logEntriesRemoved?: number;
     /**

@@ -40,10 +40,7 @@ const RiotDaemonStatus: React.FC = () => {
         ),
         sessionCount: (count) =>
           count > 0
-            ? t('management.sections.integrations.riotDaemonStatus.activeSessions', {
-                count,
-                defaultValue: '{{count}} active session'
-              })
+            ? t('management.sections.integrations.riotDaemonStatus.activeSessions', { count })
             : t('management.sections.integrations.riotDaemonStatus.noActiveSessions'),
         help: {
           title: t('management.sections.integrations.riotDaemonStatus.help.anonymous.title'),

@@ -7,7 +7,7 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// A banner the repo ships in Infrastructure/Data/banners is the art chosen for that game. It has
 /// to reach the Games list even when the game already has another image stored: Steam's header
-/// for a slug that also exists on Steam, or a copy of an older shipped file saved before the new
+/// for a game that also exists on Steam, or a copy of an older shipped file saved before the new
 /// one was deployed. Its version has to move off the stored image's too, or a page that cached the
 /// old URL keeps the old bytes.
 /// </summary>
@@ -15,18 +15,18 @@ namespace LancacheManager.Tests;
 public sealed class GameImagesShippedBannerTests
 {
     [Theory]
-    // The Outer Worlds 2 also maps to Steam app 1449110, whose header was stored first.
-    [InlineData("the-outer-worlds-2", "1449110", "steam",
+    // The Outer Worlds 2 (product ark) also exists as Steam app 1449110, whose header was stored first.
+    [InlineData("ark", "1449110", "steam",
         "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1449110/header.jpg")]
-    // Warcraft II keeps the row the July banner was copied into before the new file shipped.
-    [InlineData("warcraft-ii-battle-net-edition", "warcraft-ii-battle-net-edition", "blizzard",
+    // Warcraft II (product w2bn) keeps the row the July banner was copied into before the new file shipped.
+    [InlineData("w2bn", "w2bn", "blizzard",
         "embedded://warcraft-ii-battle-net-edition")]
     public async Task AShippedBannerIsServedOverAnotherStoredImageForItsGameAsync(
-        string slug, string storedAppId, string storedService, string storedSourceUrl)
+        string gameKey, string storedAppId, string storedService, string storedSourceUrl)
     {
         Assert.True(
-            NameKeyedBannerSource.TryGetEmbeddedBytesForSlug("blizzard", slug, out var shipped, out _),
-            $"the repo ships no banner for blizzard '{slug}'");
+            BannerSource.TryGetEmbeddedBytesForKey("blizzard", gameKey, out var shipped, out _),
+            $"the repo ships no banner for blizzard '{gameKey}'");
 
         var storedAtUtc = new DateTime(2026, 7, 20, 14, 0, 0, DateTimeKind.Utc);
         var storedBytes = Enumerable.Repeat((byte)0x5A, 6000).ToArray();
@@ -50,15 +50,15 @@ public sealed class GameImagesShippedBannerTests
         var listed = Assert.IsType<AvailableGameImagesResponse>(
             Assert.IsType<OkObjectResult>(
                 (await controller.GetAvailableImageIdsAsync(CancellationToken.None)).Result).Value);
-        var advertised = Assert.Contains(slug, (IDictionary<string, long>)listed.Images);
+        var advertised = Assert.Contains(gameKey, (IDictionary<string, long>)listed.Images["blizzard"]);
 
         var served = Assert.IsType<FileContentResult>(
-            await controller.GetNameKeyedHeaderImageAsync("blizzard", slug, advertised, CancellationToken.None));
+            await controller.GetKeyedHeaderImageAsync("blizzard", gameKey, advertised, CancellationToken.None));
         Assert.True(
             served.FileContents.SequenceEqual(shipped),
-            $"'{slug}' served the stored {storedService} image ({served.FileContents.Length} bytes) instead of the shipped banner ({shipped.Length} bytes)");
+            $"'{gameKey}' served the stored {storedService} image ({served.FileContents.Length} bytes) instead of the shipped banner ({shipped.Length} bytes)");
         Assert.True(
             advertised != storedVersion,
-            $"'{slug}' is still advertised at the stored {storedService} image's version {storedVersion}, so a page that cached that URL keeps the old image");
+            $"'{gameKey}' is still advertised at the stored {storedService} image's version {storedVersion}, so a page that cached that URL keeps the old image");
     }
 }

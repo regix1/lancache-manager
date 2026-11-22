@@ -72,7 +72,7 @@ const SessionFilterBar: React.FC<SessionFilterBarProps> = ({
   hasActiveFilters
 }) => {
   const { t } = useTranslation();
-  // Nickname mapping loads for admins and guests; mutations stay AdminOnly server-side.
+  // Nickname mapping loads for account holders only; a guest sees addresses. Mutations stay AdminOnly server-side.
   const { getGroupForIp } = useClientGroups();
   const { getHostnameForIp } = useClientHostnames();
 

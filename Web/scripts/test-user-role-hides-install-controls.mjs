@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import typescript from 'typescript';
 import { hookStore, turn } from './component-hooks.mjs';
-import { featureTree, inert } from './component-tree.mjs';
+import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import {
   bindLifted,
   compileTree,
@@ -21,20 +21,6 @@ import {
  */
 
 const translate = translator('en');
-
-/** The elements in a drawn tree that `matches` accepts. */
-const elementsIn = (node, matches) => {
-  const found = [];
-  const walk = (value) => {
-    if (Array.isArray(value)) value.forEach(walk);
-    else if (React.isValidElement(value)) {
-      if (matches(value)) found.push(value);
-      Object.values(value.props).forEach(walk);
-    }
-  };
-  walk(node);
-  return found;
-};
 
 test('the /metrics switch and its Reset are read-only for a user-role account and live for an admin', () => {
   const ToggleSwitch = inert('ToggleSwitch');
@@ -68,11 +54,11 @@ test('the /metrics switch and its Reset are read-only for a user-role account an
         setSecurity: () => undefined
       })
     );
-    const [toggle] = elementsIn(tree, (element) => element.type === ToggleSwitch);
+    const [toggle] = elementsIn(tree).filter((element) => element.type === ToggleSwitch);
     return {
       disabled: toggle.props.disabled,
       title: toggle.props.title,
-      resets: elementsIn(tree, (element) => element.type === Button).length
+      resets: elementsIn(tree).filter((element) => element.type === Button).length
     };
   };
 
@@ -162,9 +148,8 @@ test('the prefill Utilities menu, which holds only Clear Cache DB, is drawn for 
         onCommandClick: () => undefined,
         onSelectedOSChange: () => undefined,
         onMaxConcurrencyChange: () => undefined
-      }),
-      (element) => element.type === SectionActionsMenu
-    ).length;
+      })
+    ).filter((element) => element.type === SectionActionsMenu).length;
 
   assert.equal(menusFor('admin'), 1, 'an admin lost the Utilities menu with Clear Cache DB');
   assert.equal(
@@ -262,11 +247,11 @@ test('the Management page shows a user-role account the admin-only card, and an 
       }
     );
     const tree = draw(() => ManagementTab({}));
-    const text = elementsIn(tree, (element) => element.type === 'p').map(
-      (element) => element.props.children
-    );
+    const text = elementsIn(tree)
+      .filter((element) => element.type === 'p')
+      .map((element) => element.props.children);
     const drawn = sectionNames.filter(
-      (name) => elementsIn(tree, (element) => element.type === sections[name]).length > 0
+      (name) => elementsIn(tree).filter((element) => element.type === sections[name]).length > 0
     );
     return { text, drawn };
   };
@@ -325,8 +310,7 @@ test('the header refresh rate locks for a user-role account whose session type a
     const locked = async () => {
       draw(() => RefreshRates({ children: null }));
       await turn();
-      const [element] = elementsIn(
-        draw(() => RefreshRates({ children: null })),
+      const [element] = elementsIn(draw(() => RefreshRates({ children: null }))).filter(
         (node) => node.type === ContextValue
       );
       return element.props.value.isControlledByAdmin;
@@ -443,9 +427,9 @@ test('the events page offers a user-role account no new event, no clickable day,
       useAuth: () => ({ sessionType })
     });
     const tree = draw(() => EventsTab({}));
-    const one = (type) => elementsIn(tree, (element) => element.type === type)[0];
+    const one = (type) => elementsIn(tree).filter((element) => element.type === type)[0];
     return {
-      newEvent: elementsIn(tree, (element) => element.type === Button).length,
+      newEvent: elementsIn(tree).filter((element) => element.type === Button).length,
       calendar: one(EventCalendar),
       list: one(EventList),
       modal: one(EventModal)
@@ -549,23 +533,23 @@ test('a read-only event dialog disables every field and draws no Save or Delete'
         })
       )
     );
-    const controls = elementsIn(
-      tree,
-      (element) =>
-        element.type === 'input' ||
-        element.type === 'textarea' ||
-        (element.type === 'button' && element.props.type === 'button') ||
-        (element.type === Button &&
-          element.props.variant === 'transparent' &&
-          element.props.type === 'button')
-    ).filter(
-      (element) => element.props.onClick !== undefined || element.props.onChange !== undefined
-    );
+    const controls = elementsIn(tree)
+      .filter(
+        (element) =>
+          element.type === 'input' ||
+          element.type === 'textarea' ||
+          (element.type === 'button' && element.props.type === 'button') ||
+          (element.type === Button &&
+            element.props.variant === 'transparent' &&
+            element.props.type === 'button')
+      )
+      .filter(
+        (element) => element.props.onClick !== undefined || element.props.onChange !== undefined
+      );
     const fieldControls = controls.filter(
       (element) => element.props.children !== 'events.modal.actions.viewStats'
     );
-    const actions = elementsIn(
-      tree,
+    const actions = elementsIn(tree).filter(
       (element) =>
         element.type === Button &&
         (element.props.type === 'submit' || element.props.color === 'destructive')
@@ -573,7 +557,7 @@ test('a read-only event dialog disables every field and draws no Save or Delete'
     return {
       fieldControls,
       actions,
-      title: elementsIn(tree, (element) => element.type === 'span')[0].props.children
+      title: elementsIn(tree).filter((element) => element.type === 'span')[0].props.children
     };
   };
 
@@ -628,8 +612,7 @@ test('a calendar without a day handler draws its future days plain, with no clic
     const tree = draw(() =>
       drawFeatures(EventCalendar({ events: [], onEventClick: () => undefined, onDayClick }))
     );
-    return elementsIn(
-      tree,
+    return elementsIn(tree).filter(
       (element) =>
         typeof element.props.className === 'string' &&
         element.props.className.includes('calendar-day ') &&

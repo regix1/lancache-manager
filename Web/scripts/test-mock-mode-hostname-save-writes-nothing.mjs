@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
-import { make, parseSource } from './transpile-module.mjs';
+import { inert, withStubs } from './component-tree.mjs';
+import { make } from './transpile-module.mjs';
 
 /**
  * Mock mode shows generated data, so nothing done on a mock page reaches the real server. The Clients
  * hostname form copies the settings the provider hands it into every field the admin has not edited
- * (`Web/src/components/features/management/sections/ClientsSection.tsx:578-597`) and its Save sends all
- * four fields (`:615-620`). So with mock mode on, editing one field and clicking Save must leave the
+ * (the seeding effect in `Web/src/components/features/management/sections/HostnameLookupPane.tsx`)
+ * and its Save sends all four fields. So with mock mode on, editing one field and clicking Save must leave the
  * real saved settings exactly as they were. The shipped provider runs on a hook store over a fake
  * server that holds real settings.
  */
@@ -22,35 +22,12 @@ const SAVED = {
   dockerLookup: false
 };
 
-/** Draws nothing; the test reads the value the provider hands its children. */
-const inert = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-const importedNames = parseSource(HOSTNAMES, typescript.ScriptKind.TSX)
-  .statements.filter(typescript.isImportDeclaration)
-  .flatMap((declaration) => {
-    const clause = declaration.importClause;
-    if (!clause || clause.isTypeOnly) return [];
-    const names = clause.name ? [clause.name.text] : [];
-    const bindings = clause.namedBindings;
-    if (bindings && typescript.isNamedImports(bindings))
-      names.push(
-        ...bindings.elements
-          .filter((element) => !element.isTypeOnly)
-          .map((element) => element.name.text)
-      );
-    return names;
-  });
-
 test('a hostname settings save made in mock mode leaves the real saved settings as they were', async () => {
   const server = { settings: { ...SAVED }, writes: [] };
   const mock = { mockMode: false };
   const { hooks, draw } = hookStore();
   const Hostnames = make(HOSTNAMES, 'ClientHostnameProvider', {
-    ...Object.fromEntries(importedNames.map((name) => [name, inert(name)])),
+    ...withStubs(HOSTNAMES, {}),
     React: { ...React, ...hooks },
     ...hooks,
     ApiService: {

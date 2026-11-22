@@ -67,7 +67,7 @@ public sealed class GameImageFetchFollowUpPassTests
         Assert.NotNull(running);
         Assert.True(await httpClients.WaitForCallAsync(Arrival), "the first pass never reached its fetch");
 
-        // False is depot mapping, which has just written GameAppId onto downloads the running pass
+        // False is depot mapping, which has just written SteamAppId onto downloads the running pass
         // already read. True is the clear-the-cache path, which has just deleted every stored image.
         // Both are refused the execution lock, and neither may lose its request.
         Assert.Null(await service.StartFetchInBackgroundAsync(refreshEpicImageUrls: refusedAsksForEpicUrls, RunTrigger.Scheduled));

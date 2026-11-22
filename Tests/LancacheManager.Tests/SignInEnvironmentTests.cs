@@ -650,6 +650,31 @@ public sealed class SignInEnvironmentTests : IDisposable
         Assert.Equal(Authority, access.GetLoginSettings("customOidc", setup: false)?.OwnerIssuer);
     }
 
+    [Theory]
+    [InlineData("https://idp.example.test/application/o/lancache-manager/", "https://idp.example.test/application/o/lancache-manager/", true)]
+    [InlineData("https://idp.example.test/application/o/lancache-manager/", "https://idp.example.test/application/o/lancache-manager", true)]
+    [InlineData("https://idp.example.test/application/o/lancache-manager", "https://idp.example.test/application/o/lancache-manager/", true)]
+    [InlineData("https://idp.example.test/application/o/lancache-manager", "https://idp.example.test/application/o/lancache-manager", true)]
+    [InlineData("https://idp.example.test/application/o/lancache-manager/", "https://idp.example.test/application/o/other/", false)]
+    [InlineData("https://idp.example.test/application/o/lancache-manager/", "https://other.example.test/application/o/lancache-manager/", false)]
+    public void EnvironmentOwnerIssuerIgnoresOneTrailingSlash(string authority, string tokenIssuer, bool allowed)
+    {
+        var access = new AccessService(CreateStateService(_root), Configuration(
+            ("Security:SignInMode", "Oidc"),
+            ("Security:Oidc:Authority", authority),
+            ("Security:Oidc:ClientId", "environment-client"),
+            ("Security:Oidc:ClientSecret", EnvironmentSecret),
+            ("Security:Oidc:AllowedSubjects", "member"),
+            ("Security:Oidc:OwnerSubject", "owner")), dbContextFactory: null!);
+        var revision = Assert.IsType<OidcSettings>(access.GetLoginSettings("customOidc", setup: false)).Revision;
+
+        Assert.Equal(allowed, access.IdentityAllowed("customOidc", revision, setup: false, ownerOnly: true, tokenIssuer, "owner"));
+        var owner = access.GetOrCreateAccountId("customOidc", tokenIssuer, "owner", revision);
+        var member = access.GetOrCreateAccountId("customOidc", tokenIssuer, "member", revision);
+        Assert.Equal(allowed, access.IsAllowedByEnvironment(owner));
+        Assert.Equal(allowed, access.IsAllowedByEnvironment(member));
+    }
+
     [Fact]
     public void ExternalModeSaveAfterTheLastLoginIsRemovedIsRefused()
     {

@@ -3,6 +3,7 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -17,8 +18,8 @@ namespace LancacheManager.Core.Services.Xbox;
 /// <c>wsus</c> (SHARED with Windows Update / Office / Defender) as opaque
 /// <c>/filestreamingservice/files/&lt;GUID&gt;</c> objects with no product id in the URL. Xbox rides
 /// the NAMED-game model (like Blizzard/Riot): a matched row canonicalizes to
-/// <c>Service='xbox'</c> + <c>GameName=&lt;title&gt;</c> + <c>XboxProductId=&lt;id&gt;</c> with
-/// <c>GameAppId</c>/<c>EpicAppId</c> NULL. <c>XboxProductId</c> is metadata only (art + GUID→name).
+/// <c>Service='xbox'</c> + <c>GameName=&lt;title&gt;</c> + <c>XboxAppId=&lt;id&gt;</c> with
+/// <c>SteamAppId</c>/<c>EpicAppId</c> NULL. <c>XboxAppId</c> is metadata only (art + GUID→name).
 ///
 /// This backfill renames inactive rows only. Ingest can continue a row that ended within five
 /// minutes of log time, so the write re-checks that each row is still inactive and unnamed after
@@ -76,7 +77,7 @@ public class XboxMappingService
     /// Resolves INACTIVE downloads that are either still <c>wsus</c>/<c>xboxlive</c> or already an
     /// <c>xbox</c> row that lost its name, from the product id the row kept or else against stored
     /// Xbox CDN patterns. On match,
-    /// canonicalizes the row to <c>Service='xbox'</c>, sets <c>GameName</c> + <c>XboxProductId</c>,
+    /// canonicalizes the row to <c>Service='xbox'</c>, sets <c>GameName</c> + <c>XboxAppId</c>,
     /// best-effort fetches/stores the DisplayCatalog banner, persists, and emits
     /// <see cref="SignalREvents.XboxGameMappingsUpdated"/> + <see cref="SignalREvents.DownloadsRefresh"/>.
     /// Returns the number of downloads that were re-tagged.
@@ -175,7 +176,7 @@ public class XboxMappingService
                         && d.GameName == null
                         && d.LastUrl != null
                         && !d.IsActive)
-            .Select(d => new { d.Id, d.LastUrl, d.XboxProductId })
+            .Select(d => new { d.Id, d.LastUrl, d.XboxAppId })
             .ToListAsync(ct);
 
         if (candidateRows.Count == 0)
@@ -183,13 +184,13 @@ public class XboxMappingService
             return 0;
         }
 
-        // A row that kept its XboxProductId through a name wipe already says which game it is: the
+        // A row that kept its XboxAppId through a name wipe already says which game it is: the
         // title is one lookup away and needs no URL match. The Downloads page resolves such a row's
         // name from this same table at read time, so without this step it shows a title the
         // detection queries never see.
         var productIds = candidateRows
-            .Where(d => !string.IsNullOrEmpty(d.XboxProductId))
-            .Select(d => d.XboxProductId!)
+            .Where(d => !string.IsNullOrEmpty(d.XboxAppId))
+            .Select(d => d.XboxAppId!)
             .Distinct()
             .ToList();
         var titlesByProductId = productIds.Count == 0
@@ -206,10 +207,10 @@ public class XboxMappingService
 
         foreach (var download in candidateRows)
         {
-            if (!string.IsNullOrEmpty(download.XboxProductId)
-                && titlesByProductId.TryGetValue(download.XboxProductId, out var storedTitle))
+            if (!string.IsNullOrEmpty(download.XboxAppId)
+                && titlesByProductId.TryGetValue(download.XboxAppId, out var storedTitle))
             {
-                matches.Add((download.Id, storedTitle, null, download.LastUrl, download.XboxProductId));
+                matches.Add((download.Id, storedTitle, null, download.LastUrl, download.XboxAppId));
                 continue;
             }
 
@@ -228,7 +229,7 @@ public class XboxMappingService
                 continue;
             }
 
-            // Canonicalize to the Xbox named-game identity. GameAppId/EpicAppId stay NULL; the
+            // Canonicalize to the Xbox named-game identity. SteamAppId/EpicAppId stay NULL; the
             // detection-side sentinel of 0 is applied where detection rows are created, not here.
             matches.Add((download.Id, match.Title, match.ProductId, download.LastUrl, match.ProductId));
         }
@@ -241,64 +242,72 @@ public class XboxMappingService
 
         var resolvedCount = 0;
         var resolvedProductIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var group in matches.GroupBy(match => (match.Title, match.ProductId)))
+        try
         {
-            var ids = group.Select(match => match.Id).ToList();
-            var title = group.Key.Title;
-            var productId = group.Key.ProductId;
-            var rows = db.Downloads
-                .Where(d => ids.Contains(d.Id) && !d.IsActive && d.GameName == null);
-            if (productId != null)
+            foreach (var group in matches.GroupBy(match => (match.Title, match.ProductId)))
             {
-                var urls = group.Select(match => match.LastUrl).Distinct().ToList();
-                rows = rows.Where(d => urls.Contains(d.LastUrl!));
-            }
-
-            var renamed = await rows.ExecuteUpdateAsync(setters => setters
-                .SetProperty(d => d.Service, "xbox")
-                .SetProperty(d => d.GameName, title)
-                .SetProperty(d => d.XboxProductId, d => productId ?? d.XboxProductId), ct);
-            resolvedCount += renamed;
-            if (renamed > 0)
-            {
-                foreach (var resolvedProductId in group
-                             .Select(match => match.ResolvedProductId)
-                             .Where(id => id != null))
+                var ids = group.Select(match => match.Id).ToList();
+                var title = group.Key.Title;
+                var productId = group.Key.ProductId;
+                var rows = db.Downloads
+                    .Where(d => ids.Contains(d.Id) && !d.IsActive && d.GameName == null);
+                if (productId != null)
                 {
-                    resolvedProductIds.Add(resolvedProductId!);
+                    var urls = group.Select(match => match.LastUrl).Distinct().ToList();
+                    rows = rows.Where(d => urls.Contains(d.LastUrl!));
+                }
+
+                var renamed = await rows.ExecuteUpdateAsync(setters => setters
+                    .SetProperty(d => d.Service, "xbox")
+                    .SetProperty(d => d.GameName, title)
+                    .SetProperty(d => d.XboxAppId, d => productId ?? d.XboxAppId), ct);
+                resolvedCount += renamed;
+                if (renamed > 0)
+                {
+                    foreach (var resolvedProductId in group
+                                 .Select(match => match.ResolvedProductId)
+                                 .Where(id => id != null))
+                    {
+                        resolvedProductIds.Add(resolvedProductId!);
+                    }
                 }
             }
-        }
 
-        if (resolvedCount == 0)
-        {
-            // A merge or ingest update changed the rows after projection. Reload them next pass.
+            if (resolvedCount == 0)
+            {
+                // A merge or ingest update changed the rows after projection. Reload them next pass.
+                _lastUnmatchedScan = null;
+                return 0;
+            }
+
             _lastUnmatchedScan = null;
-            return 0;
+            _logger.LogInformation(
+                "Re-tagged {Count}/{Total} wsus/xbox downloads to Xbox titles",
+                resolvedCount, candidateRows.Count);
+
+            // Best-effort: fetch banner art for the newly-resolved products via DisplayCatalog and
+            // store it on the XboxGameMapping (keyed by ProductId). A failure here never blocks the
+            // re-tag - the row already has its GameName.
+            await EnsureBannerArtAsync(db, resolvedProductIds, ct);
         }
-
-        _lastUnmatchedScan = null;
-        _logger.LogInformation(
-            "Re-tagged {Count}/{Total} wsus/xbox downloads to Xbox titles",
-            resolvedCount, candidateRows.Count);
-
-        // Best-effort: fetch banner art for the newly-resolved products via DisplayCatalog and
-        // store it on the XboxGameMapping (keyed by ProductId). A failure here never blocks the
-        // re-tag - the row already has its GameName.
-        await EnsureBannerArtAsync(db, resolvedProductIds, ct);
-
-        await _notifications.NotifyAllAsync(SignalREvents.XboxGameMappingsUpdated, new
+        finally
         {
-            source = "xbox-download-resolution",
-            resolvedCount
-        });
+            // Each group's rename committed on its own, so a cancel or failure in a later group or in
+            // the banner step still leaves renamed rows the open pages must show. On success the
+            // sends follow the banner step, so the mappings list reads the stored art.
+            if (resolvedCount > 0)
+            {
+                await _notifications.NotifyAllAsync(SignalREvents.XboxGameMappingsUpdated, new
+                {
+                    source = "xbox-download-resolution",
+                    resolvedCount
+                });
 
-        // DownloadsRefresh so the dashboard re-pulls the re-tagged rows.
-        await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new
-        {
-            source = "xbox-download-resolution",
-            resolvedCount
-        });
+                // DownloadsRefresh so the dashboard re-pulls the re-tagged rows.
+                await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new SignalRNotifications.HistoryRefresh());
+                await _notifications.NotifyAllAsync(SignalREvents.DownloadHistoryChanged);
+            }
+        }
 
         return resolvedCount;
     }

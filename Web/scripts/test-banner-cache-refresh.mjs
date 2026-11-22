@@ -133,11 +133,20 @@ const { ImageCacheContext } = await import(imageCacheStubUrl);
 const apiStubSource = `
 let calls = 0;
 let held = null;
-let images = { '730': 1 };
+let failures = 0;
+let images = { steam: { '730': 1 } };
 
 export const callCount = () => calls;
 
-/** What the next /available answer reports: each id the server can serve, with its stored version. */
+/** Makes the next /available request fail, as a dropped connection or a 500 does. */
+export const failNextLoad = () => {
+  failures += 1;
+};
+
+/**
+ * What the next /available answer reports: each id the server can serve, grouped by its service,
+ * with its stored version.
+ */
 export const setAvailable = (next) => {
   images = next;
 };
@@ -152,13 +161,17 @@ export const answer = (index, next) => held[index](next);
 export default {
   getAvailableGameImages: () => {
     calls += 1;
+    if (failures > 0) {
+      failures -= 1;
+      return Promise.reject(new Error('the server could not be reached'));
+    }
     if (!held) return Promise.resolve(images);
     return new Promise((resolve) => held.push(resolve));
   }
 };
 `;
 const apiStubUrl = moduleUrl(apiStubSource);
-const { answer, callCount, holdResponses, setAvailable } = await import(apiStubUrl);
+const { answer, callCount, failNextLoad, holdResponses, setAvailable } = await import(apiStubUrl);
 
 const availableImagesUrl = await compileToUrl('../src/hooks/useAvailableGameImages.ts', {
   react: reactStubUrl,
@@ -202,9 +215,9 @@ const loadAvailableImages = async (images, cacheBuster) => {
 
 test('a banner is created at its own version, so one render pass makes one request', async () => {
   resetAvailableGameImages();
-  await loadAvailableImages({ 730: 1756000000 }, 1);
+  await loadAvailableImages({ steam: { 730: 1756000000 } }, 1);
 
-  const view = mount(() => GameImage({ gameAppId: 730, alt: 'a game', onError: ignoreMiss }));
+  const view = mount(() => GameImage({ steamAppId: 730, alt: 'a game', onError: ignoreMiss }));
   view.render();
 
   // The very first src already names the stored version. An element given a versionless URL first
@@ -224,16 +237,31 @@ test('an id advertised in a different case still counts as available', async () 
   // game is advertised as "fortnite". The row checks .has() before it renders anything, so a
   // case-sensitive answer hid a banner whose bytes the server was serving perfectly well. Games with
   // a hex-string id were unaffected, which is what made it look like only some titles broke.
-  const row = await loadAvailableImages({ fortnite: 1756000000, abc123def: 1755000000 }, 42);
+  const row = await loadAvailableImages(
+    { epicgames: { fortnite: 1756000000, abc123def: 1755000000 } },
+    42
+  );
 
-  assert.equal(row.output.has('Fortnite'), true, 'the row would otherwise render no banner at all');
-  assert.equal(row.output.has('fortnite'), true, 'the advertised spelling still matches');
-  assert.equal(row.output.has('abc123def'), true, 'an all-lower id is unaffected');
-  assert.equal(row.output.has('NotStored'), false, 'an id nobody advertised is still absent');
+  assert.equal(
+    row.output.has('epicgames', 'Fortnite'),
+    true,
+    'the row would otherwise render no banner at all'
+  );
+  assert.equal(
+    row.output.has('epicgames', 'fortnite'),
+    true,
+    'the advertised spelling still matches'
+  );
+  assert.equal(row.output.has('epicgames', 'abc123def'), true, 'an all-lower id is unaffected');
+  assert.equal(
+    row.output.has('epicgames', 'NotStored'),
+    false,
+    'an id nobody advertised is still absent'
+  );
 
   // The version has to survive the same mismatch, or the banner is requested at version 0 and the
   // browser is handed a URL it can never keep.
-  assert.equal(row.output.versionOf('Fortnite'), 1756000000);
+  assert.equal(row.output.versionOf('epicgames', 'Fortnite'), 1756000000);
 
   const view = mount(() =>
     GameImage({ epicAppId: 'Fortnite', alt: 'Fortnite', onError: ignoreMiss })
@@ -245,18 +273,18 @@ test('an id advertised in a different case still counts as available', async () 
 
 test('new artwork for one game changes only that banner url', async () => {
   resetAvailableGameImages();
-  const row = await loadAvailableImages({ 730: 1756000000, 440: 1755000000 }, 10);
+  const row = await loadAvailableImages({ steam: { 730: 1756000000, 440: 1755000000 } }, 10);
 
-  const changed = mount(() => GameImage({ gameAppId: 730, alt: 'a game', onError: ignoreMiss }));
+  const changed = mount(() => GameImage({ steamAppId: 730, alt: 'a game', onError: ignoreMiss }));
   const untouched = mount(() =>
-    GameImage({ gameAppId: 440, alt: 'another game', onError: ignoreMiss })
+    GameImage({ steamAppId: 440, alt: 'another game', onError: ignoreMiss })
   );
   changed.render();
   untouched.render();
   const untouchedSrc = untouched.output.props.src;
 
   // A fetch pass replaced one game's header and left the rest alone.
-  setAvailable({ 730: 1756009999, 440: 1755000000 });
+  setAvailable({ steam: { 730: 1756009999, 440: 1755000000 } });
   ImageCacheContext.currentValue = 11;
   row.render();
   await settle();
@@ -276,11 +304,11 @@ test('new artwork for one game changes only that banner url', async () => {
 
 test('a banner that failed to load comes back when its artwork is stored again', async () => {
   resetAvailableGameImages();
-  const row = await loadAvailableImages({ 730: 1756000000 }, 20);
+  const row = await loadAvailableImages({ steam: { 730: 1756000000 } }, 20);
 
   const reportedMisses = [];
   const view = mount(() =>
-    GameImage({ gameAppId: 730, alt: 'a game', onError: (key) => reportedMisses.push(key) })
+    GameImage({ steamAppId: 730, alt: 'a game', onError: (key) => reportedMisses.push(key) })
   );
   view.render();
   assert.equal(view.output.type, 'img', 'the banner renders before anything fails');
@@ -293,7 +321,7 @@ test('a banner that failed to load comes back when its artwork is stored again',
 
   // The fetch pass stored the artwork again, so this app's version moves and the failure is no
   // longer evidence of anything.
-  setAvailable({ 730: 1756111111 });
+  setAvailable({ steam: { 730: 1756111111 } });
   ImageCacheContext.currentValue = 21;
   row.render();
   await settle();
@@ -331,7 +359,7 @@ test('the shared id set is reused while fresh, refetched when stale or bumped, a
   const realNow = Date.now;
   try {
     resetAvailableGameImages();
-    setAvailable({ 730: 1 });
+    setAvailable({ steam: { 730: 1 } });
     ImageCacheContext.currentValue = 7;
     const before = callCount();
 
@@ -345,7 +373,7 @@ test('the shared id set is reused while fresh, refetched when stale or bumped, a
     second.render();
     await settle();
     assert.equal(callCount(), before + 1, 'a mount inside the freshness window does not refetch');
-    assert.ok(second.output.has('730'));
+    assert.ok(second.output.has('steam', '730'));
 
     // Half a minute passes with nothing bumping the version.
     const later = realNow() + 30_001;
@@ -373,6 +401,47 @@ test('the shared id set is reused while fresh, refetched when stale or bumped, a
   }
 });
 
+test('a failed load is fetched again by the next row that mounts at the same cache buster', async () => {
+  resetAvailableGameImages();
+  setAvailable({ steam: { 730: 1 } });
+  failNextLoad();
+  ImageCacheContext.currentValue = 30;
+  const before = callCount();
+
+  const first = mount(() => useAvailableGameImages());
+  first.render();
+  await settle();
+  first.render();
+  assert.equal(callCount(), before + 1, 'the first mount fetches');
+  assert.equal(first.output.has('steam', '730'), false, 'the failed load leaves no banner to draw');
+
+  // The failure was stamped like any load, so only the empty set keeps it from counting as fresh.
+  const second = mount(() => useAvailableGameImages());
+  second.render();
+  await settle();
+  second.render();
+  assert.equal(callCount(), before + 2, 'an empty set is loaded again inside the freshness window');
+  assert.equal(
+    second.output.has('steam', '730'),
+    true,
+    'the row finds its banner once the load succeeds'
+  );
+});
+
+test("one id in two services answers only for each service's own banner", async () => {
+  resetAvailableGameImages();
+  // An Epic app id can equal a Blizzard product code. Each store's game has its own art, so the id
+  // is looked up inside the service that draws the banner and never answers for another store.
+  const row = await loadAvailableImages({ epicgames: { wow: 2 }, blizzard: { wow: 1 } }, 50);
+
+  assert.equal(row.output.has('epicgames', 'wow'), true);
+  assert.equal(row.output.has('blizzard', 'wow'), true);
+  assert.equal(row.output.versionOf('epicgames', 'wow'), 2);
+  assert.equal(row.output.versionOf('blizzard', 'wow'), 1);
+  assert.equal(row.output.has('xbox', 'wow'), false, 'an Xbox game with that id has no banner');
+  assert.equal(row.output.has('riot', 'wow'), false, 'a Riot game with that id has no banner');
+});
+
 test('a response that arrives after a newer one does not put the older set back', async () => {
   resetAvailableGameImages();
   holdResponses();
@@ -393,16 +462,16 @@ test('a response that arrives after a newer one does not put the older set back'
   assert.equal(callCount(), before + 2, 'the newer version issues its own request');
 
   // The newer request answers first, then the older one comes back with what it saw.
-  answer(1, { newer: 2 });
+  answer(1, { steam: { newer: 2 } });
   await settle();
-  answer(0, { older: 1 });
+  answer(0, { steam: { older: 1 } });
   await settle();
 
   // A component mounting now reads the shared set, and it must be the newer pass's.
   const reader = mount(() => useAvailableGameImages());
   reader.render();
   await settle();
-  assert.ok(reader.output.has('newer'), 'the newer pass wins');
-  assert.ok(!reader.output.has('older'), 'the older response must not overwrite it');
+  assert.ok(reader.output.has('steam', 'newer'), 'the newer pass wins');
+  assert.ok(!reader.output.has('steam', 'older'), 'the older response must not overwrite it');
   assert.equal(callCount(), before + 2, 'the newer set is still fresh, so nothing refetches');
 });

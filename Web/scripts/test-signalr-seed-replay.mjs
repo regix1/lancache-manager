@@ -3,11 +3,13 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { HttpClient, HttpResponse } from '@microsoft/signalr';
 import ts from 'typescript';
+import { createRedrawingComponent, redrawingReactUrl } from './redrawing-react.mjs';
 import {
   bindLifted,
   compileToUrl,
   findSoleNode,
   loadNotificationModules,
+  moduleUrl,
   parseSource
 } from './transpile-module.mjs';
 
@@ -25,126 +27,6 @@ import {
  * reload of the run list, while a Close without it leaves the page on its outage state with no new
  * connection and no reload until its 10 s failed-start timer starts one.
  */
-
-const toUrl = (source) => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
-
-/**
- * The smallest React that can run the provider: ordered slots for state, refs, memoized callbacks
- * and values, and effects with cleanup, a render loop that keeps going while a state write dirties
- * it, and an element factory that hands the test the context value the provider published.
- */
-const reactStubSource = `
-let slots = null;
-let cursor = 0;
-let pendingEffects = [];
-let currentRender = null;
-
-export const useState = (initial) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { value: initial, render: currentRender };
-  }
-  const slot = slots[cursor++];
-  const setValue = (next) => {
-    if (Object.is(next, slot.value)) return;
-    slot.value = next;
-    slot.render();
-  };
-  return [slot.value, setValue];
-};
-
-export const useRef = (initial) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { current: initial };
-  }
-  return slots[cursor++];
-};
-
-export const useCallback = (fn, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { fn, deps };
-  }
-  const slot = slots[cursor++];
-  if (deps.some((value, index) => !Object.is(value, slot.deps[index]))) {
-    slot.fn = fn;
-    slot.deps = deps;
-  }
-  return slot.fn;
-};
-
-export const useMemo = (build, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { value: build(), deps };
-    return slots[cursor++].value;
-  }
-  const slot = slots[cursor++];
-  if (deps.some((value, index) => !Object.is(value, slot.deps[index]))) {
-    slot.value = build();
-    slot.deps = deps;
-  }
-  return slot.value;
-};
-
-export const useEffect = (run, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { deps: null, ran: false, cleanup: null };
-  }
-  const slot = slots[cursor++];
-  const changed = !slot.ran || deps.some((value, index) => !Object.is(value, slot.deps[index]));
-  slot.ran = true;
-  slot.deps = deps;
-  if (changed) {
-    pendingEffects.push({ slot, run });
-  }
-};
-
-export const createElement = (type, props, ...children) => ({ type, props, children });
-
-export default { createElement };
-
-export const createComponent = (body) => {
-  const componentSlots = [];
-  const component = { output: null };
-  let dirty = false;
-  let rendering = false;
-
-  const renderOnce = () => {
-    slots = componentSlots;
-    cursor = 0;
-    pendingEffects = [];
-    currentRender = component.render;
-    component.output = body();
-    const effects = pendingEffects;
-    pendingEffects = [];
-    slots = null;
-    currentRender = null;
-    for (const { slot, run } of effects) {
-      if (slot.cleanup) slot.cleanup();
-      slot.cleanup = run() || null;
-    }
-  };
-
-  component.render = () => {
-    if (rendering) {
-      dirty = true;
-      return;
-    }
-    rendering = true;
-    try {
-      do {
-        dirty = false;
-        renderOnce();
-      } while (dirty);
-    } finally {
-      rendering = false;
-    }
-  };
-
-  return component;
-};
-`;
-
-const reactStubUrl = toUrl(reactStubSource);
-const { createComponent } = await import(reactStubUrl);
 
 const state = {
   isAuthenticated: true,
@@ -209,26 +91,26 @@ export class HubConnectionBuilder {
 }
 `;
 
-const authServiceStubUrl = toUrl(`
+const authServiceStubUrl = moduleUrl(`
 export default {
   get isAuthenticated() { return globalThis.signalRSeedTestState.isAuthenticated; }
 };
 `);
 
-const constantsUrl = toUrl(`
+const constantsUrl = moduleUrl(`
 export const SIGNALR_BASE = '/hubs';
 export const APP_EVENTS = { AUTH_SESSION_UPDATED: 'auth-session-updated' };
 `);
 
-const retryPolicyStubUrl = toUrl(`
+const retryPolicyStubUrl = moduleUrl(`
 export class InfiniteBackoffRetryPolicy {
   nextRetryDelayInMilliseconds() { return 1000; }
 }
 `);
 
-const contextTypesStubUrl = toUrl(`export const SignalRContext = { Provider: 'provider' };`);
+const contextTypesStubUrl = moduleUrl(`export const SignalRContext = { Provider: 'provider' };`);
 
-const mockModeStubUrl = toUrl(`
+const mockModeStubUrl = moduleUrl(`
 export const useMockMode = () => ({ mockMode: false, setMockMode: () => undefined });
 `);
 
@@ -252,7 +134,7 @@ const compileProvider = (signalRUrl, retryPolicyUrl) => {
     }
   }).outputText;
   const aliasUrls = {
-    react: reactStubUrl,
+    react: redrawingReactUrl,
     '@microsoft/signalr': signalRUrl,
     '@utils/constants': constantsUrl,
     '@services/auth.service': authServiceStubUrl,
@@ -265,11 +147,11 @@ const compileProvider = (signalRUrl, retryPolicyUrl) => {
     (text, [alias, url]) => text.split(`'${alias}'`).join(`'${url}'`),
     compiled
   );
-  return toUrl(resolved);
+  return moduleUrl(resolved);
 };
 
 const { SignalRProvider } = await import(
-  compileProvider(toUrl(signalRStubSource), retryPolicyStubUrl)
+  compileProvider(moduleUrl(signalRStubSource), retryPolicyStubUrl)
 );
 
 /** Lets the mount timer and the awaits inside setupConnection run before the test looks. */
@@ -281,7 +163,7 @@ const mount = async (body = () => SignalRProvider({ children: null })) => {
   state.connections = [];
   state.windowListeners = new Map();
 
-  const component = createComponent(body);
+  const component = createRedrawingComponent(body);
   component.render();
   await settle();
 
@@ -425,7 +307,7 @@ test('a rebuilt connection does not hand the new connection what the old one sen
  * its keep-alive and server-timeout timers would otherwise hold node open.
  */
 const installedClientUrl = import.meta.resolve('@microsoft/signalr');
-const realClientUrl = toUrl(`
+const realClientUrl = moduleUrl(`
 import { HubConnectionBuilder as InstalledBuilder } from '${installedClientUrl}';
 export { HubConnectionState, LogLevel } from '${installedClientUrl}';
 
@@ -500,7 +382,7 @@ const installedClient = await import(
   )
 );
 const { useReconnectRefetch } = await import(
-  await compileToUrl('../src/hooks/useReconnectRefetch.ts', { react: reactStubUrl })
+  await compileToUrl('../src/hooks/useReconnectRefetch.ts', { react: redrawingReactUrl })
 );
 const { createRunStoreState, nextGeneration } = await loadNotificationModules();
 

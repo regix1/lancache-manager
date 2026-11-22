@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
+import { createRedrawingComponent, redrawingReactUrl } from './redrawing-react.mjs';
 import { compileToUrl, moduleUrl } from './transpile-module.mjs';
 
 /**
@@ -16,136 +17,6 @@ import { compileToUrl, moduleUrl } from './transpile-module.mjs';
  * holds the outage states the connection banner reads: a refused first start retries, an attempt a
  * newer connection replaced stays quiet, and a close of the live connection reads as reconnecting.
  */
-
-/**
- * The smallest React that can run the provider: ordered slots for state, refs, memoized callbacks
- * and values, and effects with cleanup, a render loop that keeps going while a state write dirties
- * it, and an element factory that hands the test the context value the provider published.
- * `strictRemount` replays what React Strict Mode does on mount - every effect torn down and run a
- * second time before any timer fires.
- */
-const reactStubSource = `
-let slots = null;
-let cursor = 0;
-let pendingEffects = [];
-let currentRender = null;
-
-export const useState = (initial) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { value: initial, render: currentRender };
-  }
-  const slot = slots[cursor++];
-  const setValue = (update) => {
-    const next = typeof update === 'function' ? update(slot.value) : update;
-    if (Object.is(next, slot.value)) return;
-    slot.value = next;
-    slot.render();
-  };
-  return [slot.value, setValue];
-};
-
-export const useRef = (initial) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { current: initial };
-  }
-  return slots[cursor++];
-};
-
-export const useCallback = (fn, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { fn, deps };
-  }
-  const slot = slots[cursor++];
-  if (deps.some((value, index) => !Object.is(value, slot.deps[index]))) {
-    slot.fn = fn;
-    slot.deps = deps;
-  }
-  return slot.fn;
-};
-
-export const useMemo = (build, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { value: build(), deps };
-    return slots[cursor++].value;
-  }
-  const slot = slots[cursor++];
-  if (deps.some((value, index) => !Object.is(value, slot.deps[index]))) {
-    slot.value = build();
-    slot.deps = deps;
-  }
-  return slot.value;
-};
-
-export const useEffect = (run, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { isEffect: true, deps: null, ran: false, cleanup: null, run: null };
-  }
-  const slot = slots[cursor++];
-  const changed = !slot.ran || deps.some((value, index) => !Object.is(value, slot.deps[index]));
-  slot.ran = true;
-  slot.deps = deps;
-  if (changed) {
-    pendingEffects.push({ slot, run });
-  }
-};
-
-export const createElement = (type, props, ...children) => ({ type, props, children });
-
-export default { createElement };
-
-export const createComponent = (body) => {
-  const componentSlots = [];
-  const component = { output: null };
-  let dirty = false;
-  let rendering = false;
-
-  const renderOnce = () => {
-    slots = componentSlots;
-    cursor = 0;
-    pendingEffects = [];
-    currentRender = component.render;
-    component.output = body();
-    const effects = pendingEffects;
-    pendingEffects = [];
-    slots = null;
-    currentRender = null;
-    for (const { slot, run } of effects) {
-      if (slot.cleanup) slot.cleanup();
-      slot.run = run;
-      slot.cleanup = run() || null;
-    }
-  };
-
-  component.render = () => {
-    if (rendering) {
-      dirty = true;
-      return;
-    }
-    rendering = true;
-    try {
-      do {
-        dirty = false;
-        renderOnce();
-      } while (dirty);
-    } finally {
-      rendering = false;
-    }
-  };
-
-  component.strictRemount = () => {
-    for (const slot of componentSlots) {
-      if (!slot.isEffect || !slot.run) continue;
-      if (slot.cleanup) slot.cleanup();
-      slot.cleanup = slot.run() || null;
-    }
-  };
-
-  return component;
-};
-`;
-
-const reactStubUrl = moduleUrl(reactStubSource);
-const { createComponent } = await import(reactStubUrl);
 
 const CONNECTED = 'Connected';
 const DISCONNECTED = 'Disconnected';
@@ -277,7 +148,7 @@ const compileProvider = () => {
     }
   }).outputText;
   const aliasUrls = {
-    react: reactStubUrl,
+    react: redrawingReactUrl,
     '@microsoft/signalr': moduleUrl(signalRStubSource),
     '@utils/constants': constantsUrl,
     '@services/auth.service': authServiceStubUrl,
@@ -324,7 +195,7 @@ const mount = ({ holdStart = false, setupRequired = false } = {}) => {
     });
   }
 
-  const component = createComponent(() => SignalRProvider({ children: null }));
+  const component = createRedrawingComponent(() => SignalRProvider({ children: null }));
   component.render();
 
   const published = () => component.output?.props.value;
@@ -534,11 +405,16 @@ test('mock mode switched on and back off mid-handshake leaves one open socket, n
 });
 
 test('a Strict Mode double invoke opens exactly one connection', async () => {
-  const harness = mount();
+  // The handshake is held, so a second setup started while the first socket still opens would build a
+  // second socket.
+  const harness = mount({ holdStart: true });
   harness.strictRemount();
   await settle();
 
   assert.equal(harness.all().length, 1, 'the torn-down first pass must not leave a socket behind');
+  harness.releaseStart();
+  await settle();
+  assert.equal(harness.all().length, 1);
   assert.equal(harness.live().state, CONNECTED);
 });
 

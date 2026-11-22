@@ -15,9 +15,13 @@ import { bindLifted, liftConstArrow } from './transpile-module.mjs';
  */
 
 const TAB = 'src/components/features/user/UserTab.tsx';
-const ROW = 'src/components/features/user/UserListRow.tsx';
+const ROW = 'src/components/common/ListRow.tsx';
 
-const { Root: UserListRow, draw } = await featureTree(ROW, 'UserListRow', { React });
+const { Root: ListRow, draw } = await featureTree(ROW, 'ListRow', {
+  React,
+  useIsDesktop: () => false,
+  Tooltip: inert('Tooltip')
+});
 const StatusDot = inert('StatusDot');
 
 /** The list's account row for `account`, drawn down to plain elements. */
@@ -27,7 +31,7 @@ const drawnRow = (account) => {
     liftConstArrow(TAB, 'accountRow'),
     {
       React,
-      UserListRow,
+      ListRow,
       StatusDot,
       activeSessionsOf: () => [],
       getSessionStatus: () => 'idle',

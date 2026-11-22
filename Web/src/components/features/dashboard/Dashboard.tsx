@@ -206,7 +206,7 @@ const Dashboard: React.FC = () => {
   const {
     gameDetectionData,
     detectionLookup,
-    detectionByName,
+    detectionByKey,
     detectionByService,
     failed: detectionFailed
   } = useGameDetection();
@@ -218,7 +218,7 @@ const Dashboard: React.FC = () => {
   const { selectedEvent: _selectedEvent } = useEvents();
   const { speedSnapshot, activeDownloadCount } = useSpeed();
   const { mockMode } = useMockMode();
-  const { isConnected } = useSignalR();
+  const { isConnected, on, off } = useSignalR();
   // While the connection banner is up it is the one message, so a card still marked failed (a range
   // the outage never let load) shows a blank subtitle, the way the widgets stay blank. A batch whose
   // every section failed (the request itself failed) gets one box at the top of the page instead,
@@ -250,18 +250,22 @@ const Dashboard: React.FC = () => {
     return () => controller.abort();
   }, [mockMode, isConnected]);
 
-  // Listen for in-session eviction-settings saves so the dashboard reflects
-  // the new mode without waiting for a remount.
+  // Listen for eviction-settings saves, this tab's and every other browser's, so the dashboard
+  // reflects the new mode without waiting for a remount.
   useEffect(() => {
-    const handler = (event: Event): void => {
-      const detail = (event as CustomEvent<EvictionSettingsChangedDetail>).detail;
+    const applyMode = (detail: EvictionSettingsChangedDetail): void => {
       setEvictedDataMode(detail.evictedDataMode);
     };
+    const handler = (event: Event): void => {
+      applyMode((event as CustomEvent<EvictionSettingsChangedDetail>).detail);
+    };
     window.addEventListener(EVICTION_SETTINGS_CHANGED_EVENT, handler);
+    on('EvictionSettingsChanged', applyMode);
     return () => {
       window.removeEventListener(EVICTION_SETTINGS_CHANGED_EVENT, handler);
+      off('EvictionSettingsChanged', applyMode);
     };
-  }, []);
+  }, [on, off]);
 
   // Derive evicted count directly from gameDetectionData (is_evicted === true OR partial eviction via evicted_downloads_count > 0)
   const evictedGamesCount = useMemo(
@@ -1255,7 +1259,7 @@ const Dashboard: React.FC = () => {
               loading={loading}
               timeRange={timeRange}
               detectionLookup={detectionLookup}
-              detectionByName={detectionByName}
+              detectionByKey={detectionByKey}
               detectionByService={detectionByService}
             />
           </div>

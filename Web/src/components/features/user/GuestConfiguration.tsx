@@ -16,6 +16,7 @@ import LoadingSpinner from '@components/common/LoadingSpinner';
 import ApiService from '@services/api.service';
 import { assertOk } from '@services/apiError';
 import { getErrorMessage } from '@utils/error';
+import { failedWith } from '@utils/failureAttempt';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import type { DefaultGuestPreferences } from '@hooks/useDefaultGuestPreferences';
@@ -39,9 +40,10 @@ import {
   refreshRateOptions,
   showToast
 } from './types';
-import UserPaneHeader from './UserPaneHeader';
-import UserPaneSection from './UserPaneSection';
-import UserSettingRow from './UserSettingRow';
+import PaneHeader from '@components/common/PaneHeader';
+import PaneSection from '@components/common/PaneSection';
+import PaneSettingRow from '@components/common/PaneSettingRow';
+import SaveBar from '@components/common/SaveBar';
 import { getOnOffOptions } from './onOffOptions';
 import { getTimeFormatOptions, guestTimeFormatKeys } from './timeFormatOptions';
 import {
@@ -50,6 +52,7 @@ import {
   type GuestPrefillConfigResponse
 } from './guestPrefillConfig';
 import { getThreadOptions } from './threadOptions';
+import { MAX_THREAD_VALUE } from '@components/features/prefill/hooks/prefillConstants';
 import { withoutSent } from './draftEdits';
 import './user-settings.css';
 
@@ -178,7 +181,9 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   >({});
   const [saving, setSaving] = useState(false);
   // The first failure of the newest Save, shown above Save until the next Save ends.
-  const [saveFailure, setSaveFailure] = useState<GuestSaveFailure | null>(null);
+  const [saveFailure, setSaveFailure] = useState<(GuestSaveFailure & { attempt: number }) | null>(
+    null
+  );
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [showBulkResetConfirm, setShowBulkResetConfirm] = useState(false);
@@ -677,7 +682,10 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       ...prefillWrites
     ]);
     setSaving(false);
-    setSaveFailure(failures.find((failure: GuestSaveFailure | null) => failure !== null) ?? null);
+    const failure = failures.find(
+      (failure: GuestSaveFailure | null): failure is GuestSaveFailure => failure !== null
+    );
+    setSaveFailure(failure === undefined ? null : failedWith(failure));
   };
 
   // Refresh guest defaults when SignalR reconnects (catches config events missed during disconnect)
@@ -822,7 +830,11 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
                   <EnhancedDropdown
                     options={maxThreadOptions}
                     // '' is the "no limit" option
-                    value={config.maxThreadCount != null ? String(config.maxThreadCount) : ''}
+                    value={
+                      config.maxThreadCount != null
+                        ? String(Math.min(config.maxThreadCount, MAX_THREAD_VALUE))
+                        : ''
+                    }
                     onChange={(value: string) =>
                       handleMaxThreadsChange(service, value === '' ? null : Number(value))
                     }
@@ -858,7 +870,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
 
   return (
     <>
-      <UserPaneHeader
+      <PaneHeader
         title={t('activeSessions.access.title')}
         lines={headerLines}
         actions={
@@ -896,9 +908,9 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
         }
       />
 
-      <div className="users-pane-body">
-        <UserPaneSection title={t('user.panes.sections.guestSignIn')}>
-          <UserSettingRow
+      <div className="pane-body">
+        <PaneSection title={t('user.panes.sections.guestSignIn')}>
+          <PaneSettingRow
             label={t('user.panes.prefs.newGuestsCanSignIn')}
             help={
               <HelpPopover aria-label={t('user.panes.help.lockAria')}>
@@ -912,9 +924,9 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
               value={shownHost.guestModeLocked ? 'off' : 'on'}
               onChange={(value: string) => editHost('guestModeLocked', value !== 'on')}
             />
-          </UserSettingRow>
+          </PaneSettingRow>
           {guestDuration !== null ? (
-            <UserSettingRow
+            <PaneSettingRow
               label={t('user.panes.prefs.sessionLength')}
               help={
                 <HelpPopover aria-label={t('user.panes.help.lengthAria')}>
@@ -922,30 +934,41 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
                 </HelpPopover>
               }
             >
-              {isAdmin && guestDuration.source === 'ui' && shownHost.durationHours !== null && (
-                <Button variant="default" size="md" onClick={() => editHost('durationHours', null)}>
-                  {t('common.reset')}
-                </Button>
-              )}
-              {isAdmin ? (
-                sessionLengthDropdown
-              ) : (
-                <Tooltip content={t('user.guest.guestDurationToggle.adminRequired')} position="top">
-                  {sessionLengthDropdown}
-                </Tooltip>
-              )}
-            </UserSettingRow>
+              {/* One row across the field column: the dropdown alone fills it, and with Reset
+                  beside it the two take equal halves. */}
+              <div className="grid grid-flow-col auto-cols-fr gap-2 w-full max-w-md">
+                {isAdmin && guestDuration.source === 'ui' && shownHost.durationHours !== null && (
+                  <Button
+                    variant="default"
+                    size="md"
+                    onClick={() => editHost('durationHours', null)}
+                  >
+                    {t('common.reset')}
+                  </Button>
+                )}
+                {isAdmin ? (
+                  sessionLengthDropdown
+                ) : (
+                  <Tooltip
+                    content={t('user.guest.guestDurationToggle.adminRequired')}
+                    position="top"
+                  >
+                    {sessionLengthDropdown}
+                  </Tooltip>
+                )}
+              </div>
+            </PaneSettingRow>
           ) : (
             // A failed first read shows only in the host's error box above the pane
             guestDefaultsError === null && (
-              <UserSettingRow label={t('user.panes.prefs.sessionLength')}>
+              <PaneSettingRow label={t('user.panes.prefs.sessionLength')}>
                 <LoadingSpinner inline size="sm" />
-              </UserSettingRow>
+              </PaneSettingRow>
             )
           )}
-        </UserPaneSection>
+        </PaneSection>
 
-        <UserPaneSection
+        <PaneSection
           title={t('user.panes.sections.guestPrefill')}
           help={
             <HelpPopover aria-label={t('user.panes.help.prefillAria')}>
@@ -975,9 +998,9 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
               {prefillServiceRows}
             </>
           )}
-        </UserPaneSection>
+        </PaneSection>
 
-        <UserPaneSection title={t('user.panes.sections.guestSees')}>
+        <PaneSection title={t('user.panes.sections.guestSees')}>
           {/* The rows start at default values, so a failed read shows the box in their place */}
           {defaultPrefsError !== null ? (
             <ErrorBlock
@@ -988,7 +1011,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
             />
           ) : (
             <>
-              <UserSettingRow label={t('user.guest.sections.defaultTheme')}>
+              <PaneSettingRow label={t('user.guest.sections.defaultTheme')}>
                 <span className="user-settings-dropdown">
                   <EnhancedDropdown
                     options={themeOptions}
@@ -998,8 +1021,8 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
                     className="w-full"
                   />
                 </span>
-              </UserSettingRow>
-              <UserSettingRow label={t('user.panes.prefs.refreshRate')}>
+              </PaneSettingRow>
+              <PaneSettingRow label={t('user.panes.prefs.refreshRate')}>
                 <span className="user-settings-dropdown">
                   <EnhancedDropdown
                     options={translatedRefreshRateOptions}
@@ -1009,16 +1032,16 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
                     className="w-full"
                   />
                 </span>
-              </UserSettingRow>
-              <UserSettingRow label={t('user.panes.prefs.mayChangeRate')}>
+              </PaneSettingRow>
+              <PaneSettingRow label={t('user.panes.prefs.mayChangeRate')}>
                 <ToggleSwitch
                   size="md"
                   options={onOffOptions}
                   value={shownHost.refreshRateLocked ? 'off' : 'on'}
                   onChange={(value: string) => editHost('refreshRateLocked', value === 'off')}
                 />
-              </UserSettingRow>
-              <UserSettingRow label={t('user.panes.prefs.timeFormats')}>
+              </PaneSettingRow>
+              <PaneSettingRow label={t('user.panes.prefs.timeFormats')}>
                 <span className="user-settings-dropdown">
                   <MultiSelectDropdown
                     options={timeFormatOptions}
@@ -1032,8 +1055,8 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
                     className="w-full"
                   />
                 </span>
-              </UserSettingRow>
-              <UserSettingRow label={t('user.guest.preferences.sharpCorners.label')}>
+              </PaneSettingRow>
+              <PaneSettingRow label={t('user.guest.preferences.sharpCorners.label')}>
                 <ToggleSwitch
                   size="md"
                   options={onOffOptions}
@@ -1041,8 +1064,8 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
                   disabled={loadingDefaultPrefs}
                   onChange={(value: string) => editPreference('sharpCorners', value === 'on')}
                 />
-              </UserSettingRow>
-              <UserSettingRow label={t('activeSessions.preferencesModal.tooltips')}>
+              </PaneSettingRow>
+              <PaneSettingRow label={t('activeSessions.preferencesModal.tooltips')}>
                 <ToggleSwitch
                   size="md"
                   options={onOffOptions}
@@ -1050,8 +1073,8 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
                   disabled={loadingDefaultPrefs}
                   onChange={(value: string) => editPreference('disableTooltips', value !== 'on')}
                 />
-              </UserSettingRow>
-              <UserSettingRow label={t('user.guest.preferences.datasourceLabels.label')}>
+              </PaneSettingRow>
+              <PaneSettingRow label={t('user.guest.preferences.datasourceLabels.label')}>
                 <ToggleSwitch
                   size="md"
                   options={onOffOptions}
@@ -1061,34 +1084,25 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
                     editPreference('showDatasourceLabels', value === 'on')
                   }
                 />
-              </UserSettingRow>
+              </PaneSettingRow>
             </>
           )}
-        </UserPaneSection>
+        </PaneSection>
       </div>
 
-      <div className="users-save-bar">
-        {saveFailure !== null && (
-          <Alert color="error" title={saveFailure.title}>
-            <p className="text-sm">{getErrorMessage(saveFailure.reason)}</p>
-          </Alert>
-        )}
-        <div className="users-save-bar__row">
-          {hasChanges && (
-            <span className="text-sm text-themed-secondary">{t('user.panes.unsavedChanges')}</span>
-          )}
-          <Button
-            variant="filled"
-            color="primary"
-            className="users-pane-btn"
-            loading={saving}
-            disabled={!hasChanges}
-            onClick={() => void saveGuestAccess()}
-          >
-            {t('common.save')}
-          </Button>
-        </div>
-      </div>
+      <SaveBar
+        dirty={hasChanges}
+        saving={saving}
+        failure={
+          saveFailure === null ? null : (
+            <Alert color="error" title={saveFailure.title} key={saveFailure.attempt}>
+              <p className="text-sm">{getErrorMessage(saveFailure.reason)}</p>
+            </Alert>
+          )
+        }
+        label={t('common.save')}
+        onSave={() => void saveGuestAccess()}
+      />
 
       <ConfirmationModal
         opened={showBulkResetConfirm}

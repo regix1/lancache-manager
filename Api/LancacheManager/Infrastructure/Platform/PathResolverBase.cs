@@ -221,7 +221,7 @@ public abstract class PathResolverBase : IPathResolver
 
     public string GetRustNamedGameRemoverPath(string service)
     {
-        // Each name-keyed service has its own thin binary over the shared named-removal core.
+        // Each named service has its own thin binary over the shared named-removal core.
         // The service string is the owning Downloads.Service identity ("blizzard"/"riot"/"xbox").
         var binary = (service ?? string.Empty).ToLowerInvariant() switch
         {
@@ -245,9 +245,6 @@ public abstract class PathResolverBase : IPathResolver
 
     public string GetRustSpeedTrackerPath() =>
         Path.Combine(AppContext.BaseDirectory, "rust-processor", $"speed_tracker{RustExecutableExtension}");
-
-    public string GetDataProtectionKeysPath() =>
-        Path.Combine(GetSecurityDirectory(), "DataProtection-Keys");
 
     public string GetPostgresCredentialsPath() =>
         Path.Combine(GetConfigDirectory(), "postgres-credentials.json");

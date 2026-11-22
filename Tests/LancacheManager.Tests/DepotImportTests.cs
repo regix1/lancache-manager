@@ -39,7 +39,7 @@ public sealed class DepotImportTests
             initial.Downloads.Add(new Download
             {
                 DepotId = 10,
-                GameAppId = 1,
+                SteamAppId = 1,
                 GameName = "Old owner",
                 GameImageUrl = "https://example.com/old.jpg"
             });
@@ -58,7 +58,7 @@ public sealed class DepotImportTests
         Assert.True(rows.Single(row => row.DepotId == 20).IsOwner);
         Assert.Equal("orphan-resolved", rows.Single(row => row.DepotId == 90).Source);
         var download = await db.Downloads.SingleAsync();
-        Assert.Equal(2, download.GameAppId);
+        Assert.Equal(2, download.SteamAppId);
         Assert.Equal("New owner", download.GameName);
         Assert.Equal(2u, Get<ConcurrentDictionary<uint, uint>>(fixture.Service, "_depotOwners")[10]);
         Assert.True(Get<ConcurrentDictionary<uint, HashSet<uint>>>(fixture.Service, "_depotToAppMappings").ContainsKey(20));
@@ -329,7 +329,7 @@ public sealed class DepotImportTests
         await using (var initial = fixture.Database.Factory.CreateDbContext())
         {
             initial.Downloads.AddRange(
-                new Download { DepotId = 20, GameAppId = 4, GameName = "Removed app", GameImageUrl = "https://example.com/removed.jpg" },
+                new Download { DepotId = 20, SteamAppId = 4, GameName = "Removed app", GameImageUrl = "https://example.com/removed.jpg" },
                 new Download { DepotId = 30 });
             await initial.SaveChangesAsync();
         }
@@ -352,10 +352,10 @@ public sealed class DepotImportTests
         Assert.All(rows.GroupBy(row => row.DepotId), depot => Assert.Single(depot, row => row.IsOwner));
         var downloads = await db.Downloads.AsNoTracking().ToListAsync();
         var crawlOnly = downloads.Single(download => download.DepotId == 30);
-        Assert.Equal(5, crawlOnly.GameAppId);
+        Assert.Equal(5, crawlOnly.SteamAppId);
         Assert.Equal("Crawl only game", crawlOnly.GameName);
         var seeded = downloads.Single(download => download.DepotId == 20);
-        Assert.Equal(4, seeded.GameAppId);
+        Assert.Equal(4, seeded.SteamAppId);
         Assert.Equal("Removed app", seeded.GameName);
         Assert.Equal("https://example.com/removed.jpg", seeded.GameImageUrl);
     }
@@ -367,7 +367,7 @@ public sealed class DepotImportTests
         await fixture.SeedAsync();
         await using (var initial = fixture.Database.Factory.CreateDbContext())
         {
-            initial.Downloads.Add(new Download { DepotId = 10, GameAppId = 1, GameName = "Old owner" });
+            initial.Downloads.Add(new Download { DepotId = 10, SteamAppId = 1, GameName = "Old owner" });
             await initial.SaveChangesAsync();
         }
 
@@ -381,7 +381,7 @@ public sealed class DepotImportTests
             var depot = await afterCrawl.SteamDepotMappings.AsNoTracking().Where(row => row.DepotId == 10).ToListAsync();
             Assert.Equal(7, Assert.Single(depot, row => row.IsOwner).AppId);
             var download = await afterCrawl.Downloads.AsNoTracking().SingleAsync();
-            Assert.Equal(7, download.GameAppId);
+            Assert.Equal(7, download.SteamAppId);
             Assert.Equal("Crawl owner", download.GameName);
         }
 
@@ -393,7 +393,7 @@ public sealed class DepotImportTests
         Assert.Equal(new long[] { 1, 2, 3, 7 }, rows.Select(row => row.AppId).Order());
         Assert.Equal(2, Assert.Single(rows, row => row.IsOwner).AppId);
         var renamed = await db.Downloads.AsNoTracking().SingleAsync();
-        Assert.Equal(2, renamed.GameAppId);
+        Assert.Equal(2, renamed.SteamAppId);
         Assert.Equal("New owner", renamed.GameName);
     }
 
@@ -431,7 +431,7 @@ public sealed class DepotImportTests
         {
             initial.Downloads.Add(new Download
             {
-                DepotId = 10, GameAppId = 2, GameName = "New owner", GameImageUrl = "https://example.com/stored.jpg"
+                DepotId = 10, SteamAppId = 2, GameName = "New owner", GameImageUrl = "https://example.com/stored.jpg"
             });
             await initial.SaveChangesAsync();
         }
@@ -442,7 +442,7 @@ public sealed class DepotImportTests
 
         await using var db = fixture.Database.Factory.CreateDbContext();
         var download = await db.Downloads.AsNoTracking().SingleAsync();
-        Assert.Equal(2, download.GameAppId);
+        Assert.Equal(2, download.SteamAppId);
         Assert.Equal("New owner", download.GameName);
         Assert.Equal("https://example.com/stored.jpg", download.GameImageUrl);
     }
@@ -456,7 +456,7 @@ public sealed class DepotImportTests
         {
             initial.Downloads.Add(new Download
             {
-                DepotId = 555, GameAppId = 555, GameName = "Ingest name", GameImageUrl = "https://example.com/ingest.jpg"
+                DepotId = 555, SteamAppId = 555, GameName = "Ingest name", GameImageUrl = "https://example.com/ingest.jpg"
             });
             await initial.SaveChangesAsync();
         }
@@ -466,7 +466,7 @@ public sealed class DepotImportTests
 
         await using var db = fixture.Database.Factory.CreateDbContext();
         var download = await db.Downloads.AsNoTracking().SingleAsync();
-        Assert.Equal(555, download.GameAppId);
+        Assert.Equal(555, download.SteamAppId);
         Assert.Equal("Ingest name", download.GameName);
         Assert.Equal("https://example.com/ingest.jpg", download.GameImageUrl);
     }
@@ -482,7 +482,7 @@ public sealed class DepotImportTests
         {
             initial.Downloads.Add(new Download
             {
-                DepotId = 10, GameAppId = 1, GameName = "Old owner", GameImageUrl = "https://example.com/old.jpg"
+                DepotId = 10, SteamAppId = 1, GameName = "Old owner", GameImageUrl = "https://example.com/old.jpg"
             });
             await initial.SaveChangesAsync();
         }
@@ -506,7 +506,7 @@ public sealed class DepotImportTests
 
         await using var db = fixture.Database.Factory.CreateDbContext();
         var download = await db.Downloads.AsNoTracking().SingleAsync();
-        Assert.Equal(1, download.GameAppId);
+        Assert.Equal(1, download.SteamAppId);
         Assert.Equal("Old owner", download.GameName);
         Assert.Equal("https://example.com/old.jpg", download.GameImageUrl);
     }
@@ -743,7 +743,7 @@ public sealed class DepotImportTests
 
         await using var db = fixture.Database.Factory.CreateDbContext();
         var named = await db.Downloads.SingleAsync(download => download.Id == id);
-        Assert.Equal(1, named.GameAppId);
+        Assert.Equal(1, named.SteamAppId);
         Assert.Equal("App Builder", named.GameName);
     }
 
@@ -2132,10 +2132,10 @@ public sealed class DepotImportTests
             seed.Downloads.Add(download);
             await seed.SaveChangesAsync();
             id = download.Id;
-            // Depot 10 belongs to app 1, which the store does not answer for. "App 1" is the PICS
-            // placeholder, so neither PICS nor the depot carries a name for it.
+            // Depot 10 belongs to app 1, which the store does not answer for, and its mapping
+            // carries no name, so neither PICS nor the depot names it.
             await seed.SteamDepotMappings.Where(row => row.AppId == 1)
-                .ExecuteUpdateAsync(row => row.SetProperty(mapping => mapping.AppName, "App 1"));
+                .ExecuteUpdateAsync(row => row.SetProperty(mapping => mapping.AppName, (string?)null));
         }
         Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_appNames").TryRemove(1u, out _);
 
@@ -2144,7 +2144,7 @@ public sealed class DepotImportTests
         await using (var db = fixture.Database.Factory.CreateDbContext())
         {
             var unnamed = await db.Downloads.SingleAsync(download => download.Id == id);
-            Assert.Equal(1, unnamed.GameAppId);
+            Assert.Equal(1, unnamed.SteamAppId);
             Assert.Null(unnamed.GameName);
         }
 

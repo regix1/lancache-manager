@@ -38,6 +38,7 @@ import {
 } from '@utils/loginService';
 import { copyText } from '@utils/clipboard';
 import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { getApiUrl } from '@utils/constants';
 import '@/styles/features/access-setup.css';
 
@@ -132,18 +133,21 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
   const [localPassword, setLocalPassword] = useState('');
   const [localConfirm, setLocalConfirm] = useState('');
   const [localErrors, setLocalErrors] = useState<AccountCredentialErrors>(noCredentialErrors);
+  // Moves on every check of the local-password fields, so a check that fails the same way again
+  // is read out.
+  const [localCheckAttempt, setLocalCheckAttempt] = useState(0);
   const [copied, setCopied] = useState<CallbackKind | null>(null);
   const [acknowledged, setAcknowledged] = useState(false);
   const [busy, setBusy] = useState(false);
   // How many accounts the switch to unauthenticated access deletes, as the server counted them when
   // it asked for the confirm; null while that confirm is closed.
   const [wipeCount, setWipeCount] = useState<number | null>(null);
-  const [wipeError, setWipeError] = useState<string | null>(null);
+  const [wipeError, setWipeError] = useState<FailureAttempt | null>(null);
   const shownWipeCount = useHeldValue(wipeCount);
   const [testedId] = useState<string | null>(() => readTestResult().testedId);
-  const [error, setError] = useState<string | null>(() => {
+  const [error, setError] = useState<FailureAttempt | null>(() => {
     const { errorCode } = readTestResult();
-    return errorCode === null ? null : t(loginErrorKey(errorCode));
+    return errorCode === null ? null : { text: t(loginErrorKey(errorCode)), attempt: 0 };
   });
   // Read when a save answers: the fields stay editable while it runs, so a change made meanwhile
   // keeps the page on the form instead of moving on as if that change were saved.
@@ -272,7 +276,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
       scheduleCopiedReset(() => setCopied(null));
       return;
     }
-    setError(t('accessSetup.copyFailed'));
+    setError(failedAttempt(t('accessSetup.copyFailed')));
   };
 
   // Opens the identity service for the pending connection. The page leaves on success; on failure
@@ -289,17 +293,16 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
   const save = async (confirmedCount?: number) => {
     if (busy || modeBlocked) return;
     if (!apiKey.trim()) {
-      setError(t('accessSetup.keyRequired'));
+      setError(failedAttempt(t('accessSetup.keyRequired')));
       return;
     }
     if (needsLocalPassword) {
       const errors = validateAccountCredentials(localUsername, localPassword, localConfirm);
       setLocalErrors(errors);
+      setLocalCheckAttempt((attempt) => attempt + 1);
       if (Object.values(errors).some((failure) => failure !== null)) return;
     }
     setBusy(true);
-    setError(null);
-    setWipeError(null);
     let sent = formValues;
     const editedSince = (): boolean =>
       JSON.stringify(formValuesRef.current) !== JSON.stringify(sent);
@@ -314,9 +317,10 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
         }
         const result = await login(apiKey.trim(), username.trim(), password);
         if (!result.success) {
-          setError(result.message);
+          setError(failedAttempt(result.message));
           return;
         }
+        setError(null);
         // A password retyped while the sign-in ran stays in the box.
         setPassword((current) => (current === password ? '' : current));
         if (resumeTest && pendingTest) changeStep('test');
@@ -327,7 +331,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
         await authService.setMainAdminPassword(apiKey.trim(), localUsername.trim(), localPassword);
         if (editedSince()) {
           await refreshAuth();
-          setError(t('accessSetup.changedWhileSaving'));
+          setError(failedAttempt(t('accessSetup.changedWhileSaving')));
           return;
         }
         setLocalPassword('');
@@ -391,9 +395,10 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
       });
       // The switch was saved, so the confirm's task is done.
       setWipeCount(null);
+      setError(null);
       if (editedSince()) {
         await refreshAuth();
-        setError(t('accessSetup.changedWhileSaving'));
+        setError(failedAttempt(t('accessSetup.changedWhileSaving')));
         return;
       }
       setPassword('');
@@ -417,11 +422,13 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
         failure.body?.stageKey === ACCOUNT_WIPE_CONFIRM_KEY &&
         typeof count === 'number'
       ) {
+        setError(null);
+        setWipeError(null);
         setWipeCount(count);
         return;
       }
-      if (confirmedCount !== undefined) setWipeError(getErrorMessage(failure));
-      else setError(getErrorMessage(failure));
+      if (confirmedCount !== undefined) setWipeError(failedAttempt(getErrorMessage(failure)));
+      else setError(failedAttempt(getErrorMessage(failure)));
     } finally {
       setBusy(false);
     }
@@ -440,11 +447,10 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
       return;
     }
     setBusy(true);
-    setError(null);
     try {
       await startTest(pendingLoginKind);
     } catch (failure: unknown) {
-      setError(getErrorMessage(failure));
+      setError(failedAttempt(getErrorMessage(failure)));
       setBusy(false);
     }
   };
@@ -653,7 +659,11 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
         <Alert color="red" icon={null}>
           <p className="text-sm">{t('accessSetup.wipeConfirm.summary')}</p>
         </Alert>
-        {wipeError !== null && <Alert color="red">{wipeError}</Alert>}
+        {wipeError !== null && (
+          <Alert key={wipeError.attempt} color="red">
+            {wipeError.text}
+          </Alert>
+        )}
       </ConfirmationModal>
       <div className="space-y-5 access-setup">
         {step === 'choose' && (
@@ -845,6 +855,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                     label={t('initialization.adminAccount.usernameLabel')}
                     required
                     error={localErrors.username && t(localErrors.username)}
+                    attempt={localCheckAttempt}
                   >
                     {(field) => (
                       <input
@@ -872,6 +883,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                         setLocalErrors((previous) => ({ ...previous, password: null }));
                       }}
                       error={localErrors.password && t(localErrors.password)}
+                      attempt={localCheckAttempt}
                       autoComplete="new-password"
                       name="password"
                       inputClassName={inputClassName}
@@ -894,6 +906,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                         setLocalErrors((previous) => ({ ...previous, confirmPassword: null }));
                       }}
                       error={localErrors.confirmPassword && t(localErrors.confirmPassword)}
+                      attempt={localCheckAttempt}
                       autoComplete="new-password"
                       name="confirm-password"
                       inputClassName={inputClassName}
@@ -1214,8 +1227,8 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
         )}
 
         {error && (
-          <div role="alert" ref={errorMessage} tabIndex={-1}>
-            <Alert color="error">{error}</Alert>
+          <div ref={errorMessage} tabIndex={-1} key={error.attempt}>
+            <Alert color="error">{error.text}</Alert>
           </div>
         )}
       </div>

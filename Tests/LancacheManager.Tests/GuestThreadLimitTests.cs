@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Services;
+using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Http;
@@ -134,6 +135,68 @@ public sealed class GuestThreadLimitTests : IDisposable
 
         var defaults = Assert.IsType<PrefillDefaultsResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.Equal(2, defaults.MaxThreadLimit);
+    }
+
+    // A panel default saved when the list went to 256 would start a run every daemon refuses, so it reads
+    // as the daemon ceiling, also for an admin, who has no thread limit.
+    [Fact]
+    public async Task PrefillDefaults_StoredAboveTheDaemonCeiling_AnswersTheCeiling()
+    {
+        WriteState(new JsonObject
+        {
+            ["DefaultPrefillMaxConcurrency"] = "256",
+            ["GuestThreadLimitsSeeded"] = true
+        });
+        await using var database = await TestDatabase.CreateAsync();
+        var stateService = CreateStateService(_root);
+        var admin = await AddSessionAsync(database, SessionType.Admin);
+        var controller = CreateSystemController(stateService, NewPreferencesService(database), admin);
+
+        var result = controller.GetPrefillDefaults(null);
+
+        var defaults = Assert.IsType<PrefillDefaultsResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal("128", defaults.MaxConcurrency);
+        Assert.Null(defaults.MaxThreadLimit);
+        Assert.Equal(DaemonStatus.RequestCeiling, defaults.AutoMaxConcurrency);
+    }
+
+    [Fact]
+    public async Task PrefillDefaults_ForAGuest_LowersAutoToTheGuestLimit()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var stateService = CreateStateService(_root);
+        stateService.SetDefaultGuestMaxThreadCount(8);
+        var guest = await AddSessionAsync(database, SessionType.Guest);
+        var controller = CreateSystemController(stateService, NewPreferencesService(database), guest);
+
+        var result = controller.GetPrefillDefaults("steam");
+
+        var defaults = Assert.IsType<PrefillDefaultsResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(8, defaults.MaxThreadLimit);
+        Assert.Equal(8, defaults.AutoMaxConcurrency);
+    }
+
+    // A guest limit saved when the list went to 256 is more than any daemon accepts.
+    [Fact]
+    public async Task PrefillDefaults_ForAGuestLimitStoredAboveTheDaemonCeiling_AnswersTheCeiling()
+    {
+        WriteState(new JsonObject
+        {
+            ["DefaultGuestMaxThreadCount"] = 256,
+            ["DefaultPrefillMaxConcurrency"] = "256",
+            ["GuestThreadLimitsSeeded"] = true
+        });
+        await using var database = await TestDatabase.CreateAsync();
+        var stateService = CreateStateService(_root);
+        var guest = await AddSessionAsync(database, SessionType.Guest);
+        var controller = CreateSystemController(stateService, NewPreferencesService(database), guest);
+
+        var result = controller.GetPrefillDefaults("steam");
+
+        var defaults = Assert.IsType<PrefillDefaultsResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(128, defaults.MaxThreadLimit);
+        Assert.Equal("128", defaults.MaxConcurrency);
+        Assert.Equal(DaemonStatus.RequestCeiling, defaults.AutoMaxConcurrency);
     }
 
     // A value that is not a service id is the caller's mistake, not a server fault.

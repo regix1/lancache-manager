@@ -203,10 +203,7 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
           const id = addNotification({
             type: 'bulk_removal',
             status: 'running',
-            message: t('management.sections.data.gameCacheRemoveAllStarting', {
-              total,
-              defaultValue: 'Removing 0 of {{total}} cached items...'
-            }),
+            message: t('management.sections.data.gameCacheRemoveAllStarting', { total }),
             progress: 0,
             // No operationId → handleCancel special-cases bulk_removal
             // A cache run queues both service and game entries, so its per-item
@@ -247,12 +244,21 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
             const entity = classifyGameFromCacheInfo(game);
             const end = await followBatchItem({
               progressEvent: 'GameRemovalProgress',
-              request: () =>
-                entity.kind === 'epicGame'
-                  ? ApiService.removeEpicGameFromCache(game.game_name)
-                  : entity.kind === 'namedGame'
-                    ? ApiService.removeNamedGameFromCache(entity.service, entity.gameName)
-                    : ApiService.removeGameFromCache(entity.gameAppId),
+              request: async () => {
+                if (entity.kind === 'epicGame') {
+                  if (!entity.epicAppId) {
+                    throw new Error(t(FAILED_TO_REMOVE_GAME_I18N_KEY));
+                  }
+                  return ApiService.removeEpicGameFromCache(game.game_name, entity.epicAppId);
+                }
+                return entity.kind === 'namedGame'
+                  ? ApiService.removeNamedGameFromCache(
+                      entity.service,
+                      entity.gameName,
+                      entity.gameKey
+                    )
+                  : ApiService.removeGameFromCache(entity.steamAppId);
+              },
               ctx,
               onPercent
             });
@@ -281,15 +287,10 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
             updateNotification,
             text: {
               completeKey: 'management.sections.data.gameCacheRemoveAllComplete',
-              completeDefaultValue: 'Removed {{count}} cached items',
               partialFailureKey: 'management.sections.data.gameCacheRemoveAllCompleteWithFailures',
-              partialFailureDefaultValue: 'Removed {{count}} cached items, but {{failed}} failed',
               canceledKey: 'management.sections.data.gameCacheRemoveAllCanceled',
-              canceledDefaultValue: 'Bulk removal canceled after {{count}} items',
               canceledWithFailuresKey:
-                'management.sections.data.gameCacheRemoveAllCanceledWithFailures',
-              canceledWithFailuresDefaultValue:
-                'Bulk removal canceled after {{count}} items, with {{failed}} failures'
+                'management.sections.data.gameCacheRemoveAllCanceledWithFailures'
             }
           });
         }
@@ -333,10 +334,7 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
           const id = addNotification({
             type: 'bulk_removal',
             status: 'running',
-            message: t('management.sections.data.evictionRemoveSelectedStarting', {
-              total,
-              defaultValue: 'Removing 0 of {{total}} evicted items...'
-            }),
+            message: t('management.sections.data.evictionRemoveSelectedStarting', { total }),
             progress: 0,
             // No operationId → handleCancel special-cases bulk_removal
             details: { itemTypes: ['eviction_removal'], itemOperationIds: [] }
@@ -353,8 +351,7 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
             message: t('management.sections.data.evictionRemoveSelectedProgress', {
               current: index,
               total,
-              label,
-              defaultValue: 'Removing {{current}} of {{total}} - {{label}}'
+              label
             }),
             progress: Math.floor(((index - 1) / total) * 100)
           });
@@ -365,7 +362,7 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
             // Dispatch to the per-entity evicted endpoint. Identity logic mirrors
             // StorageSection.confirmPartialEvictedRemoval exactly: Epic games are
             // keyed by epic_app_id, named (Blizzard/Riot/Xbox) games by
-            // (service, gameName), Steam games by game_app_id.
+            // (service, gameKey), Steam games by steam_app_id.
             request: async () => {
               if (entry.kind === 'service') {
                 return ApiService.removeEvictedForService(entry.service.service_name);
@@ -379,9 +376,13 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
                 return ApiService.removeEvictedForEpicGame(game.epic_app_id);
               }
               if (entity.kind === 'namedGame') {
-                return ApiService.removeEvictedForNamedGame(game.service!, game.game_name);
+                return ApiService.removeEvictedForNamedGame(
+                  game.service!,
+                  game.game_name,
+                  entity.gameKey
+                );
               }
-              return ApiService.removeEvictedForGame(game.game_app_id);
+              return ApiService.removeEvictedForGame(game.steam_app_id);
             },
             ctx,
             onPercent
@@ -410,16 +411,11 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
             updateNotification,
             text: {
               completeKey: 'management.sections.data.evictionRemoveSelectedComplete',
-              completeDefaultValue: 'Removed {{count}} evicted items',
               partialFailureKey:
                 'management.sections.data.evictionRemoveSelectedCompleteWithFailures',
-              partialFailureDefaultValue: 'Removed {{count}} evicted items, but {{failed}} failed',
               canceledKey: 'management.sections.data.evictionRemoveSelectedCanceled',
-              canceledDefaultValue: 'Evicted removal canceled after {{count}} items',
               canceledWithFailuresKey:
-                'management.sections.data.evictionRemoveSelectedCanceledWithFailures',
-              canceledWithFailuresDefaultValue:
-                'Evicted removal canceled after {{count}} items, with {{failed}} failures'
+                'management.sections.data.evictionRemoveSelectedCanceledWithFailures'
             }
           });
         }
@@ -519,14 +515,9 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
             updateNotification,
             text: {
               completeKey: 'management.batchSelect.batchComplete',
-              completeDefaultValue: 'Removed {{count}} of {{total}} service logs',
               partialFailureKey: 'management.batchSelect.batchCompleteWithFailures',
-              partialFailureDefaultValue: 'Removed {{count}} service logs, but {{failed}} failed',
               canceledKey: 'management.batchSelect.batchCanceled',
-              canceledDefaultValue: 'Log removal canceled after {{count}} service logs',
-              canceledWithFailuresKey: 'management.batchSelect.batchCanceledWithFailures',
-              canceledWithFailuresDefaultValue:
-                'Log removal canceled after {{count}} service logs, with {{failed}} failures'
+              canceledWithFailuresKey: 'management.batchSelect.batchCanceledWithFailures'
             }
           });
         }

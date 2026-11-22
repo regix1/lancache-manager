@@ -93,7 +93,7 @@ public partial class SteamKit2Service
 
         using var scopedDb = _scopeFactory.CreateScopedDbContext();
         var unmappedCount = await scopedDb.DbContext.Downloads
-            .Where(d => d.DepotId.HasValue && d.GameAppId == null)
+            .Where(d => d.DepotId.HasValue && d.SteamAppId == null)
             .Select(d => d.DepotId!.Value)
             .Distinct()
             .CountAsync(cancellationToken);
@@ -124,12 +124,12 @@ public partial class SteamKit2Service
 
         using var scopedDb = _scopeFactory.CreateScopedDbContext();
 
-        // Every depot the logs have seen. Ownership, not the download's GameAppId, decides what
+        // Every depot the logs have seen. Ownership, not the download's SteamAppId, decides what
         // needs resolving: a download keeps the name it was given at ingest even after the
         // mapping behind it loses its owner row, and the queries that name a depot later - the
         // Rust cache-detection game query, lookup_depot_mapping - all require IsOwner, so such a
         // depot reads as an Unknown Game forever while its download still shows a title.
-        // Selecting on GameAppId == null skipped exactly those depots. The owner filter below
+        // Selecting on SteamAppId == null skipped exactly those depots. The owner filter below
         // is what narrows this list, and it runs in the database over the same depot ids.
         var downloadDepotIdsLong = await scopedDb.DbContext.Downloads
             .Where(d => d.DepotId.HasValue)
@@ -294,7 +294,7 @@ public partial class SteamKit2Service
             // replacing; a download stored with no name gets its name once Steam returns one
             var downloadsNeedingGameInfo = await scopedDb.DbContext.Downloads
                 .Where(d => d.DepotId.HasValue && (
-                    replace || d.GameAppId == null ||
+                    replace || d.SteamAppId == null ||
                     string.IsNullOrEmpty(d.GameImageUrl) ||
                     d.GameName == null))
                 .ToListAsync(cancellationToken);
@@ -303,7 +303,7 @@ public partial class SteamKit2Service
 
             // Batch load all depot mappings upfront to avoid N+1 query pattern
             var depotIds = downloadsNeedingGameInfo
-                .Where(d => d.DepotId.HasValue && (replace || !d.GameAppId.HasValue))
+                .Where(d => d.DepotId.HasValue && (replace || !d.SteamAppId.HasValue))
                 .Select(d => d.DepotId!.Value)
                 .Distinct()
                 .ToList();
@@ -332,7 +332,7 @@ public partial class SteamKit2Service
                 {
                     // Replacing looks the owner up again, but a download is only rewritten once an owner
                     // is found; one with no owner keeps the name it has.
-                    uint? appId = !replace && download.GameAppId.HasValue ? (uint)download.GameAppId.Value : null; // Use existing appId if available
+                    uint? appId = !replace && download.SteamAppId.HasValue ? (uint)download.SteamAppId.Value : null; // Use existing appId if available
 
                     // If no AppId yet, use owner ID from PICS data
                     if (!appId.HasValue && download.DepotId.HasValue)
@@ -375,10 +375,10 @@ public partial class SteamKit2Service
                     {
                         // A store lookup that fails (SteamService.GetGameInfoAsync returns null) must not
                         // blank a download whose app did not change, so its stored name and banner stay.
-                        var sameApp = download.GameAppId == appId.Value;
+                        var sameApp = download.SteamAppId == appId.Value;
                         var storedName = sameApp ? download.GameName : null;
                         var storedImageUrl = sameApp ? download.GameImageUrl : null;
-                        download.GameAppId = appId.Value;
+                        download.SteamAppId = appId.Value;
 
                         // First check if we have a PICS name (works for all apps including redistributables/launchers)
                         var picsName = _appNames.TryGetValue(appId.Value, out var name) ? name : null;
@@ -398,7 +398,7 @@ public partial class SteamKit2Service
                             download.GameImageUrl = gameInfo.HeaderImage;
                             updated++;
                         }
-                        else if (!string.IsNullOrEmpty(picsName) && picsName != $"App {appId.Value}")
+                        else if (!string.IsNullOrEmpty(picsName))
                         {
                             // Use PICS name if Steam Store API failed (e.g., redistributables/launchers)
                             download.GameName = picsName;

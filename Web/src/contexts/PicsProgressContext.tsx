@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, type ReactNode } from 'react';
+import React, { useEffect, useState, useCallback, useRef, type ReactNode } from 'react';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useAuth } from '@contexts/useAuth';
@@ -35,6 +35,8 @@ export const PicsProgressProvider: React.FC<PicsProgressProviderProps> = ({
   // reset. This flag is the one signal that separates "not read yet" from "read, and the answer is
   // no", so it starts set on every page load whether or not a cache was restored.
   const [isLoading, setIsLoading] = useState(true);
+  // The mount, a reconnect and a scan-mode change can overlap; only the newest read writes.
+  const progressRequestRef = useRef(0);
 
   const fetchProgress = async (skipAuthCheck = false) => {
     if (mockMode) {
@@ -47,10 +49,12 @@ export const PicsProgressProvider: React.FC<PicsProgressProviderProps> = ({
       return;
     }
 
+    const request = ++progressRequestRef.current;
     try {
       const response = await fetch('/api/depots/rebuild/progress', ApiService.getFetchOptions());
       if (response.ok) {
         const data: PicsProgress = await response.json();
+        if (request !== progressRequestRef.current) return;
         // The server holds its busy flag while it disconnects from Steam after the crawl has
         // finished, so a completed phase is a finished crawl whatever that flag says.
         const settled: PicsProgress =
@@ -65,7 +69,9 @@ export const PicsProgressProvider: React.FC<PicsProgressProviderProps> = ({
       // silent - a toast on every transient poll failure would be noise, not signal.
       console.error('[PicsProgress] Failed to fetch progress:', error);
     } finally {
-      setIsLoading(false);
+      if (request === progressRequestRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 

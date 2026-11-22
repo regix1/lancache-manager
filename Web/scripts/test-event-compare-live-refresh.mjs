@@ -77,7 +77,9 @@ test('the event list is checked against the event union, which on and off do not
 });
 
 test('every named event schedules the reload instead of fetching straight away', () => {
-  const { subscribed, scheduled, reloads } = runSubscription();
+  const { subscribed: all, scheduled, reloads } = runSubscription();
+  // The failed-reset subscription reloads at once and is checked by its own test.
+  const subscribed = all.filter(({ name }) => eventNames().includes(name));
 
   assert.equal(subscribed.length, 7, 'one subscription per name');
   for (const { handler } of subscribed) {

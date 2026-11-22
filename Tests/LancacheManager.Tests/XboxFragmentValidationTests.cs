@@ -1,4 +1,6 @@
 using LancacheManager.Core.Services.Xbox;
+using LancacheManager.Models;
+using Microsoft.EntityFrameworkCore;
 
 namespace LancacheManager.Tests;
 
@@ -68,23 +70,42 @@ public class XboxFragmentValidationTests
     [Theory]
     [InlineData("wsus", true)]
     [InlineData("xboxlive", true)]
+    // A canonical xbox row whose name was wiped is offered again.
+    [InlineData("xbox", true)]
     [InlineData("steam", false)]
     [InlineData("epicgames", false)]
-    public void CandidateServiceFilter_IncludesXboxCacheServicesOnly(string service, bool expected)
+    public async Task CandidateServiceFilter_IncludesXboxCacheServicesOnly(string service, bool expected)
     {
-        // Mirrors the ResolveDownloadsAsync candidate filter
-        //   EF.Functions.Like(d.Service, "%wsus%") || EF.Functions.Like(d.Service, "%xboxlive%")
-        // which translates to SQL `Service LIKE '%wsus%' OR Service LIKE '%xboxlive%'`. Service tags
-        // are recorded lowercased at ingest, so a `%x%` LIKE is an ordinal substring test; EF.Functions
-        // .Like is translation-only and cannot be invoked client-side, so we assert the equivalent
-        // substring semantics here. A steam row never matches → it can never be relabeled to xbox.
-        // Same lowercase fixtures as the Rust is_xbox_cache_service guard test.
-        bool matches = MatchesXboxCacheServiceFilter(service);
-        Assert.Equal(expected, matches);
-    }
+        // Runs the shipped resolver on PostgreSQL, so its own candidate filter decides. The row's URL
+        // matches a titled pattern, so only the service tag can keep it out: a steam row is never
+        // relabeled as an Xbox game. Same lowercase fixtures as the Rust is_xbox_cache_service guard test.
+        await using var database = await TestDatabase.CreateAsync();
+        await using (var seed = database.Factory.CreateDbContext())
+        {
+            seed.XboxCdnPatterns.Add(new XboxCdnPattern
+            {
+                ProductId = "9NBLGGH537DL",
+                Title = "Halo Infinite",
+                UrlFragment = FilestreamingFragment,
+                CdnHost = "assets.example.test",
+                LastSeenAtUtc = DateTime.UtcNow
+            });
+            seed.Downloads.Add(new Download
+            {
+                Service = service,
+                ClientIp = "127.0.0.1",
+                StartTimeUtc = DateTime.UtcNow.AddMinutes(-10),
+                EndTimeUtc = DateTime.UtcNow.AddMinutes(-5),
+                LastUrl = "http://assets.example.test" + FilestreamingFragment,
+                IsActive = false,
+                CacheHitBytes = 1024
+            });
+            await seed.SaveChangesAsync();
+        }
 
-    // Behavioral mirror of the production `%wsus%` OR `%xboxlive%` LIKE filter (lowercased tags).
-    private static bool MatchesXboxCacheServiceFilter(string service) =>
-        service.Contains("wsus", StringComparison.Ordinal)
-        || service.Contains("xboxlive", StringComparison.Ordinal);
+        Assert.Equal(expected ? 1 : 0, await ResolverUnmatchedScanTests.NewXboxService(database.Options).ResolveDownloadsAsync());
+
+        await using var db = database.Factory.CreateDbContext();
+        Assert.Equal(expected ? "Halo Infinite" : null, (await db.Downloads.SingleAsync()).GameName);
+    }
 }

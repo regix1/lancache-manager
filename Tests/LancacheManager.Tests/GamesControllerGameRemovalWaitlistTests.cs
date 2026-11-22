@@ -7,15 +7,18 @@ using LancacheManager.Configuration;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Core.Services.BattleNet;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using LancacheManager.Infrastructure.Utilities;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -25,6 +28,8 @@ public sealed class GamesControllerGameRemovalWaitlistTests : IDisposable
     private readonly string _root;
     private readonly RecordingOperationWaitlist _queue;
     private readonly GamesController _controller;
+    private readonly IPathResolver _pathResolver;
+    private readonly DatasourceCapabilityService _capabilityService;
 
     public GamesControllerGameRemovalWaitlistTests()
     {
@@ -53,6 +58,8 @@ public sealed class GamesControllerGameRemovalWaitlistTests : IDisposable
             pathResolver,
             NullLogger<DatasourceService>.Instance);
         var capabilityService = new DatasourceCapabilityService(datasourceService);
+        _pathResolver = pathResolver;
+        _capabilityService = capabilityService;
 
         _queue = new RecordingOperationWaitlist(new OperationStartResponse
         {
@@ -70,7 +77,8 @@ public sealed class GamesControllerGameRemovalWaitlistTests : IDisposable
             operationTracker: CreateProxy<IUnifiedOperationTracker>((method, _) => DefaultReturn(method.ReturnType)),
             operationQueue: _queue,
             capabilityService: capabilityService,
-            cacheScanGate: CacheScanGateHarness.Idle());
+            cacheScanGate: CacheScanGateHarness.Idle(),
+            services: new ServiceCollection().BuildServiceProvider());
     }
 
     public void Dispose()
@@ -98,9 +106,10 @@ public sealed class GamesControllerGameRemovalWaitlistTests : IDisposable
         var result = await _controller.RemoveEpicGameFromCacheAsync(
             "Fortnite",
             CancellationToken.None,
-            CacheRemovalScope.CacheFiles);
+            CacheRemovalScope.CacheFiles,
+            epicAppId: "cat-fortnite");
 
-        AssertWaitingGameRemoval(result, ConflictScope.EpicGame("cat-fortnite", "Fortnite"));
+        AssertWaitingGameRemoval(result, ConflictScope.EpicGame("cat-fortnite"));
     }
 
     [Fact]
@@ -110,9 +119,52 @@ public sealed class GamesControllerGameRemovalWaitlistTests : IDisposable
             "blizzard",
             "Diablo IV",
             CancellationToken.None,
-            CacheRemovalScope.CacheFiles);
+            CacheRemovalScope.CacheFiles,
+            gameKey: "fenris");
 
-        AssertWaitingGameRemoval(result, ConflictScope.NamedGame("blizzard", "Diablo IV"));
+        AssertWaitingGameRemoval(result, ConflictScope.NamedGame("blizzard", "fenris"));
+    }
+
+    // A named game is its key: a request without one would select by the title, which two editions share.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public async Task NamedGameRoutes_WithoutAGameKey_AreRefusedAndQueueNothingAsync(string? gameKey)
+    {
+        var cacheController = new CacheController(
+            cacheService: null!,
+            cacheClearingService: null!,
+            corruptionDetectionService: null!,
+            logger: NullLogger<CacheController>.Instance,
+            pathResolver: _pathResolver,
+            notifications: null!,
+            rustProcessHelper: null!,
+            nginxLogRotationService: null!,
+            operationTracker: null!,
+            datasourceService: null!,
+            dbContextFactory: null!,
+            reconciliationService: null!,
+            conflictChecker: null!,
+            operationQueue: _queue,
+            capabilityService: _capabilityService,
+            cacheScanGate: CacheScanGateHarness.Idle(),
+            cacheSizeScan: null!,
+            operationStateService: null!,
+            stateService: null!,
+            services: null!);
+
+        var removal = await _controller.RemoveNamedGameFromCacheAsync(
+            "xbox", "Halo", CancellationToken.None, CacheRemovalScope.CacheFiles, gameKey);
+        var count = await cacheController.StartNamedGameCacheFileCountAsync(
+            "xbox", "Halo", CancellationToken.None, gameKey);
+        var evicted = await cacheController.RemoveEvictedForNamedGameAsync(
+            "xbox", "Halo", CancellationToken.None, gameKey);
+
+        Assert.Equal(
+            new[] { typeof(BadRequestObjectResult), typeof(BadRequestObjectResult), typeof(BadRequestObjectResult) },
+            new[] { removal.GetType(), count.GetType(), evicted.GetType() });
+        Assert.Null(_queue.Type);
     }
 
     [Fact]
@@ -120,7 +172,7 @@ public sealed class GamesControllerGameRemovalWaitlistTests : IDisposable
     {
         var source = ReadSource("Controllers", "Cache", "GamesController.cs");
 
-        Assert.Contains("GameAppId: isNameKeyed ? null : appId", source, StringComparison.Ordinal);
+        Assert.Contains("SteamAppId: isKeyed ? null : appId", source, StringComparison.Ordinal);
         Assert.Contains("EpicAppId: isEpic ? epicAppId : null", source, StringComparison.Ordinal);
         Assert.Contains("GameName: displayName", source, StringComparison.Ordinal);
         Assert.Contains("Service: service", source, StringComparison.Ordinal);
@@ -225,7 +277,8 @@ public sealed class GamesControllerGameRemovalWaitlistTests : IDisposable
             cacheScanGate: CacheScanGateHarness.Idle(),
             cacheSizeScan: null!,
             operationStateService: null!,
-            stateService: null!);
+            stateService: null!,
+            services: null!);
 
         var body = Assert.IsType<AllActiveRemovalsResponse>(Assert.IsType<OkObjectResult>(controller.GetAllActiveRemovals()).Value);
 
@@ -382,7 +435,7 @@ public sealed class GamesControllerGameRemovalWaitlistTests : IDisposable
         var complete = await emitted.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(operationId, complete.OperationId);
-        Assert.Equal(570L, complete.GameAppId);
+        Assert.Equal(570L, complete.SteamAppId);
         Assert.Equal("Dota 2", complete.GameName);
         Assert.Equal(4, complete.FilesDeleted);
         Assert.Equal(2_048L, complete.BytesFreed);
@@ -479,20 +532,20 @@ public sealed class GamesControllerGameRemovalWaitlistTests : IDisposable
                     [
                         new GameCacheInfo
                         {
-                            GameAppId = 570,
+                            SteamAppId = 570,
                             GameName = "Dota 2",
                             Service = "steam"
                         },
                         new GameCacheInfo
                         {
-                            GameAppId = 0,
+                            SteamAppId = 0,
                             GameName = "Fortnite",
                             Service = "epicgames",
                             EpicAppId = "cat-fortnite"
                         },
                         new GameCacheInfo
                         {
-                            GameAppId = 0,
+                            SteamAppId = 0,
                             GameName = "Diablo IV",
                             Service = "blizzard"
                         }
@@ -599,6 +652,7 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
     private readonly StateService _state;
     private readonly Notifications _notificationState;
     private readonly RemovalRustProcessHelper? _rust;
+    private readonly GameCacheDetectionService? _detection;
 
     private RemovalRepairHarness(
         string root,
@@ -609,6 +663,7 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
         StateService state,
         Notifications notificationState,
         RemovalRustProcessHelper? rust,
+        GameCacheDetectionService? detection,
         CacheManagementService manager,
         UnmappedFileRemovalTests.ScriptedImporter importer,
         OperationStateService owner,
@@ -616,6 +671,7 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
         ISignalRNotificationService notifications)
     {
         Importer = importer;
+        _detection = detection;
         _root = root;
         _services = services;
         _lifetime = lifetime;
@@ -722,11 +778,13 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
             processManager,
             tracker);
         RemovalRustProcessHelper? rust = null;
+        GameCacheDetectionService? detection = null;
         var importer = new UnmappedFileRemovalTests.ScriptedImporter();
         if (producerType.HasValue)
         {
             File.WriteAllText(paths.GetRustSteamRemoverPath(), string.Empty);
             File.WriteAllText(paths.GetRustServiceRemoverPath(), string.Empty);
+            File.WriteAllText(paths.GetRustNamedGameRemoverPath("xbox"), string.Empty);
             var contexts = services.GetRequiredService<TestDatabase>().Factory;
             rust = new RemovalRustProcessHelper(
                 root,
@@ -736,6 +794,30 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
                 owner,
                 state,
                 contexts);
+            // A named removal clears the game's detection row after its cache steps.
+            detection = new GameCacheDetectionService(
+                NullLogger<GameCacheDetectionService>.Instance,
+                paths,
+                owner,
+                contexts,
+                new GameCacheDetectionDataService(contexts, NullLogger<GameCacheDetectionDataService>.Instance),
+                evictedDetectionPreservationService: null!,
+                unknownGameResolutionService: null!,
+                rust,
+                notificationService,
+                datasources,
+                capability,
+                tracker,
+                CacheScanGateHarness.Idle(),
+                state,
+                DispatchProxy.Create<IOperationConflictChecker, NullReturningProxy>(),
+                new BattleNetMappingStartupResolveService(
+                    new BattleNetMappingService(
+                        contexts,
+                        notificationService,
+                        tracker,
+                        NullLogger<BattleNetMappingService>.Instance),
+                    NullLogger<BattleNetMappingStartupResolveService>.Instance));
             manager = new CacheManagementService(
                 configuration,
                 NullLogger<CacheManagementService>.Instance,
@@ -750,7 +832,7 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
                 datasources,
                 state,
                 contexts,
-                gameCacheDetectionService: null!,
+                detection,
                 tracker,
                 notificationService,
                 DispatchProxy.Create<ILancacheEnvFileReader, NullReturningProxy>(),
@@ -778,6 +860,7 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
             state,
             notificationState,
             rust,
+            detection,
             manager!,
             importer,
             owner,
@@ -803,15 +886,19 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
             TimeProvider.System);
     }
 
-    /// <summary>A cache controller whose service removal runs on this harness's manager and tracker.</summary>
-    internal CacheController CreateCacheController()
+    /// <summary>
+    /// A cache controller whose service removal runs on this harness's manager and tracker. Given a service provider,
+    /// the controller resolves the prefill daemons from it, as the app hands it its root provider; given a clearing
+    /// service, its cache clears run on it.
+    /// </summary>
+    internal CacheController CreateCacheController(IServiceProvider? services = null, CacheClearingService? clearing = null)
     {
         var paths = DispatchProxy.Create<IPathResolver, Paths>();
         ((Paths)(object)paths).Root = _root;
         var checker = DispatchProxy.Create<IOperationConflictChecker, NullReturningProxy>();
         return new CacheController(
             cacheService: Manager,
-            cacheClearingService: null!,
+            cacheClearingService: clearing!,
             corruptionDetectionService: null!,
             logger: NullLogger<CacheController>.Instance,
             pathResolver: paths,
@@ -828,7 +915,63 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
             cacheScanGate: CacheScanGateHarness.Idle(),
             cacheSizeScan: null!,
             operationStateService: Owner,
-            stateService: new StateService(NullLogger<StateService>.Instance, paths, null!, null!));
+            stateService: new StateService(NullLogger<StateService>.Instance, paths, null!, null!),
+            services: services ?? _services);
+    }
+
+    /// <summary>
+    /// The shipped Games controller over this harness's manager, tracker and detection, with the given wait-queue and
+    /// Steam prefill daemon. Every dependency it asks for comes from one service list, so a dependency added to it
+    /// later still resolves.
+    /// </summary>
+    internal GamesController CreateGamesController(
+        OperationWaitlistService queue, IOperationConflictChecker checker, SteamDaemonService prefillDaemon)
+    {
+        var paths = DispatchProxy.Create<IPathResolver, Paths>();
+        ((Paths)(object)paths).Root = _root;
+        var services = new ServiceCollection()
+            .AddSingleton(_detection!)
+            .AddSingleton((GameDetectionService)RuntimeHelpers.GetUninitializedObject(typeof(GameDetectionService)))
+            .AddSingleton(Manager)
+            .AddSingleton(NotificationService)
+            .AddSingleton(typeof(ILogger<>), typeof(NullLogger<>))
+            .AddSingleton(paths)
+            .AddSingleton<IUnifiedOperationTracker>(Tracker)
+            .AddSingleton(Tracker)
+            .AddSingleton<IOperationWaitlist>(queue)
+            .AddSingleton(checker)
+            .AddSingleton(_capability)
+            .AddSingleton(CacheScanGateHarness.Idle())
+            .AddSingleton(Owner)
+            .AddSingleton(prefillDaemon)
+            .BuildServiceProvider();
+        var controller = ActivatorUtilities.CreateInstance<GamesController>(services);
+        controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = new DefaultHttpContext { RequestServices = services }
+        };
+        return controller;
+    }
+
+    /// <summary>
+    /// A cache clearing service over this harness's datasources, tracker and repair owner, with the given notifications,
+    /// paths, state and conflict check. No cleaner binary is given, so a clear that goes on ends without touching a file.
+    /// </summary>
+    internal CacheClearingService CreateClearingService(
+        ISignalRNotificationService notifications, IPathResolver paths, StateService state, IOperationConflictChecker checker)
+    {
+        return new CacheClearingService(
+            NullLogger<CacheClearingService>.Instance,
+            notifications,
+            new ConfigurationBuilder().Build(),
+            paths,
+            state,
+            rustProcessHelper: null!,
+            _datasources,
+            Tracker,
+            _capability,
+            Owner,
+            checker);
     }
 
     internal RemovalOperationConfig<(int Files, long Bytes)> CreateConfig(
@@ -1011,7 +1154,9 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
             StartedAt = DateTime.UtcNow,
             Target = type == OperationType.ServiceRemoval
                 ? new CacheRepairTarget { Service = "steam" }
-                : new CacheRepairTarget { SteamAppId = 570 },
+                : _rust?.NamedGame is { } named
+                    ? new CacheRepairTarget { Service = named.Service, GameName = named.Name, GameKey = named.Key }
+                    : new CacheRepairTarget { SteamAppId = 570 },
             Removal = new RemovalRepair
             {
                 EntityKey = metrics.EntityKey,
@@ -1090,6 +1235,7 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
         private readonly string _purgeBinary;
         private readonly OperationType _type;
         private readonly OperationStateService _owner;
+        private readonly IPathResolver _paths;
         private readonly TaskCompletionSource _betaProgress =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _release =
@@ -1125,6 +1271,7 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
             _purgeBinary = paths.GetRustLogPurgePath();
             _type = type;
             _owner = owner;
+            _paths = paths;
             State = state;
             Contexts = contexts;
             BetaStage = type == OperationType.GameRemoval
@@ -1142,6 +1289,12 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
 
         /// <summary>Beta's cache step succeeds instead of reporting progress and failing on release.</summary>
         internal bool BetaSucceeds { get; set; }
+
+        /// <summary>
+        /// Set for a named game removal: the launch must run that service's named remover and pass
+        /// the name exactly, as one argument; the repair keeps the game's key.
+        /// </summary>
+        internal (string Service, string Name, string Key)? NamedGame { get; set; }
 
         /// <summary>Runs inside each remover launch, after its arguments are checked.</summary>
         internal Func<int, Task>? OnRemoverRun { get; set; }
@@ -1191,21 +1344,26 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
                 return await PurgeAsync(start, stepHeld, cancellationToken);
             }
 
-            Assert.Equal(_expectedBinary, start.FileName);
+            var expectedBinary = NamedGame is { } namedGame
+                ? _paths.GetRustNamedGameRemoverPath(namedGame.Service)
+                : _expectedBinary;
+            Assert.Equal(expectedBinary, start.FileName);
             AssertOwnedPath(start.FileName);
-            Assert.Equal(_expectedLabel, processLabel);
+            Assert.Equal(
+                NamedGame is null ? _expectedLabel : Path.GetFileNameWithoutExtension(expectedBinary),
+                processLabel);
+            // Every remover takes one entry per argument, never a joined string.
+            Assert.Equal(string.Empty, start.Arguments);
             // The cache step neither rewrites a log nor publishes a replaced one.
-            Assert.DoesNotContain("--stem-positions", start.Arguments, StringComparison.Ordinal);
+            Assert.DoesNotContain("--stem-positions", start.ArgumentList);
             Assert.False(start.Environment.ContainsKey("LANCACHE_LOG_CHECK"));
             Launches.Enqueue(new RemovalLaunch(Purge: false, stepHeld, PurgeInput: null, start.Arguments));
             var run = Interlocked.Increment(ref _runs);
             Assert.InRange(run, 1, 2);
             try
             {
-                var quoted = Regex.Matches(start.Arguments, "\"([^\"]*)\"")
-                    .Select(match => match.Groups[1].Value)
-                    .ToArray();
-                Assert.True(quoted.Length >= 5, start.Arguments);
+                var quoted = RemoverValues([.. start.ArgumentList]);
+                Assert.True(quoted.Length >= 5, string.Join(' ', quoted));
                 foreach (var path in new[] { quoted[0], quoted[1], quoted[3], quoted[4] })
                 {
                     AssertOwnedPath(path);
@@ -1214,7 +1372,7 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
                 var logRoot = Path.GetFullPath(quoted[0]);
                 Assert.Equal(run == 1 ? _alphaLogs : _betaLogs, logRoot);
                 Assert.Equal(
-                    _type == OperationType.GameRemoval ? "570" : "steam",
+                    NamedGame is { } named ? named.Name : _type == OperationType.GameRemoval ? "570" : "steam",
                     quoted[2]);
                 if (OnRemoverRun != null)
                 {
@@ -1273,6 +1431,42 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
                     _betaExit.TrySetResult();
                 }
             }
+        }
+
+        /// <summary>
+        /// The remover's values, read the way its clap parser reads them: before "--" an entry that
+        /// begins with "-" is a flag and an unknown one fails the run; every entry after "--" is a value.
+        /// </summary>
+        private static string[] RemoverValues(string[] arguments)
+        {
+            string[] valueFlags = ["--key-scheme", "--slice-size", "--datasource", "--operation-id", "--game-key"];
+            string[] switches = ["--progress", "-p", "--skip-db-delete", "--count-only"];
+            var values = new List<string>();
+            for (var index = 0; index < arguments.Length; index++)
+            {
+                var entry = arguments[index];
+                if (entry == "--")
+                {
+                    values.AddRange(arguments.Skip(index + 1));
+                    break;
+                }
+                if (!entry.StartsWith('-'))
+                {
+                    values.Add(entry);
+                }
+                else if (valueFlags.Contains(entry))
+                {
+                    index++;
+                    Assert.False(arguments[index].StartsWith('-'), $"clap reads '{arguments[index]}' as a flag, not the value of '{entry}'");
+                }
+                else
+                {
+                    Assert.True(
+                        switches.Contains(entry) || valueFlags.Any(flag => entry.StartsWith(flag + "=", StringComparison.Ordinal)),
+                        $"clap reads '{entry}' as an unknown flag");
+                }
+            }
+            return [.. values];
         }
 
         private async Task<ProcessExecutionResult> PurgeAsync(
@@ -1424,7 +1618,7 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
             {
                 contents = JsonSerializer.Serialize(new CacheManagementService.GameCacheRemovalReport
                 {
-                    GameAppId = 570,
+                    SteamAppId = 570,
                     GameName = "Dota 2",
                     CacheFilesDeleted = filesDeleted,
                     TotalBytesFreed = checked((ulong)bytesFreed),

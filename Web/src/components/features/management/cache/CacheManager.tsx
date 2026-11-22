@@ -16,6 +16,7 @@ import { useCacheScanBlocked } from '@hooks/useCacheScanBlocked';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { DiskObjectActionGate } from '@components/features/management/DiskObjectActionGate';
 import { Alert } from '@components/ui/Alert';
+import Badge from '@components/ui/Badge';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
 import { Button } from '@components/ui/Button';
 import { Tooltip } from '@components/ui/Tooltip';
@@ -31,7 +32,7 @@ import { ActionMenuItem, ActionMenuDangerItem, ActionMenuDivider } from '@compon
 import { EmptyState } from '@components/ui/ManagerCard';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { formatBytes, formatCount, formatRelativeTime } from '@utils/formatters';
-import type { CacheClearCompleteEvent } from '@contexts/SignalRContext/types';
+import { getErrorMessage } from '@utils/error';
 import { useSectionExpanded } from '@hooks/useSectionExpanded';
 
 interface CacheManagerProps {
@@ -57,10 +58,23 @@ const CacheManager: React.FC<CacheManagerProps> = ({
 
   // Rsync availability check
   const [rsyncAvailable, setRsyncAvailable] = useState(false);
+  // Part of the card's load, so a failure shows in the card like the size read's, not as a page
+  // notice that pushes the page on every visit.
+  const [rsyncCheckError, setRsyncCheckError] = useState<string | null>(null);
+  // The mount, reconnect and Retry checks can overlap; only the newest one's answer is drawn.
+  const rsyncProbeSeqRef = useRef(0);
   const probeRsync = useCallback(() => {
-    ApiService.isRsyncAvailable()
-      .then((data: { available: boolean }) => setRsyncAvailable(data.available))
-      .catch((err: unknown) => console.error('Failed to check rsync availability:', err));
+    const seq = ++rsyncProbeSeqRef.current;
+    return ApiService.isRsyncAvailable()
+      .then(({ available }: { available: boolean }) => {
+        if (seq !== rsyncProbeSeqRef.current) return;
+        setRsyncAvailable(available);
+        setRsyncCheckError(null);
+      })
+      .catch((err: unknown) => {
+        if (seq !== rsyncProbeSeqRef.current) return;
+        setRsyncCheckError(getErrorMessage(err));
+      });
   }, []);
   useEffect(() => {
     probeRsync();
@@ -76,10 +90,9 @@ const CacheManager: React.FC<CacheManagerProps> = ({
     hasFetched: hasFetchedCacheSize,
     error: cacheSizeError,
     denialReason: cacheSizeDenialReason,
-    fetchCacheSize,
-    clearCacheSize
+    fetchCacheSize
   } = useCacheSize();
-  const { refreshStats } = useStats();
+  const { cacheInfo: cacheStatus, refreshStats } = useStats();
   const { isAnyRemovalRunning } = useNotifications();
 
   // Derive cache clearing state from notifications (standardized pattern)
@@ -162,24 +175,6 @@ const CacheManager: React.FC<CacheManagerProps> = ({
         return times.preserveFormatted;
     }
   }, [cacheSize, deleteMode]);
-
-  // Listen for cache clear completion to refresh cache size
-  // Note: NotificationsContext handles the operation state via cache_clearing notifications
-  useEffect(() => {
-    if (mockMode) return;
-
-    const handleCacheClearingComplete = (event: CacheClearCompleteEvent) => {
-      if (!event.success || event.canceled) return;
-      // Clear the cached size so it refetches with new values
-      clearCacheSize();
-    };
-
-    signalR.on('CacheClearingComplete', handleCacheClearingComplete);
-
-    return () => {
-      signalR.off('CacheClearingComplete', handleCacheClearingComplete);
-    };
-  }, [mockMode, signalR, clearCacheSize]);
 
   const handleDeleteModeChange = async (newMode: 'preserve' | 'full' | 'rsync') => {
     // Skip if already selected
@@ -281,7 +276,9 @@ const CacheManager: React.FC<CacheManagerProps> = ({
   // Header actions
   const headerActions = (
     <SectionHeaderActions>
-      {cacheSizeError !== null && !sectionExpanded && <SectionErrorChip />}
+      {(cacheSizeError !== null || rsyncCheckError !== null) && !sectionExpanded && (
+        <SectionErrorChip />
+      )}
       <SectionActionsMenu label={t('management.actions.menuLabel')}>
         {(close) => (
           <>
@@ -416,6 +413,11 @@ const CacheManager: React.FC<CacheManagerProps> = ({
                         : t('management.cache.freshScan')}
                     </p>
                     <p className="mgmt-stat__value">{formatRelativeTime(cacheSize.timestamp)}</p>
+                    {cacheStatus?.hasCacheScan && cacheStatus.scanStale && (
+                      <Badge variant="warning" className="self-start">
+                        {t('dashboard.cards.staleScanData')}
+                      </Badge>
+                    )}
                   </div>
                 </div>
               ) : !cacheSizeError ? (
@@ -436,6 +438,14 @@ const CacheManager: React.FC<CacheManagerProps> = ({
                       : t('management.cache.deletionMethods.preserveDesc')}
                 </p>
               </div>
+              {rsyncCheckError && (
+                <ErrorBlock
+                  title={t('management.cache.errors.checkRsync')}
+                  message={rsyncCheckError}
+                  retryLabel={t('common.retry')}
+                  onRetry={probeRsync}
+                />
+              )}
               <div className="mgmt-segment-row">
                 <Tooltip
                   content={cacheReadOnly ? t('management.cache.alerts.readOnly.title') : undefined}

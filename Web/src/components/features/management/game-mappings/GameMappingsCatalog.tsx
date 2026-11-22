@@ -12,10 +12,23 @@ import { EmptyState } from '@components/ui/ManagerCard';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useMockMode } from '@contexts/useMockMode';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
-import type { SignalREventName } from '@contexts/SignalRContext/types';
+import {
+  failedResetIncludes,
+  type DatabaseResetProgressEvent,
+  type DatabaseResetTableId,
+  type SignalREventName
+} from '@contexts/SignalRContext/types';
 import { FormattedDateCell } from '@components/common/FormattedDateTime';
 import { getErrorMessage } from '@utils/error';
 import { themeColorVar, type ColorToken } from '@utils/eventColors';
+
+/** The reset tables whose rows a catalog lists; a failed reset of any of them reads again. */
+const SHOWN_TABLES: readonly DatabaseResetTableId[] = [
+  'EpicGameMappings',
+  'EpicCdnPatterns',
+  'XboxGameMappings',
+  'XboxCdnPatterns'
+];
 
 /**
  * The fields every service's mapping row carries under the same name. The fields that differ
@@ -195,10 +208,18 @@ function GameMappingsCatalog<TMapping extends GameMappingRow>({
     const handleUpdate = () => {
       refreshCatalogRef.current();
     };
+    // A reset sends no event of these tables' own, and a failed one can still have committed its
+    // delete, so both endings read the catalog again.
+    const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
+      if (event.status !== 'completed' && !failedResetIncludes(event, SHOWN_TABLES)) return;
+      refreshCatalogRef.current();
+    };
 
     on(updateEvent, handleUpdate);
+    on('DatabaseResetProgress', handleDatabaseResetProgress);
     return () => {
       off(updateEvent, handleUpdate);
+      off('DatabaseResetProgress', handleDatabaseResetProgress);
     };
   }, [on, off, updateEvent]);
 
@@ -300,7 +321,6 @@ function GameMappingsCatalog<TMapping extends GameMappingRow>({
       title={t(labels.title)}
       icon={Gamepad2}
       iconColor={accentColor}
-      count={stats?.totalGames}
       isExpanded={expanded}
       onToggle={toggleExpanded}
       surface="well"

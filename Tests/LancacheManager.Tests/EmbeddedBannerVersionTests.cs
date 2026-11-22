@@ -19,7 +19,8 @@ namespace LancacheManager.Tests;
 [Collection(nameof(GameImageExecutionLockCollection))]
 public sealed class EmbeddedBannerVersionTests
 {
-    private const string ShippedOnlySlug = "warcraft-ii-battle-net-edition";
+    // Warcraft II: Battle.net Edition's product code.
+    private const string ShippedOnlyKey = "w2bn";
 
     [Fact]
     public async Task AShippedBannerKeepsItsVersionWhenAnImagePassEndsAsync()
@@ -27,7 +28,7 @@ public sealed class EmbeddedBannerVersionTests
         await using var context = CreateContext();
         var controller = CreateController(context);
 
-        var before = await AdvertisedAsync(controller, ShippedOnlySlug);
+        var before = await AdvertisedAsync(controller, ShippedOnlyKey);
 
         // A pass end moves the generation to the current second; wait for it to really move, so
         // the assert below cannot pass merely because both reads fell in the same second.
@@ -40,13 +41,13 @@ public sealed class EmbeddedBannerVersionTests
         }
         Assert.NotEqual(generation, GameImagesController.CacheGeneration);
 
-        var after = await AdvertisedAsync(controller, ShippedOnlySlug);
+        var after = await AdvertisedAsync(controller, ShippedOnlyKey);
 
         Assert.True(before < 0, $"the shipped banner reported {before}, which a stored row could also report");
         Assert.Equal(before, after);
 
         Assert.IsType<FileContentResult>(
-            await controller.GetNameKeyedHeaderImageAsync("blizzard", ShippedOnlySlug, after, CancellationToken.None));
+            await controller.GetKeyedHeaderImageAsync("blizzard", ShippedOnlyKey, after, CancellationToken.None));
         Assert.Equal("public, max-age=31536000, immutable", controller.Response.Headers["Cache-Control"].ToString());
     }
 
@@ -55,7 +56,7 @@ public sealed class EmbeddedBannerVersionTests
     {
         // Overwatch ships a banner and is listed in the Steam map, so Steam's header wins once stored,
         // and a stored copy of its shipped banner is not what the version follows.
-        const string slug = "overwatch";
+        const string gameKey = "pro";
         const string steamAppId = "2357570";
         var steamStoredAtUtc = new DateTime(2026, 9, 2, 8, 0, 0, DateTimeKind.Utc);
         var steamBytes = Enumerable.Repeat((byte)0x33, 6000).ToArray();
@@ -72,7 +73,7 @@ public sealed class EmbeddedBannerVersionTests
             },
             new GameImage
             {
-                AppId = slug,
+                AppId = gameKey,
                 Service = "blizzard",
                 ImageData = Enumerable.Repeat((byte)0x44, 6000).ToArray(),
                 ContentType = "image/jpeg",
@@ -82,11 +83,11 @@ public sealed class EmbeddedBannerVersionTests
         await context.SaveChangesAsync();
         var controller = CreateController(context);
 
-        var advertised = await AdvertisedAsync(controller, slug);
+        var advertised = await AdvertisedAsync(controller, gameKey);
         Assert.Equal(new DateTimeOffset(steamStoredAtUtc).ToUnixTimeSeconds(), advertised);
 
         var served = Assert.IsType<FileContentResult>(
-            await controller.GetNameKeyedHeaderImageAsync("blizzard", slug, advertised, CancellationToken.None));
+            await controller.GetKeyedHeaderImageAsync("blizzard", gameKey, advertised, CancellationToken.None));
         Assert.Equal(steamBytes, served.FileContents);
         Assert.Equal("public, max-age=31536000, immutable", controller.Response.Headers["Cache-Control"].ToString());
     }
@@ -94,18 +95,18 @@ public sealed class EmbeddedBannerVersionTests
     [Fact]
     public void HasEmbeddedBanner_AgreesWithTheBytesTheRouteWouldServe()
     {
-        foreach (var slug in NameKeyedBannerSource.EmbeddedBannerSlugs())
+        foreach (var (_, gameKey) in BannerSource.EmbeddedBannerKeys())
         {
             foreach (var service in new[] { "blizzard", "battle.net", "riot", "xbox", "steam" })
             {
                 Assert.Equal(
-                    NameKeyedBannerSource.TryGetEmbeddedBytesForSlug(service, slug, out _, out _),
-                    NameKeyedBannerSource.HasEmbeddedBanner(service, slug));
+                    BannerSource.TryGetEmbeddedBytesForKey(service, gameKey, out _, out _),
+                    BannerSource.HasEmbeddedBanner(service, gameKey));
             }
         }
 
-        Assert.False(NameKeyedBannerSource.HasEmbeddedBanner("blizzard", "definitely-not-a-real-game"));
-        Assert.False(NameKeyedBannerSource.HasEmbeddedBanner("blizzard", ""));
+        Assert.False(BannerSource.HasEmbeddedBanner("blizzard", "definitely-not-a-real-game"));
+        Assert.False(BannerSource.HasEmbeddedBanner("blizzard", ""));
     }
 
     /// <summary>An empty in-memory database; also used by GameImagesShippedBannerTests.</summary>
@@ -114,12 +115,12 @@ public sealed class EmbeddedBannerVersionTests
             .UseInMemoryDatabase($"embedded-banner-version-{Guid.NewGuid():N}")
             .Options);
 
-    private static async Task<long> AdvertisedAsync(GameImagesController controller, string slug)
+    private static async Task<long> AdvertisedAsync(GameImagesController controller, string gameKey)
     {
         var listed = Assert.IsType<AvailableGameImagesResponse>(
             Assert.IsType<OkObjectResult>(
                 (await controller.GetAvailableImageIdsAsync(CancellationToken.None)).Result).Value);
-        return Assert.Contains(slug, (IDictionary<string, long>)listed.Images);
+        return Assert.Contains(gameKey, (IDictionary<string, long>)listed.Images["blizzard"]);
     }
 
     /// <summary>The image controller over <paramref name="context"/>'s GameImages rows; also used by

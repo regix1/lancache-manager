@@ -1,0 +1,582 @@
+/* ==============================================
+ * SPLIT VIEW: list pane on the left, the picked item on the right
+ * ==============================================
+ *
+ * One card holding a list pane (tools, rows, a footer action) and the picked row's detail pane
+ * (header, sections, Save bar). Below 1024px the page shows one pane at a time.
+ */
+
+/* The panes run to the card's edges, and the Save bar paints the card color across a pane's foot,
+   so the card clips them to its own rounded corners. `clip`, not `hidden`: a hidden overflow makes
+   the card a scroll box, which would stop the phone Save bar sticking to the screen. */
+.split-view-card {
+  overflow: clip;
+}
+
+/* Below 1024px the two panes do not both fit their content, so the page shows one at a time. */
+.split-view {
+  display: block;
+}
+
+.split-view[data-phone-view='list'] .split-view-detail,
+.split-view[data-phone-view='detail'] .split-view-list {
+  display: none;
+}
+
+.split-view-list-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 1rem;
+}
+
+.split-view-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  container-type: inline-size;
+}
+
+/* Each filter is as wide as its word and count plus its 12 px padding, and the spare width is
+   shared out. Equal quarters left "Not counted 5" 5 px from its segment's sides in a 470 px list. */
+.split-view-tools .segmented-control-button {
+  flex: 1 1 auto;
+}
+
+/* Below 28rem the four filters with that room do not fit one row (Clients' English labels need
+   about 410 px with three-digit counts), so they take two rows of equal halves. */
+/* Scoped under .split-view so it outranks the phone's fixed 44 px track in forms.css. */
+@container (max-width: 27.99rem) {
+  .split-view .split-view-tools .segmented-control-container {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    height: auto;
+  }
+}
+
+/* Lists and pickers keep a 12 px gutter for the 8 px scroll rail, so no row's fill runs under it. */
+.split-view-list-scroll > .csb-viewport,
+.clientgroup-ip-picker .csb-viewport {
+  padding-right: 0.75rem;
+}
+
+/* Painted above the pane below it, which is a positioned scroll root, so the back button's 44px
+   touch overlay reaches into the pane head's top padding instead of being covered by it. */
+.split-view-back {
+  position: relative;
+  z-index: 1;
+  padding: 1rem 1rem 0;
+}
+
+@media (min-width: 1024px) {
+  .split-view {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+    /* One height whatever is picked, tall enough for a list of seven rows: a pane taller than
+       this scrolls inside itself, so picking another row never moves the list, its footer, the
+       card's edge or the page scroll. It also fits the window, so a pane's Save footer is on
+       screen without scrolling the page. */
+    height: clamp(30rem, calc(100dvh - 9.5rem), 50rem);
+  }
+
+  .split-view[data-phone-view] .split-view-list {
+    display: block;
+  }
+
+  /* A column, so the pane's scroll takes the split's height. */
+  .split-view[data-phone-view] .split-view-detail {
+    display: flex;
+  }
+
+  /* Both panes fill the split's height and scroll inside it. */
+  .split-view-list {
+    grid-column: span 5;
+    position: relative;
+    min-width: 0;
+  }
+
+  .split-view-list-inner {
+    position: absolute;
+    inset: 0;
+    padding: 1.5rem;
+  }
+
+  .split-view-list-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .split-view-detail {
+    grid-column: span 7;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    border-left: 1px solid var(--theme-border-secondary);
+  }
+
+  .split-view-detail-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+}
+
+/* ---- List rows ---- */
+
+/* The room between a row's words and its hover and selected fill, on all four sides. The Clients
+   and Users lists and the Clients address picker's rows all use it, so the lists match. */
+:root {
+  --list-row-inset: 0.75rem;
+}
+
+.list-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The pinned settings entries and the rows below them would read as one list without it. */
+.list-rows--settings {
+  gap: 0.5rem;
+  padding-bottom: 0.75rem;
+  margin-bottom: 0.75rem;
+  border-bottom: 1px solid var(--theme-border-secondary);
+}
+
+/* The pinned settings entries read as buttons at rest: the fill of the house neutral buttons
+   (.btn-field-surface: the input fill on dark themes, the control surface on light ones, a step
+   lighter on hover), no frame, and the chevron always shown. */
+.list-rows--settings .list-row {
+  background-color: var(--theme-input-bg);
+}
+
+:where([data-theme='light']) .list-rows--settings .list-row {
+  background-color: var(--theme-bg-surface);
+}
+
+.list-rows--settings .list-row:hover,
+.list-rows--settings .list-row:focus-visible {
+  background-color: var(--theme-bg-surface-hover);
+}
+
+.list-rows--settings .list-row[aria-current='true'] {
+  background-color: var(--theme-selected-bg);
+}
+
+.list-rows--settings .list-row__chevron {
+  visibility: visible;
+}
+
+.user-settings-group .list-rows .list-row {
+  width: calc(100% + 2 * var(--list-row-inset));
+  margin-inline: calc(-1 * var(--list-row-inset));
+}
+
+/* A row's checkbox sits over the row's empty 16 px lead column, inside the row's box: names with
+   and without one start on one line, and the row fills while the pointer is on its checkbox. */
+li:has(> .list-row-check) {
+  position: relative;
+}
+
+.list-row-check {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  /* The 24 px hit box centered on the row's 16 px lead column. */
+  left: calc(var(--list-row-inset) - 0.25rem);
+  transform: translateY(-50%);
+}
+
+.list-row-check:hover + .list-row:not([aria-current='true']) {
+  background-color: var(--theme-bg-surface-hover);
+}
+
+.list-row {
+  display: grid;
+  grid-template-columns: 1rem minmax(0, 1fr) 1rem;
+  align-items: center;
+  column-gap: 0.75rem;
+  width: 100%;
+  min-height: 3.5rem;
+  padding: var(--list-row-inset);
+  border: 0;
+  border-radius: var(--theme-border-radius-sm);
+  background: transparent;
+  color: var(--theme-text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.list-row:hover {
+  background-color: var(--theme-bg-surface-hover);
+}
+
+.list-row:focus-visible {
+  outline: 2px solid var(--theme-border-focus);
+  outline-offset: -2px;
+}
+
+.list-row[aria-current='true'] {
+  background-color: var(--theme-selected-bg);
+}
+
+.list-row--quiet {
+  min-height: 3rem;
+}
+
+/* A disabled row reads grayed out by color alone; opacity would also fade the focus ring
+   and the selected fill. The aside and the line under the title are muted already. */
+.list-row--dimmed .mgmt-row__title {
+  color: var(--theme-text-muted);
+}
+
+/* The muted gray falls under 4.5:1 on the hover and selected fills and matches the muted line
+   under it, so on those fills the name steps up to the secondary text color. */
+.list-row--dimmed:hover .mgmt-row__title,
+.list-row--dimmed[aria-current='true'] .mgmt-row__title {
+  color: var(--theme-text-secondary);
+}
+
+.list-row__lead {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.list-row__icon {
+  width: 1rem;
+  height: 1rem;
+  color: var(--theme-text-muted);
+}
+
+.list-row__body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.list-row__title-line {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.list-row__title--quiet {
+  font-size: var(--font-size-base);
+  font-weight: 500;
+  color: var(--theme-text-secondary);
+}
+
+.list-row__aside,
+.list-row__line {
+  font-size: var(--font-size-base);
+  color: var(--theme-text-muted);
+}
+
+.list-row__line {
+  overflow-wrap: anywhere;
+}
+
+/* The chevron marks the picked row by shape as well as fill. On a phone every row opens a
+   page, so every row carries it. */
+.list-row__chevron {
+  width: 1rem;
+  height: 1rem;
+  color: var(--theme-text-muted);
+}
+
+@media (min-width: 1024px) {
+  .list-row__chevron {
+    visibility: hidden;
+  }
+
+  .list-row[aria-current='true'] .list-row__chevron {
+    visibility: visible;
+    color: var(--theme-text-primary);
+  }
+}
+
+.split-view-list-foot {
+  display: flex;
+}
+
+/* ---- Detail pane ---- */
+
+.pane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem;
+  border-bottom: 1px solid var(--theme-border-secondary);
+}
+
+.pane-head:last-child {
+  border-bottom: 0;
+}
+
+/* The text gives way before the actions wrap: a long description line would otherwise push the
+   header's buttons onto a line of their own under it. */
+.pane-head__text {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.pane-head__title {
+  margin: 0;
+  font-size: var(--font-size-xl);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: var(--theme-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.pane-head__line {
+  margin: 0.25rem 0 0;
+  font-size: var(--font-size-base);
+  color: var(--theme-text-secondary);
+}
+
+/* The header's text buttons sit 8px apart, wider than the list rows' 4px action gap. */
+.pane-head .mgmt-row__actions {
+  gap: 0.5rem;
+}
+
+/* Every text button of a detail pane is at least one width: the header's Log out, Revoke, Delete,
+   Disable and Enable, and the metrics row's Reset to default (the Sign-in pane's Change and Remove
+   stack in the field column, so they take its width). 7.75rem holds "Reset to default", the
+   widest of these labels in English and Chinese. */
+.pane-btn,
+.pane-body .metrics-reset-button {
+  min-width: 7.75rem;
+}
+
+/* In a pane the controls start on the label's left edge; the Grafana card's push to the far
+   right would strand Reset to default at the right once the row wraps on a phone. */
+.pane-body .metrics-reset-button {
+  margin-left: 0;
+}
+
+/* Reset to default takes a line of its own under the switch, across the field column, as the
+   Change button above it does: on a phone the two do not fit one line, and one layout at every
+   width keeps Change and Reset the same width. */
+.pane-body .user-settings-field-controls > .metrics-toggle-row {
+  flex-basis: 100%;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.pane-body .metrics-reset-button {
+  align-self: stretch;
+  max-width: 28rem;
+}
+
+.pane-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  padding: 1rem;
+}
+
+.pane-section__title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.25rem;
+  font-size: var(--font-size-lg);
+  font-weight: 600;
+  color: var(--theme-text-primary);
+}
+
+/* A pane section (PaneSection) and its settings (PaneSettingRow). They live here, with the pane,
+   so every page that draws them gets their layout. */
+.user-settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+/* Two sections sit 32px apart, twice the 16px between two settings inside one and well above the
+   12px from a title to its first setting, so each title reads as the start of the next section and
+   not one more line of the section above it. */
+.pane-body > .user-settings-group + .user-settings-group {
+  margin-top: 0.5rem;
+}
+
+/* One setting: its label directly above its controls, at every width and on both the Users and
+   Clients panes. Label left and control at the far right put a switch 300px from its label on a
+   wide pane. */
+.user-settings-field-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+/* Two settings sit 16px apart, twice the 8px between a label and its own control, so each label
+   reads as part of the control under it and not the one above. A setting with a note under it is
+   wrapped with the note, so the wrappers take the same room. */
+.user-settings-field-row + .user-settings-field-row,
+.user-settings-group > div:has(> .user-settings-field-row) + div:has(> .user-settings-field-row) {
+  margin-top: 0.5rem;
+}
+
+.user-settings-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: var(--font-size-base);
+  color: var(--theme-text-primary);
+}
+
+/* The controls line spans the row, so a control sized to the field column stops at the pane's
+   edge on a phone instead of pushing past it. */
+.user-settings-field-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  align-self: stretch;
+}
+
+@media (min-width: 1024px) {
+  .pane-head,
+  .pane-body {
+    padding: 1.5rem;
+  }
+}
+
+@media (max-width: 639.98px) {
+  /* The switch keeps a fixed 40px box, so it gets the 44px touch floor here; buttons already get
+     it from buttons.css and the multi-select from dropdowns.css. */
+  .split-view-card button.rounded-full.h-10 {
+    height: 2.75rem;
+  }
+
+  /* HelpPopover takes no class for its small button, so the help trigger gets the
+     .pointer-target-44 overlay here. */
+  .split-view-card .help-popover-trigger {
+    position: relative;
+  }
+
+  .split-view-card .help-popover-trigger::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 44px;
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
+
+  /* A header text button beside the row menu takes the rest of the header's width. */
+  .pane-head .mgmt-row__actions:has(.pane-btn) {
+    flex: 1 1 100%;
+  }
+
+  .pane-head .mgmt-row__actions > .pane-btn {
+    flex: 1 1 0;
+  }
+
+  /* Each filter segment is its own 44 px target; the shared 44 px overlay from forms.css would
+     reach into the other row of the two-row grid. */
+  .split-view .split-view-tools .segmented-control-container {
+    height: auto;
+  }
+
+  .split-view .split-view-tools .segmented-control-button {
+    min-height: 2.75rem;
+  }
+
+  .split-view .split-view-tools .segmented-control-button::before {
+    content: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .list-row {
+    transition: none;
+  }
+}
+
+/* ---- Save bar ---- */
+
+/* A pane's Save bar. It stays in view while the pane, or below 1024px the page, scrolls, so a change
+   is never left unsaved below the fold; the opaque card color lets the rows scroll under it. It
+   keeps its own place at the end of the pane, so the last control always scrolls clear of it at
+   whatever height its failure Alert gives it. */
+.save-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem;
+  border-top: 1px solid var(--theme-border-secondary);
+  background-color: var(--theme-card-bg);
+}
+
+.save-bar__row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.75rem;
+}
+
+/* Inside a padded pane body the sticky bar reaches the pane's edges, like the Guest access bar,
+   and as the body's last child it covers the body's bottom padding, so the pane does not end
+   below Save. */
+.pane-body > .save-bar {
+  margin-inline: -1rem;
+}
+
+.pane-body > .save-bar:last-child {
+  margin-bottom: -1rem;
+}
+
+@media (min-width: 1024px) {
+  .save-bar {
+    padding-inline: 1.5rem;
+  }
+
+  .pane-body > .save-bar {
+    margin-inline: -1.5rem;
+  }
+
+  .pane-body > .save-bar:last-child {
+    margin-bottom: -1.5rem;
+  }
+}
+
+/* Below 1024px the page scrolls, not the pane, so the pane's scroll box never scrolls there; it
+   clips instead, which makes no scroll box and leaves the bar sticky to the screen's foot. A bar
+   pinned over a fixed 7rem of page end hid the last control once a failed save's Alert made the
+   bar 186px tall. */
+@media (max-width: 1023.98px) {
+  .split-view-detail-scroll > .csb-viewport {
+    overflow-x: clip;
+    overflow-y: visible;
+  }
+}
+
+@media (max-width: 639.98px) {
+  .save-bar__row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.5rem;
+  }
+
+  .save-bar__row .pane-btn {
+    width: 100%;
+  }
+}

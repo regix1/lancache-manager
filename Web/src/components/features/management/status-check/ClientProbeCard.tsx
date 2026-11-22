@@ -21,6 +21,8 @@ const BLOCKED_FALLBACK_COMMANDS = [
 interface ClientProbeCardProps {
   state: ClientProbeState;
   onRetry: () => void;
+  /** True while a Retry's probe runs; the last outcome stays drawn and Retry shows busy. */
+  retrying: boolean;
   /** True when the server sweep heartbeat-verified CLIENT_PROBE_HOST this session. Paired with
    *  an inconclusive/unreachable browser probe, this is the evidence that the browser is using a
    *  different DNS resolver than the network's - see the probeResolverMismatch caveat below. */
@@ -38,6 +40,7 @@ const GLYPH_CLASS_BY_STATUS: Record<ClientProbeStatus, string> = {
 const ClientProbeCard: React.FC<ClientProbeCardProps> = ({
   state,
   onRetry,
+  retrying,
   hostHeartbeatVerified
 }) => {
   const { t } = useTranslation();
@@ -133,7 +136,13 @@ const ClientProbeCard: React.FC<ClientProbeCardProps> = ({
           </div>
         </div>
         {state.status !== 'checking' && state.status !== 'blocked' && (
-          <Button variant="subtle" size="sm" className="flex-shrink-0" onClick={onRetry}>
+          <Button
+            variant="subtle"
+            size="sm"
+            className="flex-shrink-0"
+            onClick={onRetry}
+            loading={retrying}
+          >
             {t(`${keys}.probeRetry`)}
           </Button>
         )}

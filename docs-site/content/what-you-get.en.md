@@ -156,12 +156,12 @@ That covers the daily surface. Management has more tabs behind it - expand below
 <em>Theme - switch between installed themes, import community themes, or upload your own.</em>
 </div>
 
-#### Clients (aliases and exclusions)
+#### Clients (nicknames and rules)
 
 <div align="center" markdown>
-<img alt="Management Clients tab for assigning nicknames and excluding devices from stats" src="../images/management-client-aliases.png" />
+<img alt="Management Clients page with the client list on the left and the selected client's pane on the right" src="../images/management-client-aliases.png" />
 
-<em>Clients - give devices friendly names and exclude machines from the stats.</em>
+<em>Clients - pick a client from the list to give it a nickname and set its rules (Count, Stats only or Hidden). The Prefill traffic and Hostname lookup rows open their own panes.</em>
 </div>
 
 One nickname can cover several IP addresses - handy when a machine dual-boots or moves between wired and wireless and would otherwise show up as separate clients.

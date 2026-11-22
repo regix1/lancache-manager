@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
-import { make, parseSource } from './transpile-module.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
+import { make } from './transpile-module.mjs';
 
 /**
  * With sign-in off every browser runs on one shared session, and the next request of any browser
@@ -17,30 +17,6 @@ import { make, parseSource } from './transpile-module.mjs';
  */
 
 const COMPONENT = 'src/components/features/user/SessionDetail.tsx';
-
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-/** Every name the detail imports, so a stub stands in for any the test does not bind itself. */
-const importedNames = parseSource(COMPONENT)
-  .statements.filter(typescript.isImportDeclaration)
-  .flatMap((declaration) => {
-    const clause = declaration.importClause;
-    if (!clause || clause.isTypeOnly) return [];
-    const names = clause.name ? [clause.name.text] : [];
-    const bindings = clause.namedBindings;
-    if (bindings && typescript.isNamedImports(bindings))
-      names.push(
-        ...bindings.elements
-          .filter((element) => !element.isTypeOnly)
-          .map((element) => element.name.text)
-      );
-    return names;
-  });
 
 const Button = stub('Button');
 const ActionMenuItem = stub('ActionMenuItem');
@@ -97,7 +73,7 @@ const drawnControls = (session) => {
     }
   };
   const Detail = make(COMPONENT, 'SessionDetail', {
-    ...Object.fromEntries(importedNames.map((name) => [name, stub(name)])),
+    ...withStubs(COMPONENT, {}),
     React: { ...React, ...hooks },
     ...hooks,
     Button,

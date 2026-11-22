@@ -85,7 +85,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         var sessionId = await SeedActivePersistentRowAsync(sessionService, expiresAt: DateTime.UtcNow.AddDays(30));
         var gateway = new RecordingContainerGateway();
-        gateway.AddContainer(RunningPersistentContainer(sessionId));
+        gateway.AddContainer(RunningPersistentContainer(sessionId)).Env.Add("PREFILL_MAX_REQUESTS=128");
         s.Daemon = new TestSteamDaemon(
             MakeDeps(database, sessionService, Config(PersistenceMode.FullPersistence, steamEnabled: true), cacheStatusClock: s.Clock),
             gateway,
@@ -148,6 +148,7 @@ public sealed partial class PrefillContainerOrchestrationTests
 
         // The restart finds the same container, which still holds the saved login and reports no drop code.
         var container = RunningPersistentContainer(c.Session.Id, PersistentContainerName(platform), platform);
+        container.Env.Add("PREFILL_MAX_REQUESTS=128");
         var (restarted, restartClient, restartGateway) = await RestartAsync(c, container);
 
         Assert.Equal(c.Session.Id, SessionsOf(restarted).Values.Single(s => s.IsPersistent).Id);
@@ -1249,7 +1250,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         // The restart is after the daemon had reached logged-in and then dropped. The witness is on the row.
         await sessionService.SetLoginStateAsync(sessionId, true, true, false, DateTime.UtcNow, DateTime.UtcNow.AddDays(30));
         var gateway = new RecordingContainerGateway();
-        gateway.AddContainer(RunningPersistentContainer(sessionId));
+        gateway.AddContainer(RunningPersistentContainer(sessionId)).Env.Add("PREFILL_MAX_REQUESTS=128");
         s.Daemon = new TestSteamDaemon(
             MakeDeps(database, sessionService, Config(PersistenceMode.FullPersistence, steamEnabled: true), cacheStatusClock: s.Clock),
             gateway,
@@ -2535,7 +2536,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var contexts = new PooledDbFactory(s.Database);
         var sessions = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
         var gateway = new RecordingContainerGateway();
-        gateway.AddContainer(RunningPersistentContainer(s.Session.Id));
+        gateway.AddContainer(RunningPersistentContainer(s.Session.Id)).Env.Add("PREFILL_MAX_REQUESTS=128");
         r.Daemon = new TestSteamDaemon(
             MakeDeps(contexts, sessions, Config(PersistenceMode.FullPersistence, steamEnabled: true), cacheStatusClock: r.Clock),
             gateway,

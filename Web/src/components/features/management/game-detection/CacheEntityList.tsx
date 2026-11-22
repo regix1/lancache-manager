@@ -4,6 +4,7 @@ import { Search } from 'lucide-react';
 import '../managementSectionContent.css';
 import { Button } from '@components/ui/Button';
 import { Checkbox } from '@components/ui/Checkbox';
+import { EmptyState } from '@components/ui/ManagerCard';
 import { Pagination } from '@components/ui/Pagination';
 import { SearchInput } from '@components/ui/SearchInput';
 import { usePaginatedList } from '@hooks/usePaginatedList';
@@ -114,13 +115,15 @@ function CacheEntityList<TItem>({
       )}
 
       {filteredAndSortedItems.length === 0 && (
-        <div className="text-center py-8 text-themed-muted">
-          <Search className="w-12 h-12 mx-auto mb-3 opacity-50" />
-          <div className="mb-2">{getEmptyMessage(searchQuery)}</div>
-          <Button variant="filled" color="secondary" size="sm" onClick={() => setSearchQuery('')}>
-            {t('management.gameDetection.clearSearch')}
-          </Button>
-        </div>
+        <EmptyState
+          icon={Search}
+          title={getEmptyMessage(searchQuery)}
+          action={
+            <Button variant="filled" color="secondary" size="sm" onClick={() => setSearchQuery('')}>
+              {t('management.gameDetection.clearSearch')}
+            </Button>
+          }
+        />
       )}
 
       {filteredAndSortedItems.length > 0 && (

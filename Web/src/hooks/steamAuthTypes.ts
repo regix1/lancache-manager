@@ -44,4 +44,6 @@ export interface SteamAuthActions {
   resetAuthForm: () => void;
   cancelPendingRequest: () => void;
   cancelLogin?: () => void;
+  /** Opens the code box while Steam keeps waiting for the phone approval. Present only while a code can be taken. */
+  switchToManualCode?: () => void;
 }

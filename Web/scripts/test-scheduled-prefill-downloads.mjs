@@ -94,13 +94,13 @@ const create = () => {
   );
 };
 
-test('the run list separates active runs from newest-first history and cancels the exact run', () => {
-  const cancellations = [];
+test('the run list separates active runs from newest-first history and shows a requested cancel', () => {
   const tree = create()({
-    runs: [run('1', 'canceled'), run('2', 'downloading'), run('3', 'failed')],
-    cancelingRunIds: ['2'],
-    runErrors: { 2: 'Cancellation failed' },
-    onCancel: (id) => cancellations.push(id)
+    runs: [
+      run('1', 'canceled'),
+      { ...run('2', 'downloading'), cancelRequested: true },
+      run('3', 'failed')
+    ]
   });
   const active = walk(tree, card).filter((node) => !node.props.history);
   const history = walk(tree, card).filter((node) => node.props.history);
@@ -113,11 +113,8 @@ test('the run list separates active runs from newest-first history and cancels t
     ['3', '1']
   );
   assert.equal(active[0].props.isCanceling, true);
-  assert.equal(active[0].props.error, 'Cancellation failed');
-  active[0].props.onCancel();
-  assert.deepEqual(cancellations, ['2']);
   assert.equal(
-    history.every((node) => node.props.onCancel === undefined),
+    [...active, ...history].every((node) => node.props.onCancel === undefined),
     true
   );
 });
@@ -132,31 +129,24 @@ test('history starts collapsed and its disclosure retains the accessible open st
   assert.equal(walk(tree, disclosure)[0].props.surface, 'well');
 });
 
-test('run headings use separate count badges for zero and populated lists', () => {
+test('run headings carry no count chip for empty or populated lists', () => {
   const render = create();
   const empty = render({});
-  assert.deepEqual(
-    walk(empty, badge).map((node) => node.children.join('')),
-    ['0']
-  );
-  assert.equal(walk(empty, disclosure)[0].props.count, 0);
+  assert.deepEqual(walk(empty, badge), []);
+  assert.equal(walk(empty, disclosure)[0].props.count, undefined);
   const populated = render({
     runs: [run('1', 'downloading'), run('2', 'canceled'), run('3', 'failed')]
   });
-  assert.deepEqual(
-    walk(populated, badge).map((node) => node.children.join('')),
-    ['1']
-  );
-  assert.equal(walk(populated, disclosure)[0].props.count, 2);
-  assert.ok(walk(populated, badge).every((node) => node.props.className === 'badge-count'));
+  assert.deepEqual(walk(populated, badge), []);
+  assert.equal(walk(populated, disclosure)[0].props.count, undefined);
   assert.equal(walk(populated, disclosure)[0].props.className, undefined);
 });
 
 test('a finished run leaves active downloads and remains available in history', () => {
   const render = create();
-  let cards = walk(render({ runs: [run('1', 'downloading')], onCancel: () => undefined }), card);
+  let cards = walk(render({ runs: [run('1', 'downloading')] }), card);
   assert.equal(cards[0].props.history, undefined);
-  cards = walk(render({ runs: [run('1', 'completed')], onCancel: () => undefined }), card);
+  cards = walk(render({ runs: [run('1', 'completed')] }), card);
   assert.equal(cards.length, 1);
   assert.equal(cards[0].props.history, true);
 });
@@ -167,7 +157,6 @@ test('read-only session runs share history without adding cancellation or dismis
   assert.equal(cards.length, 2);
   assert.equal(cards[0].props.onCancel, undefined);
   assert.equal(cards[1].props.history, true);
-  assert.equal(walk(tree, disclosure)[0].props.count, 1);
   assert.equal(walk(tree, disclosure)[0].props.isExpanded, false);
   assert.doesNotMatch(JSON.stringify(tree), /prefill\.runs\.noActiveHelp/);
 });
@@ -175,7 +164,6 @@ test('read-only session runs share history without adding cancellation or dismis
 test('reported active runs keep loading feedback until their snapshots arrive', () => {
   const render = create();
   const missing = render({ activeCount: 2 });
-  assert.deepEqual(walk(missing, badge)[0].children, ['2']);
   assert.equal(
     walk(missing, 'p').some((node) => node.props.role === 'status'),
     true

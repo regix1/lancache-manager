@@ -11,14 +11,14 @@
 /// drift. Do NOT duplicate the catalog data anywhere else.
 ///
 /// Resolution for a `/tpr/<seg>/` segment (lowercased):
-///   1. `products[seg]`  -> game display name
-///   2. `aliases[seg]`   -> game display name (extension point for CDN paths
-///      that diverge from the Ribbit product slug)
-///   3. `seg ∈ shared`   -> the shared label ("Battle.net (shared)") for
-///      product-agnostic paths (configs/agent/catalogs/...)
+///   1. `products[seg]`  -> product code `seg` and its game display name
+///   2. `aliases[seg]`   -> the product code a CDN path that diverges from the
+///      Ribbit product slug belongs to, named by `products[code]`
+///   3. `seg ∈ shared`   -> the shared code ("shared") and label ("Battle.net (shared)")
+///      for product-agnostic paths (configs/agent/catalogs/...)
 ///   4. otherwise        -> unresolved (caller leaves `GameName` NULL)
 ///
-/// There is no integer app id, so `Downloads.GameAppId`/`DepotId` stay NULL for
+/// There is no integer app id, so `Downloads.SteamAppId`/`DepotId` stay NULL for
 /// Blizzard rows.
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -33,6 +33,8 @@ const TACT_PRODUCTS_JSON: &str = include_str!("../tact_products.json");
 struct RawCatalog {
     #[serde(rename = "sharedLabel")]
     shared_label: String,
+    #[serde(rename = "sharedCode")]
+    shared_code: String,
     products: HashMap<String, String>,
     #[serde(default)]
     aliases: HashMap<String, String>,
@@ -43,9 +45,10 @@ struct RawCatalog {
 /// Parsed, lowercase-normalized catalog used for lookups.
 struct Catalog {
     shared_label: String,
-    /// Merged product + alias map (lowercased keys) -> game display name.
+    shared_code: String,
+    /// Merged product + alias map (lowercased keys) -> (product code, game display name).
     /// Products take precedence over aliases on key collision.
-    games: HashMap<String, String>,
+    games: HashMap<String, (String, String)>,
     /// Lowercased product-agnostic shared segments.
     shared: HashSet<String>,
 }
@@ -53,10 +56,12 @@ struct Catalog {
 /// The resolution outcome for a `/tpr/<seg>/` segment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TactResolution {
-    /// Resolved to a concrete game display name (products or aliases).
-    Game(String),
-    /// A product-agnostic shared path (configs/agent/catalogs/...) -> shared label.
-    Shared(String),
+    /// Resolved to a concrete game: its product code (the key the Battle.net daemon uses) and
+    /// display name. An alias CDN path resolves to the product it names.
+    Game { code: String, name: String },
+    /// A product-agnostic shared path (configs/agent/catalogs/...) -> the shared code (its key) and
+    /// the shared label.
+    Shared { code: String, name: String },
     /// Unknown segment - caller leaves the row generic / GameName NULL.
     Unknown,
 }
@@ -69,18 +74,25 @@ fn catalog() -> &'static Catalog {
             .expect("embedded tact_products.json is malformed");
 
         // Aliases first, then products, so a product slug always wins on collision.
-        let mut games: HashMap<String, String> = HashMap::new();
-        for (code, name) in raw.aliases {
-            games.insert(code.to_lowercase(), name);
+        let mut games: HashMap<String, (String, String)> = HashMap::new();
+        for (path, code) in raw.aliases {
+            let name = raw
+                .products
+                .get(&code)
+                .expect("embedded tact_products.json alias names no product")
+                .clone();
+            games.insert(path.to_lowercase(), (code.to_lowercase(), name));
         }
         for (code, name) in raw.products {
-            games.insert(code.to_lowercase(), name);
+            let code = code.to_lowercase();
+            games.insert(code.clone(), (code, name));
         }
 
         let shared: HashSet<String> = raw.shared.into_iter().map(|s| s.to_lowercase()).collect();
 
         Catalog {
             shared_label: raw.shared_label,
+            shared_code: raw.shared_code,
             games,
             shared,
         }
@@ -127,11 +139,17 @@ pub fn resolve_tact_segment(segment: &str) -> TactResolution {
     let seg = segment.to_lowercase();
     let cat = catalog();
 
-    if let Some(name) = cat.games.get(&seg) {
-        return TactResolution::Game(name.clone());
+    if let Some((code, name)) = cat.games.get(&seg) {
+        return TactResolution::Game {
+            code: code.clone(),
+            name: name.clone(),
+        };
     }
     if cat.shared.contains(&seg) {
-        return TactResolution::Shared(cat.shared_label.clone());
+        return TactResolution::Shared {
+            code: cat.shared_code.clone(),
+            name: cat.shared_label.clone(),
+        };
     }
     TactResolution::Unknown
 }
@@ -139,6 +157,13 @@ pub fn resolve_tact_segment(segment: &str) -> TactResolution {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn game(code: &str, name: &str) -> TactResolution {
+        TactResolution::Game {
+            code: code.to_string(),
+            name: name.to_string(),
+        }
+    }
 
     #[test]
     fn extract_tact_product_falls_back_to_catalog_known_path_root() {
@@ -149,8 +174,15 @@ mod tests {
         );
         assert_eq!(
             resolve_tact_segment("cortez"),
-            TactResolution::Game("Call of Duty: Black Ops 6".to_string())
+            game("btlr", "Call of Duty: Black Ops 6")
         );
+    }
+
+    #[test]
+    fn alias_paths_resolve_to_the_product_code_they_name() {
+        assert_eq!(resolve_tact_segment("hs"), game("hsb", "Hearthstone"));
+        assert_eq!(resolve_tact_segment("ovw"), game("pro", "Overwatch"));
+        assert_eq!(resolve_tact_segment("SC2"), game("s2", "StarCraft II"));
     }
 
     #[test]
@@ -208,45 +240,28 @@ mod tests {
     fn resolve_known_products() {
         assert_eq!(
             resolve_tact_segment("wow"),
-            TactResolution::Game("World of Warcraft".to_string())
+            game("wow", "World of Warcraft")
         );
-        assert_eq!(
-            resolve_tact_segment("fenris"),
-            TactResolution::Game("Diablo IV".to_string())
-        );
-        assert_eq!(
-            resolve_tact_segment("pro"),
-            TactResolution::Game("Overwatch".to_string())
-        );
+        assert_eq!(resolve_tact_segment("fenris"), game("fenris", "Diablo IV"));
+        assert_eq!(resolve_tact_segment("pro"), game("pro", "Overwatch"));
         // case-insensitive
-        assert_eq!(
-            resolve_tact_segment("S2"),
-            TactResolution::Game("StarCraft II".to_string())
-        );
+        assert_eq!(resolve_tact_segment("S2"), game("s2", "StarCraft II"));
         assert_eq!(
             resolve_tact_segment("odin"),
-            TactResolution::Game("Call of Duty: Modern Warfare (2019)".to_string())
+            game("odin", "Call of Duty: Modern Warfare (2019)")
         );
-        assert_eq!(
-            resolve_tact_segment("auks"),
-            TactResolution::Game("Call of Duty".to_string())
-        );
+        assert_eq!(resolve_tact_segment("auks"), game("auks", "Call of Duty"));
     }
 
     #[test]
     fn resolve_shared_segments() {
-        assert_eq!(
-            resolve_tact_segment("configs"),
-            TactResolution::Shared("Battle.net (shared)".to_string())
-        );
-        assert_eq!(
-            resolve_tact_segment("agent"),
-            TactResolution::Shared("Battle.net (shared)".to_string())
-        );
-        assert_eq!(
-            resolve_tact_segment("catalogs"),
-            TactResolution::Shared("Battle.net (shared)".to_string())
-        );
+        let shared = TactResolution::Shared {
+            code: "shared".to_string(),
+            name: "Battle.net (shared)".to_string(),
+        };
+        assert_eq!(resolve_tact_segment("configs"), shared);
+        assert_eq!(resolve_tact_segment("agent"), shared);
+        assert_eq!(resolve_tact_segment("catalogs"), shared);
     }
 
     #[test]

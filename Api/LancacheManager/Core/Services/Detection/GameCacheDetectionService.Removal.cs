@@ -2,9 +2,9 @@ namespace LancacheManager.Core.Services;
 
 public partial class GameCacheDetectionService
 {
-    public async Task RemoveGameFromCacheAsync(long gameAppId)
+    public async Task RemoveGameFromCacheAsync(long steamAppId)
     {
-        await _detectionDataService.RemoveGameFromCacheAsync(gameAppId);
+        await _detectionDataService.RemoveGameFromCacheAsync(steamAppId);
         InvalidateDetectionCache();
     }
 
@@ -14,15 +14,15 @@ public partial class GameCacheDetectionService
         InvalidateDetectionCache();
     }
 
-    public async Task RemoveNamedGameFromCacheAsync(string service, string gameName)
+    public async Task RemoveNamedGameFromCacheAsync(string service, string gameKey)
     {
-        await _detectionDataService.RemoveNamedGameFromCacheAsync(service, gameName);
+        await _detectionDataService.RemoveNamedGameFromCacheAsync(service, gameKey);
         InvalidateDetectionCache();
     }
 
-    public async Task RemoveEpicGameFromCacheAsync(string gameName)
+    public async Task RemoveEpicGameFromCacheAsync(string epicAppId)
     {
-        await _detectionDataService.RemoveEpicGameFromCacheAsync(gameName);
+        await _detectionDataService.RemoveEpicGameFromCacheAsync(epicAppId);
         InvalidateDetectionCache();
     }
 }

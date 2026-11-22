@@ -107,7 +107,7 @@ Only the LANCache account that saved a Steam, Epic, or Xbox login can reuse it.
 - **Presets or hand-picked games.** Presets are **All**, **Recent**, and **Top**. Epic has no Recent because its API exposes no last-played data. Battle.net and Riot are All-only. Games selected for a schedule override its preset.
 - **New schedule history.** "Last run: Never" remains until that saved schedule finishes its first run. Its next run is predicted from its interval.
 - **Target platforms.** Only Steam supports the Windows, Linux, and macOS depot filter. Windows is the default.
-- **Download controls.** Force re-download is off by default. Connections can be **Auto** or **Fixed** from 1 through 256. Run notifications are **All runs**, **Manual only**, **Silent**, or **Hidden**.
+- **Download controls.** Force re-download is off by default. Connections can be **Auto** or **Fixed** from 1 through 128. **Auto** starts at 30 connections in total, adds connections while the measured download speed keeps rising and removes them when it stops, and splits that total across the Auto prefills running at the same time, again whenever one starts or ends. A prefill set to a fixed number keeps that number, and Auto gives way to it: Auto measures the speed of every prefill running, so when fixed prefills already fill the link, Auto drops to 4 connections per Auto prefill and climbs again when the link has room. Run notifications are **All runs**, **Manual only**, **Silent**, or **Hidden**.
 
 Defaults and limits:
 
@@ -118,7 +118,7 @@ Defaults and limits:
 | Persistent login validity | 90 days |
 | No-progress cutoff (per scheduled run) | 30 minutes |
 | Force download | Off |
-| Max concurrency | Auto (fixed: 1-256) |
+| Max concurrency | Auto (fixed: 1-128) |
 | Longest single service run | 12 hours |
 
 The rest of the Schedules page works the same way for every background service - log rotation, eviction scans, game detection, cache snapshots, and more. Each service is a row with its own interval and a run control at the end. There's an **Xbox Game Mapping** row too, so the Xbox catalog can refresh on its own schedule.

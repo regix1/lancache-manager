@@ -1,5 +1,7 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
@@ -53,6 +55,7 @@ public sealed class RestoredRemovalFailureKeyTests
         Assert.False(complete.Success);
         Assert.Equal(RefusalKey, complete.StageKey);
         Assert.Null(complete.Error);
+        Assert.Equal(epic ? "epic-fortnite" : null, complete.EpicAppId);
     }
 
     [Fact]
@@ -79,6 +82,47 @@ public sealed class RestoredRemovalFailureKeyTests
         Assert.Equal("The cache disk went away", game.Context!["errorDetail"]);
     }
 
+    [Theory]
+    [InlineData("steam")]
+    [InlineData("epic")]
+    [InlineData("named")]
+    public async Task ARestoredGameRemovalThatFinishesNamesItsCountsAsync(string kind)
+    {
+        var repair = kind switch
+        {
+            "steam" => GameRepair(epic: false),
+            "epic" => GameRepair(epic: true),
+            _ => NamedRepair()
+        };
+        repair.Removal!.FilesDeleted = 3;
+        repair.Removal.BytesFreed = 2L * 1024 * 1024 * 1024;
+        repair.Removal.LogEntriesRemoved = 5;
+
+        var (tracker, notifications) = await RestoreAsync(repair);
+        tracker.CompleteOperation(repair.Id, success: true);
+        var complete = Assert.IsType<SignalRNotifications.GameRemovalComplete>(
+            await notifications.Sent.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        var context = complete.Context!;
+        Assert.Equal(3, context["files"]);
+        Assert.Equal(2d, context["gb"]);
+        Assert.Equal(5UL, context["logEntries"]);
+        var root = EndpointAuthorizationHost.FindRepositoryRoot();
+        foreach (var locale in new[] { "en", "zh" })
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(
+                Path.Combine(root, "Web", "src", "i18n", "locales", locale + ".json")));
+            var sentence = complete.StageKey.Split('.')
+                .Aggregate(document.RootElement, (JsonElement node, string segment) => node.GetProperty(segment))
+                .GetString()!;
+            foreach (Match value in Regex.Matches(sentence, @"\{\{(\w+)\}\}"))
+            {
+                Assert.True(context.ContainsKey(value.Groups[1].Value),
+                    $"{locale} {complete.StageKey} names {{{{{value.Groups[1].Value}}}}}, which the event does not send");
+            }
+        }
+    }
+
     private static OperationRepair ServiceRepair() => new()
     {
         Id = Guid.NewGuid(),
@@ -97,14 +141,38 @@ public sealed class RestoredRemovalFailureKeyTests
         Name = "Game Removal: Dota 2",
         StartedAt = DateTime.UtcNow.AddMinutes(-1),
         Outcome = OperationStatus.Failed,
+        // The shapes the removal start saves (GamesController.StartRemovalAsync): an Epic run is keyed by its
+        // app id, with the id on the metrics and the target, and no service on the target.
         Target = epic
-            ? new CacheRepairTarget { EpicGame = "Fortnite", Service = "epicgames" }
+            ? new CacheRepairTarget { EpicGame = "Fortnite", GameKey = "epic-fortnite" }
             : new CacheRepairTarget { SteamAppId = 570 },
+        Removal = epic
+            ? new RemovalRepair
+            {
+                EntityKey = "epic-fortnite",
+                EntityName = "Fortnite",
+                EntityKind = "epic",
+                EpicAppId = "epic-fortnite",
+                Service = "epicgames"
+            }
+            : new RemovalRepair { EntityKey = "570", EntityName = "Dota 2", EntityKind = "steam" }
+    };
+
+    private static OperationRepair NamedRepair() => new()
+    {
+        Id = Guid.NewGuid(),
+        Type = OperationType.GameRemoval,
+        Name = "Game Removal: World of Warcraft",
+        StartedAt = DateTime.UtcNow.AddMinutes(-1),
+        Outcome = OperationStatus.Completed,
+        Target = new CacheRepairTarget { GameName = "World of Warcraft", Service = "blizzard", GameKey = "wow" },
         Removal = new RemovalRepair
         {
-            EntityKey = epic ? "Fortnite" : "570",
-            EntityName = epic ? "Fortnite" : "Dota 2",
-            EntityKind = epic ? "epic" : "steam"
+            EntityKey = "blizzard:wow",
+            EntityName = "World of Warcraft",
+            EntityKind = "named",
+            Service = "blizzard",
+            GameKey = "wow"
         }
     };
 
@@ -113,6 +181,21 @@ public sealed class RestoredRemovalFailureKeyTests
     /// the record kept, the way the restart's completion from the record does.
     /// </summary>
     private static async Task<T> RestoreAndFailAsync<T>(OperationRepair repair, string savedError, RunWarning? failureReason)
+    {
+        var (tracker, notifications) = await RestoreAsync(repair);
+        tracker.CompleteOperation(repair.Id, success: false, error: savedError, canceled: false,
+            onCompleting: operation =>
+            {
+                if (failureReason is not null) operation.FailureReason = failureReason;
+            });
+
+        var sent = await notifications.Sent.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        return Assert.IsType<T>(sent);
+    }
+
+    /// <summary>Restores the run as a restart does, recording the completion event it sends.</summary>
+    private static async Task<(UnifiedOperationTracker Tracker, CompleteRecordingProxy Notifications)> RestoreAsync(
+        OperationRepair repair)
     {
         var tracker = new UnifiedOperationTracker(
             new ProcessManager(NullLogger<ProcessManager>.Instance),
@@ -128,14 +211,7 @@ public sealed class RestoredRemovalFailureKeyTests
             .SetValue(manager, (ISignalRNotificationService)(object)notifications);
 
         await manager.RestoreRepairAsync(repair, CancellationToken.None);
-        tracker.CompleteOperation(repair.Id, success: false, error: savedError, canceled: false,
-            onCompleting: operation =>
-            {
-                if (failureReason is not null) operation.FailureReason = failureReason;
-            });
-
-        var sent = await notifications.Sent.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        return Assert.IsType<T>(sent);
+        return (tracker, notifications);
     }
 
     /// <summary>Records the first removal completion event. Not sealed for DispatchProxy.</summary>

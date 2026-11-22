@@ -1,7 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { Button } from '../../ui/Button';
 import { Card } from '../../ui/Card';
-import Badge from '../../ui/Badge';
 import { EnhancedDropdown } from '@components/ui/EnhancedDropdown';
 import { MultiSelectDropdown } from '@components/ui/MultiSelectDropdown';
 import { SectionActionsMenu } from '@components/ui/SectionActionsMenu';
@@ -32,6 +31,8 @@ interface PrefillCommandButtonsProps {
   selectedOS: string[];
   maxConcurrency: string;
   maxThreadLimit?: number | null;
+  /** Server Auto request budget; null while the first defaults read is in flight. */
+  autoMaxConcurrency: number | null;
   /**
    * Prefill presets this service's daemon actually supports (prefillServiceConfig.prefillCommands).
    * PREFILL_COMMANDS is the full catalog; daemons differ (e.g. Battle.net/Riot are all-only),
@@ -67,6 +68,7 @@ export function PrefillCommandButtons({
   selectedOS,
   maxConcurrency,
   maxThreadLimit,
+  autoMaxConcurrency,
   supportedCommands,
   supportedOperatingSystems,
   cachedAppIds,
@@ -215,17 +217,12 @@ export function PrefillCommandButtons({
             <div className="cmd-split-summary text-xs">
               {hasSelection ? (
                 <span className="flex flex-wrap items-center gap-2 text-themed-secondary">
-                  <Badge variant="neutral" className="badge-count">
-                    {selectedAppIds.length}
-                  </Badge>
-                  {/* The count already lives in the badge, so the label only carries the
-                      pluralized noun ("game selected" / "games selected") to avoid repeating it. */}
                   <span>
                     {t('prefill.commands.gamesSelectedLabel', { count: selectedAppIds.length })}
                   </span>
                   {cachedSelectedCount > 0 && (
                     <span className="text-themed-muted">
-                      · {cachedSelectedCount} {t('prefill.gameSelection.cachedBadge')}
+                      · {t('prefill.commands.cachedSelectedLabel', { count: cachedSelectedCount })}
                     </span>
                   )}
                 </span>
@@ -265,7 +262,12 @@ export function PrefillCommandButtons({
               <EnhancedDropdown
                 options={getThreadOptions(maxThreadLimit).map((opt) => ({
                   ...opt,
-                  label: t(`prefill.settings.threads.${opt.value}.label`),
+                  label:
+                    opt.value === 'auto' && autoMaxConcurrency === null
+                      ? t('prefill.settings.threads.autoPlain')
+                      : t(`prefill.settings.threads.${opt.value}.label`, {
+                          value: autoMaxConcurrency
+                        }),
                   description: t(`prefill.settings.threads.${opt.value}.description`)
                 }))}
                 value={maxConcurrency}

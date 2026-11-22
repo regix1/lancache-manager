@@ -387,24 +387,6 @@
   }
 }
 
-/* ----- Loading state (Active view) ----- */
-
-.rdl-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 3rem 1rem;
-  color: var(--theme-text-muted);
-  gap: 0.5rem;
-  font-size: var(--font-size-sm);
-}
-
-@media (max-width: 767.98px) {
-  .rdl-loading {
-    padding: 2rem 0.75rem;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .rdl-live-dot,
   .rdl-pulse-ring {

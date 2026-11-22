@@ -261,7 +261,7 @@ impl LogParser {
     /// produced `LogEntry` only exposes (as `cdn_host`) for the riot service. Returns None when
     /// the line is not a cachelog record.
     #[allow(dead_code)] // used by the content scan in log_service_manager; other binaries share this module
-    pub(crate) fn extract_host_and_user_agent(&self, line: &str) -> Option<(String, String)> {
+    pub fn extract_host_and_user_agent(&self, line: &str) -> Option<(String, String)> {
         let trimmed = line.trim_start();
         if trimmed.starts_with('{') {
             let record = parse_cachelog_json(trimmed)?;

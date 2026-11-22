@@ -181,17 +181,42 @@ public sealed class OidcEvents : OpenIdConnectEvents
             {
                 return FailureLocation("expired", returnToSetup: true);
             }
-            await _signInService.RetireSharedSessionAsync(httpContext);
-
             _oidcOptions.TryRemove(AccessService.GetScheme(settings.Kind, setup: false));
             _oidcOptions.TryRemove(AccessService.GetScheme(settings.Kind, setup: true));
+            await _signInService.RetireSharedSessionAsync(httpContext);
+            // A deferred owner's setup runs before the account database exists, so no session exists yet.
+            if (signIn is not null)
+            {
+                try
+                {
+                    await _signInService.EndSessionsTheModeRefusesAsync(httpContext, signIn);
+                }
+                catch (Exception ex) when (ex is not ValidationException)
+                {
+                    // The new session is already taken back out; the saved login stays, and the sessions its mode
+                    // refuses are ended at the next start.
+                    _logger.LogWarning(ex, "External sign-in could not end the sessions the saved sign-in mode refuses");
+                    return FailureLocation("unavailable", returnToSetup: true);
+                }
+            }
         }
 
         if (signIn is not null)
         {
-            await _signInService.EndGuestSessionAsync(held, httpContext, signIn);
+            try
+            {
+                await _signInService.EndGuestSessionAsync(held, httpContext, signIn);
+                await _signInService.EndReplacedSessionAsync(held, httpContext, signIn);
+            }
+            catch (Exception ex) when (ex is not ValidationException)
+            {
+                // The new session is already taken back out and its cookie is not set, so the browser keeps the
+                // session it held; this runs after the handler's own error handling, so the failure is answered here
+                // as the one at the session's creation is.
+                _logger.LogWarning(ex, "External sign-in could not end the session this browser held");
+                return FailureLocation("unavailable", setup || ownerOnly);
+            }
             _signInService.SetSessionCookie(httpContext, signIn);
-            await _signInService.EndReplacedSessionAsync(held, httpContext);
         }
 
         return setup
@@ -216,7 +241,7 @@ public sealed class OidcEvents : OpenIdConnectEvents
     }
 
     private static bool IsOwner(OidcSettings settings, string issuer, string subject)
-        => string.Equals(settings.OwnerIssuer, issuer, StringComparison.Ordinal)
+        => AccessService.SameIssuer(settings.OwnerIssuer, issuer)
             && string.Equals(settings.OwnerSubject, subject, StringComparison.Ordinal);
 
     private static string? Subject(OidcSettings settings, ClaimsPrincipal? principal, string issuer)

@@ -64,7 +64,6 @@ const ColorGroupSection: React.FC<ColorGroupSectionProps> = ({
       // The shared header takes an icon component that accepts size/className/style, while
       // the group list types the same lucide icons as the wider ElementType.
       icon={group.icon as LucideIcon}
-      count={group.colors.length}
       isExpanded={isExpanded}
       onToggle={onToggle}
     >

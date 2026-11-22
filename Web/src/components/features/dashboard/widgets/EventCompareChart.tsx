@@ -35,7 +35,12 @@ import { storage } from '@utils/storage';
 import { STORAGE_KEYS } from '@utils/constants';
 import { pruneMissingEventIds } from '@contexts/TimeFilterContext.utils';
 import { getErrorMessage, isAbortError } from '@utils/error';
-import type { SignalREventName } from '@contexts/SignalRContext/types';
+import {
+  failedResetIncludes,
+  type DatabaseResetProgressEvent,
+  type DatabaseResetTableId,
+  type SignalREventName
+} from '@contexts/SignalRContext/types';
 import type { EventCompareResponse } from '@/types';
 import {
   defaultCompareEventIds,
@@ -58,6 +63,9 @@ const EVENT_REPEAT_DASH = [6, 4];
 // A log processing run raises several of these within a moment of each other, so the burst
 // collapses into one fetch of the aggregates.
 const REFRESH_DEBOUNCE_MS = 1000;
+
+// The reset tables the comparison is built from; a failed reset of any of them asks again.
+const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['Events'];
 
 // The first four redefine what is being compared; the next two move a running event's totals; the
 // prefill split setting decides which traffic counts as served, saved and missed. The aggregates
@@ -111,10 +119,18 @@ const EventCompareChart: React.FC<{ tabControl: React.ReactNode }> = memo(({ tab
       scheduleReload(reload);
     };
 
+    // A reset can fail after its delete was committed, and then EventsCleared never goes out.
+    const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
+      if (!failedResetIncludes(event, SHOWN_TABLES)) return;
+      reload();
+    };
+
     EVENT_COMPARE_EVENTS.forEach((eventName) => on(eventName, handleCompareChanged));
+    on('DatabaseResetProgress', handleDatabaseResetProgress);
 
     return () => {
       EVENT_COMPARE_EVENTS.forEach((eventName) => off(eventName, handleCompareChanged));
+      off('DatabaseResetProgress', handleDatabaseResetProgress);
     };
   }, [on, off, reload, scheduleReload]);
 

@@ -6,13 +6,12 @@ using LancacheManager.Hubs;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using static LancacheManager.Infrastructure.Utilities.SignalRNotifications;
 
 namespace LancacheManager.Controllers;
 
 /// <summary>
 /// RESTful controller for event management
-/// Handles CRUD operations for events and download tagging
+/// Handles CRUD operations for events
 /// </summary>
 [ApiController]
 [Route("api/events")]
@@ -167,41 +166,11 @@ public class EventsController : CrudControllerBase<Event, Event, CreateEventRequ
     /// </summary>
     [HttpGet("{id:long}/downloads")]
     [ProducesResponseType(typeof(List<Download>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<List<Download>>> GetDownloadsAsync(long id, [FromQuery] bool taggedOnly = false)
+    public async Task<ActionResult<List<Download>>> GetDownloadsAsync(long id)
     {
         await _eventsService.GetByIdOrThrowAsync(id, "Event");
 
-        var downloads = await _eventsService.GetEventDownloadsAsync(id, taggedOnly);
+        var downloads = await _eventsService.GetEventDownloadsAsync(id);
         return Ok(downloads);
-    }
-
-    /// <summary>
-    /// Manually tag a download to an event
-    /// </summary>
-    [HttpPost("{eventId:long}/downloads/{downloadId:long}")]
-    [Authorize(Policy = "AccountHolder")]
-    [ProducesResponseType(typeof(MessageOnlyResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<MessageOnlyResponse>> TagDownloadAsync(long eventId, long downloadId)
-    {
-        await _eventsService.GetByIdOrThrowAsync(eventId, "Event");
-
-        await _eventsService.TagDownloadAsync(eventId, downloadId, autoTagged: false);
-
-        // Notify clients via SignalR
-        await _notifications.NotifyAllAsync(SignalREvents.DownloadTagged, new DownloadTagged(eventId, downloadId));
-
-        return Ok(ApiResponse.Message("Download tagged to event"));
-    }
-
-    /// <summary>
-    /// Remove a download tag from an event
-    /// </summary>
-    [HttpDelete("{eventId:long}/downloads/{downloadId:long}")]
-    [Authorize(Policy = "AccountHolder")]
-    [ProducesResponseType(StatusCodes.Status204NoContent)]
-    public async Task<IActionResult> UntagDownloadAsync(long eventId, long downloadId)
-    {
-        await _eventsService.UntagDownloadAsync(eventId, downloadId);
-        return NoContent();
     }
 }

@@ -21,13 +21,19 @@ public class Download : IUtcMarkable, IGameNameRow
     public bool IsEvicted { get; set; } = false;
 
     /// <summary>
+    /// When the cache last evicted this download's files. Null for rows evicted before this
+    /// version; read only while <see cref="IsEvicted"/> is true.
+    /// </summary>
+    public DateTime? EvictedAtUtc { get; set; }
+
+    /// <summary>
     /// True when the row came from a prefill run's container. Written only by the manager's
     /// prefill marking pass, never by log ingest.
     /// </summary>
     public bool IsPrefill { get; set; }
 
     // New fields for game information
-    public long? GameAppId { get; set; }
+    public long? SteamAppId { get; set; }
     public string? GameName { get; set; }
     public string? GameImageUrl { get; set; }
     public string? LastUrl { get; set; } // Store the last URL to extract game info
@@ -38,9 +44,21 @@ public class Download : IUtcMarkable, IGameNameRow
     /// Xbox / Microsoft Store ProductId (e.g. "9N..."). METADATA ONLY - carried for the
     /// DisplayCatalog art fetch and the GUID-to-name mapping. It is NOT the detection identity:
     /// a matched Xbox download canonicalizes to Service='xbox' + GameName=&lt;title&gt; with
-    /// GameAppId=NULL and EpicAppId=NULL (named-style, like Blizzard/Riot). No synthetic appId.
+    /// SteamAppId=NULL and EpicAppId=NULL (named-style, like Blizzard/Riot). No synthetic appId.
     /// </summary>
-    public string? XboxProductId { get; set; }
+    public string? XboxAppId { get; set; }
+
+    /// <summary>
+    /// The Battle.net daemon's key for the game (the product code, e.g. "wow"). Null for rows
+    /// written before this version.
+    /// </summary>
+    public string? BattleNetAppId { get; set; }
+
+    /// <summary>
+    /// The Riot daemon's key for the game (the patchline slug, e.g. "league_of_legends"). Null
+    /// for rows written before this version.
+    /// </summary>
+    public string? RiotAppId { get; set; }
 
     /// <summary>
     /// The datasource this download belongs to (for multi-datasource support).

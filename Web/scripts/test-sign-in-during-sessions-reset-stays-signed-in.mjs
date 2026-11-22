@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mountAuthWindow, signedInAnswer, unmountAuthWindow } from './auth-provider-window.mjs';
+import { turn } from './component-hooks.mjs';
 
 /**
  * A User sessions reset on the Data page commits its delete, then waits for each deleted session's
  * prefill containers to stop, and only after that sends `UserSessionsCleared` to every window
- * (`Api/LancacheManager/Infrastructure/Services/System/DatabaseService.cs:1184`, `:1234`, `:1308`).
+ * (`Api/LancacheManager/Infrastructure/Services/System/DatabaseService.cs` `DoResetAsync`: the delete
+ * transaction's commit, the `TerminateGuestSessionsAsync` wait, then the `UserSessionsCleared` broadcast).
  * Nothing holds sign-in back during those waits, so a person can sign in with a password or as a
  * guest while the reset is still stopping containers. Their new session was never part of the
  * reset, so the reset's event, which names the sessions it deleted, must leave that window signed in.
@@ -69,8 +71,6 @@ const ORDERS = [
   { start: 'signed out', steps: [[EVENT], [STARTS], [ANSWERS]] },
   { start: 'on the deleted session', steps: [[STARTS], [ANSWERS, 'held'], [EVENT]] }
 ];
-
-const turn = () => new Promise((resolve) => setImmediate(resolve));
 
 test('a sign-in made while a User sessions reset stops prefill stays signed in after the reset event', async () => {
   const wrong = [];

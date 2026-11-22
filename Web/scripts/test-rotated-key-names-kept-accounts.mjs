@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore } from './component-hooks.mjs';
+import { inert as part } from './component-tree.mjs';
 import { bindLifted, liftConstArrow, make, translator } from './transpile-module.mjs';
 
 /**
@@ -25,13 +26,6 @@ const textOf = (node) => {
       typeof value === 'function' ? [] : textOf(value)
     );
   return [];
-};
-
-/** Draws nothing of its own; its children stay in the tree for `textOf`. */
-const part = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
 };
 
 const drawDialog = (locale, stageKey) => {

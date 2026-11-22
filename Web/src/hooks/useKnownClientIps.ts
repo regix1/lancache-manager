@@ -3,7 +3,12 @@ import { useTranslation } from 'react-i18next';
 import ApiService from '@services/api.service';
 import { useAuth } from '@contexts/useAuth';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
-import type { SignalREventName } from '@contexts/SignalRContext/types';
+import {
+  failedResetIncludes,
+  type DatabaseResetProgressEvent,
+  type DatabaseResetTableId,
+  type SignalREventName
+} from '@contexts/SignalRContext/types';
 import type { ClientStat } from '../types';
 import { useErrorHandler } from './useErrorHandler';
 import { useLoadLifecycle } from './useLoadLifecycle';
@@ -22,6 +27,9 @@ const REFRESH_DEBOUNCE_MS = 1000;
 
 /** Matches the API's own ceiling: the server clamps this to its configured MaxClientsPerRequest. */
 const CLIENT_LIMIT = 2147483647;
+
+/** The reset tables that change how these addresses group; a failed reset of any of them reads again. */
+const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['ClientGroups', 'ClientGroupMembers'];
 
 const CLIENT_GROUP_EVENTS: readonly SignalREventName[] = [
   'ClientGroupCreated',
@@ -104,10 +112,18 @@ export function useKnownClientIps(): KnownClientIps {
       });
     };
 
+    // A reset can fail after its delete was committed, and then ClientGroupsCleared never goes out.
+    const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
+      if (!failedResetIncludes(event, SHOWN_TABLES)) return;
+      void load(true);
+    };
+
     CLIENT_GROUP_EVENTS.forEach((eventName) => on(eventName, handleGroupsChanged));
+    on('DatabaseResetProgress', handleDatabaseResetProgress);
 
     return () => {
       CLIENT_GROUP_EVENTS.forEach((eventName) => off(eventName, handleGroupsChanged));
+      off('DatabaseResetProgress', handleDatabaseResetProgress);
     };
   }, [on, off, load, scheduleReload]);
 

@@ -1,5 +1,6 @@
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Utilities;
 using Microsoft.EntityFrameworkCore;
 
 namespace LancacheManager.Core.Services.EpicMapping;
@@ -167,19 +168,28 @@ public partial class EpicMappingService
 
         if (resolvedCount > 0)
         {
-            try
+            while (true)
             {
-                // The one-time download-history merge can delete a tracked row in the background.
-                // A later pass reloads the surviving candidates after a zero-row tracked update.
-                await db.SaveChangesAsync(ct);
-            }
-            catch (DbUpdateConcurrencyException ex)
-            {
-                _lastUnmatchedScan = null;
-                _logger.LogInformation(
-                    ex,
-                    "Epic resolve skipped: a download it loaded was merged or removed meanwhile; the next pass resolves again");
-                return 0;
+                try
+                {
+                    await db.SaveChangesAsync(ct);
+                    break;
+                }
+                catch (DbUpdateConcurrencyException ex)
+                {
+                    // The one-time download-history merge can delete a loaded row in the background.
+                    // That row stays deleted and the rest are saved again; every retry has at least
+                    // one fewer tracked row.
+                    foreach (var entry in ex.Entries)
+                    {
+                        entry.State = EntityState.Detached;
+                    }
+
+                    resolvedCount -= ex.Entries.Count;
+                    _logger.LogInformation(
+                        "Epic resolve: {Count} download(s) were merged or removed before the save; saving the rest",
+                        ex.Entries.Count);
+                }
             }
 
             _lastUnmatchedScan = null;
@@ -187,11 +197,8 @@ public partial class EpicMappingService
                 resolvedCount, unresolvedDownloads.Count);
 
             // Notify frontend to refresh downloads so resolved game names appear in the UI
-            await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new
-            {
-                source = "epic-download-resolution",
-                resolvedCount
-            });
+            await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new SignalRNotifications.HistoryRefresh());
+            await _notifications.NotifyAllAsync(SignalREvents.DownloadHistoryChanged);
         }
         else
         {

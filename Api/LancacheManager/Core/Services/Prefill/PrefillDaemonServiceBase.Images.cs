@@ -1,3 +1,4 @@
+using System.Globalization;
 using Docker.DotNet;
 using Docker.DotNet.Models;
 using LancacheManager.Core.Interfaces;
@@ -273,7 +274,9 @@ public abstract partial class PrefillDaemonServiceBase
             return;
         }
 
-        if (string.Equals(session.ImageId, desiredImageId, StringComparison.Ordinal))
+        // A container created before the manager passed the request ceiling keeps the daemon default until it is
+        // recreated. The flag comes from the container env, never from the daemon, which may advertise 0 or nothing.
+        if (string.Equals(session.ImageId, desiredImageId, StringComparison.Ordinal) && session.EnvHasRequestCeiling)
         {
             lock (session.PrefillLock)
             {
@@ -327,7 +330,7 @@ public abstract partial class PrefillDaemonServiceBase
             && !session.CancellationTokenSource.IsCancellationRequested
             && !session.AdmissionClosed
             && !session.Recovering
-            && session.Runs.Values.All(run => run.TerminalCompletedFlag == 2 && !run.AdmissionPending)
+            && session.Runs.Values.All(run => !run.IsActive && !run.AdmissionPending)
             && session.PendingLoginChallenge is null
             && session.LoginOperationId is null
             && session.AuthState != DaemonAuthState.LoggingIn
@@ -380,7 +383,9 @@ public abstract partial class PrefillDaemonServiceBase
                 var sameImageDecision = string.Equals(ResolveImageName(), configuredImage, StringComparison.Ordinal)
                     && string.Equals(session.ConfiguredImage, configuredImage, StringComparison.Ordinal)
                     && string.Equals(inspect.Image, session.ImageId, StringComparison.Ordinal)
-                    && !string.Equals(inspect.Image, desiredImageId, StringComparison.Ordinal);
+                    && (!string.Equals(inspect.Image, desiredImageId, StringComparison.Ordinal)
+                        || GetEnvValue(inspect.Config?.Env ?? new List<string>(), "PREFILL_MAX_REQUESTS")
+                            != DaemonStatus.RequestCeiling.ToString(CultureInfo.InvariantCulture));
                 if (!admissionClaimed
                     || !IsSessionLive(session)
                     || !ReferenceEquals(session.Client, client)
@@ -388,7 +393,7 @@ public abstract partial class PrefillDaemonServiceBase
                     || _stopping
                     || session.CancellationTokenSource.IsCancellationRequested
                     || session.Recovering
-                    || session.Runs.Values.Any(run => run.TerminalCompletedFlag != 2 || run.AdmissionPending)
+                    || session.Runs.Values.Any(run => run.IsActive || run.AdmissionPending)
                     || session.PendingLoginChallenge is not null
                     || session.LoginOperationId is not null
                     || session.AuthState == DaemonAuthState.LoggingIn
@@ -413,7 +418,8 @@ public abstract partial class PrefillDaemonServiceBase
                 LastLoginAt = session.LastLoginAt,
                 Authenticated = session.AuthState == DaemonAuthState.Authenticated,
                 SigningInAgain = session.SignInAgainAfterDrop is { IsCompleted: false },
-                NeedsRelogin = session.NeedsRelogin
+                NeedsRelogin = session.NeedsRelogin,
+                SettingsOnly = string.Equals(inspect.Image, desiredImageId, StringComparison.Ordinal)
             };
 
             var termination = TryStartImageTermination(change);
@@ -566,14 +572,18 @@ public abstract partial class PrefillDaemonServiceBase
         change.CreatedContainerId = successor.ContainerId;
         if (!change.OldSessionRetired)
         {
+            var reason = change.SettingsOnly
+                ? "Persistent container restarted to apply new settings"
+                : "Persistent container image updated";
+            var reasonKey = change.SettingsOnly ? SettingsUpdatedReasonKey : ImageUpdatedReasonKey;
             await _sessionService.TerminateSessionAsync(
                 change.Session.Id,
-                "Persistent container image updated",
+                reason,
                 terminatedBy: "system");
             // The owner's tabs get SessionEnded just below, so only the account holders need this copy.
             await _notifications.NotifyAdminAsync(
                 EventSessionTerminated,
-                new { sessionId = change.Session.Id, reason = "Persistent container image updated" });
+                new { sessionId = change.Session.Id, reason });
             string[] subscribers;
             lock (change.Session.PrefillLock) subscribers = change.Session.SubscribedConnections.ToArray();
             foreach (var connection in subscribers)
@@ -581,7 +591,7 @@ public abstract partial class PrefillDaemonServiceBase
                 await SendToClientAsync(
                     connection,
                     EventSessionEnded,
-                    new { sessionId = change.Session.Id, reason = "Persistent container image updated", reasonKey = ImageUpdatedReasonKey });
+                    new { sessionId = change.Session.Id, reason, reasonKey });
             }
             change.OldSessionRetired = true;
         }

@@ -61,10 +61,10 @@ const TestDomainCard: React.FC<TestDomainCardProps> = ({ groups, footer }) => {
     const trimmed = domain.trim();
     if (!trimmed || testing) return;
     setTesting(true);
-    setTestError(null);
     try {
       const result = await ApiService.testStatusCheckDomain(trimmed);
       setResponse(result);
+      setTestError(null);
     } catch (error) {
       setTestError(getErrorMessage(error));
     } finally {

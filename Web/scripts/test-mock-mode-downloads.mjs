@@ -34,10 +34,12 @@ const constantsUrl = moduleUrl(
   `export const SERVICES = ['steam', 'epicgames', 'origin', 'blizzard', 'wsus', 'riot', 'xbox'];`
 );
 const serviceDisplayNameUrl = await compileToUrl('../src/utils/serviceDisplayName.ts');
+const gameDetectionUrl = await compileToUrl('../src/utils/gameDetection.ts');
 const { default: MockDataService } = await import(
   await compileToUrl('../src/test/mockData.service.ts', {
     '../utils/constants': constantsUrl,
-    '../utils/serviceDisplayName': serviceDisplayNameUrl
+    '../utils/serviceDisplayName': serviceDisplayNameUrl,
+    '../utils/gameDetection': gameDetectionUrl
   })
 );
 
@@ -428,7 +430,7 @@ test('merged newest rows follow their displayed activity', () => {
   assert.equal(page.items.length, 3);
   assert.deepEqual(
     page.items.map((row) => row.id),
-    ['game-Rocket League', 'game-appid-292030', 'game-appid-271590']
+    ['game-epic-rocket-league', 'game-appid-292030', 'game-appid-271590']
   );
   assert.deepEqual(
     page.items.map((row) => row.appName),
@@ -448,23 +450,22 @@ test('merged newest rows follow their displayed activity', () => {
   );
 });
 
-test('grouping by game merges one title seen under two services, and by service folds Xbox', () => {
+test('grouping by game keeps one title from two stores as two rows, and by service folds Xbox', () => {
   const ungrouped = rows().length;
   const byGame = retro().items;
   const perService = retro({ groupByService: true }).items;
 
   assert.ok(byGame.length < ungrouped, 'grouping by game must produce fewer rows');
-  assert.equal(
-    byGame.filter((row) => row.appName === 'Rocket League').length,
-    1,
-    'the same title under two services must merge into one row'
-  );
-  // Without the cross-service key the two Rocket League rows stay apart.
-  assert.equal(
-    retro({ mergeAcrossServices: false }).items.filter((row) => row.appName === 'Rocket League')
-      .length,
-    2
-  );
+  // Steam and Epic Grand Theft Auto V are two games with separate files, so each keeps its own
+  // row whether or not merging across services is on.
+  const titleOf = (items, id) => items.find((row) => row.id === id)?.appName;
+  for (const id of ['game-appid-271590', 'game-epic-cat-gtav']) {
+    assert.equal(titleOf(byGame, id), 'Grand Theft Auto V', `${id} must be its own row`);
+  }
+  const perStore = retro({ mergeAcrossServices: false }).items;
+  for (const id of ['steam-app-271590', 'epicgames-epic-cat-gtav']) {
+    assert.equal(titleOf(perStore, id), 'Grand Theft Auto V', `${id} must be its own row`);
+  }
 
   assert.deepEqual(
     perService.map((row) => row.service).sort(),

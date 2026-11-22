@@ -7,6 +7,7 @@ import Badge from '@components/ui/Badge';
 import { Button } from '@components/ui/Button';
 import { CustomScrollbar } from '@components/ui/CustomScrollbar';
 import { useHeldValue } from '@hooks/useHeldValue';
+import type { FailureAttempt } from '@utils/failureAttempt';
 import { formatBytes, formatCount } from '@utils/formatters';
 import { getServiceDisplayName } from '@utils/serviceDisplayName';
 import type { UnmappedService } from '../../../types';
@@ -16,12 +17,19 @@ interface UnmappedRemovalModalProps {
   onClose: () => void;
   onConfirm: () => void;
   onRetry: () => void;
+  /** True while the retried count's start is unanswered; only Retry shows it. */
+  retryBusy: boolean;
   /** Files the removal would delete; null until the count returns. */
   files: number | null;
   bytes: number | null;
   services: UnmappedService[];
   /** The count failed before it produced a number. */
   failed: boolean;
+  /**
+   * How many counts have failed; it moves on every failure, so a Retry that fails the same way
+   * draws a new failure box that is read out again.
+   */
+  failures: number;
   /** Why the count failed, when the server said; shown under the failure line. */
   failureReason: string | null;
   /** What the running count is doing. Shown beside the spinner until the count returns. */
@@ -29,7 +37,7 @@ interface UnmappedRemovalModalProps {
   /** True from the confirm click until the server answers; only Confirm shows it. */
   confirming: boolean;
   /** Why the server refused the removal; stays until a new count or confirm replaces it. */
-  error: string | null;
+  error: FailureAttempt | null;
 }
 
 const UnmappedRemovalModal: React.FC<UnmappedRemovalModalProps> = ({
@@ -37,10 +45,12 @@ const UnmappedRemovalModal: React.FC<UnmappedRemovalModalProps> = ({
   onClose,
   onConfirm,
   onRetry,
+  retryBusy: liveRetryBusy,
   files: liveFiles,
   bytes: liveBytes,
   services: liveServices,
   failed: liveFailed,
+  failures: liveFailures,
   failureReason: liveFailureReason,
   statusMessage: liveStatusMessage,
   confirming: liveConfirming,
@@ -57,32 +67,47 @@ const UnmappedRemovalModal: React.FC<UnmappedRemovalModalProps> = ({
       bytes: liveBytes,
       services: liveServices,
       failed: liveFailed,
+      failures: liveFailures,
       failureReason: liveFailureReason,
       statusMessage: liveStatusMessage,
       confirming: liveConfirming,
-      error: liveError
+      error: liveError,
+      retryBusy: liveRetryBusy
     }),
     [
       liveFiles,
       liveBytes,
       liveServices,
       liveFailed,
+      liveFailures,
       liveFailureReason,
       liveStatusMessage,
       liveConfirming,
-      liveError
+      liveError,
+      liveRetryBusy
     ]
   );
-  const { files, bytes, services, failed, failureReason, statusMessage, confirming, error } =
-    useHeldValue(opened ? liveFigures : null) ?? liveFigures;
+  const {
+    files,
+    bytes,
+    services,
+    failed,
+    failures,
+    failureReason,
+    statusMessage,
+    confirming,
+    error,
+    retryBusy
+  } = useHeldValue(opened ? liveFigures : null) ?? liveFigures;
 
   let countBody: React.ReactNode;
   if (failed) {
     countBody = (
       <Alert
         color="red"
+        key={failures}
         action={
-          <Button type="button" size="sm" variant="default" onClick={onRetry}>
+          <Button type="button" size="sm" variant="default" onClick={onRetry} loading={retryBusy}>
             {t('common.retry')}
           </Button>
         }
@@ -134,9 +159,9 @@ const UnmappedRemovalModal: React.FC<UnmappedRemovalModalProps> = ({
                       formattedCount: formatCount(service.file_count)
                     })}
                   </Badge>
-                  <Badge variant="neutral" className="badge-count tabular-nums">
+                  <span className="text-themed-muted tabular-nums">
                     {formatBytes(service.total_bytes)}
-                  </Badge>
+                  </span>
                 </span>
               </li>
             ))}
@@ -160,8 +185,8 @@ const UnmappedRemovalModal: React.FC<UnmappedRemovalModalProps> = ({
       <p className="text-themed-secondary">{t('modals.unmappedRemoval.description')}</p>
       <div className="unmapped-removal-count">{countBody}</div>
       {error !== null && (
-        <Alert color="red">
-          <p className="text-sm">{error}</p>
+        <Alert color="red" key={error.attempt}>
+          <p className="text-sm">{error.text}</p>
         </Alert>
       )}
     </ConfirmationModal>

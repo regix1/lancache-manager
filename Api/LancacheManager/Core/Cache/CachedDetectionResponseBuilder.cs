@@ -45,13 +45,16 @@ public static class CachedDetectionResponseBuilder
         object? responseGames = slimForDashboard
             ? games.Select(g => new DashboardGameSummary
             {
-                GameAppId = g.GameAppId,
+                SteamAppId = g.SteamAppId,
                 GameName = g.GameName,
                 CacheFilesFound = g.CacheFilesFound,
                 TotalSizeBytes = g.TotalSizeBytes,
                 Service = g.Service,
                 ImageUrl = g.ImageUrl,
                 EpicAppId = g.EpicAppId,
+                BattleNetAppId = g.BattleNetAppId,
+                RiotAppId = g.RiotAppId,
+                XboxAppId = g.XboxAppId,
                 IsEvicted = g.IsEvicted,
                 EvictedDownloadsCount = g.EvictedDownloadsCount
             }).ToList()

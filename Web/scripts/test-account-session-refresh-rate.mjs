@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { hookStore, turn } from './component-hooks.mjs';
-import { featureTree, inert } from './component-tree.mjs';
+import { eventHub, hookStore, turn } from './component-hooks.mjs';
+import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import { compileToUrl, compileTree, moduleUrl } from './transpile-module.mjs';
 
 /**
@@ -40,46 +40,6 @@ const { PREFILL_SERVICES, prefillServiceRecord } = await import(
     )
   )
 );
-
-/** Every element in a drawn tree that `matches`, children and element props included. */
-const elementsIn = (node, matches) => {
-  const found = [];
-  const walk = (value) => {
-    if (Array.isArray(value)) value.forEach(walk);
-    else if (React.isValidElement(value)) {
-      if (matches(value)) found.push(value);
-      Object.values(value.props).forEach(walk);
-    }
-  };
-  walk(node);
-  return found;
-};
-
-/** The text written anywhere inside a node. */
-const textOf = (node) =>
-  typeof node === 'string'
-    ? node
-    : Array.isArray(node)
-      ? node.map(textOf).join('')
-      : React.isValidElement(node)
-        ? textOf(node.props.children)
-        : '';
-
-/** A SignalR hub that keeps every handler and hands an event to all of them. */
-const eventHub = () => {
-  const handlers = new Map();
-  return {
-    on: (name, handler) => {
-      if (!handlers.has(name)) handlers.set(name, new Set());
-      handlers.get(name).add(handler);
-    },
-    off: (name, handler) => handlers.get(name)?.delete(handler),
-    deliver: (name, event) => {
-      for (const handler of handlers.get(name) ?? []) handler(event);
-    },
-    isConnected: true
-  };
-};
 
 const shippedFetch = globalThis.fetch;
 const shippedWindow = globalThis.window;
@@ -120,8 +80,9 @@ const mountPane = async ({ session, row, viewer, failWrites = false }) => {
   const Button = inert('Button');
   const EnhancedDropdown = inert('EnhancedDropdown');
   const MultiSelectDropdown = inert('MultiSelectDropdown');
-  const UserPaneSection = inert('UserPaneSection');
-  const UserSettingRow = inert('UserSettingRow');
+  const PaneSection = inert('PaneSection');
+  const PaneSettingRow = inert('PaneSettingRow');
+  const SaveBar = inert('SaveBar');
   const { Root: Pane } = await featureTree(PANE, 'SessionPreferences', {
     React: { ...React, ...hooks },
     ...hooks,
@@ -144,8 +105,9 @@ const mountPane = async ({ session, row, viewer, failWrites = false }) => {
     Button,
     EnhancedDropdown,
     MultiSelectDropdown,
-    UserPaneSection,
-    UserSettingRow
+    PaneSection,
+    PaneSettingRow,
+    SaveBar
   });
   const props = {
     session,
@@ -168,31 +130,30 @@ const mountPane = async ({ session, row, viewer, failWrites = false }) => {
     }
   };
   const section = (tree) =>
-    elementsIn(
-      tree,
-      (element) => element.type === UserPaneSection && element.props.title === PREFERENCES_SECTION
+    elementsIn(tree).filter(
+      (element) => element.type === PaneSection && element.props.title === PREFERENCES_SECTION
     )[0];
   const rowLabels = (tree) =>
-    elementsIn(section(tree), (element) => element.type === UserSettingRow).map(
-      (element) => element.props.label
-    );
+    elementsIn(section(tree))
+      .filter((element) => element.type === PaneSettingRow)
+      .map((element) => element.props.label);
   const rowControl = (tree, label, type) => {
-    const [row] = elementsIn(
-      tree,
-      (element) => element.type === UserSettingRow && element.props.label === label
+    const [row] = elementsIn(tree).filter(
+      (element) => element.type === PaneSettingRow && element.props.label === label
     );
     assert.ok(row, `the pane draws no ${label} row`);
-    return elementsIn(row, (element) => element.type === type)[0].props;
+    return elementsIn(row).filter((element) => element.type === type)[0].props;
   };
   /** The pane's one Save, in the save bar under its sections. */
   const saveButton = (tree) =>
-    elementsIn(tree, (element) => element.type === Button && textOf(element) === 'common.save')[0]
-      ?.props;
+    elementsIn(tree).filter(
+      (element) => element.type === SaveBar && element.props.label === 'common.save'
+    )[0]?.props;
   /** The save failures the pane shows, by the title each one carries. */
   const saveFailures = (tree) =>
-    elementsIn(tree, (element) => element.props?.title === SAVE_FAILED).map(
-      (element) => element.props.title
-    );
+    elementsIn(tree)
+      .filter((element) => element.props?.title === SAVE_FAILED)
+      .map((element) => element.props.title);
   const push = (changes) => {
     server.stored = { ...server.stored, ...changes };
     hub.deliver('UserPreferencesUpdated', {
@@ -240,7 +201,7 @@ test('a Save whose writes fail keeps every edit drawn and reports the failure on
     .onChange('off');
   await pane.settle();
 
-  pane.saveButton(pane.view()).onClick();
+  pane.saveButton(pane.view()).onSave();
   await pane.settle();
   const after = pane.view();
   assert.equal(pane.writes.length > 0, true, 'Save sent nothing');
@@ -261,7 +222,7 @@ test('a Save whose writes fail keeps every edit drawn and reports the failure on
         'activeSessions.preferencesModal.tooltips',
         pane.ToggleSwitch
       ).value,
-      saveOffered: pane.saveButton(after)?.disabled !== true
+      saveOffered: pane.saveButton(after)?.dirty === true
     },
     { sharpCorners: 'on', tooltips: 'off', saveOffered: true },
     'a failed Save dropped the edits or stopped offering Save'
@@ -303,7 +264,7 @@ test('an unsaved rate edit whose row an admin lock hides is neither counted nor 
     .rowControl(pane.view(), 'user.panes.prefs.refreshRate', pane.EnhancedDropdown)
     .onChange('SLOW');
   await pane.settle();
-  assert.notEqual(pane.saveButton(pane.view())?.disabled, true, 'the rate edit left Save disabled');
+  assert.equal(pane.saveButton(pane.view())?.dirty, true, 'the rate edit left Save disabled');
 
   pane.push({ refreshRateLocked: true });
   await pane.settle();
@@ -313,9 +274,9 @@ test('an unsaved rate edit whose row an admin lock hides is neither counted nor 
     false,
     'the locked rate is still offered'
   );
-  assert.equal(pane.saveButton(locked)?.disabled, true, 'Save still offers the hidden rate edit');
+  assert.equal(pane.saveButton(locked)?.dirty, false, 'Save still offers the hidden rate edit');
 
-  pane.saveButton(locked).onClick();
+  pane.saveButton(locked).onSave();
   await pane.settle();
   assert.deepEqual(pane.writes, [], 'Save sent the hidden rate edit');
 });
@@ -364,8 +325,7 @@ const mountRefreshRates = async (auth, preferences, systemRead, hub = eventHub()
       draw(() => RefreshRates({ children: null }));
       await turn();
     }
-    const value = elementsIn(
-      draw(() => RefreshRates({ children: null })),
+    const value = elementsIn(draw(() => RefreshRates({ children: null }))).filter(
       (element) => element.type === ContextValue
     )[0]?.props.value;
     return { rate: value?.refreshRate, locked: value?.isControlledByAdmin };

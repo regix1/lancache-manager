@@ -139,7 +139,8 @@ public sealed class GamesControllerDetectionNoticeTests
             operationTracker: tracker,
             operationQueue: queue,
             capabilityService: new DatasourceCapabilityService(datasourceService),
-            cacheScanGate: CacheScanGateHarness.Idle());
+            cacheScanGate: CacheScanGateHarness.Idle(),
+            services: null!);
         return (controller, detectionLoop);
     }
 

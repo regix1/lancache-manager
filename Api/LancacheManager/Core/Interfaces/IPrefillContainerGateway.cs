@@ -24,6 +24,14 @@ public interface IPrefillContainerGateway : IDisposable
     bool IsAvailable { get; }
 
     /// <summary>
+    /// True when the engine is Docker Desktop, which logs every client of a published port as the network
+    /// gateway (measured 2026-11-16); native Linux Docker keeps client addresses. Decides whether old
+    /// bridge-mode prefill runs get a cache network's gateway. Set by <see cref="ConnectAsync"/>; also true
+    /// when the engine answered the version check but not the system read, so its kind is unknown.
+    /// </summary>
+    bool IsDockerDesktop { get; }
+
+    /// <summary>
     /// Creates a Docker client for the given engine endpoint and checks it with the version call. The
     /// client is kept, and <see cref="IsAvailable"/> turns true, only when the version answers; a failed
     /// check throws and leaves the gateway as it was.

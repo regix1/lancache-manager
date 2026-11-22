@@ -8,6 +8,8 @@ interface PasswordFieldProps {
   value: string;
   onChange: (event: ChangeEvent<HTMLInputElement>) => void;
   error?: string | null;
+  /** The form's check count, handed to FormField so a repeat of the same error is read again. */
+  attempt?: number;
   placeholder?: string;
   autoComplete?: string;
   name?: string;
@@ -32,6 +34,7 @@ export const PasswordField: React.FC<PasswordFieldProps> = ({
   value,
   onChange,
   error = null,
+  attempt,
   placeholder,
   autoComplete,
   name,
@@ -44,7 +47,7 @@ export const PasswordField: React.FC<PasswordFieldProps> = ({
   const [visible, setVisible] = useState(false);
 
   return (
-    <FormField label={label} error={error}>
+    <FormField label={label} error={error} attempt={attempt}>
       {(field) => (
         <div className="relative">
           <input

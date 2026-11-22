@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { deferred } from './login-hook-drivers.mjs';
 import { bindLifted, liftHookCallback, ordersOf } from './transpile-module.mjs';
 
 /**
@@ -16,15 +17,6 @@ import { bindLifted, liftHookCallback, ordersOf } from './transpile-module.mjs';
  */
 
 const SECTION = 'src/components/features/management/status-check/StatusCheckSection.tsx';
-
-/** A promise with its resolve function, for a reply the test answers when it chooses. */
-const deferred = () => {
-  let resolve;
-  const promise = new Promise((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-};
 
 /** Lets every reply already released run its continuation. */
 const flush = async () => {

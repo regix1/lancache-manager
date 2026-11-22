@@ -16,21 +16,6 @@
   opacity: 1;
 }
 
-/* Stands in for the sparkline when a card has nothing to draw. Same height and
-   offset as the chart it replaces, so the card does not change size, and it
-   centers the short caption that says why the chart is missing. */
-.sparkline-placeholder {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 32px;
-  margin-top: 8px;
-  font-size: var(--font-size-xs);
-  line-height: 1.2;
-  color: var(--theme-text-muted);
-  text-align: center;
-}
-
 /* ===== SHARED DASHBOARD PANEL VOCABULARY =====
    Labeled readout strip (value over small-caps label, hairline dividers) and
    the bordered data well. Used by the Recent Downloads panel, the analytics
@@ -431,11 +416,6 @@
   border-radius: var(--theme-border-radius-lg);
 }
 
-/* Card disabled (live-only in historical view) */
-.edit-mode-card.card-disabled {
-  opacity: 0.5;
-}
-
 /* Card being dragged */
 .edit-mode-card.card-dragging {
   opacity: 0.9;
@@ -482,11 +462,6 @@
 .edit-mode-selected-overlay {
   box-shadow: inset 0 0 0 2px var(--theme-primary);
   z-index: 5;
-}
-
-/* ===== DISABLED CARD OVERLAY ===== */
-.card-disabled-overlay {
-  background: transparent;
 }
 
 /* ===== RECENT DOWNLOADS SKELETON ===== */

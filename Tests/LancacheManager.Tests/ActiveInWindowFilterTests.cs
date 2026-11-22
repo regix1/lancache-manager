@@ -51,46 +51,6 @@ public sealed class ActiveInWindowFilterTests
     }
 
     [Fact]
-    public async Task AutoTagIncludesDownloadsActiveDuringTheEventAndAfterItsCreation()
-    {
-        await using var database = await TestDatabase.CreateAsync();
-        await using var context = database.Factory.CreateDbContext();
-        var now = DateTime.UtcNow;
-        var evt = new Event
-        {
-            Id = 1,
-            Name = "LAN Party",
-            StartTimeUtc = now.AddMinutes(-30),
-            EndTimeUtc = now.AddHours(2),
-            CreatedAtUtc = now.AddMinutes(-30),
-            ColorIndex = 1
-        };
-        context.Events.Add(evt);
-        context.Downloads.AddRange(
-            Row(10, "spanning", now.AddMinutes(-40), now.AddMinutes(-20)),
-            Row(11, "inside", now.AddMinutes(-10), now.AddMinutes(-5)),
-            Row(12, "before", now.AddHours(-3), now.AddHours(-2)));
-        await context.SaveChangesAsync();
-        var oldPredicate = await context.Downloads
-            .Where(d => d.StartTimeUtc >= evt.StartTimeUtc && d.StartTimeUtc <= evt.EndTimeUtc)
-            .Where(d => d.StartTimeUtc >= evt.CreatedAtUtc)
-            .Select(d => d.Id)
-            .ToListAsync();
-        var service = new EventsService(context, NullLogger<EventsService>.Instance, SeparatedPrefillState());
-
-        var count = await service.AutoTagActiveEventsAsync();
-        var tagged = await context.EventDownloads
-            .Where(ed => ed.EventId == evt.Id)
-            .Select(ed => ed.DownloadId)
-            .OrderBy(id => id)
-            .ToListAsync();
-
-        Assert.Equal(new[] { 11L }, oldPredicate);
-        Assert.Equal(2, count);
-        Assert.Equal(new[] { 10L, 11L }, tagged);
-    }
-
-    [Fact]
     public async Task EventDownloadsLeaveOutPrefillDownloadsWhenPrefillTrafficIsSeparated()
     {
         await using var database = await TestDatabase.CreateAsync();
@@ -108,17 +68,12 @@ public sealed class ActiveInWindowFilterTests
         var prefill = Row(40, "prefill", now.AddMinutes(-20), now.AddMinutes(-10));
         prefill.IsPrefill = true;
         context.Downloads.AddRange(prefill, Row(41, "player", now.AddMinutes(-20), now.AddMinutes(-10)));
-        context.EventDownloads.AddRange(
-            new EventDownload { EventId = 2, DownloadId = 40, TaggedAtUtc = now },
-            new EventDownload { EventId = 2, DownloadId = 41, TaggedAtUtc = now });
         await context.SaveChangesAsync();
         var service = new EventsService(context, NullLogger<EventsService>.Instance, SeparatedPrefillState());
 
-        var inWindow = await service.GetEventDownloadsAsync(2, taggedOnly: false);
-        var tagged = await service.GetEventDownloadsAsync(2, taggedOnly: true);
+        var listed = await service.GetEventDownloadsAsync(2);
 
-        Assert.Equal(new[] { 41L }, inWindow.Select(d => d.Id));
-        Assert.Equal(new[] { 41L }, tagged.Select(d => d.Id));
+        Assert.Equal(new[] { 41L }, listed.Select(d => d.Id));
     }
 
     [Fact]
@@ -139,17 +94,12 @@ public sealed class ActiveInWindowFilterTests
         context.Downloads.AddRange(
             Row(50, "hidden", now.AddMinutes(-20), now.AddMinutes(-10)),
             Row(51, "visible", now.AddMinutes(-20), now.AddMinutes(-10)));
-        context.EventDownloads.AddRange(
-            new EventDownload { EventId = 3, DownloadId = 50, TaggedAtUtc = now },
-            new EventDownload { EventId = 3, DownloadId = 51, TaggedAtUtc = now });
         await context.SaveChangesAsync();
         var service = new EventsService(context, NullLogger<EventsService>.Instance, SeparatedPrefillState("hidden"));
 
-        var inWindow = await service.GetEventDownloadsAsync(3, taggedOnly: false);
-        var tagged = await service.GetEventDownloadsAsync(3, taggedOnly: true);
+        var listed = await service.GetEventDownloadsAsync(3);
 
-        Assert.Equal(new[] { 51L }, inWindow.Select(d => d.Id));
-        Assert.Equal(new[] { 51L }, tagged.Select(d => d.Id));
+        Assert.Equal(new[] { 51L }, listed.Select(d => d.Id));
     }
 
     [Fact]
@@ -280,20 +230,22 @@ public sealed class ActiveInWindowFilterTests
         Assert.Equal(new[] { "10.0.0.1" }, asked);
     }
 
-    // A Hide prefill rule for any address and every service, plus Hide rules for the given addresses.
-    private static IStateService SeparatedPrefillState(params string[] hiddenClientIps) =>
+    // A Hide prefill rule for any address and every service, plus Hide rules for the given addresses;
+    // evicted downloads stay shown.
+    internal static IStateService SeparatedPrefillState(params string[] hiddenClientIps) =>
         CacheScanGateHarness.CreateProxy<IStateService>((method, _) => method.Name switch
         {
             nameof(IStateService.GetHiddenPrefillRules) =>
                 new List<ClientExclusionRule> { CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Hide) },
             nameof(IStateService.GetHiddenClientIps) => hiddenClientIps.ToList(),
+            nameof(IStateService.GetEvictedDataMode) => EvictedDataMode.Show.ToWireString(),
             _ => throw new NotSupportedException(method.Name)
         });
 
     private static long UnixSeconds(DateTime value) =>
         new DateTimeOffset(value, TimeSpan.Zero).ToUnixTimeSeconds();
 
-    private static Download Row(
+    internal static Download Row(
         long id,
         string clientIp,
         DateTime start,

@@ -26,9 +26,9 @@ import {
 import { formatLastSeen, formatTimeLeft } from './sessionTime';
 import type { useUserSessions } from './useUserSessions';
 import type { GuestThreadDefaults } from './useGuestThreadDefaults';
-import UserPaneHeader from './UserPaneHeader';
-import UserPaneSection from './UserPaneSection';
-import UserListRow from './UserListRow';
+import PaneHeader from '@components/common/PaneHeader';
+import PaneSection from '@components/common/PaneSection';
+import ListRow from '@components/common/ListRow';
 import SessionPreferences from './SessionPreferences';
 
 interface DeviceFact {
@@ -258,7 +258,7 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
 
   return (
     <>
-      <UserPaneHeader
+      <PaneHeader
         title={name}
         lines={headerLines()}
         actions={
@@ -269,7 +269,7 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
               <Button
                 variant="default"
                 size="sm"
-                className="users-pane-btn pointer-target-44"
+                className="pane-btn pointer-target-44"
                 onClick={() => void handleLogout()}
                 loading={loggingOut}
               >
@@ -280,7 +280,7 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
               <Button
                 variant="default"
                 size="sm"
-                className="users-pane-btn pointer-target-44"
+                className="pane-btn pointer-target-44"
                 onClick={() => onRevoke(session)}
               >
                 {t('activeSessions.actions.revoke')}
@@ -290,7 +290,7 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
               <Button
                 variant="default"
                 size="sm"
-                className="users-pane-btn pointer-target-44"
+                className="pane-btn pointer-target-44"
                 onClick={() => onDelete(session)}
               >
                 {t('activeSessions.actions.delete')}
@@ -357,8 +357,8 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
         }
       />
 
-      <div className="users-pane-body">
-        <UserPaneSection
+      <div className="pane-body">
+        <PaneSection
           title={
             session.isCurrentSession
               ? t('user.panes.sections.thisDevice')
@@ -395,7 +395,7 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
               </dd>
             </div>
           </dl>
-        </UserPaneSection>
+        </PaneSection>
 
         {active && mayChange && guestDefaultsError !== null && (
           <ErrorBlock
@@ -421,13 +421,13 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
 
         {/* Last, so a long list does not push the preferences below the fold. */}
         {otherSessions.length > 0 && (
-          <UserPaneSection title={t('user.panes.sections.otherDevices')}>
-            <ul className="users-rows">
+          <PaneSection title={t('user.panes.sections.otherDevices')}>
+            <ul className="list-rows">
               {otherSessions.map((other: Session) => {
                 const status = getSessionStatus(other);
                 const when = formatLastSeen(other.lastSeenAt, t);
                 return (
-                  <UserListRow
+                  <ListRow
                     key={other.id}
                     lead={<StatusDot state={status} label={t(`activeSessions.status.${status}`)} />}
                     title={deviceTitle(other.userAgent, t)}
@@ -442,7 +442,7 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
                 );
               })}
             </ul>
-          </UserPaneSection>
+          </PaneSection>
         )}
       </div>
     </>

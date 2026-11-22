@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import typescript from 'typescript';
+import { failedAttempt, shownText } from './failure-attempt.mjs';
 import {
   bindLifted,
+  compileToUrl,
   findSoleNode,
   liftConstArrow,
   liftHookCallback,
@@ -471,6 +473,7 @@ test('corruption results: both boxes stay through Retry, with Retry busy', async
       beginLoad: noop,
       setCachedLoadError: cachedErrors.set,
       resultEpochRef: { current: 0 },
+      cachedReadRef: { current: 0 },
       ApiService: { getCachedCorruptionDetection: () => cachedRead.promise },
       getErrorMessage: (error) => error.message,
       notifyError: noop,
@@ -689,3 +692,404 @@ test('eviction settings keep their box through Retry, with Retry busy', () => {
   );
   assert.equal(retryingText(file, node), 'evictionLoading');
 });
+
+/**
+ * Screens outside dialogs whose failure is a line or box beside a retry. Each one is run twice
+ * from a failure already on screen: a retry that answers clears it, and a retry that fails again
+ * replaces it, with nothing written in between while the retry waits.
+ */
+
+const AUTHENTICATE_TAB = 'src/components/features/auth/AuthenticateTab.tsx';
+
+test('Authenticate tab: a sign-in retry keeps the refusal until it answers', async () => {
+  const signIn = (authError, login) =>
+    bindLifted(liftConstArrow(AUTHENTICATE_TAB, 'handleAuthenticate'), {
+      authenticateInProgressRef: { current: false },
+      requiresApiKey: () => false,
+      usesOidc: () => false,
+      accountMode: 'local',
+      apiKey: '',
+      username: 'admin',
+      password: 'wrong',
+      setAuthError: (next) => authError.set(shownText(next)),
+      failedAttempt,
+      setLoading: noop,
+      authService: { login: () => login.promise },
+      notifySuccess: noop,
+      notifyError: noop,
+      refreshAuth: async () => undefined,
+      setApiKey: noop,
+      setUsername: noop,
+      setPassword: noop,
+      setTimeout: noop,
+      window: { location: { reload: noop } },
+      getErrorMessage: (error) => error.message,
+      t: (key) => key
+    });
+
+  const answered = recorder('Wrong username or password');
+  const accepted = held();
+  const acceptedRetry = signIn(answered, accepted)();
+  await flush();
+  assert.deepEqual(answered.values, [], 'the refusal is not cleared before the retry answers');
+  accepted.resolve({ success: true });
+  await acceptedRetry;
+  assert.equal(answered.current(), null, 'an accepted sign-in clears the refusal');
+
+  const refusedAgain = recorder('Wrong username or password');
+  const refusal = held();
+  const refusedRetry = signIn(refusedAgain, refusal)();
+  await flush();
+  refusal.resolve({ success: false, message: 'Wrong username or password' });
+  await refusedRetry;
+  assert.deepEqual(refusedAgain.values, ['Wrong username or password'], 'no empty value between');
+
+  const thrown = recorder('Wrong username or password');
+  const down = held();
+  const thrownRetry = signIn(thrown, down)();
+  await flush();
+  assert.deepEqual(thrown.values, []);
+  down.reject(new Error('server unreachable'));
+  await thrownRetry;
+  assert.deepEqual(thrown.values, ['server unreachable']);
+});
+
+test('Authenticate tab: a sign-in service retry keeps the failure until it answers', async () => {
+  const run = (authError, start, location) =>
+    bindLifted(liftConstArrow(AUTHENTICATE_TAB, 'startService'), {
+      startingService: null,
+      requiresApiKey: () => false,
+      accountMode: 'local',
+      apiKey: '',
+      setAuthError: (next) => authError.set(shownText(next)),
+      failedAttempt,
+      setStartingService: noop,
+      authService: { startLogin: () => start.promise },
+      window: { location },
+      getErrorMessage: (error) => error.message,
+      t: (key) => key
+    })({ id: 'google' });
+
+  // An accepted start leaves the page; the failure stays drawn until the browser navigates.
+  const answered = recorder('could not start');
+  const accepted = held();
+  const visited = [];
+  const acceptedRetry = run(answered, accepted, { assign: (url) => visited.push(url) });
+  await flush();
+  assert.deepEqual(answered.values, [], 'the failure is not cleared before the start answers');
+  accepted.resolve({ url: 'https://sign-in.example/' });
+  await acceptedRetry;
+  assert.deepEqual(visited, ['https://sign-in.example/']);
+
+  const failedAgain = recorder('could not start');
+  const refused = held();
+  const refusedRetry = run(failedAgain, refused, { assign: noop });
+  await flush();
+  assert.deepEqual(failedAgain.values, []);
+  refused.reject(new Error('could not start'));
+  await refusedRetry;
+  assert.deepEqual(failedAgain.values, ['could not start'], 'no empty value between');
+});
+
+test('Status check: a domain retest keeps the failure until it answers', async () => {
+  const run = (testError, request) =>
+    bindLifted(
+      liftConstArrow(
+        'src/components/features/management/status-check/TestDomainCard.tsx',
+        'handleTest'
+      ),
+      {
+        domain: 'lancache.steamcontent.com',
+        testing: false,
+        setTesting: noop,
+        setTestError: testError.set,
+        setResponse: noop,
+        ApiService: { testStatusCheckDomain: () => request.promise },
+        getErrorMessage: (error) => error.message
+      }
+    )();
+
+  const answered = recorder('the probe failed');
+  const ok = held();
+  const okRetry = run(answered, ok);
+  await flush();
+  assert.deepEqual(answered.values, [], 'the box is not cleared before the test answers');
+  ok.resolve({ result: {}, heartbeat: null });
+  await okRetry;
+  assert.equal(answered.current(), null, 'a test that answers clears the box');
+
+  const failedAgain = recorder('the probe failed');
+  const down = held();
+  const downRetry = run(failedAgain, down);
+  await flush();
+  down.reject(new Error('the probe failed'));
+  await downRetry;
+  assert.deepEqual(failedAgain.values, ['the probe failed'], 'no empty value between');
+});
+
+test('Startup config card: the recovery form keeps its failure until a save answers', async () => {
+  const { failedAttempt } = await import(await compileToUrl('../src/utils/failureAttempt.ts'));
+  const run = (failure, saved, request) =>
+    bindLifted(
+      liftHookCallback('src/contexts/ConfigContext.tsx', 'useCallback', 'setup/credentials'),
+      {
+        canSubmit: true,
+        isSaving: false,
+        setIsSaving: noop,
+        setFailureMessage: failure.set,
+        setSavedMessage: saved.set,
+        failedAttempt,
+        fetch: () => request.promise,
+        API_BASE: '/api',
+        ApiService: {
+          getJsonFetchOptions: () => ({}),
+          handleResponse: async (answer) => {
+            if (!answer.ok) throw new Error(answer.message);
+            return { success: true, message: 'saved' };
+          }
+        },
+        username: 'postgres',
+        password: 'a-long-password',
+        apiKey: 'key',
+        setApiKey: noop,
+        setPassword: noop,
+        t: (key) => key,
+        onSaved: noop,
+        getErrorMessage: (error) => error.message
+      }
+    )();
+
+  const failure = recorder({ text: 'wrong key', attempt: 1 });
+  const saved = recorder(null);
+  const accepted = held();
+  const acceptedRetry = run(failure, saved, accepted);
+  await flush();
+  assert.deepEqual(failure.values, [], 'the failure is not cleared before the save answers');
+  accepted.resolve({ ok: true });
+  await acceptedRetry;
+  assert.equal(failure.current(), null, 'a save clears the failure');
+  assert.equal(saved.current(), 'app.configError.recovery.saved');
+
+  const failedAgain = recorder({ text: 'wrong key', attempt: 1 });
+  const savedBefore = recorder('app.configError.recovery.saved');
+  const refused = held();
+  const refusedRetry = run(failedAgain, savedBefore, refused);
+  await flush();
+  assert.deepEqual(failedAgain.values, []);
+  assert.deepEqual(savedBefore.values, [], 'the saved note is not cleared before the answer');
+  refused.resolve({ ok: false, message: 'wrong key' });
+  await refusedRetry;
+  assert.deepEqual(failedAgain.values, [{ text: 'wrong key', attempt: 2 }], 'a new attempt');
+  assert.equal(savedBefore.current(), null, 'a refused save drops the saved note');
+});
+
+test('Startup config card: Retry keeps the card up and busy until the read answers', async () => {
+  const run = (error, loading, request) =>
+    bindLifted(
+      liftHookCallback('src/contexts/ConfigContext.tsx', 'useCallback', '/system/config'),
+      {
+        configRequestRef: { current: 0 },
+        setError: error.set,
+        setIsLoading: loading.set,
+        window: { setTimeout: () => 1, clearTimeout: noop },
+        CONFIG_TIMEOUT_MS: 8000,
+        API_BASE: '/api',
+        fetch: () => request.promise,
+        ApiService: {
+          getFetchOptions: () => ({}),
+          handleResponse: async (response) => response.body
+        },
+        setServerTimezone: noop,
+        setConfig: noop,
+        configRef: { current: null },
+        console: quiet,
+        t: (key) => key,
+        getErrorMessage: (failure) => failure.message
+      }
+    )();
+
+  const error = recorder({ message: 'database refused', isTimeout: false });
+  const loading = recorder(false);
+  const read = held();
+  const retry = run(error, loading, read);
+  await flush();
+  assert.deepEqual(error.values, [], 'the card is not cleared before the read answers');
+  assert.equal(loading.current(), true, 'Retry is busy while the read runs');
+  read.resolve({ body: { timeZone: 'UTC' } });
+  await retry;
+  assert.equal(error.current(), null, 'a read that answers clears the card');
+  assert.equal(loading.current(), false);
+
+  const failedAgain = recorder({ message: 'database refused', isTimeout: false });
+  const stillLoading = recorder(false);
+  const refused = held();
+  const refusedRetry = run(failedAgain, stillLoading, refused);
+  await flush();
+  assert.deepEqual(failedAgain.values, []);
+  refused.reject(new Error('database refused'));
+  await refusedRetry;
+  assert.deepEqual(failedAgain.values, [{ message: 'database refused', isTimeout: false }]);
+  assert.equal(stillLoading.current(), false, 'Retry is idle again after the answer');
+});
+
+test('Setup status card: Retry shows busy while the status read runs', async () => {
+  const file = parseSource('src/components/AppProviders.tsx');
+  const card = findSoleNode(
+    file,
+    'StartupErrorCard',
+    (candidate) =>
+      typescript.isJsxSelfClosingElement(candidate) &&
+      candidate.tagName.getText(file) === 'StartupErrorCard'
+  );
+  const flag = retryingText(file, card);
+  assert.ok(flag, 'the setup status card passes no retrying flag, so its Retry never shows busy');
+
+  const onRetry = card.attributes.properties.find(
+    (candidate) =>
+      typescript.isJsxAttribute(candidate) && candidate.name.getText(file) === 'onRetry'
+  );
+  const setterName = `set${flag[0].toUpperCase()}${flag.slice(1)}`;
+  const busy = recorder(false);
+  const read = held();
+  bindLifted(onRetry.initializer.expression.getText(file), {
+    [setterName]: busy.set,
+    refreshSetupStatus: () => read.promise
+  })();
+  await flush();
+  assert.equal(busy.current(), true, 'Retry is busy while the read runs');
+  read.resolve();
+  await flush();
+  assert.deepEqual(busy.values, [true, false], 'Retry is idle again once the read answers');
+});
+
+test('Corruption results: Start scan keeps the saved-scan failure until the start answers', async () => {
+  const path = 'src/components/features/management/cache/CorruptionManager.tsx';
+  const run = (cachedErrors, start, cachedReadRef) =>
+    bindLifted(liftHookCallback(path, 'useCallback', 'startCorruptionDetection('), {
+      detectionMethod: 'repeated_miss',
+      scanBlocked: false,
+      scanRequestInFlightRef: { current: false },
+      setStartingScanAction: noop,
+      resultEpochRef: { current: 0 },
+      cachedReadRef,
+      setCachedLoadError: cachedErrors.set,
+      ApiService: { startCorruptionDetection: () => start.promise },
+      missThreshold: 3,
+      lookbackDays: 30,
+      notifyError: noop,
+      t: (key) => key
+    })();
+
+  const answered = recorder('the read failed');
+  const accepted = held();
+  const acceptedStart = run(answered, accepted, { current: 0 });
+  await flush();
+  assert.deepEqual(answered.values, [], 'the box is not cleared before the start answers');
+  accepted.resolve({});
+  await acceptedStart;
+  assert.equal(answered.current(), null, 'an accepted start clears the box');
+
+  const refusedErrors = recorder('the read failed');
+  const refused = held();
+  const refusedStart = run(refusedErrors, refused, { current: 0 });
+  await flush();
+  refused.reject(new Error('refused'));
+  await refusedStart;
+  assert.deepEqual(refusedErrors.values, [], 'a refused start leaves the read failure drawn');
+
+  // A saved-scan read that starts and fails while the start is out wrote the newer failure; the
+  // start's answer must not erase it.
+  const shared = recorder('the read failed');
+  const cachedReadRef = { current: 0 };
+  const start = held();
+  const read = held();
+  const startRun = run(shared, start, cachedReadRef);
+  await flush();
+  const readRun = bindLifted(
+    liftHookCallback(path, 'useCallback', 'getCachedCorruptionDetection('),
+    {
+      mockMode: false,
+      markLoaded: noop,
+      markFailed: noop,
+      detectionMethod: 'repeated_miss',
+      beginLoad: noop,
+      setCachedLoadError: shared.set,
+      resultEpochRef: { current: 0 },
+      cachedReadRef,
+      ApiService: { getCachedCorruptionDetection: () => read.promise },
+      getErrorMessage: (error) => error.message,
+      notifyError: noop,
+      t: (key) => key
+    }
+  )();
+  read.reject(new Error('the read failed again'));
+  await readRun;
+  start.resolve({});
+  await startRun;
+  assert.equal(shared.current(), 'the read failed again', 'the newer read failure stays');
+});
+
+// A scan or removal that finishes reloads the saved scan. When that reload fails while a Start is
+// out, the start's answer must leave the reload's failure on screen.
+for (const [ending, handler, event] of [
+  ['a finished scan', 'handleDetectionComplete', { detectionMethod: 'repeated_miss' }],
+  [
+    'a finished removal',
+    'handleRemovalComplete',
+    { service: 'steam', detectionMethod: 'repeated_miss' }
+  ]
+]) {
+  test(`Corruption results: the reload after ${ending} keeps its failure when Start answers`, async () => {
+    const path = 'src/components/features/management/cache/CorruptionManager.tsx';
+    const shown = recorder(null);
+    const cachedReadRef = { current: 0 };
+    const resultGeneration = { current: 0 };
+    const start = held();
+    const reload = held();
+    const startRun = bindLifted(
+      liftHookCallback(path, 'useCallback', 'startCorruptionDetection('),
+      {
+        detectionMethod: 'repeated_miss',
+        scanBlocked: false,
+        scanRequestInFlightRef: { current: false },
+        setStartingScanAction: noop,
+        resultEpochRef: resultGeneration,
+        cachedReadRef,
+        setCachedLoadError: shown.set,
+        ApiService: { startCorruptionDetection: () => start.promise },
+        missThreshold: 3,
+        lookbackDays: 30,
+        notifyError: noop,
+        t: (key) => key
+      }
+    )();
+    await flush();
+    bindLifted(liftConstArrow(path, handler), {
+      setStartingScanAction: noop,
+      scanRequestInFlightRef: { current: true },
+      setHistoryRefreshKey: noop,
+      startingRemoveAllRef: { current: false },
+      detectionMethod: 'repeated_miss',
+      beginLoad: noop,
+      cachedReadRef,
+      resultEpochRef: resultGeneration,
+      ApiService: { getCachedCorruptionDetection: () => reload.promise },
+      applyCachedScan: noop,
+      setCachedLoadError: shown.set,
+      getErrorMessage: (error) => error.message,
+      notifyError: noop,
+      t: (key) => key,
+      markLoaded: noop
+    })(event);
+    reload.reject(new Error('the reload failed'));
+    await flush();
+    assert.equal(shown.current(), 'the reload failed', 'the reload failure is shown');
+    start.resolve({});
+    await startRun;
+    assert.equal(
+      shown.current(),
+      'the reload failed',
+      'the start answer erased the reload failure'
+    );
+  });
+}

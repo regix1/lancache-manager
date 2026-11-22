@@ -21,6 +21,11 @@ interface RowActionsMenuProps {
   id?: string;
   /** Passed to ActionMenu, for rows whose menu items need their own sizing. */
   className?: string;
+  /**
+   * The trigger's square: `sm` (32px) for dense list rows, `md` for a line of field controls,
+   * where it takes their height (40px, 44px on a phone).
+   */
+  size?: 'sm' | 'md';
   disabled?: boolean;
   /** Lets a list return focus to this trigger after a row action removes a neighbor. */
   triggerRef?: Ref<HTMLButtonElement>;
@@ -39,6 +44,7 @@ export function RowActionsMenu({
   width = 'w-56',
   id,
   className,
+  size = 'sm',
   disabled,
   triggerRef,
   'aria-label': ariaLabel
@@ -61,7 +67,7 @@ export function RowActionsMenu({
           variant="menu"
           size="sm"
           open={open}
-          className={`btn-icon-square btn-icon-square--sm pointer-target-44${
+          className={`btn-icon-square${size === 'sm' ? ' btn-icon-square--sm' : ''} pointer-target-44${
             revealOnHover ? ' opacity-0 group-hover:opacity-100 group-focus-within:opacity-100' : ''
           }${open ? ' opacity-100' : ''}`}
           onClick={() => onOpenChange(!open)}

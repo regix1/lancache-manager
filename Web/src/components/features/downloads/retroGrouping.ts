@@ -10,9 +10,12 @@ export interface DepotGroupedData {
   id: string;
   service: string;
   gameName: string;
-  gameAppId: number | null;
+  steamAppId: number | null;
   hasRealGameName: boolean;
   epicAppId: string | null;
+  battleNetAppId: string | null;
+  riotAppId: string | null;
+  xboxAppId: string | null;
   depotId: number | null;
   clientIp: string;
   startTimeUtc: string;
@@ -65,9 +68,12 @@ export const mapDtoToDepotGroupedData = (dto: RetroDownloadDto): DepotGroupedDat
     id: dto.id,
     service: dto.service,
     gameName: dto.appName,
-    gameAppId: dto.steamAppId,
+    steamAppId: dto.steamAppId,
     hasRealGameName: dto.hasRealGameName,
     epicAppId: dto.epicAppId,
+    battleNetAppId: dto.battleNetAppId,
+    riotAppId: dto.riotAppId,
+    xboxAppId: dto.xboxAppId,
     depotId: dto.depotId,
     clientIp: dto.clientIp,
     startTimeUtc: dto.startTimeUtc,

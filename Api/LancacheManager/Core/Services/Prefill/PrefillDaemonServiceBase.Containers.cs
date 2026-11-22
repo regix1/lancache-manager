@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -5,6 +6,7 @@ using Docker.DotNet;
 using Docker.DotNet.Models;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Models;
+using LancacheManager.Core.Services.StatusCheck;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Infrastructure.Utilities;
@@ -173,12 +175,14 @@ public abstract partial class PrefillDaemonServiceBase
     /// persistent session reappears (with its daemon-reported auth state) after a restart instead of the
     /// admin having to click Start again. Each container is reconnected in isolation: one failing
     /// container never aborts the others or startup. A labeled container that is not running is left for
-    /// the admin to Start.
+    /// the admin to Start. Returns the session ids of every persistent container the list returned,
+    /// adopted or not, less the ones this method removed; null when Docker is not connected or the
+    /// list or the re-adopt failed, since then nothing proves which containers exist.
     /// </summary>
-    private async Task ReadoptPersistentContainersAsync(CancellationToken cancellationToken)
+    private async Task<IReadOnlySet<string>?> ReadoptPersistentContainersAsync(CancellationToken cancellationToken)
     {
         var startupImageId = _startupImageId;
-        if (!_containerGateway.IsAvailable) return;
+        if (!_containerGateway.IsAvailable) return null;
 
         try
         {
@@ -196,6 +200,22 @@ public abstract partial class PrefillDaemonServiceBase
                     }
                 },
                 cancellationToken);
+
+            // A listed container may be downloading even when its re-adopt fails, so it stays listed unless a
+            // removal here confirmed it gone; a removal still in flight keeps it.
+            var listedSessionIds = containers
+                .Select(container => container.Labels.TryGetValue(SessionIdLabelKey, out var sessionId) ? sessionId : null)
+                .OfType<string>()
+                .ToHashSet(StringComparer.Ordinal);
+
+            async Task RemoveListedAsync(ContainerListResponse container)
+            {
+                if (await RemoveContainerForceAsync(container.ID, cancellationToken) != ContainerRemovalOutcome.RemovalInProgress
+                    && container.Labels.TryGetValue(SessionIdLabelKey, out var sessionId))
+                {
+                    listedSessionIds.Remove(sessionId);
+                }
+            }
 
             // The most recent persistent DB row for this service drives BOTH whether a vanished container
             // may be recreated (FullPersistence + enabled + last life ended involuntarily) AND the
@@ -217,7 +237,7 @@ public abstract partial class PrefillDaemonServiceBase
                         ServiceName);
                     await RecreatePersistentContainerAsync(latestRow, targetToRemove: null, startupImageId, cancellationToken);
                 }
-                return;
+                return listedSessionIds;
             }
 
             var decision = PersistentSingletonGates.DecideExistingContainerAction(
@@ -231,21 +251,22 @@ public abstract partial class PrefillDaemonServiceBase
                 _logger.LogWarning(
                     "Startup re-adopt: removing extra/leaked persistent {ServiceName} container {Id}",
                     ServiceName, ShortContainerId(extra.ID));
-                await RemoveContainerForceAsync(extra.ID, cancellationToken);
+                await RemoveListedAsync(extra);
             }
 
             switch (decision.Action)
             {
                 case PersistentContainerAction.Remove:
                     // No running container to adopt - only stopped/leftover ones. Nothing legitimately
-                    // running is affected by removing them; CleanupOrphanedContainersAsync would never
-                    // touch these (it exempts anything persistent-labeled), so this is the only place
-                    // that reaps a dead persistent container left behind by a prior crash.
+                    // running is affected by removing them. CleanupOrphanedContainersAsync exempts only
+                    // RUNNING persistent containers and removes stopped ones first, with RemoveVolumes,
+                    // which removes only anonymous volumes; the named login volume stays. This branch is
+                    // reached when that cleanup's removal of the container failed or raced.
                     _logger.LogInformation(
                         "Startup re-adopt: removing stopped persistent {ServiceName} container {Id} (no running container to adopt)",
                         ServiceName, ShortContainerId(decision.Target!.ID));
-                    await RemoveContainerForceAsync(decision.Target!.ID, cancellationToken);
-                    return;
+                    await RemoveListedAsync(decision.Target!);
+                    return listedSessionIds;
 
                 case PersistentContainerAction.Recreate:
                     // FullPersistence, enabled service whose container died involuntarily while the manager
@@ -255,7 +276,7 @@ public abstract partial class PrefillDaemonServiceBase
                         "Startup re-adopt: persistent {ServiceName} container {Id} died while the manager was down; FullPersistence is enabled and the last session ended involuntarily, so removing it and recreating from the saved volume login",
                         ServiceName, ShortContainerId(decision.Target!.ID));
                     await RecreatePersistentContainerAsync(latestRow, targetToRemove: decision.Target, startupImageId, cancellationToken);
-                    return;
+                    return listedSessionIds;
 
                 case PersistentContainerAction.Adopt:
                     break;
@@ -263,7 +284,7 @@ public abstract partial class PrefillDaemonServiceBase
                 default:
                     // CreateFresh (already adopted or nothing to do) / RetryLater (mid-removal - the
                     // next Start attempt or restart will re-decide) - nothing more to do at startup.
-                    return;
+                    return listedSessionIds;
             }
 
             var target = decision.Target!;
@@ -272,8 +293,8 @@ public abstract partial class PrefillDaemonServiceBase
                 _logger.LogInformation(
                     "Startup re-adopt: removing running persistent {ServiceName} container {Id}; its session {SessionId} was stopped",
                     ServiceName, ShortContainerId(target.ID), target.Labels[SessionIdLabelKey]);
-                await RemoveContainerForceAsync(target.ID, cancellationToken);
-                return;
+                await RemoveListedAsync(target);
+                return listedSessionIds;
             }
 
             _logger.LogInformation(
@@ -293,7 +314,7 @@ public abstract partial class PrefillDaemonServiceBase
                     _logger.LogWarning(
                         "Re-adopt of persistent {ServiceName} container {Id} produced no active session; removing it",
                         ServiceName, ShortContainerId(target.ID));
-                    await RemoveContainerForceAsync(target.ID, cancellationToken);
+                    await RemoveListedAsync(target);
                 }
             }
             catch (FileNotFoundException)
@@ -307,7 +328,7 @@ public abstract partial class PrefillDaemonServiceBase
                 _logger.LogInformation(
                     "Removing persistent {ServiceName} container {Id}: its data directory is gone, so it can no longer be reached",
                     ServiceName, ShortContainerId(target.ID));
-                await RemoveContainerForceAsync(target.ID, cancellationToken);
+                await RemoveListedAsync(target);
             }
             // A Docker call that times out says nothing about the container, so it is kept for the next Start
             // to adopt, and the timeout reaches the startup catch.
@@ -316,12 +337,15 @@ public abstract partial class PrefillDaemonServiceBase
                 _logger.LogWarning(ex,
                     "Failed to re-adopt persistent {ServiceName} container {Id}; removing it so it cannot become an invisible zombie",
                     ServiceName, ShortContainerId(target.ID));
-                await RemoveContainerForceAsync(target.ID, cancellationToken);
+                await RemoveListedAsync(target);
             }
+
+            return listedSessionIds;
         }
         catch (Exception ex) when (ex is not TimeoutException)
         {
             _logger.LogError(ex, "Error during persistent {ServiceName} container re-adoption", ServiceName);
+            return null;
         }
     }
 
@@ -555,6 +579,8 @@ public abstract partial class PrefillDaemonServiceBase
             userAgent: null,
             networkDiagnostics: null,
             prefillAddresses: await ReadPrefillAddressesAsync(inspect, cancellationToken),
+            envHasRequestCeiling: GetEnvValue(env, "PREFILL_MAX_REQUESTS")
+                == DaemonStatus.RequestCeiling.ToString(CultureInfo.InvariantCulture),
             isReconnect: imageChange is null && dbRecord is not null,
             startupReadopt: startupReadopt,
             involuntaryRecreate: false,
@@ -807,6 +833,69 @@ public abstract partial class PrefillDaemonServiceBase
             .Where(address => !string.IsNullOrWhiteSpace(address))
             .Distinct(StringComparer.Ordinal)
             .ToList();
+    }
+
+    /// <summary>
+    /// Adds the cache network gateways to this service's old bridge-mode prefill runs, after the first
+    /// successful Docker connect. A bridge-mode cache on another network logs a bridge container under that
+    /// network's gateway, which older runs did not record. Docker Desktop logs every published-port client as
+    /// the gateway, so nothing is rewritten there, nor when no running cache is in bridge mode.
+    /// </summary>
+    private async Task RewriteBridgeRunAddressesAsync(CancellationToken cancellationToken)
+    {
+        if (_containerGateway.IsDockerDesktop)
+        {
+            return;
+        }
+
+        var cacheNetworks = await ListCacheNetworksAsync(cancellationToken);
+        if (cacheNetworks.Count == 0)
+        {
+            return;
+        }
+
+        var bridgeSubnets = (await _containerGateway.ListNetworksAsync(cancellationToken))
+            .SelectMany(network => network.IPAM.Config ?? Enumerable.Empty<IPAMConfig>())
+            .Select(config => IPNetwork.TryParse(config.Subnet, out var subnet) ? subnet : (IPNetwork?)null)
+            .OfType<IPNetwork>()
+            .ToList();
+        if (await _sessionService.AddRunGatewaysAsync(Platform, bridgeSubnets, cacheNetworks, cancellationToken) > 0)
+        {
+            // The changed runs' rows may sit before every stored cursor, so the next pass reads every run again.
+            _sessionService.ResetMarkingPass(_stateService);
+        }
+    }
+
+    /// <summary>
+    /// The subnet and gateway of each network a running bridge-mode LANCache cache container is attached to,
+    /// read from the container list, which carries each container's networks. A host-mode cache's one network
+    /// has no address or gateway, so it adds nothing. The manager and lancache-dns containers are never taken
+    /// as the cache.
+    /// </summary>
+    private async Task<IReadOnlyList<(IPNetwork Subnet, string Gateway)>> ListCacheNetworksAsync(CancellationToken cancellationToken)
+    {
+        var containers = await _containerGateway.ListContainersAsync(
+            new ContainersListParameters { All = false }, cancellationToken);
+        var cacheNetworks = new List<(IPNetwork Subnet, string Gateway)>();
+        foreach (var container in containers.Where(container =>
+            !DockerContainerMatching.IsManagerContainer(container.Names ?? new List<string>(), container.Image ?? string.Empty)
+            && !DockerContainerMatching.IsDnsContainer(container.Names ?? new List<string>())
+            && DockerContainerMatching.IsLancacheCacheContainer(container.Image ?? string.Empty, container.Names ?? new List<string>())))
+        {
+            foreach (var network in (container.NetworkSettings?.Networks?.Values ?? Enumerable.Empty<EndpointSettings>())
+                .Where(network => !string.IsNullOrWhiteSpace(network.IPAddress) && !string.IsNullOrWhiteSpace(network.Gateway)))
+            {
+                // IPNetwork refuses a base address with host bits set, so the container's address is masked first.
+                var prefixLength = (int)network.IPPrefixLen;
+                var bytes = IPAddress.Parse(network.IPAddress).GetAddressBytes();
+                for (var index = 0; index < bytes.Length; index++)
+                {
+                    bytes[index] &= (byte)(0xFF << (8 - Math.Clamp(prefixLength - index * 8, 0, 8)));
+                }
+                cacheNetworks.Add((new IPNetwork(new IPAddress(bytes), prefixLength), network.Gateway));
+            }
+        }
+        return cacheNetworks;
     }
 
     /// <summary>

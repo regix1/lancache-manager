@@ -181,12 +181,13 @@ const XboxDaemonStatus: React.FC<XboxDaemonStatusProps> = ({ mockMode, onError, 
         connectedLabel={t('management.sections.integrations.xboxDaemonStatus.connected')}
         notConnectedLabel={t('management.sections.integrations.xboxDaemonStatus.notConnected')}
         headline={
-          isAuthenticated
-            ? t('management.sections.integrations.xboxDaemonStatus.connectedAs', {
-                name: authStatus?.displayName ?? 'Xbox User',
-                defaultValue: 'Connected as {{name}}'
-              })
-            : t('management.sections.integrations.xboxDaemonStatus.notConnected')
+          !isAuthenticated
+            ? t('management.sections.integrations.xboxDaemonStatus.notConnected')
+            : authStatus?.displayName
+              ? t('management.sections.integrations.xboxDaemonStatus.connectedAs', {
+                  name: authStatus.displayName
+                })
+              : t('management.sections.integrations.xboxDaemonStatus.connected')
         }
         detail={
           isAuthenticated
@@ -198,9 +199,7 @@ const XboxDaemonStatus: React.FC<XboxDaemonStatusProps> = ({ mockMode, onError, 
           loginExpiresInDays !== null && (
             <p className="text-xs text-themed-muted mt-1">
               {t('management.sections.integrations.xboxDaemonStatus.loginExpiresInDays', {
-                count: loginExpiresInDays,
-                defaultValue:
-                  'Login valid for about {{count}} more days (auto-renews while running)'
+                count: loginExpiresInDays
               })}
             </p>
           )

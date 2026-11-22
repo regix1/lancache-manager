@@ -36,7 +36,7 @@ public sealed class UnknownGameResolutionService
     /// </returns>
     public async Task<int> ResolveUnknownGamesAsync(CancellationToken cancellationToken = default)
     {
-        // Resolving rewrites a row's GameAppId to the owning app, so it can pair with a row another
+        // Resolving rewrites a row's SteamAppId to the owning app, so it can pair with a row another
         // detection writer inserts for that app; the shared lock keeps those passes apart.
         await GameCacheDetectionDataService.DetectionRowWriteLock.WaitAsync(cancellationToken);
         try
@@ -60,7 +60,7 @@ public sealed class UnknownGameResolutionService
             var expiredBlacklistedDepotIds = new List<long>();
             unknownGames = unknownGames.Where(g =>
             {
-                if (unresolvedDepotTrackerSnapshot.TryGetValue(g.GameAppId, out var tracker))
+                if (unresolvedDepotTrackerSnapshot.TryGetValue(g.SteamAppId, out var tracker))
                 {
                     if (tracker.BlacklistedUntil.HasValue && tracker.BlacklistedUntil.Value > now)
                     {
@@ -70,7 +70,7 @@ public sealed class UnknownGameResolutionService
 
                     if (tracker.BlacklistedUntil.HasValue)
                     {
-                        expiredBlacklistedDepotIds.Add(g.GameAppId);
+                        expiredBlacklistedDepotIds.Add(g.SteamAppId);
                     }
                 }
 
@@ -105,12 +105,12 @@ public sealed class UnknownGameResolutionService
                 unknownGames.Count,
                 blacklistedCount > 0 ? $" ({blacklistedCount} blacklisted, skipped)" : "");
 
-            var unknownDepotIds = unknownGames.Select(g => g.GameAppId).ToList();
+            var unknownDepotIds = unknownGames.Select(g => g.SteamAppId).ToList();
             var unknownDepotIdSet = unknownDepotIds.ToHashSet();
 
             var downloadsLookup = await dbContext.Downloads
-                .Where(d => d.GameName != null && d.GameAppId != null && d.GameAppId > 0 && d.DepotId != null)
-                .Select(d => new { d.GameAppId, d.GameName, d.DepotId })
+                .Where(d => d.GameName != null && d.SteamAppId != null && d.SteamAppId > 0 && d.DepotId != null)
+                .Select(d => new { d.SteamAppId, d.GameName, d.DepotId })
                 .Distinct()
                 .ToListAsync(cancellationToken);
 
@@ -137,7 +137,7 @@ public sealed class UnknownGameResolutionService
                 .ToDictionary(group => group.Key, SteamDepotMapping.SelectOwner);
 
             var resolvedAppIds = depotToGameFromDownloads.Values
-                .Select(d => d.GameAppId!.Value)
+                .Select(d => d.SteamAppId!.Value)
                 .Concat(depotMappingsDict.Values.Select(m => m.AppId))
                 .Distinct()
                 .ToList();
@@ -146,12 +146,12 @@ public sealed class UnknownGameResolutionService
                 ? new Dictionary<long, CachedGameDetection>()
                 : GameCacheDetectionDataService.KeepOneRowPerKey(
                     dbContext,
-                    // An unknown depot's GameAppId is its depot number, not an app id, so it is
+                    // An unknown depot's SteamAppId is its depot number, not an app id, so it is
                     // never a merge target for an app with the same number.
                     await dbContext.CachedGameDetections
-                        .Where(g => resolvedAppIds.Contains(g.GameAppId) && !g.IsUnresolvedDepot)
+                        .Where(g => resolvedAppIds.Contains(g.SteamAppId) && !g.IsUnresolvedDepot)
                         .ToListAsync(cancellationToken),
-                    g => g.GameAppId);
+                    g => g.SteamAppId);
 
             var resolvedCount = 0;
             var newlyFailedDepots = new List<long>();
@@ -160,11 +160,11 @@ public sealed class UnknownGameResolutionService
 
             foreach (var unknownGame in unknownGames)
             {
-                var depotId = unknownGame.GameAppId;
+                var depotId = unknownGame.SteamAppId;
 
                 if (depotToGameFromDownloads.TryGetValue(depotId, out var downloadsMatch))
                 {
-                    var resolvedAppId = downloadsMatch.GameAppId!.Value;
+                    var resolvedAppId = downloadsMatch.SteamAppId!.Value;
                     var resolvedName = downloadsMatch.GameName!;
 
                     _logger.LogInformation(
@@ -201,7 +201,7 @@ public sealed class UnknownGameResolutionService
                     else
                     {
                         unknownGame.GameName = resolvedName;
-                        unknownGame.GameAppId = resolvedAppId;
+                        unknownGame.SteamAppId = resolvedAppId;
                         unknownGame.IsUnresolvedDepot = false;
                         pendingAppIdAssignments[resolvedAppId] = unknownGame;
                     }
@@ -240,7 +240,7 @@ public sealed class UnknownGameResolutionService
                     else
                     {
                         unknownGame.GameName = resolvedName;
-                        unknownGame.GameAppId = resolvedAppId;
+                        unknownGame.SteamAppId = resolvedAppId;
                         unknownGame.IsUnresolvedDepot = false;
                         pendingAppIdAssignments[resolvedAppId] = unknownGame;
                     }

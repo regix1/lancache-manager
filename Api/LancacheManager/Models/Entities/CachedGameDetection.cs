@@ -11,7 +11,7 @@ public class CachedGameDetection
     [Key]
     public long Id { get; set; }
 
-    public long GameAppId { get; set; }
+    public long SteamAppId { get; set; }
 
     public string GameName { get; set; } = string.Empty;
 
@@ -44,6 +44,21 @@ public class CachedGameDetection
     /// The Epic Games store App ID (string). Only populated for Epic games.
     /// </summary>
     public string? EpicAppId { get; set; }
+
+    /// <summary>
+    /// The Battle.net product code of a Blizzard game; null for other stores.
+    /// </summary>
+    public string? BattleNetAppId { get; set; }
+
+    /// <summary>
+    /// The Riot patchline of a Riot game; null for other stores.
+    /// </summary>
+    public string? RiotAppId { get; set; }
+
+    /// <summary>
+    /// The Xbox Store product id of an Xbox game; null for other stores.
+    /// </summary>
+    public string? XboxAppId { get; set; }
 
     /// <summary>
     /// When this game was last detected in cache

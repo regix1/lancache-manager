@@ -4,6 +4,8 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import typescript from 'typescript';
+import { failedAttempt, shownText } from './failure-attempt.mjs';
+import { attributeOf } from './source-contracts.mjs';
 import {
   bindLifted,
   collectNodes,
@@ -93,6 +95,7 @@ const runReset = async (api, overrides = {}, position = 'top') => {
     refreshPositions: () => Promise.resolve(),
     setResetModal: recorder(),
     setResetError: recorder(),
+    failedAttempt,
     ...overrides
   };
   await bindLifted(resetSource, bindings)(position);
@@ -109,6 +112,7 @@ const runDelete = async (api, overrides = {}) => {
     deletingLogFileRef: { current: new Set() },
     setPendingLogFileDeletion: recorder(),
     setLogFileDeleteError: recorder(),
+    failedAttempt,
     addNotification: recorder(),
     loadData: recorder(),
     ...overrides
@@ -127,7 +131,8 @@ const runOrphans = async (api) => {
     fetchOrphanedDownloads: () => Promise.resolve(),
     setRemovingOrphaned: recorder(),
     setConfirmRemoveOrphaned: recorder(),
-    setRemoveOrphanedError: recorder()
+    setRemoveOrphanedError: recorder(),
+    failedAttempt
   };
   await bindLifted(orphanSource, bindings)();
   return bindings;
@@ -136,7 +141,10 @@ const runOrphans = async (api) => {
 test('a refused reset keeps the reset dialog open with the reason inside it', async () => {
   const refused = await runReset({ resetDatasourceLogPosition: refusedCall });
   assert.deepEqual(refused.setResetModal.calls, []);
-  assert.deepEqual(refused.setResetError.calls, [[REFUSAL]]);
+  assert.deepEqual(
+    refused.setResetError.calls.map(([update]) => shownText(update)),
+    [REFUSAL]
+  );
   assert.deepEqual(refused.onError.calls, []);
 
   const done = await runReset({ resetDatasourceLogPosition: () => Promise.resolve({}) });
@@ -146,7 +154,10 @@ test('a refused reset keeps the reset dialog open with the reason inside it', as
 test('a refused log file delete keeps the delete dialog open with the reason inside it', async () => {
   const refused = await runDelete({ deleteLogFile: refusedCall });
   assert.deepEqual(refused.setPendingLogFileDeletion.calls, []);
-  assert.deepEqual(refused.setLogFileDeleteError.calls, [[REFUSAL]]);
+  assert.deepEqual(
+    refused.setLogFileDeleteError.calls.map(([update]) => shownText(update)),
+    [REFUSAL]
+  );
   assert.deepEqual(refused.onError.calls, []);
 
   const done = await runDelete({ deleteLogFile: () => Promise.resolve({}) });
@@ -156,7 +167,10 @@ test('a refused log file delete keeps the delete dialog open with the reason ins
 test('a refused orphan removal keeps its dialog open with the reason inside it', async () => {
   const refused = await runOrphans({ removeOrphanedDownloads: refusedCall });
   assert.deepEqual(refused.setConfirmRemoveOrphaned.calls, []);
-  assert.deepEqual(refused.setRemoveOrphanedError.calls, [[REFUSAL]]);
+  assert.deepEqual(
+    refused.setRemoveOrphanedError.calls.map(([update]) => shownText(update)),
+    [REFUSAL]
+  );
   assert.deepEqual(refused.onError.calls, []);
 
   const done = await runOrphans({ removeOrphanedDownloads: () => Promise.resolve({ removed: 1 }) });
@@ -451,7 +465,10 @@ test("another target's reset is sent while one waits, and the server's refusal s
     { runningResets: keySet(['all:bottom']) }
   );
   assert.deepEqual(sent, [['alpha', 'top']]);
-  assert.deepEqual(refused.setResetError.calls, [[busy]]);
+  assert.deepEqual(
+    refused.setResetError.calls.map(([update]) => shownText(update)),
+    [busy]
+  );
   assert.deepEqual(refused.onError.calls, []);
 });
 
@@ -860,13 +877,8 @@ test('a table reset tells a waiting reset from one already running by its status
 });
 
 test('each gated control is disabled exactly when its gate is', () => {
-  const attribute = (sourceFile, opening, name) =>
-    opening.attributes.properties
-      .find(
-        (property) =>
-          typescript.isJsxAttribute(property) && property.name.getText(sourceFile) === name
-      )
-      ?.initializer?.getText(sourceFile);
+  const attribute = (sourceFile, element, name) =>
+    attributeOf(sourceFile, element, name)?.initializer?.getText(sourceFile);
   // Reposition and Process twice each; Clear, Remove Selected and Delete log file; orphan Remove.
   for (const [path, count] of [
     [datasourcesPath, 4],
@@ -886,10 +898,9 @@ test('each gated control is disabled exactly when its gate is', () => {
         (child) => typescript.isJsxElement(child) || typescript.isJsxSelfClosingElement(child)
       );
       assert.ok(control, path);
-      const controlOpening = typescript.isJsxElement(control) ? control.openingElement : control;
-      const gateDisabled = attribute(sourceFile, gate.openingElement, 'disabled');
+      const gateDisabled = attribute(sourceFile, gate, 'disabled');
       assert.ok(gateDisabled, path);
-      assert.equal(attribute(sourceFile, controlOpening, 'disabled'), gateDisabled, path);
+      assert.equal(attribute(sourceFile, control, 'disabled'), gateDisabled, path);
     }
   }
 });

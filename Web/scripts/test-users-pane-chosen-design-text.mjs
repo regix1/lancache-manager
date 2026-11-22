@@ -43,7 +43,7 @@ test('Users page times read "12 min ago" and "4 h 59 min left"', () => {
 test('another device of the same account shows a status dot, its device and "city, when"', () => {
   const source = readWebSource(`${USER_FOLDER}SessionDetail.tsx`);
   const start = source.indexOf("t('user.panes.sections.otherDevices')");
-  const section = source.slice(start, source.indexOf('</UserPaneSection>', start));
+  const section = source.slice(start, source.indexOf('</PaneSection>', start));
   assert.ok(start >= 0, 'SessionDetail has no Other devices section');
   assert.match(section, /lead=\{<StatusDot state=\{status\}/, 'the row does not lead with a dot');
   assert.match(
@@ -88,7 +88,7 @@ test('an account with no session has one header line ending with its creation da
 
 test('the Sign-in pane has no section help and no service marks', () => {
   const source = readWebSource(`${USER_FOLDER}SignInPane.tsx`);
-  assert.match(source, /<UserPaneSection title=\{t\('user\.panes\.sections\.howUsersSignIn'\)\}>/);
+  assert.match(source, /<PaneSection title=\{t\('user\.panes\.sections\.howUsersSignIn'\)\}>/);
   assert.doesNotMatch(source, /LoginServiceMark/, 'a service row still draws its brand mark');
 });
 

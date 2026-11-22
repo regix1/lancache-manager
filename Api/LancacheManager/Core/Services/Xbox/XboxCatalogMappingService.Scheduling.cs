@@ -89,7 +89,9 @@ public partial class XboxCatalogMappingService
                 {
                     try
                     {
-                        newPatterns += await HarvestManagerCatalogAsync(reporter.Token);
+                        newPatterns += await HarvestManagerCatalogAsync(
+                            reporter.ProgressReport("signalr.xboxMapping.readingLibrary", 20, 45, () => CreateXboxMappingContext()),
+                            reporter.Token);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException || ex.InnerException is TimeoutException)
                     {
@@ -113,7 +115,16 @@ public partial class XboxCatalogMappingService
                     70,
                     "signalr.xboxMapping.resolving",
                     CreateXboxMappingContext(newPatterns: newPatterns));
-                var resolved = await _mappingService.ResolveDownloadsAsync(reporter.Token);
+                var resolved = 0;
+                try
+                {
+                    resolved = await _mappingService.ResolveDownloadsAsync(reporter.Token);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || ex.InnerException is TimeoutException)
+                {
+                    failedSteps++;
+                    _logger.LogWarning(ex, "Xbox download naming failed during catalog refresh");
+                }
 
                 await reporter.ReportAsync(
                     90,
@@ -132,9 +143,11 @@ public partial class XboxCatalogMappingService
                     _logger.LogWarning(ex, "Xbox banner-art backfill failed during catalog refresh");
                 }
 
+                // The re-tag count stays out of this line: the naming pass logs its own count once its renames are
+                // done, and when it throws after some renames have committed, the count here is still 0.
                 _logger.LogInformation(
-                    "Xbox catalog refresh: {NewPatterns} new CDN pattern(s), {Resolved} download(s) re-tagged, {Banners} banner(s) stored",
-                    newPatterns, resolved, bannersStored);
+                    "Xbox catalog refresh: {NewPatterns} new CDN pattern(s), {Banners} banner(s) stored",
+                    newPatterns, bannersStored);
 
                 if (failedSteps > 0)
                 {

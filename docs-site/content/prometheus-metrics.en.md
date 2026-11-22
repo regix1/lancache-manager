@@ -11,15 +11,15 @@ The app exposes Prometheus metrics on `/metrics`. Scrape them, build dashboards 
     | None matches the run | Counted in every series. A prefill run is nearly all MISS bytes, so it pulls every hit-ratio series down for a while. |
     | One matches the run, in either mode | Left out of every download series except `lancache_cache_miss_bytes_total` and the cache growth series, which still count them, since a prefill still fills the cache. |
 
-    The rules are part of Client Exclusions on **Management → Clients**. [Prefill traffic rules](troubleshooting.md#prefill-traffic-rules) lists the rule fields, which runs are marked and when they cannot be marked.
+    The rules are set in the **Prefill traffic** pane and in each client's pane on **Management → Clients**. When a run's address is shared with other devices (Docker Desktop, or a cache on another machine), another device downloading the same service during a prefill is counted as prefill too. [Prefill traffic rules](troubleshooting.md#prefill-traffic-rules) lists the rule fields, which runs are marked and when they cannot be marked.
 
-!!! warning "Client Exclusions now apply to `/metrics`"
+!!! warning "Client rules now apply to `/metrics`"
 
-    A client excluded under **Management → Clients** is now left out of `/metrics` as well as out of the app's own screens. It disappears from `lancache_client_bytes_total` and the rest of the `lancache_client_*` series, and its bytes stop counting toward the `lancache_service_*` families and the global totals. Both modes are honored: **Stats only**, which keeps a client visible in Downloads and live speeds but out of totals and hit rates, and **Hidden**, which removes it everywhere.
+    A client set to **Stats only** or **Hidden** under **Management → Clients** is now left out of `/metrics` as well as out of the app's own screens. It disappears from `lancache_client_bytes_total` and the rest of the `lancache_client_*` series, and its bytes stop counting toward the `lancache_service_*` families and the global totals. Both modes are honored: **Stats only**, which keeps a client visible in Downloads and live speeds but out of totals and hit rates, and **Hidden**, which removes it everywhere.
 
-    If you have any client excluded, those series drop on the release carrying this change. Your history is not rewritten, but every value from that point on is lower than the equivalent value before it. Re-check any `rate()` panel or alert threshold you tuned against the old numbers.
+    If you have any client set to one of those modes, those series drop on the release carrying this change. Your history is not rewritten, but every value from that point on is lower than the equivalent value before it. Re-check any `rate()` panel or alert threshold you tuned against the old numbers.
 
-    To keep prefill traffic out of Prometheus, add a **Prefill traffic** rule instead of an all-traffic rule for the client. An all-traffic rule also takes the client out of `lancache_cache_miss_bytes_total`.
+    To keep prefill traffic out of Prometheus, add a rule in the **Prefill traffic** pane, or a rule from **Add prefill rule** in the client's pane, instead of changing its **All traffic** row. An all-traffic rule also takes the client out of `lancache_cache_miss_bytes_total`.
 
 ### Available metrics
 
@@ -93,14 +93,14 @@ These are Steam-only on purpose. WSUS and bare-metal traffic carries no game nam
 
 | Metric | Description |
 |--------|-------------|
-| `lancache_event_bytes` | Bytes served for downloads tagged to this event |
+| `lancache_event_bytes` | Bytes served for downloads inside this event's dates |
 | `lancache_event_cache_hit_bytes` | Cache hit bytes for this event |
 | `lancache_event_downloads` | Download session count for this event |
 | `lancache_event_cache_hit_ratio` | Hit ratio for this event (0-1) |
 
-All four carry `event` (the display name) and `event_id`. They count tagged downloads only, the same set the dashboard event filter uses, and they honor client exclusions like the rest of `/metrics`.
+All four carry `event` (the display name) and `event_id`. They count the downloads whose time overlaps the event's start and end, the same set the dashboard event filter uses, and they honor client exclusions like the rest of `/metrics`.
 
-Only the top 50 events by bytes are exported. An event with no tagged downloads is omitted rather than reporting zero. These are gauges: graph them directly. The dashboard's elapsed-from-start overlay is not exported here — Prometheus scrapes totals, not hour-by-hour from each party's start.
+Only the top 50 events by bytes are exported. An event with no downloads in its dates is omitted rather than reporting zero. These are gauges: graph them directly. The dashboard's elapsed-from-start overlay is not exported here — Prometheus scrapes totals, not hour-by-hour from each party's start.
 
 ### Which of these are safe with rate()
 

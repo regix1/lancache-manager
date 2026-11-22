@@ -74,7 +74,7 @@ interface UsePrefillSignalRReturn {
   createSession: (clearLogs: () => void) => Promise<void>;
 
   // Error
-  /** The last session-create or subscribe failure's reason; null once a new attempt starts. Drawn for guests only; admins get the popup. */
+  /** The last session-create or subscribe failure's reason on a live connection; null once a new attempt starts or the session is subscribed. Drawn for guests only; admins get the popup. */
   createSessionError: string | null;
 
   // Refs for command execution
@@ -82,6 +82,8 @@ interface UsePrefillSignalRReturn {
 
   // Cancel orchestration
   cancelPrefill: (runId: string) => Promise<void>;
+  endReconnectingRun: (runId: string) => Promise<void>;
+  endingRunIds: string[];
 }
 
 export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefillSignalRReturn {
@@ -126,6 +128,8 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
   const runsRequestRef = useRef<Map<string, Promise<void>>>(new Map());
   const runsAgainRef = useRef(new Set<string>());
   const cancelRunsRef = useRef(new Set<string>());
+  const endingRunsRef = useRef(new Set<string>());
+  const [endingRunIds, setEndingRunIds] = useState<string[]>([]);
   const pendingProgressRef = useRef(new Map<string, PrefillProgress>());
   const updateRuns = useCallback((incoming: PrefillRun[]) => {
     const currentSessionId = sessionRef.current?.id;
@@ -145,6 +149,8 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
     setRuns(runsRef.current);
     setRunErrors({});
     cancelRunsRef.current.clear();
+    endingRunsRef.current.clear();
+    setEndingRunIds([]);
   }, [session?.id]);
   useEffect(() => {
     if (session?.runs) updateRuns(session.runs);
@@ -273,6 +279,35 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
     [t, updateRuns, refreshRuns]
   );
 
+  // Ends one run the server still shows reconnecting. It has its own ref, so a pending Cancel never
+  // swallows the End click, and it runs after a recorded cancel.
+  const endReconnectingRun = useCallback(
+    async (runId: string): Promise<void> => {
+      const connection = hubConnection.current;
+      const currentSession = sessionRef.current;
+      if (!connection || !currentSession) return;
+
+      const run = runsRef.current.find((item) => item.runId === runId);
+      if (!run || !isPrefillRunActive(run) || !run.recovering || endingRunsRef.current.has(runId))
+        return;
+      endingRunsRef.current.add(runId);
+      setEndingRunIds([...endingRunsRef.current]);
+      try {
+        await connection.invoke('EndReconnectingRunAsync', currentSession.id, runId);
+        setRunErrors((errors) => ({ ...errors, [runId]: '' }));
+        await refreshRuns();
+      } catch (error: unknown) {
+        if (sessionRef.current?.id !== currentSession.id) return;
+        setRunErrors((errors) => ({ ...errors, [runId]: t('prefill.log.failedEndRun') }));
+        console.warn('Prefill end:', getErrorMessage(error));
+      } finally {
+        endingRunsRef.current.delete(runId);
+        setEndingRunIds([...endingRunsRef.current]);
+      }
+    },
+    [t, refreshRuns]
+  );
+
   const connectToHub = useCallback(async (): Promise<HubConnection | null> => {
     // Serialize concurrent connection attempts - only one connection should be created
     if (connectInFlightRef.current) {
@@ -320,6 +355,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
           setSession,
           setTimeRemaining,
           setIsLoggedIn,
+          setCreateSessionError,
           endSession,
           sessionRef,
           serviceId,
@@ -478,9 +514,10 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
         // session this page holds has ended it.
         addLog('warning', t('prefill.log.sessionEndedOnServer'));
         endSession();
-      } else {
-        // No active session found: check for stale storage data from a previous session.
-        // This happens when the server was stopped/restarted and cleared sessions
+      } else if (!sessionRef.current) {
+        // No active session found and the page holds none: check for stale storage data from a
+        // previous session. This happens when the server was stopped/restarted and cleared sessions.
+        // A held session the server still lists keeps its Activity Log.
         const hasStaleData =
           sessionStore.getItem(STORAGE_KEYS.PREFILL_SESSION_ID) ||
           sessionStore.getItem('prefill_activity_log');
@@ -542,8 +579,10 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
       setCreateSessionError(null);
       clearLogs();
 
+      // Declared outside the try so the catch can read the state of the connection that failed.
+      let connection: HubConnection | null = null;
       try {
-        let connection = hubConnection.current;
+        connection = hubConnection.current;
         if (!connection || connection.state !== 'Connected') {
           connection = await connectToHub();
         }
@@ -610,6 +649,12 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
         await connection.invoke('SubscribeToSessionAsync', session.id);
         setIsCreating(false);
       } catch (err) {
+        // A dropped hub is not a failed create: the reconnect (or the rebuild's adoption) subscribes a
+        // session the server made, and the reconnecting line in the log already reports the drop.
+        if (connection !== null && connection.state !== HubConnectionState.Connected) {
+          setIsCreating(false);
+          return;
+        }
         const failure = t('prefill.errors.failedCreateSession');
         setCreateSessionError(failure);
         notifyError(failure, err);
@@ -754,6 +799,8 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
     expectedAppCountRef,
 
     // Cancel orchestration
-    cancelPrefill
+    cancelPrefill,
+    endReconnectingRun,
+    endingRunIds
   };
 }

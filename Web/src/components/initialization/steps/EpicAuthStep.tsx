@@ -1,4 +1,5 @@
 import { noAutofill } from '@utils/autofill';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle, ExternalLink, KeyRound, Shield } from 'lucide-react';
@@ -26,10 +27,10 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
   onAuthStateChange
 }) => {
   const { t } = useTranslation();
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<FailureAttempt | null>(null);
 
   const handleError = (message: string) => {
-    setError(message);
+    setError(failedAttempt(message));
   };
 
   const { state, actions, startLogin, authStatus, identity, refreshStatus } = useEpicMappingAuth({
@@ -86,14 +87,12 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
 
   const handleStartLogin = async () => {
     if (state.canAuthenticate === false) return;
-    setError(null);
-    await startLogin();
+    if (await startLogin()) setError(null);
   };
 
   const handleAuthenticate = async () => {
     if (state.canAuthenticate === false) return;
-    setError(null);
-    await actions.handleAuthenticate();
+    if (await actions.handleAuthenticate()) setError(null);
   };
 
   const handleRetry = () => {
@@ -228,7 +227,11 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
             onRetry={state.canAuthenticate === false ? () => void refreshStatus() : undefined}
           />
         )}
-        {error && <Alert color="error">{error}</Alert>}
+        {error && (
+          <Alert color="error" key={error.attempt}>
+            {error.text}
+          </Alert>
+        )}
 
         {/* Action Buttons */}
         <div className="setup-actions">
@@ -286,7 +289,11 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
           onRetry={state.canAuthenticate === false ? () => void refreshStatus() : undefined}
         />
       )}
-      {error && <Alert color="error">{error}</Alert>}
+      {error && (
+        <Alert color="error" key={error.attempt}>
+          {error.text}
+        </Alert>
+      )}
 
       {/* Connect Button */}
       <Button

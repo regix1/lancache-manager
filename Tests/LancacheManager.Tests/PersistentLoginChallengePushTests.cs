@@ -99,34 +99,6 @@ public class PersistentLoginChallengePushTests
         return (daemon, session);
     }
 
-    // Test-only seam: OnCredentialChallengeAsync is `protected` (widened from `private` this
-    // session so tests can drive it directly) since production wiring hooks it to
-    // IDaemonClient.OnCredentialChallenge during real session creation, which InjectSession
-    // bypasses. Also exposes the notifications proxy so tests can read recorded calls.
-    private sealed class TestableSteamDaemonService : SteamDaemonService
-    {
-        public ISignalRNotificationService Notifications { get; }
-
-        public TestableSteamDaemonService(
-            Microsoft.Extensions.Logging.ILogger<SteamDaemonService> logger,
-            ISignalRNotificationService notifications,
-            IConfiguration configuration,
-            IPathResolver pathResolver,
-            IStateService stateService,
-            PrefillSessionService sessionService,
-            PrefillCacheService cacheService,
-            IOptionsMonitor<PrefillNetworkOptions> networkOptions)
-            : base(logger, notifications, configuration, pathResolver, stateService, sessionService, cacheService, networkOptions, new TestLancacheServerLocator(), new UnavailableContainerGatewayFactory())
-        {
-            Notifications = notifications;
-        }
-
-        public void InjectSession(DaemonSession session) => _sessions[session.Id] = session;
-
-        public Task InvokeOnCredentialChallengeAsync(DaemonSession session, CredentialChallenge challenge)
-            => OnCredentialChallengeAsync(session, challenge);
-    }
-
     private sealed class InMemoryDbContextFactory : IDbContextFactory<AppDbContext>
     {
         private readonly DbContextOptions<AppDbContext> _options;

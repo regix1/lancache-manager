@@ -4,19 +4,75 @@
  * through mount, answers and clicks and reads what it hands its children after each one.
  */
 
+import React from 'react';
+import { withStubs } from './component-tree.mjs';
+import { make, moduleUrl } from './transpile-module.mjs';
+
 const changed = (previous, next) =>
   !previous || !next || next.some((value, index) => !Object.is(value, previous[index]));
 
 /** Waits one turn of the event loop, so answered promises run their continuations. */
 export const turn = () => new Promise((resolve) => setImmediate(resolve));
 
+/** Runs `run` with the console's error and warning lines held back, and returns what it returns. */
+export const quietConsole = async (run) => {
+  const consoleError = console.error;
+  const consoleWarn = console.warn;
+  console.error = () => undefined;
+  console.warn = () => undefined;
+  try {
+    return await run();
+  } finally {
+    console.error = consoleError;
+    console.warn = consoleWarn;
+  }
+};
+
+/**
+ * Starts a mounted page: the reads it sends are held until the test answers them, and the page is
+ * drawn again after every answered read.
+ *
+ * @param {() => unknown} drawOnce Draws the page once and returns what it hands its screens.
+ * @param {() => void} unmount Runs every effect's cleanup.
+ */
+export const heldPage = (drawOnce, unmount) => {
+  const reads = [];
+  const held =
+    (api) =>
+    (...args) => {
+      const { promise, resolve, reject } = Promise.withResolvers();
+      reads.push({ api, args, resolve, reject });
+      return promise;
+    };
+  const settle = async () => {
+    for (let step = 0; step < 6; step += 1) {
+      await turn();
+      drawOnce();
+    }
+  };
+  return { reads, held, settle, drawOnce, unmount };
+};
+
+const LOAD_LIFECYCLE = 'src/hooks/useLoadLifecycle.ts';
+
+/** The shipped `useLoadLifecycle`, run on `hooks`. */
+export const loadLifecycle = (hooks) =>
+  make(LOAD_LIFECYCLE, 'useLoadLifecycle', {
+    ...hooks,
+    getErrorMessage: (error) => error.message,
+    isAbortError: (error) => error?.name === 'AbortError'
+  });
+
 /**
  * A fresh hook store.
  *
- * @returns {{ hooks: Record<string, Function>, draw: (body: () => unknown) => unknown }} The hooks to
- *   bind in place of React's, and a draw that runs the component body once and then its effects.
+ * @param {{ effects?: boolean }} [options] `effects: false` runs no effect at all, for a test that
+ *   starts every read itself and must not start the component's timers.
+ * @returns {{ hooks: Record<string, Function>, draw: (body: () => unknown) => unknown,
+ *   unmount: () => void }} The hooks to bind in place of React's, a draw that runs the component
+ *   body once and then its effects, and the unmount that runs every effect's cleanup.
  */
-export const hookStore = () => {
+export const hookStore = ({ effects: runsEffects = true } = {}) => {
   const slots = [];
   let cursor = 0;
   let effects = [];
@@ -51,11 +107,15 @@ export const hookStore = () => {
     },
     useEffect: (effect, deps) => {
       const slot = (slots[cursor++] ??= {});
-      if (!slot.ran || changed(slot.deps, deps)) {
+      if (runsEffects && (!slot.ran || changed(slot.deps, deps))) {
         slot.ran = true;
         slot.deps = deps;
         effects.push({ slot, effect });
       }
+    },
+    useId: () => {
+      cursor++;
+      return 'id';
     }
   };
   hooks.useLayoutEffect = hooks.useEffect;
@@ -70,5 +130,92 @@ export const hookStore = () => {
     }
     return output;
   };
-  return { hooks, draw };
+  /** Runs every effect's cleanup, as React does when the component leaves the screen. */
+  const unmount = () => {
+    for (const slot of slots) if (typeof slot?.cleanup === 'function') slot.cleanup();
+  };
+  return { hooks, draw, unmount };
+};
+
+// The `react` a hook compiled to a data URL imports: each hook runs on the store of the component
+// being drawn.
+export const reactUrl = moduleUrl(`
+export const runtime = { hooks: null };
+export const useRef = (...args) => runtime.hooks.useRef(...args);
+export const useState = (...args) => runtime.hooks.useState(...args);
+export const useCallback = (...args) => runtime.hooks.useCallback(...args);
+export const useMemo = (...args) => runtime.hooks.useMemo(...args);
+export const useEffect = (...args) => runtime.hooks.useEffect(...args);
+export const useSyncExternalStore = (_subscribe, read) => read();
+// A stand-in context carries the value its provider would hand down.
+export const useContext = (context) => context.value;
+// An element is handed back as it was built, so a test reads the props a provider published.
+export const createElement = (type, props, ...children) => ({ type, props, children });
+export default { createElement };
+`);
+const { runtime } = await import(reactUrl);
+/** A component with its own hook store: `render` draws a body on it, `unmount` runs its cleanups. */
+export const createComponent = () => {
+  const { hooks, draw, unmount } = hookStore();
+  return {
+    render(body) {
+      runtime.hooks = hooks;
+      return draw(body);
+    },
+    unmount
+  };
+};
+
+/** A SignalR hub that keeps every handler and hands an event to all of them. */
+export const eventHub = () => {
+  const handlers = new Map();
+  return {
+    on: (name, handler) => {
+      if (!handlers.has(name)) handlers.set(name, new Set());
+      handlers.get(name).add(handler);
+    },
+    off: (name, handler) => handlers.get(name)?.delete(handler),
+    deliver: (name, event) => {
+      for (const handler of handlers.get(name) ?? []) handler(event);
+    },
+    isConnected: true
+  };
+};
+
+const DOWNLOAD_LABELS = 'src/contexts/DownloadAssociationsContext.tsx';
+
+/**
+ * The event labels on download rows, mounted for a signed-in account on `socket`, with each label
+ * read held as a `heldPage` read.
+ *
+ * @param {object} socket The hub the provider subscribes on.
+ * @param {Record<string, unknown>} [bindings] Imported names to bind beyond the mount's own.
+ * @returns {object} The `heldPage` of the provider, and `shown`, which draws it once and returns
+ *   what it hands the rows.
+ */
+export const mountDownloadLabels = (socket, bindings = {}) => {
+  const { hooks, draw, unmount } = hookStore();
+  const notifyError = () => undefined;
+  let page;
+  const Labels = make(
+    DOWNLOAD_LABELS,
+    'DownloadAssociationsProvider',
+    withStubs(DOWNLOAD_LABELS, {
+      React: { ...React, ...hooks },
+      ...hooks,
+      DownloadAssociationsContext: { Provider: 'Provider' },
+      ApiService: {
+        getBatchDownloadEvents: (...args) => page.held('getBatchDownloadEvents')(...args)
+      },
+      useSignalR: () => socket,
+      useAuth: () => ({ authMode: 'authenticated' }),
+      useMockMode: () => ({ mockMode: false }),
+      useErrorHandler: () => ({ notifyError }),
+      useReconnectRefetch: () => undefined,
+      ...bindings
+    })
+  );
+  const shown = () => draw(() => Labels({ children: null })).props.value;
+  page = heldPage(shown, unmount);
+  return { ...page, shown };
 };

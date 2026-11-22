@@ -223,11 +223,12 @@ public class ServiceRemovalInfo
 /// </summary>
 public class GameRemovalInfo
 {
-    public long? GameAppId { get; set; }
+    public long? SteamAppId { get; set; }
     public string? EpicAppId { get; set; }
     public string? EntityKind { get; set; }
     public string GameName { get; set; } = string.Empty;
     public string? Service { get; set; }
+    public string? GameKey { get; set; }
     public Guid OperationId { get; set; }
     public OperationStatus Status { get; set; }
     public string? Message { get; set; }
@@ -242,14 +243,17 @@ public class GameRemovalInfo
 /// </summary>
 public class EvictionRemovalInfo
 {
-    /// <summary>"steam" | "epic" | "service" | null (bulk)</summary>
+    /// <summary>"steam" | "epic" | "service" | "named" | null (bulk)</summary>
     public string? Scope { get; set; }
 
-    /// <summary>Entity key within scope: steamAppId string, epicAppId, service name, or null for bulk.</summary>
+    /// <summary>Entity key within scope: steamAppId string, epicAppId, service name (service and named scopes), or null for bulk.</summary>
     public string? Key { get; set; }
 
-    /// <summary>Resolved display name for steam/epic scopes. Null for service/bulk.</summary>
+    /// <summary>Resolved display name for steam/epic scopes, and the game for the named scope. Null for service/bulk.</summary>
     public string? GameName { get; set; }
+
+    /// <summary>The named game's typed key when the removal request carried one; null otherwise.</summary>
+    public string? GameKey { get; set; }
 
     public Guid OperationId { get; set; }
     public OperationStatus Status { get; set; }

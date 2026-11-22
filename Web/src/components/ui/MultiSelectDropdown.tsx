@@ -31,7 +31,11 @@ interface MultiSelectDropdownProps {
   options: MultiSelectOption[];
   values: string[];
   onChange: (values: string[]) => void;
-  placeholder?: string;
+  /**
+   * The trigger's text with nothing picked, with a partial pick of more than one option, and at
+   * every pick count under `keepPlaceholder`.
+   */
+  placeholder: string;
   className?: string;
   disabled?: boolean;
   dropdownWidth?: string;
@@ -42,6 +46,11 @@ interface MultiSelectDropdownProps {
   compactMode?: boolean;
   /** Puts a filter box above the option list. Off by default so existing menus are unchanged. */
   searchable?: boolean;
+  /**
+   * The trigger reads the placeholder at every pick count, beside the count chip. For a field whose
+   * picks are already named next to it, so the trigger does not say them a second time.
+   */
+  keepPlaceholder?: boolean;
 }
 
 // Memoized option component
@@ -125,7 +134,8 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
   minSelections = 1,
   maxSelections,
   compactMode = false,
-  searchable = false
+  searchable = false,
+  keepPlaceholder = false
 }) => {
   const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
@@ -151,18 +161,17 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
   }, [options, searchTerm, searchable]);
 
   const displayLabel = useMemo(() => {
-    const defaultPlaceholder = placeholder || t('ui.multiSelect.selectOptions');
-    if (selectedCount === 0) return defaultPlaceholder;
+    if (selectedCount === 0 || keepPlaceholder) return placeholder;
     if (selectedCount === 1) {
       const opt = options.find((o) => valuesSet.has(o.value));
-      return opt?.label || defaultPlaceholder;
+      return opt?.label || placeholder;
     }
     if (selectedCount === options.length) return t('ui.multiSelect.allSelected');
     // The trigger already carries a count badge, so repeating the number here printed it
     // twice ("8 selected" beside an 8). Every caller passes a placeholder that names what is
     // being picked, which is more useful next to the badge than the word on its own.
-    return defaultPlaceholder;
-  }, [selectedCount, options, valuesSet, placeholder, t]);
+    return placeholder;
+  }, [selectedCount, options, valuesSet, placeholder, keepPlaceholder, t]);
 
   /**
    * A left-aligned menu that would overflow the right edge CENTERS on its trigger
@@ -287,19 +296,17 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
           isOpen ? 'msd-trigger-open border-themed-focus' : ''
         } ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
       >
+        {selectedCount > 0 && (
+          <span className="themed-badge badge-count badge-count-on-color font-semibold bg-[var(--theme-primary)] text-white">
+            {selectedCount}
+          </span>
+        )}
         <Tooltip content={displayLabel} position="top" className="flex-1 min-w-0">
           <span className="block truncate">{displayLabel}</span>
         </Tooltip>
-        <div className="flex items-center gap-1.5 text-themed-muted">
-          {selectedCount > 0 && (
-            <span className="themed-badge badge-count badge-count-on-color font-semibold bg-[var(--theme-primary)] text-white">
-              {selectedCount}
-            </span>
-          )}
-          <ChevronDown
-            className={`w-4 h-4 flex-shrink-0 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
-          />
-        </div>
+        <ChevronDown
+          className={`w-4 h-4 flex-shrink-0 text-themed-muted transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
+        />
       </button>
 
       {/* Rendered while `present` (not just `isOpen`) so the exit animation plays. */}

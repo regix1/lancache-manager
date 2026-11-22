@@ -42,7 +42,7 @@ public class DashboardController : ControllerBase
     /// request (see <see cref="DashboardBatchResponse"/>).
     /// </remarks>
     /// <param name="eventId">
-    /// When set, scopes every sub-query to the downloads tagged to this event instead of the
+    /// When set, scopes every sub-query to the downloads inside this event's dates instead of the
     /// requested time range. An unknown id throws NotFound before any sub-query runs.
     /// </param>
     /// <param name="timeZoneId">
@@ -70,7 +70,7 @@ public class DashboardController : ControllerBase
         [FromQuery] string? client = null,
         CancellationToken ct = default)
     {
-        // A cascade delete removes the event's EventDownloads rows, so an unknown id would
+        // A deleted event matches no downloads, so an unknown id would
         // otherwise flow through as an empty (but 200 OK) result instead of a clear signal
         // that the id is gone.
         if (eventId.HasValue)

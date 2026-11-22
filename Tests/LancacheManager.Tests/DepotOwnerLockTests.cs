@@ -216,10 +216,8 @@ public sealed class DepotOwnerLockTests
         Assert.Equal(1001, row.DepotId);
     }
 
-    // The prefill daemon sends "App 5" for an app it has no name for.
     [Theory]
     [InlineData(null)]
-    [InlineData("App 5")]
     public async Task AMappingWithNoNameStoresNoName(string? appName)
     {
         await using var database = await TestDatabase.CreateAsync();
@@ -234,15 +232,11 @@ public sealed class DepotOwnerLockTests
         Assert.Null((await check.SteamDepotMappings.SingleAsync(row => row.DepotId == 1000)).AppName);
     }
 
-    // A stored name is replaced only when it is missing or is the exact "App N" / "Steam App N"
-    // form older versions wrote, and an incoming name only when it is not the daemon's "App N".
+    // A stored name is replaced only when it is missing.
     [Theory]
     [InlineData("App Store Pro", "Prefill game", "App Store Pro")]
-    [InlineData("App 5", "Prefill game", "Prefill game")]
-    [InlineData("Steam App 5", "Prefill game", "Prefill game")]
     [InlineData(null, "App Store Pro", "App Store Pro")]
-    [InlineData(null, "App 5", null)]
-    public async Task AnIncomingNameReplacesOnlyAMissingOrPlaceholderName(
+    public async Task AnIncomingNameReplacesOnlyAMissingName(
         string? stored, string incoming, string? expected)
     {
         await using var database = await TestDatabase.CreateAsync();
@@ -286,13 +280,13 @@ public sealed class DepotOwnerLockTests
         return (await context.PrefillCachedApps.SingleAsync(app => app.AppId == appId)).AppName;
     }
 
-    private static PrefillCacheService NewService(DbContextOptions<AppDbContext> options) =>
+    internal static PrefillCacheService NewService(DbContextOptions<AppDbContext> options) =>
         new(new TestDbContextFactory(options), NullLogger<PrefillCacheService>.Instance);
 
-    private static DepotManifestProgressInfo Depot(long depotId) =>
+    internal static DepotManifestProgressInfo Depot(long depotId) =>
         new() { DepotId = depotId, ManifestId = 1, TotalBytes = 1 };
 
-    private static string Snapshot(long depotId, long appId, string appName) => $$$"""
+    internal static string Snapshot(long depotId, long appId, string appName) => $$$"""
         {"metadata":{"lastChangeNumber":200,"version":"2.8","lastUpdated":"2026-01-01T00:00:00Z"},
          "depotMappings":{"{{{depotId}}}":{"ownerId":{{{appId}}},"appIds":[{{{appId}}}],"appNames":["{{{appName}}}"],
            "source":"SteamKit2-PICS","discoveredAt":"2026-01-01T00:00:00Z"} } }
@@ -305,19 +299,19 @@ public sealed class DepotOwnerLockTests
             .Options;
 
     // A pool of its own, so the key holder and the pg_locks reader leave the service's three connections free.
-    private static async Task<NpgsqlConnection> OpenSecondPoolAsync(TestDatabase database)
+    internal static async Task<NpgsqlConnection> OpenSecondPoolAsync(TestDatabase database)
     {
         var connection = new NpgsqlConnection(database.ConnectionString +";Application Name=depot-lock-test");
         await connection.OpenAsync();
         return connection;
     }
 
-    private static async Task<KeyHolder> HoldKeyAsync(TestDatabase database)
+    internal static async Task<KeyHolder> HoldKeyAsync(TestDatabase database, long key = PrefillCacheService.DepotOwnerLockKey)
     {
         var connection = await OpenSecondPoolAsync(database);
         var transaction = await connection.BeginTransactionAsync();
         await using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT pg_advisory_xact_lock({PrefillCacheService.DepotOwnerLockKey})";
+        command.CommandText = $"SELECT pg_advisory_xact_lock({key})";
         await command.ExecuteNonQueryAsync();
         return new KeyHolder(connection, transaction);
     }
@@ -357,7 +351,7 @@ public sealed class DepotOwnerLockTests
         }
     }
 
-    private sealed class KeyHolder(NpgsqlConnection connection, NpgsqlTransaction transaction) : IAsyncDisposable
+    internal sealed class KeyHolder(NpgsqlConnection connection, NpgsqlTransaction transaction) : IAsyncDisposable
     {
         public NpgsqlTransaction Transaction { get; } = transaction;
 
@@ -368,7 +362,7 @@ public sealed class DepotOwnerLockTests
         }
     }
 
-    private sealed class PicsFiles : IDisposable
+    internal sealed class PicsFiles : IDisposable
     {
         private readonly ServiceProvider _services;
         private readonly string _root = Path.Combine(Path.GetTempPath(), "depot-owner-lock-" + Guid.NewGuid().ToString("N"));

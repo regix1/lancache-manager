@@ -12,16 +12,13 @@ export function useIsEntityBusy(
   const { runs } = useNotifications();
 
   const identifierKind = identifier.kind;
-  const gameAppId = identifier.kind === 'steamGame' ? identifier.gameAppId : undefined;
+  const steamAppId = identifier.kind === 'steamGame' ? identifier.steamAppId : undefined;
   const epicAppId = identifier.kind === 'epicGame' ? identifier.epicAppId : undefined;
-  const gameName =
-    identifier.kind === 'epicGame' || identifier.kind === 'namedGame'
-      ? identifier.gameName
-      : undefined;
   const service =
     identifier.kind === 'service' || identifier.kind === 'namedGame'
       ? identifier.service
       : undefined;
+  const gameKey = identifier.kind === 'namedGame' ? identifier.gameKey : null;
 
   return useMemo(() => {
     return runs.some((n) => {
@@ -30,25 +27,18 @@ export function useIsEntityBusy(
       if (!kinds.includes(n.type) || (n.status !== 'running' && n.status !== 'canceling')) {
         return false;
       }
-      if (identifierKind === 'steamGame') return n.details?.gameAppId === gameAppId;
-      if (identifierKind === 'epicGame') {
-        if (epicAppId !== undefined && n.details?.epicAppId !== undefined) {
-          return n.details.epicAppId === epicAppId;
-        }
-        // By name only an Epic run counts: an Xbox or Battle.net game can carry the same name.
-        if (gameName !== undefined)
-          return n.details?.service === 'epicgames' && n.details.gameName === gameName;
-        return false;
-      }
-      // A named game's removal names its service; a Steam removal names none, so neither a
-      // same-named game on another service nor a same-named Steam game matches.
-      if (identifierKind === 'namedGame') {
-        return n.details?.gameName === gameName && n.details?.service === service;
-      }
+      if (identifierKind === 'steamGame') return n.details?.steamAppId === steamAppId;
+      // An Epic card matches a run of its own Epic id; a card without one matches nothing.
+      if (identifierKind === 'epicGame')
+        return epicAppId !== undefined && n.details?.epicAppId === epicAppId;
+      // A named card matches a run of its own key and service, since two Xbox editions can share
+      // a title; a card without a key matches nothing.
+      if (identifierKind === 'namedGame')
+        return gameKey != null && n.details?.gameKey === gameKey && n.details.service === service;
       // A service card is busy only for a run over the whole service, one that names no game.
       return (
         n.details?.service === service && !n.details?.gameName && n.details?.epicAppId === undefined
       );
     });
-  }, [runs, kinds, identifierKind, gameAppId, epicAppId, gameName, service]);
+  }, [runs, kinds, identifierKind, steamAppId, epicAppId, service, gameKey]);
 }

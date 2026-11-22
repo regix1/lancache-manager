@@ -156,7 +156,13 @@ const paneText = async (requiresAuthentication) => {
       usesOidc: () => false,
       API_BASE: '/api',
       METRICS_SOURCE_KEYS,
-      MetricsAccessSwitch: switchAtState
+      MetricsAccessSwitch: switchAtState,
+      PaneHeader: ({ title, lines, actions }) =>
+        React.createElement(React.Fragment, null, title, ...lines, actions),
+      PaneSection: ({ title, help, children }) =>
+        React.createElement(React.Fragment, null, title, help, children),
+      PaneSettingRow: ({ label, help, children }) =>
+        React.createElement(React.Fragment, null, label, help, children)
     };
     const SignInPane = load('SignInPane.tsx', 'SignInPane', edges);
     const stores = new Map();

@@ -4,6 +4,7 @@ import test from 'node:test';
 import i18next from 'i18next';
 import ts from 'typescript';
 import {
+  appTranslator as translator,
   bindLifted,
   collectNodes,
   compileToUrl,
@@ -107,15 +108,6 @@ test('the signed-out texts promise no automatic sign-in and name no guest sessio
   for (const text of [zh.errors.steam.signInLost, zh.errors.prefill.signInLost]) {
     assert.doesNotMatch(text, /会自行重新登录|访客/);
   }
-});
-
-const translator = i18next.createInstance();
-await translator.init({
-  resources: { en: { translation: en }, zh: { translation: zh } },
-  lng: 'en',
-  fallbackLng: 'en',
-  supportedLngs: ['en', 'zh'],
-  interpolation: { escapeValue: false }
 });
 
 globalThis.testTranslator = translator;
@@ -225,7 +217,12 @@ const { translateStageKeyMessage, hasUnresolvedInterpolation } = await import(
 
 const { SCHEDULED_PREFILL_PLATFORM_TO_SERVICE_KEY } = await import(
   await compileToUrl(
-    '../src/components/features/management/schedules/scheduled-prefill/constants.ts'
+    '../src/components/features/management/schedules/scheduled-prefill/constants.ts',
+    {
+      '@components/features/prefill/hooks/prefillConstants': await compileToUrl(
+        '../src/components/features/prefill/hooks/prefillConstants.ts'
+      )
+    }
   )
 );
 

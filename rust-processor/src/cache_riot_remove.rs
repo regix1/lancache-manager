@@ -1,6 +1,6 @@
-//! Riot name-keyed game cache removal bin.
+//! Riot named game cache removal bin.
 //!
-//! Thin wrapper over the shared name-keyed removal core: it pins the owning service
+//! Thin wrapper over the shared named removal core: it pins the owning service
 //! to "riot" and delegates the entire removal flow to `named_remove_core::run`.
 //! All logic lives in `named_remove_core` (head) + `removal_core` (shared tail).
 

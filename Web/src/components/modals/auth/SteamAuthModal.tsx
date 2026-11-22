@@ -34,8 +34,8 @@ interface SteamAuthModalProps {
   /** Persistent-container flow only: show a "contacting daemon" state before any challenge has
    *  arrived, instead of the (empty) credentials form. */
   awaitingChallenge?: boolean;
-  /** Epoch ms this login attempt expires at, from whichever timer governs THIS mount: the
-   *  persistent-container store, `useSteamLoginFlow`'s request timeout, or `usePrefillSteamAuth`'s
+  /** Milliseconds since 1970-01-01 UTC at which this login attempt expires, from whichever timer
+   *  governs THIS mount: the persistent-container store, `useSteamLoginFlow`'s request timeout, or `usePrefillSteamAuth`'s
    *  phone-approval wait. `null`/unset renders no countdown, which is the honest answer for a step
    *  that waits on the person instead of on a clock. */
   loginDeadline?: number | null;
@@ -167,17 +167,11 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
     }
   };
 
-  // For regular mode: switch to manual 2FA code entry.
-  //
-  // Abandoning the phone wait needs the same server-side cancel a dismiss does. Dropping the
-  // request only ends this side of it: the wait it started keeps running for its own window, the
-  // account stays marked as signing in, and the code typed here is then refused with "a Steam
-  // sign-in is already in progress" until that window expires. The typed code is still good by
-  // then, but the person has been told it is not.
+  // Opens the code box. The phone approval keeps waiting, and the code typed here goes into the
+  // same sign-in, so nothing is canceled: whichever the person finishes first signs in.
   const handleSwitchToManualCode = () => {
     if (state.canAuthenticate === false) return;
-    cancelPendingRequest();
-    (actions.cancelLogin ?? onCancelLogin)?.();
+    actions.switchToManualCode?.();
     actions.setWaitingForMobileConfirmation(false);
     actions.setNeedsTwoFactor(true);
     actions.setUseManualCode(true);
@@ -204,7 +198,8 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
   // The manual-code escape hatch sits in the phone-approval step's own body rather than the
   // footer, so the footer keeps Cancel as its only button in that step and a mistaken press on
   // one never lands on the other.
-  const showManualCodeButton = waitingForMobileConfirmation && !isPrefillMode;
+  const showManualCodeButton =
+    waitingForMobileConfirmation && actions.switchToManualCode !== undefined;
   const isPhoneStage = !awaitingChallenge && waitingForMobileConfirmation;
 
   return (
@@ -417,11 +412,8 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
                 </div>
               )}
 
-              {/* A container login answers the challenge the daemon raised and cannot volunteer a
-                different one, so once Steam has picked phone approval the wait is the whole step.
-                The in-process login re-sends the whole credential set with
-                allowMobileConfirmation off instead, which is why it can offer a manual code here
-                and a container login cannot. */}
+              {/* Offered while the sign-in can take a code beside the phone approval: always on the
+                manager's own sign-in, and on a container sign-in once its daemon asked for one. */}
               {showManualCodeButton && (
                 <Button
                   variant="default"

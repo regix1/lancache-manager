@@ -12,7 +12,9 @@ internal static class GitHubMappingHttpClient
         var address = configuration["GitHubMappings:HttpsProxy"];
         if (string.IsNullOrWhiteSpace(address))
         {
-            return new SocketsHttpHandler { UseProxy = false };
+            // The default handler honors HTTPS_PROXY, HTTP_PROXY and NO_PROXY, so an install that already
+            // reaches GitHub through an ambient proxy keeps importing depot maps without setting this key.
+            return new SocketsHttpHandler();
         }
 
         if (!Uri.TryCreate(address, UriKind.Absolute, out var proxyUri)
@@ -21,24 +23,25 @@ internal static class GitHubMappingHttpClient
             throw new ArgumentException("GitHubMappings:HttpsProxy must be an absolute HTTP or HTTPS proxy URL.");
         }
 
+        var proxy = new GitHubOnlyProxy(proxyUri);
+        // WebProxy ignores the user info in its address, so user:pass@ becomes explicit proxy credentials.
+        if (proxyUri.UserInfo.Length > 0)
+        {
+            var separator = proxyUri.UserInfo.IndexOf(':');
+            var user = separator < 0 ? proxyUri.UserInfo : proxyUri.UserInfo[..separator];
+            var password = separator < 0 ? string.Empty : proxyUri.UserInfo[(separator + 1)..];
+            proxy.Credentials = new NetworkCredential(Uri.UnescapeDataString(user), Uri.UnescapeDataString(password));
+        }
+
         return new SocketsHttpHandler
         {
             UseProxy = true,
-            Proxy = new GitHubOnlyProxy(proxyUri)
+            Proxy = proxy
         };
     }
 
     private sealed class GitHubOnlyProxy(Uri proxyUri) : IWebProxy
     {
-        private static readonly HashSet<string> _allowedHosts = new(StringComparer.OrdinalIgnoreCase)
-        {
-            "github.com",
-            "api.github.com",
-            "codeload.github.com",
-            "raw.githubusercontent.com",
-            "objects.githubusercontent.com",
-            "release-assets.githubusercontent.com"
-        };
         private readonly WebProxy _upstream = new(proxyUri);
 
         public ICredentials? Credentials
@@ -47,9 +50,16 @@ internal static class GitHubMappingHttpClient
             set => _upstream.Credentials = value;
         }
 
-        public bool IsBypassed(Uri host) => host.Scheme != Uri.UriSchemeHttps
-            || host.Port != 443
-            || !_allowedHosts.Contains(host.IdnHost.TrimEnd('.'));
+        // A suffix rule rather than a host list: GitHub has moved release assets between
+        // githubusercontent.com subdomains before, and the next move must still use the proxy.
+        public bool IsBypassed(Uri host)
+        {
+            var name = host.IdnHost.TrimEnd('.');
+            return host.Scheme != Uri.UriSchemeHttps
+                || host.Port != 443
+                || !(name.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+                    || name.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase));
+        }
 
         public Uri GetProxy(Uri destination) => IsBypassed(destination)
             ? destination

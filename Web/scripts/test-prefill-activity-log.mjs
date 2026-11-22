@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test, { mock } from 'node:test';
 import typescript from 'typescript';
+import { ACTIVITY_LOG_KEY } from './prefill-page.mjs';
 import { MemoryStorage, compileToUrl, moduleUrl } from './transpile-module.mjs';
 
 // The provider runs on a small hook runtime that keeps React's update order: a state update made while
@@ -131,8 +132,6 @@ const compiled = Object.entries(aliases).reduce(
 );
 const prefillContext = await import(moduleUrl(compiled));
 
-const LOG_KEY = 'prefill_activity_log';
-
 test('a cleared activity log is never written back to storage, and a new line still is', () => {
   mock.timers.enable({ apis: ['setTimeout'] });
   try {
@@ -145,14 +144,14 @@ test('a cleared activity log is never written back to storage, and a new line st
     context.clearAllPrefillStorage();
     context = render();
     mock.timers.tick(500);
-    assert.equal(store.getItem(LOG_KEY), null, 'the ended session log stays removed');
+    assert.equal(store.getItem(ACTIVITY_LOG_KEY), null, 'the ended session log stays removed');
     assert.deepEqual(context.logEntries, []);
 
     context.addLog('info', 'Next session line');
     context = render();
     mock.timers.tick(500);
     assert.deepEqual(
-      JSON.parse(store.getItem(LOG_KEY)).map((entry) => entry.message),
+      JSON.parse(store.getItem(ACTIVITY_LOG_KEY)).map((entry) => entry.message),
       ['Next session line']
     );
 
@@ -161,7 +160,7 @@ test('a cleared activity log is never written back to storage, and a new line st
     context.clearLogs();
     context = render();
     mock.timers.tick(500);
-    assert.equal(store.getItem(LOG_KEY), null, 'a cleared log stays removed');
+    assert.equal(store.getItem(ACTIVITY_LOG_KEY), null, 'a cleared log stays removed');
   } finally {
     mock.timers.reset();
   }

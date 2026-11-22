@@ -40,7 +40,7 @@ public sealed class GameImageFetchBannerNotificationTests
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
-            // A download with no GameAppId and a service the name-keyed phase does not recognize
+            // A download with no SteamAppId and a service the keyed phase does not recognize
             // clears the totalDownloads==0 exit without giving the Steam or Epic phases anything to
             // attempt - both return 0 candidates rather than 0 successes, which is what the old
             // emit guard actually read for those two phases. The stale GameImage row below is what
@@ -86,7 +86,7 @@ public sealed class GameImageFetchBannerNotificationTests
             {
                 Service = "steam",
                 ClientIp = "10.0.0.1",
-                GameAppId = 570,
+                SteamAppId = 570,
                 GameName = "Dota 2"
             });
             db.EpicGameMappings.Add(new EpicGameMapping
@@ -197,7 +197,7 @@ public sealed class GameImageFetchBannerNotificationTests
         {
             Service = "steam",
             ClientIp = "10.0.0.1",
-            GameAppId = 570,
+            SteamAppId = 570,
             GameName = "Dota 2"
         });
         db.EpicGameMappings.Add(new EpicGameMapping

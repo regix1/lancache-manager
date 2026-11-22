@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
 import {
   mountAuthWindow,
@@ -8,7 +7,9 @@ import {
   signedInAnswer,
   unmountAuthWindow
 } from './auth-provider-window.mjs';
-import { make, parseSource } from './transpile-module.mjs';
+import { turn } from './component-hooks.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
+import { make } from './transpile-module.mjs';
 
 /**
  * With authentication on, the owner rotates the API key in Settings. The rotation ends every
@@ -30,35 +31,9 @@ const COMPONENT = 'src/components/features/management/steam/AuthenticationManage
 const ROTATE_URL = '/api/api-keys/regenerate';
 const LOGOUT_URL = '/api/auth/logout';
 
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-/** Every name the card imports, so a stub stands in for any the test does not bind itself. */
-const importedNames = parseSource(COMPONENT)
-  .statements.filter(typescript.isImportDeclaration)
-  .flatMap((declaration) => {
-    const clause = declaration.importClause;
-    if (!clause || clause.isTypeOnly) return [];
-    const names = clause.name ? [clause.name.text] : [];
-    const bindings = clause.namedBindings;
-    if (bindings && typescript.isNamedImports(bindings))
-      names.push(
-        ...bindings.elements
-          .filter((element) => !element.isTypeOnly)
-          .map((element) => element.name.text)
-      );
-    return names;
-  });
-
 const ConfirmationModal = stub('ConfirmationModal');
 const ApiKeyRotatedModal = stub('ApiKeyRotatedModal');
 const Modal = stub('Modal');
-
-const turn = () => new Promise((resolve) => setImmediate(resolve));
 
 /** Whether a dependency list changed since the last render. */
 const changed = (previous, next) =>
@@ -98,7 +73,7 @@ const mountCard = (auth) => {
     }
   };
   const Card = make(COMPONENT, 'AuthenticationManager', {
-    ...Object.fromEntries(importedNames.map((name) => [name, stub(name)])),
+    ...withStubs(COMPONENT, {}),
     React: { ...React, ...hooks },
     ...hooks,
     ConfirmationModal,

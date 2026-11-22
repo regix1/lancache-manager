@@ -3,6 +3,8 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import typescript from 'typescript';
+import { failedAttempt, shownText } from './failure-attempt.mjs';
+import { attributeOf } from './source-contracts.mjs';
 import {
   bindLifted,
   collectNodes,
@@ -14,7 +16,8 @@ import {
   moduleUrl,
   operationRunRow,
   parseSource,
-  pushRun
+  pushRun,
+  translator
 } from './transpile-module.mjs';
 
 /**
@@ -169,12 +172,8 @@ test('each Scan item and Remove selected sit in a reason gate that matches their
     typescript.forEachChild(node, visit);
   };
   visit(sourceFile);
-  const attribute = (opening, name) =>
-    opening.attributes.properties
-      .find(
-        (property) =>
-          typescript.isJsxAttribute(property) && property.name.getText(sourceFile) === name
-      )
+  const attribute = (element, name) =>
+    attributeOf(sourceFile, element, name)
       ?.initializer?.expression?.getText(sourceFile)
       .replace(/\s+/g, ' ');
   const enclosingGate = (item) => {
@@ -183,7 +182,7 @@ test('each Scan item and Remove selected sit in a reason gate that matches their
         typescript.isJsxElement(node) &&
         node.openingElement.tagName.getText(sourceFile) === 'DisabledActionGate'
       ) {
-        return node.openingElement;
+        return node;
       }
     }
     return null;
@@ -191,7 +190,7 @@ test('each Scan item and Remove selected sit in a reason gate that matches their
   const gated = (labelKey) => {
     const matches = items.filter((item) => item.getText(sourceFile).includes(labelKey));
     assert.ok(matches.length > 0, labelKey);
-    return matches.map((item) => ({ item: item.openingElement, gate: enclosingGate(item) }));
+    return matches.map((item) => ({ item, gate: enclosingGate(item) }));
   };
   for (const key of [
     'management.corruption.fullScan',
@@ -741,7 +740,7 @@ const dialogState = (opened) => {
       state.opened = typeof next === 'function' ? next(state.opened) : next;
     },
     setError: (next) => {
-      state.error = next;
+      state.error = shownText(next);
     },
     setBusy: (next) => {
       state.busy.push(next);
@@ -765,6 +764,7 @@ test('a refused Remove all evicted keeps its dialog open with the reason; an acc
       setRemoveAllRunning: dialog.setBusy,
       setRemoveAllEvictedError: dialog.setError,
       getErrorMessage,
+      failedAttempt,
       ApiService: {
         removeAllEvicted: () =>
           refused ? Promise.reject(new Error('A download is in progress')) : Promise.resolve()
@@ -792,6 +792,7 @@ test('a refused evicted-records removal keeps its dialog open with the reason; a
       setEvictedConfirming: dialog.setBusy,
       setEvictedTarget: dialog.setOpened,
       setEvictedError: dialog.setError,
+      failedAttempt,
       removalTargetRef: target,
       classifyGameFromCacheInfo: () => {
         throw new Error('only a service is removed here');
@@ -847,6 +848,7 @@ test('a refused game or service removal keeps its dialog open with the reason; a
         [setterName]: dialog.setOpened,
         setRemovalError: dialog.setError,
         getErrorMessage,
+        failedAttempt,
         t: (key) => key,
         scheduleRemovalRefresh: () => undefined,
         onDataRefresh: () => undefined,
@@ -862,5 +864,52 @@ test('a refused game or service removal keeps its dialog open with the reason; a
       assert.equal(dialog.state.error, refused ? 'A download is in progress' : null);
       assert.deepEqual(dialog.state.busy, [true, false]);
     }
+  }
+});
+
+const { detectionGameKey } = await import(await compileToUrl('../src/utils/gameDetection.ts'));
+
+test('the evicted-records dialog names the edition key beside the title, as the cache removal dialog does', () => {
+  const storageSource = parseSource(storagePath, typescript.ScriptKind.TSX);
+  const description = findSoleNode(
+    storageSource,
+    'evicted-records descriptionOverride',
+    (node) =>
+      typescript.isJsxAttribute(node) &&
+      node.name.getText(storageSource) === 'descriptionOverride' &&
+      node.getText(storageSource).includes('confirmEvicted')
+  ).initializer.expression.getText(storageSource);
+  for (const locale of ['en', 'zh']) {
+    const describe = (shownEvicted) =>
+      bindLifted(`() => (${description})`, {
+        shownEvicted,
+        shownEvictedCount: 3,
+        t: translator(locale),
+        detectionGameKey
+      })();
+
+    const halo = describe({
+      game_name: 'Halo Infinite',
+      xbox_app_id: '9N2',
+      evicted_downloads_count: 3
+    });
+    assert.ok(halo.includes('9N2'), `${locale}: ${halo}`);
+    assert.ok(halo.includes('Halo Infinite'), `${locale}: ${halo}`);
+
+    const steam = describe({
+      game_name: 'Portal 2',
+      xbox_app_id: null,
+      evicted_downloads_count: 3
+    });
+    assert.equal(
+      steam,
+      translator(locale)('modals.cacheRemoval.confirmEvicted', { name: 'Portal 2', count: 3 })
+    );
+
+    const service = describe({ service_name: 'steam', evicted_downloads_count: 3 });
+    assert.equal(
+      service,
+      translator(locale)('modals.cacheRemoval.confirmEvicted', { name: 'steam', count: 3 })
+    );
   }
 });

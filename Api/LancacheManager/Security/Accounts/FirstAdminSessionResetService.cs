@@ -1,4 +1,5 @@
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace LancacheManager.Security;
@@ -17,9 +18,10 @@ namespace LancacheManager.Security;
 /// An installation using unauthenticated access keeps its sessions. It can remain account-less,
 /// so the count might never rise and this would clear its
 /// sessions on every start. The display preferences hang off the session row and cascade with it, so
-/// that would reset the theme, the clock and the refresh rate every time the container restarts. When a
-/// finished setup runs with sign-in off, which keeps no accounts, the start deletes every account
-/// instead, as the in-app switch to that mode does.
+/// that would reset the theme, the clock and the refresh rate every time the container restarts. When
+/// <c>Security__SignInMode</c> turns sign-in off for a finished setup, which keeps no accounts, the start
+/// deletes every account instead, as the in-app switch to that mode does. When the saved mode turns it
+/// off and accounts exist, the start keeps them and shows the access step so a mode is chosen there.
 /// </summary>
 public class FirstAdminSessionResetService : IHostedService
 {
@@ -47,25 +49,34 @@ public class FirstAdminSessionResetService : IHostedService
         if (!sessionService.IsAuthenticationEnabled())
         {
             // A finished setup with sign-in off keeps no accounts. Security__SignInMode turns sign-in off with
-            // a restart and no save, and a temporary signed-in mode from that variable can leave an account
-            // behind a saved unauthenticated mode, so the accounts the in-app switch deletes are deleted here.
+            // a restart and no save, so the accounts the in-app switch deletes are deleted here. A saved
+            // unauthenticated mode holding accounts means a temporary signed-in mode from that variable was
+            // removed, which confirms no deletion, so the accounts stay and the access step asks for the mode.
             // A setup still in progress keeps its accounts.
             var access = scope.ServiceProvider.GetRequiredService<AccessService>();
             if (access.AllowsKeyRecovery())
             {
-                // A failure here must not stop the app from starting. The accounts it leaves are
-                // deleted by the next start or by the switch to unauthenticated access in the app.
+                // A failure here must not stop the app from starting; the next start tries again.
                 try
                 {
-                    if ((await access.AccountIdsAsync()).Count > 0)
+                    var accountCount = (await access.AccountIdsAsync()).Count;
+                    if (accountCount > 0 && access.GetModeState().ModeFromEnvironment)
                     {
                         var deleted = await access.DeleteEveryAccountAsync(null, null, scope.ServiceProvider);
                         _logger.LogWarning("Deleted {Count} accounts because sign-in is off", deleted);
                     }
+                    else if (accountCount > 0)
+                    {
+                        scope.ServiceProvider.GetRequiredService<StateService>()
+                            .UpdateAccess(settings => settings.SetupVersion = 0);
+                        _logger.LogWarning(
+                            "Sign-in is off from the saved mode and {Count} accounts exist; the access step is shown instead of deleting them. Choose a mode there.",
+                            accountCount);
+                    }
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogError(ex, "Could not delete the accounts left while sign-in is off");
+                    _logger.LogError(ex, "Could not settle the accounts left while sign-in is off");
                 }
             }
             return;
@@ -74,6 +85,14 @@ public class FirstAdminSessionResetService : IHostedService
         // A configuration change can turn sign-in on with no save in the app, so the session every browser
         // shared while it was off would otherwise stay an administrator until access setup finishes.
         await sessionService.RetireSharedAdminSessionAsync();
+
+        // Security__SignInMode can change the mode with no save in the app, so the sessions the new mode
+        // refuses end here. While the access step waits for a mode there is none to judge them by.
+        var accessService = scope.ServiceProvider.GetRequiredService<AccessService>();
+        if (!accessService.IsSetupRequired())
+        {
+            await sessionService.EndSessionsTheModeRefusesAsync(accessService, scope.ServiceProvider, keepSessionId: null);
+        }
 
         await using var context = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         if (await context.UserAccounts.AnyAsync(cancellationToken))

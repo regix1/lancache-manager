@@ -56,7 +56,7 @@ public class ServiceEvictionGateTests
             CacheMissBytes = 1,
             IsActive = false,
             IsEvicted = evicted,
-            GameAppId = null,
+            SteamAppId = null,
             EpicAppId = null,
             DepotId = depotId,
             Datasource = "default"
@@ -64,7 +64,7 @@ public class ServiceEvictionGateTests
 
     /// <summary>
     /// A service-scoped Download that carries a named-game name (Blizzard/Riot path:
-    /// GameAppId/EpicAppId null, Service set, GameName populated). Riot's entire cache is made
+    /// SteamAppId/EpicAppId null, Service set, GameName populated). Riot's entire cache is made
     /// of these (League of Legends / Valorant / Legends of Runeterra).
     /// </summary>
     private static Download NamedGameServiceDownload(string service, string gameName, bool evicted)
@@ -78,7 +78,7 @@ public class ServiceEvictionGateTests
             CacheMissBytes = 1,
             IsActive = false,
             IsEvicted = evicted,
-            GameAppId = null,
+            SteamAppId = null,
             EpicAppId = null,
             GameName = gameName,
             Datasource = "default"
@@ -493,7 +493,7 @@ public class ServiceEvictionGateTests
         // Shape mirrors SaveServicesAsync.servicesWithLiveDownloads: raw Service select, lowered
         // in C#, and only byte-backed rows count as alive evidence.
         var liveQuery = context.Downloads
-            .Where(d => d.GameAppId == null
+            .Where(d => d.SteamAppId == null
                      && d.EpicAppId == null
                      && d.Service != null
                      && !d.IsEvicted
@@ -508,7 +508,7 @@ public class ServiceEvictionGateTests
         // materialized name list is exercised with a constant list to keep it translatable).
         var evictedNames = new List<string> { "wsus", "steam" };
         var unevictQuery = context.Downloads
-            .Where(d => d.GameAppId == null
+            .Where(d => d.SteamAppId == null
                      && d.EpicAppId == null
                      && d.Service != null
                      && !d.IsEvicted
@@ -525,8 +525,8 @@ public class ServiceEvictionGateTests
         // most fragile translation in the family, so compile it explicitly.
         var appIds = new List<long> { 1L, 2L };
         var groupGateQuery = context.Downloads
-            .Where(d => d.GameAppId != null && d.GameAppId > 0 && appIds.Contains(d.GameAppId.Value))
-            .GroupBy(d => d.GameAppId!.Value)
+            .Where(d => d.SteamAppId != null && d.SteamAppId > 0 && appIds.Contains(d.SteamAppId.Value))
+            .GroupBy(d => d.SteamAppId!.Value)
             .Where(g => g.Any(d => d.IsEvicted)
                      && g.All(d => d.IsEvicted || (d.CacheHitBytes == 0 && d.CacheMissBytes == 0)))
             .Select(g => g.Key);
@@ -538,12 +538,12 @@ public class ServiceEvictionGateTests
         // non-evicted sibling blocks recovery.
         var recoveryQuery = context.Downloads
             .Where(d => d.IsEvicted
-                     && d.GameAppId == null
+                     && d.SteamAppId == null
                      && d.EpicAppId == null
                      && d.Service != null
                      && d.GameName == null
                      && !context.Downloads.Any(other =>
-                         other.GameAppId == null
+                         other.SteamAppId == null
                          && other.EpicAppId == null
                          && other.Service == d.Service
                          && other.GameName == null

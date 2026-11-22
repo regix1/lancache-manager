@@ -20,7 +20,7 @@ namespace LancacheManager.Tests;
 /// </summary>
 public sealed class RemovalLogStepTests
 {
-    private const long GameAppId = 570;
+    private const long SteamAppId = 570;
 
     [Theory]
     [InlineData(OperationType.GameRemoval)]
@@ -41,8 +41,8 @@ public sealed class RemovalLogStepTests
             foreach (var datasource in new[] { "alpha", "beta" })
             {
                 // A row of the target whose depot the Steam set covers, and a row of another service.
-                AddRow(seed, datasource, "steam", GameAppId, depotId: 1, "/depot/1/" + datasource);
-                AddRow(seed, datasource, "epicgames", gameAppId: null, depotId: null, "/kept/" + datasource);
+                AddRow(seed, datasource, "steam", SteamAppId, depotId: 1, "/depot/1/" + datasource);
+                AddRow(seed, datasource, "epicgames", steamAppId: null, depotId: null, "/kept/" + datasource);
             }
             await seed.SaveChangesAsync();
         }
@@ -51,7 +51,7 @@ public sealed class RemovalLogStepTests
         rust.OnRemoverRun = async run =>
         {
             await using var live = rust.Contexts.CreateDbContext();
-            AddRow(live, run == 1 ? "alpha" : "beta", "steam", GameAppId, depotId: 2, "/live/" + run);
+            AddRow(live, run == 1 ? "alpha" : "beta", "steam", SteamAppId, depotId: 2, "/live/" + run);
             await live.SaveChangesAsync();
         };
         var reads = new List<(string Datasource, int PurgesBefore)>();
@@ -66,7 +66,7 @@ public sealed class RemovalLogStepTests
             if (type == OperationType.GameRemoval)
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     Progress(report),
                     operationId);
@@ -160,7 +160,7 @@ public sealed class RemovalLogStepTests
             async (operationId, cancellationToken, report) =>
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     Progress(report),
                     operationId);
@@ -208,7 +208,7 @@ public sealed class RemovalLogStepTests
         var rust = harness.Rust;
         await using (var seed = rust.Contexts.CreateDbContext())
         {
-            AddRow(seed, "alpha", "steam", GameAppId, depotId: 2, "/depot/2/alpha");
+            AddRow(seed, "alpha", "steam", SteamAppId, depotId: 2, "/depot/2/alpha");
             await seed.SaveChangesAsync();
         }
         var other = harness.Tracker.RegisterOperation(
@@ -228,7 +228,7 @@ public sealed class RemovalLogStepTests
             async (operationId, cancellationToken, report) =>
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     Progress(report),
                     operationId);
@@ -254,7 +254,7 @@ public sealed class RemovalLogStepTests
         Assert.Equal(new[] { false }, rust.Launches.Select(launch => launch.Purge));
         await using (var check = rust.Contexts.CreateDbContext())
         {
-            Assert.Equal(1, await check.Downloads.CountAsync(download => download.GameAppId == GameAppId));
+            Assert.Equal(1, await check.Downloads.CountAsync(download => download.SteamAppId == SteamAppId));
         }
         harness.Tracker.CompleteOperation(other, true);
     }
@@ -273,8 +273,8 @@ public sealed class RemovalLogStepTests
         // The repair's redo purges by the rows of the target, as it has no report.
         await using (var seed = rust.Contexts.CreateDbContext())
         {
-            AddRow(seed, "alpha", "steam", GameAppId, depotId: 2, "/depot/2/alpha");
-            AddRow(seed, "beta", "steam", GameAppId, depotId: 2, "/depot/2/beta");
+            AddRow(seed, "alpha", "steam", SteamAppId, depotId: 2, "/depot/2/alpha");
+            AddRow(seed, "beta", "steam", SteamAppId, depotId: 2, "/depot/2/beta");
             await seed.SaveChangesAsync();
         }
         // The live run's imports stop short on alpha, and on beta too when betaBehind; the repair's read to the end.
@@ -291,7 +291,7 @@ public sealed class RemovalLogStepTests
             if (type == OperationType.GameRemoval)
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     Progress(report),
                     operationId);
@@ -362,7 +362,7 @@ public sealed class RemovalLogStepTests
             async (operationId, cancellationToken, report) =>
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     Progress(report),
                     operationId);
@@ -405,7 +405,7 @@ public sealed class RemovalLogStepTests
         rust.ReportDepotIds.Add(1);
         await using (var seed = rust.Contexts.CreateDbContext())
         {
-            AddRow(seed, "alpha", "steam", GameAppId, depotId: 2, "/depot/2/alpha");
+            AddRow(seed, "alpha", "steam", SteamAppId, depotId: 2, "/depot/2/alpha");
             await seed.SaveChangesAsync();
         }
         var config = harness.CreateConfig(
@@ -414,7 +414,7 @@ public sealed class RemovalLogStepTests
             async (operationId, cancellationToken, report) =>
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     Progress(report),
                     operationId);
@@ -446,7 +446,7 @@ public sealed class RemovalLogStepTests
         Assert.True(alpha.LogPositionsKept);
         Assert.Equal(5UL, repair.Removal!.LogEntriesRemoved);
         await using var check = rust.Contexts.CreateDbContext();
-        Assert.False(await check.Downloads.AnyAsync(download => download.GameAppId == GameAppId));
+        Assert.False(await check.Downloads.AnyAsync(download => download.SteamAppId == SteamAppId));
     }
 
     [Fact]
@@ -460,7 +460,7 @@ public sealed class RemovalLogStepTests
         rust.ReportDepotIds.Add(1);
         await using (var seed = rust.Contexts.CreateDbContext())
         {
-            AddRow(seed, "alpha", "steam", GameAppId, depotId: 2, "/depot/2/alpha");
+            AddRow(seed, "alpha", "steam", SteamAppId, depotId: 2, "/depot/2/alpha");
             await seed.SaveChangesAsync();
         }
         var purgesBeforeRead = new List<int>();
@@ -475,7 +475,7 @@ public sealed class RemovalLogStepTests
             async (operationId, cancellationToken, report) =>
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     Progress(report),
                     operationId);
@@ -500,7 +500,7 @@ public sealed class RemovalLogStepTests
         Assert.True(alpha.LogPositionsKept);
         Assert.Equal(5UL, repair.Removal!.LogEntriesRemoved);
         await using var check = rust.Contexts.CreateDbContext();
-        Assert.False(await check.Downloads.AnyAsync(download => download.GameAppId == GameAppId));
+        Assert.False(await check.Downloads.AnyAsync(download => download.SteamAppId == SteamAppId));
     }
 
     [Theory]
@@ -520,7 +520,7 @@ public sealed class RemovalLogStepTests
         {
             foreach (var datasource in new[] { "alpha", "beta" })
             {
-                AddRow(seed, datasource, "steam", GameAppId, depotId: 1, "/old/" + datasource);
+                AddRow(seed, datasource, "steam", SteamAppId, depotId: 1, "/old/" + datasource);
             }
             await seed.SaveChangesAsync();
         }
@@ -530,8 +530,8 @@ public sealed class RemovalLogStepTests
         {
             var datasource = run == 1 ? "alpha" : "beta";
             await using var live = rust.Contexts.CreateDbContext();
-            AddRow(live, datasource, "steam", GameAppId, depotId: 1, "/late/covered/" + datasource);
-            AddRow(live, datasource, "steam", GameAppId, depotId: null, "/late/free/" + datasource);
+            AddRow(live, datasource, "steam", SteamAppId, depotId: 1, "/late/covered/" + datasource);
+            AddRow(live, datasource, "steam", SteamAppId, depotId: null, "/late/free/" + datasource);
             await live.SaveChangesAsync();
         };
         var config = harness.CreateConfig(type, Metrics(type), async (operationId, cancellationToken, report) =>
@@ -539,7 +539,7 @@ public sealed class RemovalLogStepTests
             if (type == OperationType.GameRemoval)
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     Progress(report),
                     operationId);
@@ -580,7 +580,7 @@ public sealed class RemovalLogStepTests
         rust.ReportDepotIds.Add(1);
         await using (var seed = rust.Contexts.CreateDbContext())
         {
-            AddRow(seed, "alpha", "steam", GameAppId, depotId: 2, "/old/alpha");
+            AddRow(seed, "alpha", "steam", SteamAppId, depotId: 2, "/old/alpha");
             await seed.SaveChangesAsync();
         }
         rust.OnRemoverRun = async run =>
@@ -591,7 +591,7 @@ public sealed class RemovalLogStepTests
             }
 
             await using var live = rust.Contexts.CreateDbContext();
-            AddRow(live, "alpha", "steam", GameAppId, depotId: null, "/late/alpha");
+            AddRow(live, "alpha", "steam", SteamAppId, depotId: null, "/late/alpha");
             await live.SaveChangesAsync();
         };
         var config = harness.CreateConfig(
@@ -600,7 +600,7 @@ public sealed class RemovalLogStepTests
             async (operationId, cancellationToken, report) =>
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     Progress(report),
                     operationId);
@@ -621,7 +621,7 @@ public sealed class RemovalLogStepTests
         Assert.Equal(
             new[] { "/late/alpha" },
             await check.LogEntries.Select(logEntry => logEntry.Url).ToListAsync());
-        Assert.Equal(1, await check.Downloads.CountAsync(download => download.GameAppId == GameAppId));
+        Assert.Equal(1, await check.Downloads.CountAsync(download => download.SteamAppId == SteamAppId));
     }
 
     [Fact]
@@ -646,7 +646,7 @@ public sealed class RemovalLogStepTests
             async (operationId, cancellationToken, report) =>
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     Progress(report),
                     operationId);
@@ -689,7 +689,7 @@ public sealed class RemovalLogStepTests
             async (operationId, cancellationToken, report) =>
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     Progress(report),
                     operationId);
@@ -727,7 +727,7 @@ public sealed class RemovalLogStepTests
         rust.BetaSucceeds = true;
         await using (var seed = rust.Contexts.CreateDbContext())
         {
-            AddRow(seed, "alpha", "steam", GameAppId, depotId: 2, "/depot/2/alpha");
+            AddRow(seed, "alpha", "steam", SteamAppId, depotId: 2, "/depot/2/alpha");
             await seed.SaveChangesAsync();
         }
         // Beta's step removes no line, so the lines its import has read stay read.
@@ -737,7 +737,7 @@ public sealed class RemovalLogStepTests
             if (type == OperationType.GameRemoval)
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     Progress(report),
                     operationId);
@@ -786,11 +786,11 @@ public sealed class RemovalLogStepTests
         harness.ReleaseRust();
         await using (var seed = rust.Contexts.CreateDbContext())
         {
-            AddRow(seed, "alpha", "steam", GameAppId, depotId: 2, "/depot/2/alpha");
-            AddRow(seed, "beta", "steam", GameAppId, depotId: 2, "/depot/2/beta");
+            AddRow(seed, "alpha", "steam", SteamAppId, depotId: 2, "/depot/2/alpha");
+            AddRow(seed, "beta", "steam", SteamAppId, depotId: 2, "/depot/2/beta");
             if (type == OperationType.GameRemoval)
             {
-                seed.CachedGameDetections.Add(new CachedGameDetection { GameAppId = GameAppId, GameName = "Dota 2" });
+                seed.CachedGameDetections.Add(new CachedGameDetection { SteamAppId = SteamAppId, GameName = "Dota 2" });
             }
             else
             {
@@ -804,7 +804,7 @@ public sealed class RemovalLogStepTests
             if (type == OperationType.GameRemoval)
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     Progress(report),
                     operationId);
@@ -843,7 +843,7 @@ public sealed class RemovalLogStepTests
             Assert.Equal(0, await check.Downloads.CountAsync(download => download.Datasource == "alpha" && download.Service == "steam"));
             Assert.Equal(1, await check.Downloads.CountAsync(download => download.Datasource == "beta" && download.Service == "steam"));
             Assert.True(type == OperationType.GameRemoval
-                ? await check.CachedGameDetections.AnyAsync(detection => detection.GameAppId == GameAppId)
+                ? await check.CachedGameDetections.AnyAsync(detection => detection.SteamAppId == SteamAppId)
                 : await check.CachedServiceDetections.AnyAsync(detection => detection.ServiceName == "steam"));
         }
         Assert.Equal(OperationStatus.Completed, repair.Outcome);
@@ -866,7 +866,7 @@ public sealed class RemovalLogStepTests
         rust.BetaSucceeds = true;
         await using (var seed = rust.Contexts.CreateDbContext())
         {
-            AddRow(seed, "alpha", "steam", GameAppId, depotId: 2, "/depot/2/alpha");
+            AddRow(seed, "alpha", "steam", SteamAppId, depotId: 2, "/depot/2/alpha");
             await seed.SaveChangesAsync();
         }
         // Alpha's log folder is emptied while its cache step runs, as a log mount that went empty.
@@ -884,7 +884,7 @@ public sealed class RemovalLogStepTests
             async (operationId, cancellationToken, report) =>
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     Progress(report),
                     operationId);
@@ -904,7 +904,7 @@ public sealed class RemovalLogStepTests
         Assert.True(alpha.LogRewriteStarted);
         Assert.True(alpha.LogPositionsKept);
         await using var check = rust.Contexts.CreateDbContext();
-        Assert.False(await check.Downloads.AnyAsync(download => download.GameAppId == GameAppId));
+        Assert.False(await check.Downloads.AnyAsync(download => download.SteamAppId == SteamAppId));
     }
 
     [Fact]
@@ -919,7 +919,7 @@ public sealed class RemovalLogStepTests
         {
             foreach (var datasource in new[] { "alpha", "beta" })
             {
-                AddRow(seed, datasource, "steam", GameAppId, depotId: 2, "/depot/2/" + datasource);
+                AddRow(seed, datasource, "steam", SteamAppId, depotId: 2, "/depot/2/" + datasource);
             }
             await seed.SaveChangesAsync();
         }
@@ -929,7 +929,7 @@ public sealed class RemovalLogStepTests
             async (operationId, cancellationToken, report) =>
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     Progress(report),
                     operationId);
@@ -959,8 +959,8 @@ public sealed class RemovalLogStepTests
         var rust = harness.Rust;
         await using (var seed = rust.Contexts.CreateDbContext())
         {
-            AddRow(seed, "alpha", "steam", GameAppId, depotId: 2, "/depot/2/alpha");
-            AddRow(seed, "beta", "steam", GameAppId, depotId: 2, "/depot/2/beta");
+            AddRow(seed, "alpha", "steam", SteamAppId, depotId: 2, "/depot/2/alpha");
+            AddRow(seed, "beta", "steam", SteamAppId, depotId: 2, "/depot/2/beta");
             await seed.SaveChangesAsync();
         }
         // Alpha's remover cannot be launched, so its datasource fails; beta's remover then reports
@@ -973,7 +973,7 @@ public sealed class RemovalLogStepTests
             if (type == OperationType.GameRemoval)
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     Progress(report),
                     operationId);
@@ -1027,7 +1027,7 @@ public sealed class RemovalLogStepTests
         {
             foreach (var datasource in new[] { "alpha", "beta" })
             {
-                AddRow(seed, datasource, "steam", GameAppId, depotId: 2, "/depot/2/" + datasource);
+                AddRow(seed, datasource, "steam", SteamAppId, depotId: 2, "/depot/2/" + datasource);
             }
             await seed.SaveChangesAsync();
         }
@@ -1050,7 +1050,7 @@ public sealed class RemovalLogStepTests
             {
                 runId = operationId;
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     Progress(report),
                     operationId);
@@ -1083,8 +1083,8 @@ public sealed class RemovalLogStepTests
         harness.ReleaseRust();
         await using (var seed = rust.Contexts.CreateDbContext())
         {
-            AddRow(seed, "alpha", "steam", GameAppId, depotId: 2, "/depot/2/alpha");
-            AddRow(seed, "beta", "steam", GameAppId, depotId: 2, "/depot/2/beta");
+            AddRow(seed, "alpha", "steam", SteamAppId, depotId: 2, "/depot/2/alpha");
+            AddRow(seed, "beta", "steam", SteamAppId, depotId: 2, "/depot/2/beta");
             await seed.SaveChangesAsync();
         }
         var controller = new GamesController(
@@ -1097,12 +1097,13 @@ public sealed class RemovalLogStepTests
             operationTracker: harness.Tracker,
             operationQueue: null!,
             capabilityService: null!,
-            cacheScanGate: CacheScanGateHarness.Idle());
+            cacheScanGate: CacheScanGateHarness.Idle(),
+            services: null!);
         var detectionRemovals = new List<long>();
         Func<Guid, CancellationToken, Func<double, string, Dictionary<string, object?>?, int, long, Task>,
             Task<CacheManagementService.GameCacheRemovalReport>> removeFunc =
             (operationId, cancellationToken, onProgress) => harness.Manager.RemoveGameFromCacheAsync(
-                GameAppId,
+                SteamAppId,
                 cancellationToken,
                 onProgress,
                 operationId);
@@ -1116,7 +1117,7 @@ public sealed class RemovalLogStepTests
             .GetMethod("StartRemovalAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(
                 controller,
-                [GameAppId.ToString(), "Dota 2", "Game Removal: Dota 2", GameAppId, "steam", null, null, removeFunc, onSuccess])!;
+                [SteamAppId.ToString(), "Dota 2", "Game Removal: Dota 2", SteamAppId, "steam", null, null, null, removeFunc, onSuccess])!;
         var terminal = await harness.WaitForTerminalAsync(operationId);
         // The controller's own config names the complete event after the SignalR event, not "complete".
         SignalRNotifications.GameRemovalComplete? complete = null;
@@ -1160,8 +1161,8 @@ public sealed class RemovalLogStepTests
         rust.ReportUrls.Add("/report/url");
         await using (var seed = rust.Contexts.CreateDbContext())
         {
-            AddRow(seed, "alpha", "steam", GameAppId, depotId: 2, "/depot/2/alpha");
-            AddRow(seed, "beta", "steam", GameAppId, depotId: 2, "/depot/2/beta");
+            AddRow(seed, "alpha", "steam", SteamAppId, depotId: 2, "/depot/2/alpha");
+            AddRow(seed, "beta", "steam", SteamAppId, depotId: 2, "/depot/2/beta");
             await seed.SaveChangesAsync();
         }
         if (alphaLogs is not ("behind" or "empty" or "fault"))
@@ -1240,11 +1241,12 @@ public sealed class RemovalLogStepTests
             operationTracker: harness.Tracker,
             operationQueue: null!,
             capabilityService: null!,
-            cacheScanGate: CacheScanGateHarness.Idle());
+            cacheScanGate: CacheScanGateHarness.Idle(),
+            services: null!);
         Func<Guid, CancellationToken, Func<double, string, Dictionary<string, object?>?, int, long, Task>,
             Task<CacheManagementService.GameCacheRemovalReport>> removeFunc =
             (operationId, cancellationToken, onProgress) => harness.Manager.RemoveGameFromCacheAsync(
-                GameAppId,
+                SteamAppId,
                 cancellationToken,
                 onProgress,
                 operationId);
@@ -1254,7 +1256,7 @@ public sealed class RemovalLogStepTests
             .GetMethod("StartRemovalAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(
                 controller,
-                [GameAppId.ToString(), "Dota 2", "Game Removal: Dota 2", GameAppId, "steam", null, null, removeFunc, onSuccess])!;
+                [SteamAppId.ToString(), "Dota 2", "Game Removal: Dota 2", SteamAppId, "steam", null, null, null, removeFunc, onSuccess])!;
         var terminal = await harness.WaitForTerminalAsync(operationId);
         SignalRNotifications.GameRemovalComplete? complete = null;
         for (var attempt = 0; attempt < 400 && complete is null; attempt++)
@@ -1311,8 +1313,8 @@ public sealed class RemovalLogStepTests
         harness.ReleaseRust();
         await using (var seed = rust.Contexts.CreateDbContext())
         {
-            AddRow(seed, "alpha", "steam", GameAppId, depotId: 2, "/depot/2/alpha");
-            AddRow(seed, "beta", "steam", GameAppId, depotId: 2, "/depot/2/beta");
+            AddRow(seed, "alpha", "steam", SteamAppId, depotId: 2, "/depot/2/alpha");
+            AddRow(seed, "beta", "steam", SteamAppId, depotId: 2, "/depot/2/beta");
             await seed.SaveChangesAsync();
         }
         // Alpha's import never reads its log to the end and beta's cache step fails, so the run fails
@@ -1378,7 +1380,7 @@ public sealed class RemovalLogStepTests
 
     private static RemovalMetrics Metrics(OperationType type) => type == OperationType.ServiceRemoval
         ? new RemovalMetrics { EntityKey = "steam", EntityName = "steam", EntityKind = "service" }
-        : new RemovalMetrics { EntityKey = GameAppId.ToString(), EntityName = "Dota 2", EntityKind = "steam" };
+        : new RemovalMetrics { EntityKey = SteamAppId.ToString(), EntityName = "Dota 2", EntityKind = "steam" };
 
     private static Func<double, string, Dictionary<string, object?>?, int, long, Task> Progress(
         Func<RemovalProgressUpdate, Task> report) =>
@@ -1388,7 +1390,7 @@ public sealed class RemovalLogStepTests
         AppDbContext context,
         string datasource,
         string service,
-        long? gameAppId,
+        long? steamAppId,
         long? depotId,
         string url)
     {
@@ -1398,7 +1400,7 @@ public sealed class RemovalLogStepTests
             Service = service,
             ClientIp = "10.0.0.5",
             Datasource = datasource,
-            GameAppId = gameAppId,
+            SteamAppId = steamAppId,
             DepotId = depotId,
             StartTimeUtc = now.AddMinutes(-1),
             EndTimeUtc = now

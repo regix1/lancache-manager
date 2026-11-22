@@ -4,12 +4,15 @@ import { useAuth } from './useAuth';
 import ApiService from '@services/api.service';
 import { assertOk } from '@services/apiError';
 import { getErrorMessage } from '@utils/error';
-import type {
-  UserPreferencesUpdatedEvent,
-  GuestRefreshRateUpdatedEvent,
-  DefaultGuestThemeChangedEvent,
-  DefaultGuestPreferencesChangedEvent,
-  AllowedTimeFormatsChangedEvent
+import {
+  failedResetIncludes,
+  type UserPreferencesUpdatedEvent,
+  type GuestRefreshRateUpdatedEvent,
+  type DefaultGuestThemeChangedEvent,
+  type DefaultGuestPreferencesChangedEvent,
+  type AllowedTimeFormatsChangedEvent,
+  type DatabaseResetProgressEvent,
+  type DatabaseResetTableId
 } from './SignalRContext/types';
 import { preferPendingTimezone, preferPendingValue } from '@utils/pendingPreferences';
 import {
@@ -35,6 +38,9 @@ import {
   type OptimisticToggleKey,
   type UserPreferences
 } from '@/types/userPreferences';
+
+/** The reset tables whose rows these preferences are; a failed reset of any of them reads again. */
+const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['UserPreferences'];
 
 /**
  * Let a switch whose save is still on the wire outrank the row a broadcast carries.
@@ -396,20 +402,39 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
   );
 
   useEffect(() => {
+    // A reset can fail after its delete was committed, and then UserPreferencesReset never goes out.
+    // Whether the rows are gone is unknown, so every session read so far is read again and keeps
+    // what it shows until its answer lands.
+    const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
+      if (!failedResetIncludes(event, SHOWN_TABLES)) return;
+      const sessionIds = new Set<string>(loadedIds.current);
+      const currentSession = getCurrentSessionId();
+      if (currentSession) sessionIds.add(currentSession);
+      sessionIds.forEach((sessionId: string) => {
+        loadedIds.current.delete(sessionId);
+        failedIds.current.delete(sessionId);
+        void loadSessionPreferences(sessionId);
+      });
+    };
+
     on('UserPreferencesUpdated', handleUserPreferencesUpdated);
     on('UserPreferencesReset', handleUserPreferencesReset);
     on('GuestRefreshRateUpdated', handleGuestRefreshRateUpdated);
+    on('DatabaseResetProgress', handleDatabaseResetProgress);
     return () => {
       off('UserPreferencesUpdated', handleUserPreferencesUpdated);
       off('UserPreferencesReset', handleUserPreferencesReset);
       off('GuestRefreshRateUpdated', handleGuestRefreshRateUpdated);
+      off('DatabaseResetProgress', handleDatabaseResetProgress);
     };
   }, [
     on,
     off,
     handleUserPreferencesUpdated,
     handleUserPreferencesReset,
-    handleGuestRefreshRateUpdated
+    handleGuestRefreshRateUpdated,
+    getCurrentSessionId,
+    loadSessionPreferences
   ]);
 
   const getSessionPreferences = useCallback(

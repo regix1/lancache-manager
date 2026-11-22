@@ -26,14 +26,14 @@ const renderListFoot = (authenticationEnabled) => {
   const source = parseSource(USER_TAB);
   const foot = findSoleNode(
     source,
-    'users-list-foot element',
+    'split-view-list-foot element',
     (node) =>
       typescript.isJsxElement(node) &&
       node.openingElement.attributes.properties.some(
         (attribute) =>
           typescript.isJsxAttribute(attribute) &&
           attribute.name.getText(source) === 'className' &&
-          attribute.initializer?.getText(source) === '"users-list-foot"'
+          attribute.initializer?.getText(source) === '"split-view-list-foot"'
       )
   );
   // Climb to the whole `{...}` the foot sits in, so the condition it is drawn under comes with it.

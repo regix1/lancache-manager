@@ -103,7 +103,7 @@ public partial class XboxCatalogMappingService
     /// returns the <c>userCode</c>/<c>verificationUri</c> for the user to approve in their own browser.
     /// No Docker container and no prefill daemon are involved. Authentication state is emitted over
     /// <see cref="SignalREvents.XboxMappingAuthStateChanged"/>; catalog mapping starts only after the
-    /// Xbox authentication chain and catalog fetch succeed.
+    /// Xbox authentication chain succeeds.
     /// </summary>
     public Task<XboxDeviceCodeChallenge> StartLoginAsync(CancellationToken ct = default)
         => StartLoginAsync(null, ct);
@@ -195,9 +195,9 @@ public partial class XboxCatalogMappingService
 
     /// <summary>
     /// Background poll loop for a started device-code login. It holds the catalog-mapping gate for the
-    /// whole wait; on approval it runs the full token chain and catalog harvest. Only after those succeed
-    /// does it start mapping, merge the catalog, resolve downloads, persist credentials, and emit a
-    /// terminal auth-state event.
+    /// whole wait; on approval it runs the account's token chain, starts the mapping card, persists
+    /// credentials and emits the completed auth-state event. The card then reads the owned titles, merges
+    /// the catalog, resolves downloads and backfills banners, as the Epic sign-in maps after its save.
     /// </summary>
     private async Task RunLoginPollAsync(
         XboxDeviceCodeResponse deviceCode,
@@ -213,13 +213,13 @@ public partial class XboxCatalogMappingService
         // leaves a saved sign-in done.
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(reporter.Token, window.Token);
         var saved = false;
-        // The ending is sent after the finally below clears the sign-in, so a browser that reads the sign-in's status when
-        // the event arrives finds it over; the dialog ignores an event while the status still says a sign-in runs.
+        // An unsaved ending is sent after the finally below clears the sign-in, so a browser that reads the sign-in's status
+        // when the event arrives finds it over.
         (OperationStatus Status, string StageKey, string? Message, string? Error, Dictionary<string, object?>? Context)? ending = null;
         try
         {
-            // The sign-in holds the gate from the approval wait until its account is saved, so a scheduled refresh
-            // cannot enter while authentication is preparing the catalog it will merge. The wait is bounded: the
+            // The sign-in holds the gate from the approval wait until its catalog is merged and named, so a scheduled
+            // refresh cannot enter while the sign-in is preparing the catalog it will merge. The wait is bounded: the
             // device code carries its own expiry and PollForTokenAsync stops at that deadline.
             await _refreshGate.WaitAsync(attempt.Token);
             refreshGateHeld = true;
@@ -243,7 +243,9 @@ public partial class XboxCatalogMappingService
 
             attempt.Token.ThrowIfCancellationRequested();
             if (!_authStorage.IsIntegrationLoginCurrent(login)) throw new OperationCanceledException();
-            var harvest = await _authClient.HarvestCatalogAsync(
+            // Only the account checks run before the save, so Microsoft's refusal of the account fails the sign-in and the
+            // dialog closes as soon as the account is confirmed; the titles are read on the card after the save.
+            var account = await _authClient.AuthenticateAccountAsync(
                 msaToken.AccessToken!,
                 signer,
                 attempt.Token);
@@ -253,17 +255,8 @@ public partial class XboxCatalogMappingService
             if (!_authStorage.RunIntegrationLogin(login, () => _currentMappingReporter = reporter))
                 throw new OperationCanceledException();
             await reporter.StartAsync(CreateXboxMappingContext(), login: login);
-            if (harvest.CdnInfos.Count > 0)
-            {
-                await _mappingService.MergeDaemonCatalogAsync(harvest.CdnInfos, attempt.Token);
-            }
-            await reporter.ReportAsync(
-                70,
-                "signalr.xboxMapping.resolving",
-                CreateXboxMappingContext());
-            var resolved = await _mappingService.ResolveDownloadsAsync(attempt.Token);
-            _logger.LogInformation("Xbox mapping login resolved {Resolved} existing download(s)", resolved);
 
+            long releaseVersion = 0;
             await _authSessionLock.WaitAsync(CancellationToken.None);
             try
             {
@@ -276,6 +269,8 @@ public partial class XboxCatalogMappingService
                 }
                 attempt.Token.ThrowIfCancellationRequested();
 
+                // The titles are counted after the save; the same account keeps its last count until then.
+                var keptCount = _xuid == account.Xuid ? _gamesDiscovered : 0;
                 // Persist credentials (refresh token + device key) for auto-reconnect, atomically with the
                 // in-memory state under the lock so logout and login-success are mutually exclusive.
                 if (!_authStorage.CompleteIntegrationLogin(login, new XboxAuthData
@@ -283,19 +278,21 @@ public partial class XboxCatalogMappingService
                     OwnerAccountId = login.AccountId,
                     RefreshToken = msaToken.RefreshToken,
                     DeviceKeyPkcs8 = signer.ExportPkcs8Base64(),
-                    DisplayName = harvest.DisplayName,
-                    Xuid = harvest.Xuid,
+                    DisplayName = account.DisplayName,
+                    Xuid = account.Xuid,
                     LastAuthenticated = DateTime.UtcNow,
-                    GamesDiscovered = harvest.CdnInfos.Count
+                    GamesDiscovered = keptCount
                 }, () =>
                 {
+                    _gamesDiscovered = keptCount;
                     SetIsAuthenticated(true);
-                    _displayName = harvest.DisplayName;
-                    _xuid = harvest.Xuid;
-                    _gamesDiscovered = harvest.CdnInfos.Count;
+                    _displayName = account.DisplayName;
+                    _xuid = account.Xuid;
                     _lastCollectionUtc = DateTime.UtcNow;
+                    // Read under the save's lock, so a logout or an account reset right after the save refuses the count write.
+                    releaseVersion = _authStorage.IntegrationReleaseVersion;
                     // Recorded with the save, under the store's lock, so no status read finds the attempt over without
-                    // it and a later cancel of the banner pass cannot replace it.
+                    // it and a later cancel of the mapping cannot replace it.
                     _authStorage.RecordIntegrationLoginEnding(login, new IntegrationLoginEnding(
                         login.AttemptId, OperationStatus.Completed, "signalr.xbox.mapping.completed"));
                 })) throw new OperationCanceledException();
@@ -305,8 +302,58 @@ public partial class XboxCatalogMappingService
                 _authSessionLock.Release();
             }
             saved = true;
-            // The account is saved and the catalog merged, so a refresh or another sign-in no longer waits for the
-            // banner pass below.
+            await EmitAuthStateAsync(reporter.OperationId, OperationStatus.Completed, "signalr.xbox.mapping.completed",
+                "Xbox login complete");
+
+            // The sign-in is saved, so the steps below wait on the reporter's token: the card's X, a logout or a shutdown
+            // ends them, the device code's limit does not.
+            await reporter.ReportAsync(
+                5,
+                "signalr.xboxMapping.codeAccepted",
+                CreateXboxMappingContext());
+            var mappedTitles = await _authClient.HarvestTitlesAsync(
+                account,
+                signer,
+                reporter.ProgressReport("signalr.xboxMapping.readingLibrary", 5, 60, () => CreateXboxMappingContext()),
+                reporter.Token);
+            reporter.Token.ThrowIfCancellationRequested();
+            try
+            {
+                _authStorage.UpdateAuthData(stored =>
+                {
+                    stored.GamesDiscovered = mappedTitles.Count;
+                    _gamesDiscovered = mappedTitles.Count;
+                }, expectedReleaseVersion: releaseVersion);
+            }
+            catch (ConflictException)
+            {
+                _logger.LogInformation("Xbox sign-in was released during its mapping; the stored count was not written");
+            }
+
+            if (mappedTitles.Count > 0)
+            {
+                await _mappingService.MergeDaemonCatalogAsync(mappedTitles, reporter.Token);
+            }
+            await reporter.ReportAsync(
+                70,
+                "signalr.xboxMapping.resolving",
+                CreateXboxMappingContext());
+            // Naming is best-effort here: the catalog is merged and the renames commit as they go, so a failed step
+            // only adds a warning. A cancel still ends it.
+            var resolved = 0;
+            var namingFailed = false;
+            try
+            {
+                resolved = await _mappingService.ResolveDownloadsAsync(reporter.Token);
+                _logger.LogInformation("Xbox mapping login resolved {Resolved} existing download(s)", resolved);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || ex.InnerException is TimeoutException)
+            {
+                namingFailed = true;
+                _logger.LogWarning(ex, "Xbox download naming failed during login");
+            }
+
+            // The catalog is merged and named, so a refresh or another sign-in no longer waits for the banner pass below.
             _refreshGate.Release();
             refreshGateHeld = false;
 
@@ -334,13 +381,19 @@ public partial class XboxCatalogMappingService
                     new Dictionary<string, object?>()));
             }
 
-            await reporter.CompleteAsync(
-                success: true,
-                context: CreateXboxMappingContext(resolved: resolved));
-            ending = (OperationStatus.Completed, "signalr.xbox.mapping.completed", $"Xbox login complete - {harvest.CdnInfos.Count} games", null, null);
+            if (namingFailed)
+            {
+                reporter.SetWarning(new RunWarning(
+                    "common.notifications.warnings.xboxStepsFailed",
+                    new Dictionary<string, object?> { ["count"] = 1 }));
+            }
+
+            var done = CreateXboxMappingContext(resolved: resolved);
+            done["count"] = mappedTitles.Count;
+            await reporter.CompleteAsync(success: true, stageKey: "signalr.xboxMapping.mappingDone", context: done);
 
             _logger.LogInformation("Xbox mapping login complete: {DisplayName}, {Games} games",
-                harvest.DisplayName, harvest.CdnInfos.Count);
+                account.DisplayName, mappedTitles.Count);
         }
         catch (Exception ex) when (ex is TimeoutException
             || !saved && ex is OperationCanceledException { InnerException: not TimeoutException }
@@ -453,7 +506,8 @@ public partial class XboxCatalogMappingService
             }
         }
 
-        if (ending is { } end)
+        // A saved sign-in sent its ending right after the save; a failure of the mapping after it belongs to the card.
+        if (!saved && ending is { } end)
         {
             await EmitAuthStateAsync(reporter.OperationId, end.Status, end.StageKey, end.Message, end.Error, end.Context);
         }
@@ -546,7 +600,7 @@ public partial class XboxCatalogMappingService
         finally { _authSessionLock.Release(); }
     }
 
-    private async Task<int> HarvestManagerCatalogAsync(CancellationToken ct)
+    private async Task<int> HarvestManagerCatalogAsync(Func<int, int, Task> onProgress, CancellationToken ct)
     {
         var snapshot = _authStorage.GetIntegrationSnapshot();
         var version = snapshot.Version;
@@ -565,11 +619,12 @@ public partial class XboxCatalogMappingService
             if (updated is null) return 0;
             version = updated.Value;
             signer = XblRequestSigner.FromPkcs8Base64(credentials.DeviceKeyPkcs8);
-            var harvest = await _authClient.HarvestCatalogAsync(msaToken.AccessToken!, signer, ct);
+            var account = await _authClient.AuthenticateAccountAsync(msaToken.AccessToken!, signer, ct);
+            var mappedTitles = await _authClient.HarvestTitlesAsync(account, signer, onProgress, ct);
             ct.ThrowIfCancellationRequested();
             if (!_authStorage.IsIntegrationCurrent(version)) return 0;
-            var newPatterns = harvest.CdnInfos.Count > 0
-                ? await _mappingService.MergeDaemonCatalogAsync(harvest.CdnInfos, ct)
+            var newPatterns = mappedTitles.Count > 0
+                ? await _mappingService.MergeDaemonCatalogAsync(mappedTitles, ct)
                 : 0;
             await _authSessionLock.WaitAsync(ct);
             try
@@ -577,15 +632,15 @@ public partial class XboxCatalogMappingService
                 _authStorage.TryUpdateAuth(version, auth =>
                 {
                     auth.LastAuthenticated = DateTime.UtcNow;
-                    auth.GamesDiscovered = harvest.CdnInfos.Count;
-                    if (!string.IsNullOrEmpty(harvest.DisplayName)) auth.DisplayName = harvest.DisplayName;
-                    if (!string.IsNullOrEmpty(harvest.Xuid)) auth.Xuid = harvest.Xuid;
+                    auth.GamesDiscovered = mappedTitles.Count;
+                    if (!string.IsNullOrEmpty(account.DisplayName)) auth.DisplayName = account.DisplayName;
+                    if (!string.IsNullOrEmpty(account.Xuid)) auth.Xuid = account.Xuid;
                 }, () =>
                 {
                     SetIsAuthenticated(true);
-                    if (!string.IsNullOrEmpty(harvest.DisplayName)) _displayName = harvest.DisplayName;
-                    if (!string.IsNullOrEmpty(harvest.Xuid)) _xuid = harvest.Xuid;
-                    _gamesDiscovered = harvest.CdnInfos.Count;
+                    if (!string.IsNullOrEmpty(account.DisplayName)) _displayName = account.DisplayName;
+                    if (!string.IsNullOrEmpty(account.Xuid)) _xuid = account.Xuid;
+                    _gamesDiscovered = mappedTitles.Count;
                     _lastCollectionUtc = DateTime.UtcNow;
                 });
             }

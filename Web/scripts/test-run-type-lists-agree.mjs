@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { readApi } from './live-refetch-harness.mjs';
 import { compileToUrl } from './transpile-module.mjs';
 
 /**
@@ -10,13 +10,12 @@ import { compileToUrl } from './transpile-module.mjs';
  * hidden that the server still holds. So the lists are read from both sides here and compared.
  */
 
-const api = (path) =>
-  readFileSync(new URL(`../../Api/LancacheManager/${path}`, import.meta.url), 'utf8');
-
 /** OperationType member -> the camelCase wire string `ToWireString` sends. */
 const wireStrings = new Map(
   [
-    ...api('Models/Operations/OperationType.cs').matchAll(/OperationType\.(\w+)\s*=>\s*"(\w+)"/g)
+    ...readApi('Models/Operations/OperationType.cs').matchAll(
+      /OperationType\.(\w+)\s*=>\s*"(\w+)"/g
+    )
   ].map(([, member, wire]) => [member, wire])
 );
 
@@ -30,7 +29,7 @@ const wireOf = (member) => {
 };
 
 test('every server operation type either maps to a card or is listed as having none', () => {
-  const initializer = api('Core/Services/Operations/UnifiedOperationTracker.cs').match(
+  const initializer = readApi('Core/Services/Operations/UnifiedOperationTracker.cs').match(
     /_operationTypesWithoutCard\s*=\s*new(?:\(\))?\s*\{([^}]*)\}/
   );
   assert.ok(initializer, 'the tracker lists the operation types that draw no card');
@@ -52,7 +51,7 @@ test('every server operation type either maps to a card or is listed as having n
 });
 
 test("the client's scheduled types are exactly the server's schedule types", () => {
-  const schedules = api('Infrastructure/Services/Scheduling/ScheduleOperationTypes.cs').match(
+  const schedules = readApi('Infrastructure/Services/Scheduling/ScheduleOperationTypes.cs').match(
     /ByServiceKey\s*=\s*new[^{]*\{([^}]*)\}/
   );
   assert.ok(schedules, 'the schedule registry maps its service keys to operation types');

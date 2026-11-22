@@ -75,18 +75,18 @@ public class RetroGroupedPagingTests
 
         Assert.Equal(5, response.TotalItems);
         var ids = response.Items.Select(i => i.Id).ToList();
-        Assert.Contains("steam-name-rocket league", ids);
-        Assert.Contains("epicgames-name-rocket league", ids);
+        Assert.Contains("steam-app-252950", ids);
+        Assert.Contains("epicgames-epic-sugar", ids);
         Assert.Contains("steam-app-620", ids);
         Assert.All(response.Items, item => Assert.Equal(string.Empty, item.GroupType));
     }
 
     /// <summary>
-    /// One title logged under two services is a single row, keyed the way the views key it, so a
-    /// group id survives the move to the server.
+    /// One title sold in two stores is two games with separate files, so it is two rows, each
+    /// keyed on its own store's key rather than the shared title.
     /// </summary>
     [Fact]
-    public async Task MergeAcrossServicesFoldsOneTitleIntoOneRow()
+    public async Task MergeAcrossServicesKeepsOneTitleInTwoStoresApart()
     {
         var response = await GetGroupedPageAsync(new RetroDownloadQuery
         {
@@ -94,12 +94,17 @@ public class RetroGroupedPagingTests
             MergeAcrossServices = true
         });
 
-        Assert.Equal(4, response.TotalItems);
+        Assert.Equal(5, response.TotalItems);
 
-        var rocketLeague = Assert.Single(response.Items, i => i.Id == "game-Rocket League");
-        Assert.Equal(2, rocketLeague.RequestCount);
-        Assert.Equal(140, rocketLeague.TotalBytes);
+        var rocketLeague = Assert.Single(response.Items, i => i.Id == "game-appid-252950");
+        Assert.Equal(1, rocketLeague.RequestCount);
+        Assert.Equal(100, rocketLeague.TotalBytes);
         Assert.Equal("game", rocketLeague.GroupType);
+
+        var epicRocketLeague = Assert.Single(response.Items, i => i.Id == "game-epic-sugar");
+        Assert.Equal(1, epicRocketLeague.RequestCount);
+        Assert.Equal(40, epicRocketLeague.TotalBytes);
+        Assert.Equal("game", epicRocketLeague.GroupType);
 
         var portal = Assert.Single(response.Items, i => i.Id == "game-appid-620");
         Assert.Equal(620, portal.SteamAppId);
@@ -141,7 +146,7 @@ public class RetroGroupedPagingTests
         });
 
         Assert.Equal(
-            ["game-appid-620", "game-Rocket League", "service-steam", "service-wsus"],
+            ["game-appid-620", "service-steam", "game-appid-252950", "game-epic-sugar", "service-wsus"],
             bucketed.Items.Select(i => i.Id));
 
         var unbucketed = await GetGroupedPageAsync(new RetroDownloadQuery
@@ -152,7 +157,7 @@ public class RetroGroupedPagingTests
         });
 
         Assert.Equal(
-            ["service-steam", "game-appid-620", "game-Rocket League", "service-wsus"],
+            ["service-steam", "game-appid-620", "game-appid-252950", "game-epic-sugar", "service-wsus"],
             unbucketed.Items.Select(i => i.Id));
     }
 
@@ -208,7 +213,7 @@ public class RetroGroupedPagingTests
         }, rows);
 
         Assert.Equal(
-            ["service-wsus", "service-steam", "game-Rocket League", "game-appid-620"],
+            ["service-wsus", "service-steam", "game-epic-sugar", "game-appid-252950", "game-appid-620"],
             response.Items.Select(i => i.Id));
         Assert.All(response.Items, item => Assert.True(item.EndTimeUtc < item.LastStartTimeUtc));
     }
@@ -223,11 +228,11 @@ public class RetroGroupedPagingTests
     {
         await using var database = await TestDatabase.CreateAsync();
         var day = new DateTime(2026, 8, 31, 0, 0, 0, DateTimeKind.Utc);
-        var ares = NewDownload(1, "steam", "10.0.0.1", 5001, null, "Ares", day.AddHours(13), 100, 0);
+        var ares = NewDownload(1, "steam", "10.0.0.1", 5001, 501, "Ares", day.AddHours(13), 100, 0);
         ares.EndTimeUtc = day.AddHours(13).AddMinutes(10);
-        var boreas = NewDownload(2, "steam", "10.0.0.2", 5002, null, "Boreas", day.AddHours(9), 100, 0);
+        var boreas = NewDownload(2, "steam", "10.0.0.2", 5002, 502, "Boreas", day.AddHours(9), 100, 0);
         boreas.EndTimeUtc = day.AddHours(20);
-        var cronos = NewDownload(3, "steam", "10.0.0.3", 5003, null, "Cronos", day.AddHours(15), 100, 0);
+        var cronos = NewDownload(3, "steam", "10.0.0.3", 5003, 503, "Cronos", day.AddHours(15), 100, 0);
         cronos.EndTimeUtc = day.AddHours(10);
 
         await using (var seed = database.Factory.CreateDbContext())
@@ -297,11 +302,11 @@ public class RetroGroupedPagingTests
             PageSize = 2
         });
 
-        Assert.Equal(4, response.TotalItems);
-        Assert.Equal(2, response.TotalPages);
+        Assert.Equal(5, response.TotalItems);
+        Assert.Equal(3, response.TotalPages);
         Assert.Equal(2, response.CurrentPage);
         Assert.Equal(2, response.PageSize);
-        Assert.Equal(["game-Rocket League", "game-appid-620"], response.Items.Select(i => i.Id));
+        Assert.Equal(["game-epic-sugar", "game-appid-252950"], response.Items.Select(i => i.Id));
     }
 
     /// <summary>
@@ -426,8 +431,8 @@ public class RetroGroupedPagingTests
     public async Task ARunningDownloadComesBackOnlyWhenTheCallerAsksForIt()
     {
         var day = new DateTime(2026, 8, 31, 0, 0, 0, DateTimeKind.Utc);
-        var finished = NewDownload(1, "steam", "10.0.0.1", null, null, "Portal 2", day.AddHours(10), 100, 0);
-        var running = NewDownload(2, "steam", "10.0.0.1", null, null, "Half-Life", day.AddHours(11), 100, 0);
+        var finished = NewDownload(1, "steam", "10.0.0.1", null, 620, "Portal 2", day.AddHours(10), 100, 0);
+        var running = NewDownload(2, "steam", "10.0.0.1", null, 70, "Half-Life", day.AddHours(11), 100, 0);
         running.IsActive = true;
 
         var history = await GetGroupedPageAsync(new RetroDownloadQuery(), [finished, running]);
@@ -465,12 +470,12 @@ public class RetroGroupedPagingTests
     {
         var day = new DateTime(2026, 8, 31, 0, 0, 0, DateTimeKind.Utc);
         // Started first, so it leads the running block even though the other one is more recent.
-        var runningEarly = NewDownload(1, "steam", "10.0.0.1", null, null, "Alpha", day.AddHours(1), 100, 0);
+        var runningEarly = NewDownload(1, "steam", "10.0.0.1", null, 101, "Alpha", day.AddHours(1), 100, 0);
         runningEarly.IsActive = true;
-        var runningLate = NewDownload(2, "steam", "10.0.0.1", null, null, "Beta", day.AddHours(2), 100, 0);
+        var runningLate = NewDownload(2, "steam", "10.0.0.1", null, 102, "Beta", day.AddHours(2), 100, 0);
         runningLate.IsActive = true;
         // Finished most recently of all, and still sorts below both running rows.
-        var finished = NewDownload(3, "steam", "10.0.0.1", null, null, "Gamma", day.AddHours(9), 100, 0);
+        var finished = NewDownload(3, "steam", "10.0.0.1", null, 103, "Gamma", day.AddHours(9), 100, 0);
 
         var page = await GetGroupedPageAsync(
             new RetroDownloadQuery { IncludeActive = true, GroupByGame = true, MergeAcrossServices = true },
@@ -480,7 +485,7 @@ public class RetroGroupedPagingTests
 
         // A later session on the first game moves its newest start past the second game's. The slot
         // must not change, which is the whole point of ordering the block by the earliest start.
-        var laterSession = NewDownload(4, "steam", "10.0.0.1", null, null, "Alpha", day.AddHours(3), 100, 0);
+        var laterSession = NewDownload(4, "steam", "10.0.0.1", null, 101, "Alpha", day.AddHours(3), 100, 0);
         laterSession.IsActive = true;
 
         var after = await GetGroupedPageAsync(
@@ -549,7 +554,8 @@ public class RetroGroupedPagingTests
     /// <summary>
     /// The page reports how many downloads it is paging over as well as how many rows. Merging
     /// changes the row count and must not change the download count: the same six downloads are
-    /// five rows ungrouped and four once one title logged under two services folds together.
+    /// five rows ungrouped and five once the two Portal 2 rows fold together and the two stores'
+    /// Rocket League rows split into one game each.
     /// </summary>
     [Fact]
     public async Task ThePageCountsItsDownloadsAsWellAsItsRows()
@@ -565,7 +571,7 @@ public class RetroGroupedPagingTests
             MergeAcrossServices = true
         });
 
-        Assert.Equal(4, merged.TotalItems);
+        Assert.Equal(5, merged.TotalItems);
         Assert.Equal(6, merged.TotalDownloads);
     }
 
@@ -589,10 +595,10 @@ public class RetroGroupedPagingTests
             },
             [
                 NewDownload(1, "epicgames", "10.0.0.1", null, null, null, day.AddHours(10), 40, 0),
-                NewDownload(2, "steam", "10.0.0.1", null, null, "Epic Mickey", day.AddHours(11), 60, 0)
+                NewDownload(2, "steam", "10.0.0.1", null, 245300, "Epic Mickey", day.AddHours(11), 60, 0)
             ]);
 
-        Assert.Equal(["service-epicgames", "game-Epic Mickey"], response.Items.Select(i => i.Id));
+        Assert.Equal(["service-epicgames", "game-appid-245300"], response.Items.Select(i => i.Id));
         Assert.Equal(["epicgames", "Epic Mickey"], response.Items.Select(i => i.AppName));
     }
 
@@ -874,7 +880,7 @@ public class RetroGroupedPagingTests
         Assert.Equal(2, portal.PrimaryDownload!.Id);
         Assert.Equal("Portal 2", portal.PrimaryDownload.GameName);
 
-        var rocketLeague = Assert.Single(response.Items, i => i.Id == "game-Rocket League");
+        var rocketLeague = Assert.Single(response.Items, i => i.Id == "game-epic-sugar");
         Assert.Equal(4, rocketLeague.PrimaryDownload!.Id);
 
         Assert.All(response.Items, item => Assert.NotNull(item.PrimaryDownload));
@@ -895,7 +901,7 @@ public class RetroGroupedPagingTests
         });
 
         Assert.True(Assert.Single(response.Items, i => i.Id == "game-appid-620").HasRealGameName);
-        Assert.True(Assert.Single(response.Items, i => i.Id == "game-Rocket League").HasRealGameName);
+        Assert.True(Assert.Single(response.Items, i => i.Id == "game-epic-sugar").HasRealGameName);
         Assert.True(Assert.Single(response.Items, i => i.Id == "unknown-other").HasRealGameName);
         Assert.False(Assert.Single(response.Items, i => i.Id == "service-wsus").HasRealGameName);
     }
@@ -1066,19 +1072,21 @@ public class RetroGroupedPagingTests
     }
 
     /// <summary>
-    /// One title under two services, one multi-download game, one unmapped Steam group that is
-    /// deliberately the largest so a byte sort separates from a frequency-bucketed one, and one
-    /// nameless service.
+    /// One title sold in two stores (each row carrying its store's key, as the ingestion writes
+    /// it), one multi-download game, one unmapped Steam group that is deliberately the largest so a
+    /// byte sort separates from a frequency-bucketed one, and one nameless service.
     /// </summary>
     private static List<Download> Seed()
     {
         var day = new DateTime(2026, 8, 31, 0, 0, 0, DateTimeKind.Utc);
+        var epicRocketLeague = NewDownload(4, "epicgames", "10.0.0.2", null, null, "Rocket League", day.AddHours(13), 0, 40);
+        epicRocketLeague.EpicAppId = "sugar";
         return
         [
             NewDownload(1, "steam", "10.0.0.1", 1001, 620, "Portal 2", day.AddHours(10), 100, 0),
             NewDownload(2, "steam", "10.0.0.1", 1001, 620, "Portal 2", day.AddHours(11), 100, 0),
-            NewDownload(3, "steam", "10.0.0.2", 3003, null, "Rocket League", day.AddHours(12), 50, 50),
-            NewDownload(4, "epicgames", "10.0.0.2", null, null, "Rocket League", day.AddHours(13), 0, 40),
+            NewDownload(3, "steam", "10.0.0.2", 3003, 252950, "Rocket League", day.AddHours(12), 50, 50),
+            epicRocketLeague,
             NewDownload(5, "steam", "10.0.0.3", 2002, null, null, day.AddHours(14), 5000, 5000),
             NewDownload(6, "wsus", "10.0.0.4", null, null, null, day.AddHours(15), 5, 5)
         ];
@@ -1089,7 +1097,7 @@ public class RetroGroupedPagingTests
         string service,
         string clientIp,
         long? depotId,
-        long? gameAppId,
+        long? steamAppId,
         string? gameName,
         DateTime startTimeUtc,
         long cacheHitBytes,
@@ -1099,7 +1107,7 @@ public class RetroGroupedPagingTests
             Service = service,
             ClientIp = clientIp,
             DepotId = depotId,
-            GameAppId = gameAppId,
+            SteamAppId = steamAppId,
             GameName = gameName,
             StartTimeUtc = startTimeUtc,
             EndTimeUtc = startTimeUtc.AddMinutes(5),

@@ -27,7 +27,7 @@ Set `Security__SignInMode` in the Compose file to fix the mode. The mode picker 
 | `Unauthenticated` | Skipped. Each start deletes every account, including one an environment login allows. No first account is created. If sign-in is turned back on while that login's variables are still set, that user's next sign-in creates the account again. |
 | `Oidc` or `ApiKeyOidc` | Shown read-only. The owner signs in there through the environment login. |
 
-If you remove the variables later, the access step comes back. The values and names are in [Sign-in from environment variables](configuration-reference.md#sign-in-environment).
+If you remove the variables later, the access step comes back. If the saved mode is `Unauthenticated` and accounts exist when you remove `Security__SignInMode`, no account is deleted; the access step asks you to choose the mode. The values and names are in [Sign-in from environment variables](configuration-reference.md#sign-in-environment).
 
 ### Default before you choose
 
@@ -95,7 +95,7 @@ You allow users by their account ID from the provider, not by email address or d
 
 ## Switching modes
 
-- Switching between sign-in modes keeps existing sessions signed in. End one by picking it in the Users list and choosing **Revoke**. Switching to Unauthenticated deletes every account and its sessions.
+- Switching to a mode ends the sessions that mode would refuse: password sessions of accounts other than the primary administrator when single sign-on becomes the only way in, and single sign-on sessions when it is turned off. The primary administrator's password session stays, because that account may always sign in with its password, and so does the primary administrator's single sign-on session while an owner subject is set. The session that saves the change stays signed in. When the change needs a test sign-in, the sessions end once that test sign-in succeeds. Sessions created before this update are kept. End one by picking it in the Users list and choosing **Revoke**. Switching to Unauthenticated deletes every account and its sessions.
 - Picking any sign-in mode ends shared unauthenticated access right away.
 - An account created through single sign-on has no password yet. Set one before you switch to a password mode.
 

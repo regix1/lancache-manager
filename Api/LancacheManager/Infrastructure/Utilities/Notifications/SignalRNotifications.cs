@@ -16,13 +16,14 @@ public static class SignalRNotifications
     /// </summary>
     public record GameRemovalStarted(
         Guid OperationId,
-        long? GameAppId,
+        long? SteamAppId,
         string? EpicAppId,
         string GameName,
         string StageKey,
         DateTime Timestamp,
         Dictionary<string, object?>? Context = null,
-        string? Service = null
+        string? Service = null,
+        string? GameKey = null
     );
 
     /// <summary>
@@ -30,7 +31,7 @@ public static class SignalRNotifications
     /// </summary>
     public record GameRemovalProgress(
         Guid OperationId,
-    long? GameAppId,
+    long? SteamAppId,
     string? EpicAppId,
         string GameName,
         string StageKey,
@@ -38,7 +39,8 @@ public static class SignalRNotifications
         int? FilesDeleted = null,
         long? BytesFreed = null,
         Dictionary<string, object?>? Context = null,
-        string? Service = null
+        string? Service = null,
+        string? GameKey = null
     );
 
     /// <summary>
@@ -47,7 +49,7 @@ public static class SignalRNotifications
     public record GameRemovalComplete(
         bool Success,
         Guid OperationId,
-    long? GameAppId,
+    long? SteamAppId,
     string? EpicAppId,
         string StageKey,
         string? GameName = null,
@@ -548,9 +550,11 @@ public static class SignalRNotifications
     #region Events
 
     /// <summary>
-    /// Notification when a download is tagged with an event.
+    /// Sent with DownloadsRefresh by a write that changed download, client or detection rows of any
+    /// age, a repair step that ends after its run's Complete event included, so every dashboard range
+    /// expires, not only live.
     /// </summary>
-    public record DownloadTagged(long EventId, long DownloadId);
+    public record HistoryRefresh;
 
     #endregion
 }

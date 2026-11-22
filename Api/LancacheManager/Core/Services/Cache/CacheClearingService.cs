@@ -102,7 +102,11 @@ public class CacheClearingService : ScheduledBackgroundService
         }
     }
 
-    public async Task<Guid?> StartCacheClearAsync(string? datasourceName = null)
+    /// <summary>
+    /// Starts a clear of one datasource, or of every datasource when none is named. <paramref name="onEnded"/>
+    /// runs once the run's outcome is saved and before its Complete event.
+    /// </summary>
+    public async Task<Guid?> StartCacheClearAsync(string? datasourceName = null, Func<Guid, Task>? onEnded = null)
     {
         await _startLock.WaitAsync();
         try
@@ -168,7 +172,7 @@ public class CacheClearingService : ScheduledBackgroundService
             {
                 try
                 {
-                    await RunCacheClearAsync(operationId, datasourceName, value => completion = value);
+                    await RunCacheClearAsync(operationId, datasourceName, value => completion = value, onEnded);
                 }
                 finally
                 {
@@ -185,7 +189,7 @@ public class CacheClearingService : ScheduledBackgroundService
     }
 
     private async Task RunCacheClearAsync(Guid operationId, string? datasourceName,
-        Action<CacheClearComplete> publish)
+        Action<CacheClearComplete> publish, Func<Guid, Task>? onEnded)
     {
         var clearedDatasourceNames = new List<string>();
         var repairPrepared = false;
@@ -599,6 +603,8 @@ public class CacheClearingService : ScheduledBackgroundService
                         // repair's full scan decides this datasource's downloads instead of evicting them all; a datasource
                         // with no key scheme, which no scan can check, keeps its downloads as they were.
                         source.NativeCompletionAccepted = !(finalProgress?.UndeletedFiles > 0 || finalProgress?.SkippedFolders.Count > 0);
+                        // Its deleted count is in the totals below, so the Cache Size scan rule reads that count for it.
+                        source.NativeCompletionReported = true;
                         repair.CacheClearing = new CacheClearingRepair
                         {
                             EntityKey = datasourceName ?? "all",
@@ -714,7 +720,8 @@ public class CacheClearingService : ScheduledBackgroundService
                 canceled: false,
                 error: null,
                 failureReason: null,
-                runCompleted: false);
+                runCompleted: false,
+                onEnded);
 
             // Mark operation as complete in unified tracker (emits CacheClearingComplete via onTerminalEmit)
             _operationTracker.CompleteOperation(operationId, success: true,
@@ -762,7 +769,8 @@ public class CacheClearingService : ScheduledBackgroundService
                     canceled: true,
                     error: null,
                     failureReason: null,
-                    runCompleted: false);
+                    runCompleted: false,
+                    onEnded);
             }
 
             // If a universal force-kill already completed this op, the CompletedFlag-gated
@@ -820,7 +828,8 @@ public class CacheClearingService : ScheduledBackgroundService
                     canceled: false,
                     error: failureReason.StageKey,
                     failureReason,
-                    runCompleted: partlyCleared);
+                    runCompleted: partlyCleared,
+                    onEnded);
             }
 
             // Mark operation as complete (failed) in unified tracker.
@@ -1030,7 +1039,8 @@ public class CacheClearingService : ScheduledBackgroundService
         bool canceled,
         string? error,
         RunWarning? failureReason,
-        bool runCompleted)
+        bool runCompleted,
+        Func<Guid, Task>? onEnded)
     {
         var operation = _operationTracker.GetOperation(operationId);
         if (operation?.Status.IsTerminal() == true)
@@ -1057,6 +1067,10 @@ public class CacheClearingService : ScheduledBackgroundService
                 repair.RunCompleted = runCompleted;
                 repair.FailureReason = failureReason;
             });
+        if (onEnded is not null)
+        {
+            await onEnded(operationId);
+        }
     }
 
     /// <summary>
@@ -1309,55 +1323,8 @@ public class CacheClearingService : ScheduledBackgroundService
         }
     }
 
-    public CacheClearProgress? GetOperationStatus(Guid operationId)
-    {
-        // Search through active operations for the one with matching ID
-        var operation = _operationTracker.GetOperation(operationId);
-
-        // Also check if it might be a completed operation by checking state
-        if (operation == null)
-        {
-            var stateOps = _stateService.GetCacheClearOperations();
-            var stateOp = stateOps.FirstOrDefault(op => op.Id == operationId);
-            if (stateOp != null)
-            {
-                return new CacheClearProgress
-                {
-                    OperationId = stateOp.Id,
-                    Status = stateOp.Status,
-                    StatusMessage = stateOp.Message,
-                    StartTime = stateOp.StartTime,
-                    EndTime = stateOp.EndTime,
-                    Error = stateOp.Error,
-                    DatasourceName = stateOp.DatasourceName,
-                    PercentComplete = stateOp.Progress
-                };
-            }
-            return null;
-        }
-
-        // Get metrics from tracker metadata
-        var metrics = operation.Metadata as CacheClearingMetrics;
-
-        return new CacheClearProgress
-        {
-            OperationId = operation.Id,
-            Status = operation.Status,
-            StatusMessage = operation.Message,
-            StartTime = operation.StartedAt,
-            EndTime = operation.CompletedAt,
-            DirectoriesProcessed = metrics?.DirectoriesProcessed ?? 0,
-            TotalDirectories = metrics?.TotalDirectories ?? 0,
-            BytesDeleted = metrics?.BytesDeleted ?? 0,
-            FilesDeleted = metrics?.FilesDeleted ?? 0,
-            Error = operation.Status == OperationStatus.Failed ? operation.Message : null,
-            DatasourceName = metrics?.DatasourceName,
-            PercentComplete = operation.PercentComplete
-        };
-    }
-
     /// <summary>
-    /// Gets all active cache clear operations (wrapper for GetAllOperations)
+    /// Gets all active cache clear operations from the operation tracker
     /// </summary>
     public List<CacheClearProgress> GetActiveOperations()
     {
@@ -1385,56 +1352,6 @@ public class CacheClearingService : ScheduledBackgroundService
                     PercentComplete = op.PercentComplete
                 };
             }).ToList();
-    }
-
-    /// <summary>
-    /// Gets cache clear status for a specific operation (wrapper for GetOperationStatus)
-    /// </summary>
-    public CacheClearProgress? GetCacheClearStatus(Guid operationId)
-    {
-        return GetOperationStatus(operationId);
-    }
-
-    public List<CacheClearProgress> GetAllOperations()
-    {
-        // Combine active operations from tracker with completed operations from state
-        var activeOps = _operationTracker.GetActiveOperations(OperationType.CacheClearing)
-            .Select(op =>
-            {
-                var metrics = op.Metadata as CacheClearingMetrics;
-                return new CacheClearProgress
-                {
-                    OperationId = op.Id,
-                    Status = op.Status,
-                    StatusMessage = op.Message,
-                    StartTime = op.StartedAt,
-                    EndTime = op.CompletedAt,
-                    DirectoriesProcessed = metrics?.DirectoriesProcessed ?? 0,
-                    TotalDirectories = metrics?.TotalDirectories ?? 0,
-                    BytesDeleted = metrics?.BytesDeleted ?? 0,
-                    FilesDeleted = metrics?.FilesDeleted ?? 0,
-                    Error = op.Status == OperationStatus.Failed ? op.Message : null,
-                    DatasourceName = metrics?.DatasourceName,
-                    PercentComplete = op.PercentComplete
-                };
-            }).ToList();
-
-        // Add completed operations from state that aren't currently active
-        var stateOps = _stateService.GetCacheClearOperations()
-            .Where(so => !activeOps.Any(ao => ao.OperationId == so.Id))
-            .Select(op => new CacheClearProgress
-            {
-                OperationId = op.Id,
-                Status = op.Status,
-                StatusMessage = op.Message,
-                StartTime = op.StartTime,
-                EndTime = op.EndTime,
-                Error = op.Error,
-                DatasourceName = op.DatasourceName,
-                PercentComplete = op.Progress
-            }).ToList();
-
-        return activeOps.Concat(stateOps).ToList();
     }
 
     public void SetDeleteMode(CacheDeleteMode deleteMode)

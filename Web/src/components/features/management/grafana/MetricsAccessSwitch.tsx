@@ -12,7 +12,10 @@ interface MetricsAccessSwitchProps {
   security: MetricsSecurityResponse;
   /** The host's setter: each write is newer than any read the host has out. */
   setSecurity: Dispatch<SetStateAction<MetricsSecurityResponse | null>>;
-  /** The switch's size: a Users setting row draws its switches at md, the Grafana card at sm. */
+  /**
+   * The size of the switch and of Reset to default: a Users setting row draws its controls at md,
+   * the Grafana card at sm.
+   */
   size?: 'sm' | 'md';
 }
 
@@ -99,7 +102,7 @@ const MetricsAccessSwitch: React.FC<MetricsAccessSwitchProps> = ({
         <Button
           variant="filled"
           color="secondary"
-          size="sm"
+          size={size}
           disabled={security.source !== 'ui'}
           loading={isResetting}
           onClick={handleResetToDefault}

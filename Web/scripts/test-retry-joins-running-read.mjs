@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
-import { make, parseSource } from './transpile-module.mjs';
+import { hookStore, turn } from './component-hooks.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
+import { make } from './transpile-module.mjs';
 
 /**
  * Schedules history and Display preferences each show an error block with Retry after a failed
@@ -24,90 +25,14 @@ const ERROR_BLOCK = 'src/components/ui/ErrorBlock.tsx';
 const SESSION = 'session-1';
 const MESSAGE = 'The read failed';
 
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-/** Every name `path` imports, so a stub stands in for any the test does not bind itself. */
-const importedNames = (path) =>
-  parseSource(path)
-    .statements.filter(typescript.isImportDeclaration)
-    .flatMap((declaration) => {
-      const clause = declaration.importClause;
-      if (!clause || clause.isTypeOnly) return [];
-      const names = clause.name ? [clause.name.text] : [];
-      const bindings = clause.namedBindings;
-      if (bindings && typescript.isNamedImports(bindings))
-        names.push(
-          ...bindings.elements
-            .filter((element) => !element.isTypeOnly)
-            .map((element) => element.name.text)
-        );
-      return names;
-    });
-
-/**
- * One component's hooks; `draw` starts a render and hands back the effects it asked for. A memo
- * is rebuilt on every render, so a value built from state is never older than that state.
- */
-const hookStore = () => {
-  const slots = [];
-  let cursor = 0;
-  let effects = [];
-  const hooks = {
-    useState: (initial) => {
-      const index = cursor++;
-      const slot = (slots[index] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => {
-      const index = cursor++;
-      return (slots[index] ??= { current: initial });
-    },
-    useMemo: (build) => {
-      cursor++;
-      return build();
-    },
-    useCallback: (callback) => {
-      cursor++;
-      return callback;
-    },
-    useEffect: (effect) => {
-      cursor++;
-      effects.push(effect);
-    },
-    useLayoutEffect: (effect) => {
-      cursor++;
-      effects.push(effect);
-    }
-  };
-  const draw = () => {
-    cursor = 0;
-    effects = [];
-    return () => effects;
-  };
-  return { hooks, draw };
-};
-
 const Button = stub('Button');
-
-const turn = () => new Promise((resolve) => setImmediate(resolve));
 
 /** The shipped error block on its own hook store, and the Retry buttons a drawn tree holds. */
 const errorBlockHarness = () => {
-  const blockStore = hookStore();
+  // The error block's own effects never ran here, and the test reads only the props it draws.
+  const blockStore = hookStore({ effects: false });
   const ErrorBlock = make(ERROR_BLOCK, 'ErrorBlock', {
-    ...Object.fromEntries(importedNames(ERROR_BLOCK).map((name) => [name, stub(name)])),
+    ...withStubs(ERROR_BLOCK, {}),
     React: { ...React, ...blockStore.hooks },
     ...blockStore.hooks,
     useConnectionLost: () => false,
@@ -122,8 +47,7 @@ const errorBlockHarness = () => {
       }
       if (!React.isValidElement(node)) return;
       if (node.type === ErrorBlock) {
-        blockStore.draw();
-        walk(ErrorBlock(node.props));
+        walk(blockStore.draw(() => ErrorBlock(node.props)));
         return;
       }
       if (node.type === Button && node.props.children === 'common.retry') found.push(node.props);
@@ -160,7 +84,7 @@ const mountScheduleHistory = () => {
   const handlers = {};
   let reconnect = () => undefined;
   const ScheduleHistory = make(SCHEDULE_HISTORY, 'ScheduleHistory', {
-    ...Object.fromEntries(importedNames(SCHEDULE_HISTORY).map((name) => [name, stub(name)])),
+    ...withStubs(SCHEDULE_HISTORY, {}),
     React: { ...React, ...store.hooks },
     ...store.hooks,
     useTranslation: () => ({ t: (key) => key, i18n: { exists: () => false } }),
@@ -189,16 +113,7 @@ const mountScheduleHistory = () => {
     SCHEDULE_HISTORY_PAGE_SIZE: 20,
     ErrorBlock: block.ErrorBlock
   });
-  let mounted = false;
-  const retryButtons = () => {
-    const effects = store.draw();
-    const tree = ScheduleHistory();
-    if (!mounted) {
-      mounted = true;
-      effects().forEach((effect) => effect());
-    }
-    return block.retryButtons(tree);
-  };
+  const retryButtons = () => block.retryButtons(store.draw(() => ScheduleHistory()));
   return {
     reads,
     retryButtons,
@@ -217,7 +132,7 @@ const mountDisplayPreferences = () => {
   const preferencesStore = hookStore();
   let reconnect = () => undefined;
   const SessionPreferences = make(SESSION_PREFERENCES, 'SessionPreferencesProvider', {
-    ...Object.fromEntries(importedNames(SESSION_PREFERENCES).map((name) => [name, stub(name)])),
+    ...withStubs(SESSION_PREFERENCES, {}),
     React: { ...React, ...preferencesStore.hooks },
     ...preferencesStore.hooks,
     useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
@@ -231,9 +146,10 @@ const mountDisplayPreferences = () => {
     SessionPreferencesContext: { Provider: stub('SessionPreferencesContext') }
   });
   let preferences = null;
-  const pageStore = hookStore();
+  // The page's own effects never ran here; the provider above it starts every read.
+  const pageStore = hookStore({ effects: false });
   const DisplayPreferences = make(DISPLAY_PREFERENCES, 'DisplayPreferences', {
-    ...Object.fromEntries(importedNames(DISPLAY_PREFERENCES).map((name) => [name, stub(name)])),
+    ...withStubs(DISPLAY_PREFERENCES, {}),
     React: { ...React, ...pageStore.hooks },
     ...pageStore.hooks,
     useTranslation: () => ({ t: (key) => key }),
@@ -243,11 +159,8 @@ const mountDisplayPreferences = () => {
     ErrorBlock: block.ErrorBlock
   });
   const retryButtons = () => {
-    const effects = preferencesStore.draw();
-    preferences = SessionPreferences({ children: null }).props.value;
-    effects().forEach((effect) => effect());
-    pageStore.draw();
-    return block.retryButtons(DisplayPreferences());
+    preferences = preferencesStore.draw(() => SessionPreferences({ children: null })).props.value;
+    return block.retryButtons(pageStore.draw(() => DisplayPreferences()));
   };
   return { reads, retryButtons, otherReads: { 'a reconnect': () => reconnect() } };
 };

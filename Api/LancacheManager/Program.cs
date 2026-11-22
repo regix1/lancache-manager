@@ -1477,7 +1477,7 @@ _ = Task.Run(async () =>
 
 app.Run();
 
-// Runs pre-DI; cannot use IPathResolver. Mirrors PathResolverBase.GetDataProtectionKeysPath()
+// Runs pre-DI; cannot use IPathResolver. The keys sit in the security directory under the data root found here.
 static string FindProjectRootForDataProtection()
 {
     var currentDir = Directory.GetCurrentDirectory();

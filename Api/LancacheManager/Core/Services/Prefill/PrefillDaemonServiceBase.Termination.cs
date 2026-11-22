@@ -1,4 +1,5 @@
 using System.Net;
+using System.Runtime.ExceptionServices;
 using Docker.DotNet;
 using Docker.DotNet.Models;
 using LancacheManager.Models;
@@ -56,6 +57,7 @@ public abstract partial class PrefillDaemonServiceBase
     internal const string EndedByUserReasonKey = "signalr.prefillSession.endedByUser";
     internal const string AccessEndedReasonKey = "signalr.prefillSession.accessEnded";
     internal const string ImageUpdatedReasonKey = "signalr.prefillSession.imageUpdated";
+    internal const string SettingsUpdatedReasonKey = "signalr.prefillSession.settingsUpdated";
 
     private (bool Claimed, Task Work) TryStartImageTermination(PersistentImageChange change)
         => StartTermination(
@@ -157,6 +159,9 @@ public abstract partial class PrefillDaemonServiceBase
                 // The session already left every list, so nothing else can end its runs, even when
                 // the container removal failed.
                 await cancellation;
+                // One run's failed save must not leave the later runs unended; the first failure is raised after
+                // the loop, so the session stays listed and a retried Stop ends the run whose save failed.
+                Exception? saveFailure = null;
                 foreach (var run in session.Runs.Values.Where(run => run.TerminalCompletedFlag == 0))
                 {
                     await run.PrefillWork.WaitAsync();
@@ -173,17 +178,28 @@ public abstract partial class PrefillDaemonServiceBase
                             UpdatedAt = DateTimeOffset.UtcNow
                         }, [], CancellationToken.None, containerStopped: true);
                     }
+                    catch (Exception ex)
+                    {
+                        saveFailure ??= ex;
+                        _logger.LogWarning(ex, "Could not end prefill {RunId} while stopping session {SessionId}",
+                            run.PrefillRunId, session.Id);
+                    }
                     finally { run.PrefillWork.Release(); }
                 }
-                // A person's stop is recorded even when the removal failed, so a restart does not bring the
-                // container back and the next Start does not keep the stored login.
-                if (!termination.Removed && session.IsPersistent && termination.ImageChange is null
+                // The session left the live list, so a removal parked behind its runs can start, also when a run's
+                // end could not be saved and so raised nothing.
+                _operationTracker?.NotifyBlockerCleared();
+                // A person's stop is recorded even when the removal or a run's save failed, so a restart does not
+                // bring the container back and the next Start does not keep the stored login.
+                if ((!termination.Removed || saveFailure is not null) && session.IsPersistent && termination.ImageChange is null
                     && !termination.KeepLogin && !termination.Persisted)
                 {
                     await _sessionService.TerminateSessionAsync(session.Id, termination.Reason, termination.TerminatedBy,
                         replaceOrphaned: session.IsPersistent && !termination.KeepLogin);
                     termination.Persisted = true;
                 }
+                if (saveFailure is not null)
+                    ExceptionDispatchInfo.Throw(saveFailure);
             }
             var registration = GuestGate.GetStarts(session.UserId).FirstOrDefault(start => ReferenceEquals(start.Session, session));
             if (registration != null)
@@ -261,7 +277,7 @@ public abstract partial class PrefillDaemonServiceBase
             // without a reload; the answer never waits behind this send. Admins only: the session's own pages
             // already get the Stop's answer, and a retried Stop resends their end only to unfinished connections.
             await _notifications.NotifyAdminAsync(EventSessionUpdated, DaemonSessionDto.FromSession(session));
-            // The runs ended in the finally above while the session stays listed for a retried Stop, so its
+            // The runs whose end saved ended in the finally above while the session stays listed for a retried Stop, so its
             // downloading mark clears; the report also recomputes the platform's container dot.
             if (termination.ActivityRetired)
                 await ReportPlatformActivityAsync();

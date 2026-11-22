@@ -721,9 +721,6 @@ export function GameSelectionModal({
                   >
                     <div className="game-selection-modal__pane-header">
                       <h3>{t('prefill.gameSelection.cachedBadge')}</h3>
-                      <Badge variant="neutral" className="badge-count">
-                        {cachedGames.length}
-                      </Badge>
                     </div>
                     <CustomScrollbar
                       maxHeight="100%"
@@ -754,9 +751,6 @@ export function GameSelectionModal({
                   >
                     <div className="game-selection-modal__pane-header">
                       <h3>{t('prefill.gameSelection.games')}</h3>
-                      <Badge variant="neutral" className="badge-count">
-                        {availableGames.length}
-                      </Badge>
                     </div>
                     <CustomScrollbar
                       maxHeight="100%"
@@ -783,9 +777,11 @@ export function GameSelectionModal({
                   >
                     <div className="game-selection-modal__pane-header game-selection-modal__pane-header--selected">
                       <h3>{t('prefill.gameSelection.selected')}</h3>
-                      <Badge variant="neutral" className="badge-count">
-                        {selectedInLibrary.length}
-                      </Badge>
+                      {selectedInLibrary.length > 0 && (
+                        <Badge variant="neutral" className="badge-count">
+                          {selectedInLibrary.length}
+                        </Badge>
+                      )}
                       {cachedSelectedCount > 0 && (
                         <span className="game-selection-modal__selected-summary">
                           {t('prefill.gameSelection.willDownload', {

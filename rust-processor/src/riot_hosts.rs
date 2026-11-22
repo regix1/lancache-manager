@@ -8,30 +8,49 @@
 //! discriminator in `tact_products.rs`.
 //!
 //! There are four static host->game mappings (hard constants of Riot's network),
-//! so this is an inline match rather than a json catalog + loader. The Riot
-//! prefill daemon names its products with the same text, and the prefill cache
-//! match compares the two exactly.
+//! so this is an inline match rather than a json catalog + loader. Each carries
+//! the patchline slug the Riot prefill daemon keys its products by, and the
+//! prefill cache match compares those keys.
 
 use std::collections::HashSet;
 
-/// Resolve a Riot CDN host (e.g. `lol.dyn.riotcdn.net`) to its game name.
+/// A Riot game: the daemon's patchline slug (its key) and the display name.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RiotGame {
+    pub patchline: &'static str,
+    pub name: &'static str,
+}
+
+/// Resolve a Riot CDN host (e.g. `lol.dyn.riotcdn.net`) to its game.
 ///
 /// Matches case-insensitively on the subdomain prefix so regional prefixes and
 /// the `.dyn.riotcdn.net` suffix are tolerated. Returns `None` for an unknown or
 /// absent host (caller falls back to the generic "Riot Games" service label).
-pub fn resolve_riot_host(host: &str) -> Option<&'static str> {
+pub fn resolve_riot_host(host: &str) -> Option<RiotGame> {
     let h = host.to_lowercase();
     if h.starts_with("lol.") {
-        return Some("League of Legends");
+        return Some(RiotGame {
+            patchline: "league_of_legends",
+            name: "League of Legends",
+        });
     }
     if h.starts_with("valorant.") {
-        return Some("Valorant");
+        return Some(RiotGame {
+            patchline: "valorant",
+            name: "Valorant",
+        });
     }
     if h.starts_with("bacon.") {
-        return Some("Legends of Runeterra");
+        return Some(RiotGame {
+            patchline: "bacon",
+            name: "Legends of Runeterra",
+        });
     }
     if h.starts_with("teamfighttactics.") {
-        return Some("Teamfight Tactics");
+        return Some(RiotGame {
+            patchline: "teamfighttactics",
+            name: "Teamfight Tactics",
+        });
     }
     None
 }
@@ -48,6 +67,8 @@ pub struct RiotMappingCounters {
 #[allow(dead_code)]
 pub struct RiotHostObservation {
     pub game_name: Option<&'static str>,
+    /// The daemon's patchline slug for the same game; None when `game_name` is None.
+    pub patchline: Option<&'static str>,
     pub first_observation: bool,
 }
 
@@ -58,11 +79,15 @@ impl RiotMappingCounters {
         if normalized.is_empty() || normalized == "-" {
             return RiotHostObservation {
                 game_name: None,
+                patchline: None,
                 first_observation: false,
             };
         }
 
-        let game_name = resolve_riot_host(&normalized);
+        let (game_name, patchline) = match resolve_riot_host(&normalized) {
+            Some(game) => (Some(game.name), Some(game.patchline)),
+            None => (None, None),
+        };
         let first_observation = self.processed_hosts.insert(normalized.clone());
         if first_observation && game_name.is_some() {
             self.mapped_hosts.insert(normalized);
@@ -70,6 +95,7 @@ impl RiotMappingCounters {
 
         RiotHostObservation {
             game_name,
+            patchline,
             first_observation,
         }
     }
@@ -87,27 +113,31 @@ impl RiotMappingCounters {
 mod tests {
     use super::*;
 
+    fn game(patchline: &'static str, name: &'static str) -> Option<RiotGame> {
+        Some(RiotGame { patchline, name })
+    }
+
     #[test]
     fn resolves_known_hosts() {
         assert_eq!(
             resolve_riot_host("lol.dyn.riotcdn.net"),
-            Some("League of Legends")
+            game("league_of_legends", "League of Legends")
         );
         assert_eq!(
             resolve_riot_host("valorant.dyn.riotcdn.net"),
-            Some("Valorant")
+            game("valorant", "Valorant")
         );
         assert_eq!(
             resolve_riot_host("bacon.dyn.riotcdn.net"),
-            Some("Legends of Runeterra")
+            game("bacon", "Legends of Runeterra")
         );
         assert_eq!(
             resolve_riot_host("teamfighttactics.dyn.riotcdn.net"),
-            Some("Teamfight Tactics")
+            game("teamfighttactics", "Teamfight Tactics")
         );
         assert_eq!(
             resolve_riot_host("teamfighttactics.secure.dyn.riotcdn.net"),
-            Some("Teamfight Tactics")
+            game("teamfighttactics", "Teamfight Tactics")
         );
     }
 
@@ -115,11 +145,11 @@ mod tests {
     fn is_case_insensitive() {
         assert_eq!(
             resolve_riot_host("LOL.DYN.RIOTCDN.NET"),
-            Some("League of Legends")
+            game("league_of_legends", "League of Legends")
         );
         assert_eq!(
             resolve_riot_host("Valorant.Dyn.Riotcdn.Net"),
-            Some("Valorant")
+            game("valorant", "Valorant")
         );
     }
 
@@ -136,6 +166,7 @@ mod tests {
 
         let known = counters.observe("LOL.DYN.RIOTCDN.NET");
         assert_eq!(known.game_name, Some("League of Legends"));
+        assert_eq!(known.patchline, Some("league_of_legends"));
         assert!(known.first_observation);
 
         let duplicate = counters.observe("lol.dyn.riotcdn.net");
@@ -144,6 +175,7 @@ mod tests {
 
         let unknown = counters.observe("future.dyn.riotcdn.net");
         assert_eq!(unknown.game_name, None);
+        assert_eq!(unknown.patchline, None);
         assert!(unknown.first_observation);
 
         let tft = counters.observe("teamfighttactics.dyn.riotcdn.net");

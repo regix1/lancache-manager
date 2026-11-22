@@ -45,7 +45,7 @@ public class LoadDetectionPartialEvictionProjectionTests
         string? gameName,
         bool isEvicted,
         string clientIp,
-        long? gameAppId = null,
+        long? steamAppId = null,
         string? epicAppId = null,
         long hitBytes = 1,
         long missBytes = 1)
@@ -60,7 +60,7 @@ public class LoadDetectionPartialEvictionProjectionTests
             CacheMissBytes = missBytes,
             IsActive = false,
             IsEvicted = isEvicted,
-            GameAppId = gameAppId,
+            SteamAppId = steamAppId,
             EpicAppId = epicAppId,
             Datasource = "default"
         };
@@ -108,15 +108,15 @@ public class LoadDetectionPartialEvictionProjectionTests
         await using (var seed = new AppDbContext(options))
         {
             seed.Downloads.AddRange(
-                ByteBackedDownload("steam", "Counter-Strike 2", true, "10.0.0.1", gameAppId: 730),
-                ByteBackedDownload("steam", "Counter-Strike 2", false, "10.0.0.2", gameAppId: 730));
+                ByteBackedDownload("steam", "Counter-Strike 2", true, "10.0.0.1", steamAppId: 730),
+                ByteBackedDownload("steam", "Counter-Strike 2", false, "10.0.0.2", steamAppId: 730));
             await seed.SaveChangesAsync();
         }
 
         var response = await NewDataService(options).LoadDetectionAsync();
 
         Assert.NotNull(response);
-        var game = Assert.Single(response!.Games!, g => g.GameAppId == 730);
+        var game = Assert.Single(response!.Games!, g => g.SteamAppId == 730);
         Assert.False(game.IsEvicted);
         Assert.Equal(1, game.EvictedDownloadsCount);
         Assert.Equal(0, game.CacheFilesFound);
@@ -150,9 +150,11 @@ public class LoadDetectionPartialEvictionProjectionTests
         var options = NewInMemoryOptions();
         await using (var seed = new AppDbContext(options))
         {
-            seed.Downloads.AddRange(
-                ByteBackedDownload("xbox", "Halo Infinite", true, "10.0.0.1"),
-                ByteBackedDownload("xbox", "Halo Infinite", false, "10.0.0.2"));
+            var evicted = ByteBackedDownload("xbox", "Halo Infinite", true, "10.0.0.1");
+            var live = ByteBackedDownload("xbox", "Halo Infinite", false, "10.0.0.2");
+            evicted.XboxAppId = "9NP1P1WFS0LB";
+            live.XboxAppId = "9NP1P1WFS0LB";
+            seed.Downloads.AddRange(evicted, live);
             await seed.SaveChangesAsync();
         }
 
@@ -160,11 +162,12 @@ public class LoadDetectionPartialEvictionProjectionTests
 
         Assert.NotNull(response);
         var game = Assert.Single(response!.Games!, g =>
-            g.GameAppId == 0 && g.GameName == "Halo Infinite"
+            g.SteamAppId == 0 && g.GameName == "Halo Infinite"
             && string.Equals(g.Service, "xbox", StringComparison.OrdinalIgnoreCase));
         Assert.False(game.IsEvicted);
         Assert.Equal(1, game.EvictedDownloadsCount);
         Assert.Equal(0, game.CacheFilesFound);
+        Assert.Equal(((string?)null, (string?)null, (string?)"9NP1P1WFS0LB"), (game.BattleNetAppId, game.RiotAppId, game.XboxAppId));
         Assert.Empty(response.Services!);
     }
 
@@ -174,9 +177,13 @@ public class LoadDetectionPartialEvictionProjectionTests
         var options = NewInMemoryOptions();
         await using (var seed = new AppDbContext(options))
         {
+            var evicted = ByteBackedDownload("blizzard", "Diablo IV", true, "10.0.0.1");
+            var live = ByteBackedDownload("blizzard", "Diablo IV", false, "10.0.0.2");
+            evicted.BattleNetAppId = "fenris";
+            live.BattleNetAppId = "fenris";
             seed.Downloads.AddRange(
-                ByteBackedDownload("blizzard", "Diablo IV", true, "10.0.0.1"),
-                ByteBackedDownload("blizzard", "Diablo IV", false, "10.0.0.2"),
+                evicted,
+                live,
                 ByteBackedDownload("blizzard", null, true, "10.0.0.3"),
                 ByteBackedDownload("blizzard", null, false, "10.0.0.4"));
             await seed.SaveChangesAsync();
@@ -232,11 +239,11 @@ public class LoadDetectionPartialEvictionProjectionTests
         await using (var seed = new AppDbContext(options))
         {
             seed.Downloads.AddRange(
-                ByteBackedDownload("steam", "Apex", true, "10.0.0.1", gameAppId: 1172470),
-                ByteBackedDownload("steam", "Apex", false, "10.0.0.2", gameAppId: 1172470));
+                ByteBackedDownload("steam", "Apex", true, "10.0.0.1", steamAppId: 1172470),
+                ByteBackedDownload("steam", "Apex", false, "10.0.0.2", steamAppId: 1172470));
             seed.CachedGameDetections.Add(new CachedGameDetection
             {
-                GameAppId = 1172470,
+                SteamAppId = 1172470,
                 GameName = "Apex Legends",
                 CacheFilesFound = 100,
                 TotalSizeBytes = 1_000_000,
@@ -251,8 +258,8 @@ public class LoadDetectionPartialEvictionProjectionTests
         var response = await NewDataService(options).LoadDetectionAsync();
 
         Assert.NotNull(response);
-        Assert.Single(response!.Games!, g => g.GameAppId == 1172470);
-        var game = response.Games!.Single(g => g.GameAppId == 1172470);
+        Assert.Single(response!.Games!, g => g.SteamAppId == 1172470);
+        var game = response.Games!.Single(g => g.SteamAppId == 1172470);
         Assert.Equal(100, game.CacheFilesFound);
         Assert.Equal(1, game.EvictedDownloadsCount);
         Assert.Equal(1, response.TotalGamesDetected);

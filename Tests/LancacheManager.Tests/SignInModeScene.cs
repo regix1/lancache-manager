@@ -128,6 +128,26 @@ internal sealed class SignInModeScene : IAsyncDisposable
         await seed.SaveChangesAsync();
     }
 
+    /// <summary>
+    /// The owner's confirmed switch to unauthenticated mode, confirming <paramref name="accountCount"/> accounts.
+    /// </summary>
+    public AccessSetupRequest UnauthenticatedSwitchRequest(int accountCount)
+        => UnauthenticatedModeWipesAccountsTests.ConfirmingAccountWipe(new AccessSetupRequest
+        {
+            Mode = AccountMode.Unauthenticated,
+            AcknowledgeUnauthenticated = true,
+            ApiKey = ApiKey.GetApiKey()
+        }, accountCount);
+
+    /// <summary>The usernames of the accounts that exist and the count of account sessions still live.</summary>
+    public async Task<(List<string> Usernames, int LiveSessions)> LeftoverAccountsAsync()
+    {
+        await using var read = await Database.Factory.CreateDbContextAsync();
+        var usernames = await read.UserAccounts.Select(account => account.Username).ToListAsync();
+        var liveSessions = await read.UserSessions.CountAsync(session => session.AccountId != null && !session.IsRevoked);
+        return (usernames, liveSessions);
+    }
+
     /// <summary>The start-up step every start runs before the first request.</summary>
     public Task StartAsync()
         => new FirstAdminSessionResetService(

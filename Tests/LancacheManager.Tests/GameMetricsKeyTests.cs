@@ -7,7 +7,7 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// Pins the two game identity keys against each other.
 /// <see cref="GamesOnDiskCalculator.GetGameKey"/> keys the <see cref="GameCacheInfo"/> shape, where a
-/// named (Blizzard/Riot/Xbox) game carries <c>GameAppId</c> 0.
+/// named (Blizzard/Riot/Xbox) game carries <c>SteamAppId</c> 0.
 /// <see cref="GamesOnDiskCalculator.GetDownloadGameKey"/> keys the <see cref="Download"/> shape, where
 /// the same game carries NULL. Per-game download figures and per-game on-disk figures are labeled
 /// from these two helpers, so any divergence splits one game into two unrelated label sets and
@@ -40,10 +40,10 @@ public class GameMetricsKeyTests
         string gameName,
         string expectedKey)
     {
-        var downloadKey = GamesOnDiskCalculator.GetDownloadGameKey(downloadAppId, epicAppId, service, gameName);
+        var downloadKey = GamesOnDiskCalculator.GetDownloadGameKey(downloadAppId, epicAppId, service, gameName, null);
         var detectionKey = GamesOnDiskCalculator.GetGameKey(new GameCacheInfo
         {
-            GameAppId = detectionAppId,
+            SteamAppId = detectionAppId,
             EpicAppId = epicAppId,
             Service = service,
             GameName = gameName
@@ -57,16 +57,33 @@ public class GameMetricsKeyTests
     [Fact]
     public void ServiceTokenIsLowercasedOnBothSides()
     {
-        var downloadKey = GamesOnDiskCalculator.GetDownloadGameKey(null, null, "Blizzard", "Diablo IV");
+        var downloadKey = GamesOnDiskCalculator.GetDownloadGameKey(null, null, "Blizzard", "Diablo IV", null);
         var detectionKey = GamesOnDiskCalculator.GetGameKey(new GameCacheInfo
         {
-            GameAppId = 0,
+            SteamAppId = 0,
             Service = "BLIZZARD",
             GameName = "Diablo IV"
         });
 
         Assert.Equal("named:blizzard\u0001Diablo IV", downloadKey);
         Assert.Equal(downloadKey, detectionKey);
+    }
+
+    [Fact]
+    public void TwoEditionsSharingATitleKeyApartAndApartFromTheKeylessTitle()
+    {
+        string Key(string? gameKey) => GamesOnDiskCalculator.GetGameKey(new GameCacheInfo
+        {
+            SteamAppId = 0,
+            Service = "xbox",
+            GameName = "Halo",
+            XboxAppId = gameKey
+        });
+
+        Assert.NotEqual(Key("9N1"), Key("9N2"));
+        Assert.NotEqual(Key("9N1"), Key(null));
+        Assert.Equal(GamesOnDiskCalculator.GetDownloadGameKey(null, null, "xbox", "Halo", "9N1"), Key("9N1"));
+        Assert.Equal(GamesOnDiskCalculator.GetDownloadGameKey(null, null, "xbox", "Halo 2", "9N1"), Key("9N1"));
     }
 
     // -----------------------------------------------------------------------------------------
@@ -79,24 +96,24 @@ public class GameMetricsKeyTests
     [InlineData("xbox", "Halo Infinite")]
     public void NamedDownloadWithNullAppIdStaysOutOfTheSteamBucket(string service, string gameName)
     {
-        var key = GamesOnDiskCalculator.GetDownloadGameKey(null, null, service, gameName);
+        var key = GamesOnDiskCalculator.GetDownloadGameKey(null, null, service, gameName, null);
 
         Assert.Equal($"named:{service}\u0001{gameName}", key);
         Assert.DoesNotContain("steam:", key, StringComparison.Ordinal);
 
         // Two named games in one service must not collapse into a single bucket, which is what
         // keying them all on the app id alone would do.
-        var sibling = GamesOnDiskCalculator.GetDownloadGameKey(null, null, service, gameName + " II");
+        var sibling = GamesOnDiskCalculator.GetDownloadGameKey(null, null, service, gameName + " II", null);
         Assert.NotEqual(key, sibling);
     }
 
     [Fact]
     public void NamedDownloadWithZeroAppIdTakesTheNamedBranch()
     {
-        var key = GamesOnDiskCalculator.GetDownloadGameKey(0L, null, "blizzard", "Diablo IV");
+        var key = GamesOnDiskCalculator.GetDownloadGameKey(0L, null, "blizzard", "Diablo IV", null);
         var detectionKey = GamesOnDiskCalculator.GetGameKey(new GameCacheInfo
         {
-            GameAppId = 0,
+            SteamAppId = 0,
             Service = "blizzard",
             GameName = "Diablo IV"
         });
@@ -112,10 +129,10 @@ public class GameMetricsKeyTests
     [Fact]
     public void NullGameNameKeepsTheNamedBranch()
     {
-        var key = GamesOnDiskCalculator.GetDownloadGameKey(null, null, "blizzard", null);
+        var key = GamesOnDiskCalculator.GetDownloadGameKey(null, null, "blizzard", null, null);
         var detectionKey = GamesOnDiskCalculator.GetGameKey(new GameCacheInfo
         {
-            GameAppId = 0,
+            SteamAppId = 0,
             Service = "blizzard",
             GameName = null!
         });
@@ -131,10 +148,10 @@ public class GameMetricsKeyTests
     [Fact]
     public void EmptyGameNameFallsThroughToTheSteamBucket()
     {
-        var key = GamesOnDiskCalculator.GetDownloadGameKey(null, null, "blizzard", string.Empty);
+        var key = GamesOnDiskCalculator.GetDownloadGameKey(null, null, "blizzard", string.Empty, null);
         var detectionKey = GamesOnDiskCalculator.GetGameKey(new GameCacheInfo
         {
-            GameAppId = 0,
+            SteamAppId = 0,
             Service = "blizzard",
             GameName = string.Empty
         });
@@ -146,10 +163,10 @@ public class GameMetricsKeyTests
     [Fact]
     public void NullServiceFallsThroughToTheSteamBucket()
     {
-        var key = GamesOnDiskCalculator.GetDownloadGameKey(null, null, null, "Some Game");
+        var key = GamesOnDiskCalculator.GetDownloadGameKey(null, null, null, "Some Game", null);
         var detectionKey = GamesOnDiskCalculator.GetGameKey(new GameCacheInfo
         {
-            GameAppId = 0,
+            SteamAppId = 0,
             Service = null,
             GameName = "Some Game"
         });
@@ -161,10 +178,10 @@ public class GameMetricsKeyTests
     [Fact]
     public void EmptyEpicAppIdIsNotAnEpicIdentity()
     {
-        var key = GamesOnDiskCalculator.GetDownloadGameKey(null, string.Empty, "epicgames", "Fortnite");
+        var key = GamesOnDiskCalculator.GetDownloadGameKey(null, string.Empty, "epicgames", "Fortnite", null);
         var detectionKey = GamesOnDiskCalculator.GetGameKey(new GameCacheInfo
         {
-            GameAppId = 0,
+            SteamAppId = 0,
             EpicAppId = string.Empty,
             Service = "epicgames",
             GameName = "Fortnite"
@@ -179,7 +196,7 @@ public class GameMetricsKeyTests
     // Identity-exact top-N: total each game before ranking it.
     // -----------------------------------------------------------------------------------------
 
-    private sealed record GameBytesRow(string Service, long? GameAppId, string? EpicAppId, string? GameName, long TotalBytes);
+    private sealed record GameBytesRow(string Service, long? SteamAppId, string? EpicAppId, string? GameName, long TotalBytes);
 
     private sealed record GameTotal(string Key, long TotalBytes, string? DisplayName);
 
@@ -209,7 +226,7 @@ public class GameMetricsKeyTests
 
     private static List<GameTotal> TopGamesByIdentity(IEnumerable<GameBytesRow> rows, int cap)
         => rows
-            .GroupBy(row => GamesOnDiskCalculator.GetDownloadGameKey(row.GameAppId, row.EpicAppId, row.Service, row.GameName), StringComparer.Ordinal)
+            .GroupBy(row => GamesOnDiskCalculator.GetDownloadGameKey(row.SteamAppId, row.EpicAppId, row.Service, row.GameName, null), StringComparer.Ordinal)
             .Select(group => new GameTotal(group.Key, group.Sum(row => row.TotalBytes), group.Max(row => row.GameName)))
             .OrderByDescending(total => total.TotalBytes)
             .Take(cap)
@@ -219,7 +236,7 @@ public class GameMetricsKeyTests
         => rows
             .OrderByDescending(row => row.TotalBytes)
             .Take(cap * multiplier)
-            .GroupBy(row => GamesOnDiskCalculator.GetDownloadGameKey(row.GameAppId, row.EpicAppId, row.Service, row.GameName), StringComparer.Ordinal)
+            .GroupBy(row => GamesOnDiskCalculator.GetDownloadGameKey(row.SteamAppId, row.EpicAppId, row.Service, row.GameName, null), StringComparer.Ordinal)
             .Select(group => new GameTotal(group.Key, group.Sum(row => row.TotalBytes), group.Max(row => row.GameName)))
             .OrderByDescending(total => total.TotalBytes)
             .Take(cap)
@@ -228,10 +245,10 @@ public class GameMetricsKeyTests
     [Fact]
     public void RowsOfOneGameWithDifferentNamesShareOneKey()
     {
-        var splitRows = SplitNameRows().Where(row => row.GameAppId == 99).ToList();
+        var splitRows = SplitNameRows().Where(row => row.SteamAppId == 99).ToList();
 
         var keys = splitRows
-            .Select(row => GamesOnDiskCalculator.GetDownloadGameKey(row.GameAppId, row.EpicAppId, row.Service, row.GameName))
+            .Select(row => GamesOnDiskCalculator.GetDownloadGameKey(row.SteamAppId, row.EpicAppId, row.Service, row.GameName, null))
             .Distinct(StringComparer.Ordinal)
             .ToList();
 

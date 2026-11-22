@@ -53,7 +53,7 @@ const mountRow = async () => {
     ...hooks,
     ToggleSwitch,
     Button,
-    UserSettingRow: ({ children }) => React.createElement(React.Fragment, null, children),
+    PaneSettingRow: ({ children }) => React.createElement(React.Fragment, null, children),
     useTranslation: () => ({ t: translate }),
     useAuth: () => ({ isAdmin: true }),
     useErrorHandler: () => ({ notifyError: () => undefined }),

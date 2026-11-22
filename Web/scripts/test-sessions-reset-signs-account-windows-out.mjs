@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
 import { signedInAnswer } from './auth-provider-window.mjs';
+import { hookStore, quietConsole, turn } from './component-hooks.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
 import { bareAnswer, loadAuthService } from './sign-out-auth-service.mjs';
-import { make, parseSource } from './transpile-module.mjs';
+import { make } from './transpile-module.mjs';
 
 /**
  * With sign-in on, a reset of User sessions on the Data page deletes every session row, account rows
- * included (`Api/LancacheManager/Infrastructure/Services/System/DatabaseService.cs:745-751`), and then
+ * included (`Api/LancacheManager/Infrastructure/Services/System/DatabaseService.cs` `DoResetAsync`,
+ * its `UserSessions` case), and then
  * sends `UserSessionsCleared` to every window, naming the sessions it deleted. Every window that held
  * one of them now holds a cookie for a session that no longer exists, so each one has to leave the
  * signed-in screen, not only guest windows; a window that signed in after the delete keeps its new
@@ -27,36 +29,6 @@ import { make, parseSource } from './transpile-module.mjs';
 const AUTH_CONTEXT = 'src/contexts/AuthContext.tsx';
 const AUTH_STATE_CHANGED = 'auth-state-changed';
 const AUTH_SESSION_UPDATED = 'auth-session-updated';
-
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-/** Every name the provider imports, so a stub stands in for any the test does not bind itself. */
-const importedNames = parseSource(AUTH_CONTEXT)
-  .statements.filter(typescript.isImportDeclaration)
-  .flatMap((declaration) => {
-    const clause = declaration.importClause;
-    if (!clause || clause.isTypeOnly) return [];
-    const names = clause.name ? [clause.name.text] : [];
-    const bindings = clause.namedBindings;
-    if (bindings && typescript.isNamedImports(bindings))
-      names.push(
-        ...bindings.elements
-          .filter((element) => !element.isTypeOnly)
-          .map((element) => element.name.text)
-      );
-    return names;
-  });
-
-const turn = () => new Promise((resolve) => setImmediate(resolve));
-
-/** Whether a dependency list changed since the last render. */
-const changed = (previous, next) =>
-  !previous || !next || next.some((value, index) => !Object.is(value, previous[index]));
 
 /** What the server answers a status read once the reset has deleted the window's session. */
 const signedOutAnswer = {
@@ -120,50 +92,9 @@ const mountSignedInWindow = async (sessionType) => {
     isConnected: false
   };
 
-  const slots = [];
-  let cursor = 0;
-  let effects = [];
-  const hooks = {
-    useState: (initial) => {
-      const slot = (slots[cursor++] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => (slots[cursor++] ??= { current: initial }),
-    useMemo: (build, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!('value' in slot) || changed(slot.deps, deps)) {
-        slot.value = build();
-        slot.deps = deps;
-      }
-      return slot.value;
-    },
-    useCallback: (callback, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!slot.callback || changed(slot.deps, deps)) {
-        slot.callback = callback;
-        slot.deps = deps;
-      }
-      return slot.callback;
-    },
-    useEffect: (effect, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!slot.ran || changed(slot.deps, deps)) {
-        slot.ran = true;
-        slot.deps = deps;
-        effects.push({ slot, effect });
-      }
-    }
-  };
-  hooks.useLayoutEffect = hooks.useEffect;
+  const { hooks, draw } = hookStore();
   const AuthState = make(AUTH_CONTEXT, 'AuthProvider', {
-    ...Object.fromEntries(importedNames.map((name) => [name, stub(name)])),
+    ...withStubs(AUTH_CONTEXT, {}),
     React: { ...React, ...hooks },
     ...hooks,
     authService,
@@ -178,16 +109,7 @@ const mountSignedInWindow = async (sessionType) => {
     }
   });
 
-  const auth = () => {
-    cursor = 0;
-    effects = [];
-    const value = AuthState({ children: null }).props.value;
-    for (const { slot, effect } of effects) {
-      if (typeof slot.cleanup === 'function') slot.cleanup();
-      slot.cleanup = effect();
-    }
-    return value;
-  };
+  const auth = () => draw(() => AuthState({ children: null })).props.value;
 
   /** Lets every status read the window started answer and draws the window again after each turn. */
   const settle = async () => {
@@ -256,47 +178,43 @@ const CLEARS = [
 ];
 
 test('a User sessions reset with sign-in on signs every window out, account windows included', async () => {
-  const consoleError = console.error;
-  const consoleWarn = console.warn;
-  console.error = () => undefined;
-  console.warn = () => undefined;
   const wrong = [];
   try {
-    for (const [clear, sent, endedTypes] of CLEARS) {
-      for (const sessionType of ['admin', 'user', 'guest']) {
-        const tab = await mountSignedInWindow(sessionType);
-        const before = tab.auth();
-        assert.notEqual(
-          before.authMode,
-          'unauthenticated',
-          `the ${sessionType} window does not start signed in`
-        );
-        assert.equal(
-          before.sessionType,
-          sessionType,
-          `the window does not hold a ${sessionType} session`
-        );
-
-        // A window whose row the clear deleted is answered signed out from here on; the others keep
-        // their session.
-        const ended = endedTypes.includes(sessionType);
-        if (ended) tab.setServerAnswer(signedOutAnswer);
-        tab.deliver('UserSessionsCleared', sent(sessionType));
-        await tab.settle();
-
-        const after = tab.auth();
-        const signedIn = after.authMode !== 'unauthenticated' || tab.authService.isAuthenticated;
-        if (ended && signedIn)
-          wrong.push(
-            `${clear}: the ${sessionType} window still shows ${after.authMode} (auth service signed in: ${tab.authService.isAuthenticated})`
+    await quietConsole(async () => {
+      for (const [clear, sent, endedTypes] of CLEARS) {
+        for (const sessionType of ['admin', 'user', 'guest']) {
+          const tab = await mountSignedInWindow(sessionType);
+          const before = tab.auth();
+          assert.notEqual(
+            before.authMode,
+            'unauthenticated',
+            `the ${sessionType} window does not start signed in`
           );
-        if (!ended && !signedIn)
-          wrong.push(`${clear}: the ${sessionType} window, whose session was kept, signed out`);
+          assert.equal(
+            before.sessionType,
+            sessionType,
+            `the window does not hold a ${sessionType} session`
+          );
+
+          // A window whose row the clear deleted is answered signed out from here on; the others
+          // keep their session.
+          const ended = endedTypes.includes(sessionType);
+          if (ended) tab.setServerAnswer(signedOutAnswer);
+          tab.deliver('UserSessionsCleared', sent(sessionType));
+          await tab.settle();
+
+          const after = tab.auth();
+          const signedIn = after.authMode !== 'unauthenticated' || tab.authService.isAuthenticated;
+          if (ended && signedIn)
+            wrong.push(
+              `${clear}: the ${sessionType} window still shows ${after.authMode} (auth service signed in: ${tab.authService.isAuthenticated})`
+            );
+          if (!ended && !signedIn)
+            wrong.push(`${clear}: the ${sessionType} window, whose session was kept, signed out`);
+        }
       }
-    }
+    });
   } finally {
-    console.error = consoleError;
-    console.warn = consoleWarn;
     delete globalThis.window;
     delete globalThis.Event;
     delete globalThis.fetch;

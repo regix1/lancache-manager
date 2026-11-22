@@ -54,7 +54,7 @@ export function ScheduledPrefillContainerModal({
               {containers.persistentError && !connectionLost && (
                 <ErrorBlock
                   title={t(`${baseKey}.serviceStatus.loadFailed`)}
-                  message={containers.persistentError}
+                  message={containers.persistentError.text}
                   retryLabel={t('common.retry')}
                   onRetry={() => containers.loadPersistentContainers()}
                 />
@@ -72,6 +72,7 @@ export function ScheduledPrefillContainerModal({
                   listLoaded={containers.persistentContainers !== null}
                   listFailed={containers.persistentError !== null}
                   justLoggedIn={justLoggedIn}
+                  loginDialogOpen={containers.persistentLoginTarget === serviceKey}
                   actionError={containers.errors[serviceKey]}
                   integrationLoginError={
                     connectionLost

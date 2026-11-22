@@ -49,7 +49,7 @@ import {
 import { buildClientFilterOptions, findClientFilterGroup } from '@utils/clientFilterOptions';
 import { efficiencyTier, HIT_TIER_CLASS } from '@utils/efficiencyTier';
 import type { Download, EventSummary, GameSpeedInfo, GameDetectionSummary } from '@/types';
-import { resolveGameDetection } from '@utils/gameDetection';
+import { downloadGameKey, resolveGameDetection } from '@utils/gameDetection';
 
 /** What the panel hands the provider back when it holds no selection of its own. */
 const UNFILTERED_DOWNLOADS: DownloadFilters = { service: 'all', client: 'all' };
@@ -65,7 +65,7 @@ interface RecentDownloadsPanelProps {
   timeRange?: string;
   glassmorphism?: boolean;
   detectionLookup?: Map<number, GameDetectionSummary> | null;
-  detectionByName?: Map<string, GameDetectionSummary> | null;
+  detectionByKey?: Map<string, GameDetectionSummary> | null;
   detectionByService?: Map<
     string,
     { service_name: string; cache_files_found: number; total_size_bytes: number }
@@ -130,7 +130,7 @@ interface RecentDownloadItemProps {
   item: DashboardGameGroup | Download;
   events?: EventSummary[];
   detectionLookup?: Map<number, GameDetectionSummary> | null;
-  detectionByName?: Map<string, GameDetectionSummary> | null;
+  detectionByKey?: Map<string, GameDetectionSummary> | null;
   detectionByService?: Map<
     string,
     { service_name: string; cache_files_found: number; total_size_bytes: number }
@@ -142,7 +142,7 @@ const RecentDownloadItem: React.FC<RecentDownloadItemProps> = ({
   item,
   events = [],
   detectionLookup = null,
-  detectionByName = null,
+  detectionByKey = null,
   detectionByService = null,
   detailed = false
 }) => {
@@ -176,8 +176,8 @@ const RecentDownloadItem: React.FC<RecentDownloadItemProps> = ({
         count: item.count,
         isEvicted: item.isEvicted,
         isPartiallyEvicted: item.isPartiallyEvicted,
-        gameAppId: item.gameAppId ?? null,
-        gameName: item.gameName ?? null
+        steamAppId: item.steamAppId ?? null,
+        gameKey: downloadGameKey(item)
       }
     : {
         service: item.service,
@@ -197,8 +197,8 @@ const RecentDownloadItem: React.FC<RecentDownloadItemProps> = ({
         count: 1,
         isEvicted: item.isEvicted,
         isPartiallyEvicted: false,
-        gameAppId: item.gameAppId ?? null,
-        gameName: item.gameName ?? null
+        steamAppId: item.steamAppId ?? null,
+        gameKey: null
       };
 
   const detection = isServiceBucket
@@ -206,15 +206,15 @@ const RecentDownloadItem: React.FC<RecentDownloadItemProps> = ({
         null,
         null,
         detectionLookup,
-        detectionByName,
+        detectionByKey,
         display.service,
         detectionByService
       )
     : resolveGameDetection(
-        display.gameAppId,
-        display.gameName ?? display.name,
+        display.steamAppId,
+        display.gameKey,
         detectionLookup,
-        detectionByName,
+        detectionByKey,
         display.service,
         detectionByService
       );
@@ -237,6 +237,8 @@ const RecentDownloadItem: React.FC<RecentDownloadItemProps> = ({
         });
 
   const formattedTime = useFormattedDateTime(display.startTime);
+  const showsDownloadCount = isGroup && display.count > 1;
+  const downloadCountText = t('dashboard.downloadsPanel.downloadCount', { count: display.count });
 
   // Shared hit-rate band so the simple and detailed views color the figure the
   // same way (green = mostly served from cache, red = mostly missed).
@@ -268,11 +270,6 @@ const RecentDownloadItem: React.FC<RecentDownloadItemProps> = ({
             <Tooltip content={display.name} position="top" className="flex min-w-0">
               <span className="rdl-name-text">{display.name}</span>
             </Tooltip>
-            {isGroup && display.count > 1 && (
-              <Badge variant="neutral" className="badge-count">
-                {display.count}×
-              </Badge>
-            )}
           </div>
           {detailed && (
             <div className="rdl-row-meta">
@@ -292,6 +289,12 @@ const RecentDownloadItem: React.FC<RecentDownloadItemProps> = ({
               </span>
               <span className="rdl-meta-sep">•</span>
               <span>{formattedTime}</span>
+              {showsDownloadCount && (
+                <>
+                  <span className="rdl-meta-sep">•</span>
+                  <span>{downloadCountText}</span>
+                </>
+              )}
 
               {events.length > 0 &&
                 events
@@ -316,11 +319,20 @@ const RecentDownloadItem: React.FC<RecentDownloadItemProps> = ({
               </Tooltip>
             </div>
           ) : (
-            display.totalBytes > 0 && (
+            (showsDownloadCount || display.totalBytes > 0) && (
               <div className="rdl-row-subline">
-                <Tooltip content={hitTooltip} className={`tabular-nums rdl-hit ${hitClass}`}>
-                  {formatPercent(display.cacheHitPercent)} {t('dashboard.downloadsPanel.hitLabel')}
-                </Tooltip>
+                {showsDownloadCount && (
+                  <span className="rdl-row-sub">
+                    {downloadCountText}
+                    {display.totalBytes > 0 && ' ·'}
+                  </span>
+                )}
+                {display.totalBytes > 0 && (
+                  <Tooltip content={hitTooltip} className={`tabular-nums rdl-hit ${hitClass}`}>
+                    {formatPercent(display.cacheHitPercent)}{' '}
+                    {t('dashboard.downloadsPanel.hitLabel')}
+                  </Tooltip>
+                )}
               </div>
             )
           )}
@@ -338,7 +350,7 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
   timeRange = 'live',
   glassmorphism = false,
   detectionLookup = null,
-  detectionByName = null,
+  detectionByKey = null,
   detectionByService = null
 }) => {
   const { t } = useTranslation();
@@ -750,7 +762,7 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
                         item={item}
                         events={events}
                         detectionLookup={detectionLookup}
-                        detectionByName={detectionByName}
+                        detectionByKey={detectionByKey}
                         detectionByService={detectionByService}
                         detailed={showDetails}
                       />

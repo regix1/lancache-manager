@@ -60,6 +60,8 @@ public class DaemonSession
     public bool PreserveLoginExpiry { get; set; }
     public SemaphoreSlim RecoveryWork { get; } = new(1, 1);
     public DateTime NextRecoveryAtUtc { get; set; }
+    /// <summary>1 while a 10 s check of this session's reconnecting runs is running; changed only with <see cref="Interlocked"/>.</summary>
+    public int RecoveryChecksRunning;
 
     /// <summary>
     /// A recovery pass found <see cref="RecoveryWork"/> taken and skipped a daemon read that may be newer than the
@@ -156,6 +158,14 @@ public class DaemonSession
     /// suppress a legitimate future challenge. Transient - not persisted, not part of <see cref="DaemonSessionDto"/>.
     /// </summary>
     public string? LastConsumedLoginChallengeId { get; set; }
+
+    /// <summary>
+    /// The phone-approval (<c>device-confirmation</c>) challenge whose confirm was answered but has not reached the
+    /// daemon yet: set when the confirm is taken, cleared once its send returns. Kept with its server key, so a confirm
+    /// sent again after a failed send can still reach the daemon. Transient - not persisted, not part of
+    /// <see cref="DaemonSessionDto"/>.
+    /// </summary>
+    public CredentialChallenge? UndeliveredPhoneWait { get; set; }
 
     /// <summary>
     /// Counts the fresh daemon logins started on this session; a resumed challenge keeps the current value.
@@ -340,6 +350,13 @@ public class DaemonSession
     /// own address; empty on host networking). Assigned whole, never changed in place.
     /// </summary>
     public IReadOnlyList<string> PrefillAddresses { get; init; } = [];
+
+    /// <summary>
+    /// True when the container was created with the manager's request ceiling in its env
+    /// (<c>PREFILL_MAX_REQUESTS</c>). Read from the container env at create and adopt, never from the
+    /// daemon's advertised value.
+    /// </summary>
+    public bool EnvHasRequestCeiling { get; set; }
     public string? UserAgent { get; init; }
     public string? OperatingSystem { get; init; }
     public string? Browser { get; init; }

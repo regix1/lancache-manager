@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
+import { turn as settle } from './component-hooks.mjs';
+import { inert as stub } from './component-tree.mjs';
+import { failedWith } from './failure-attempt.mjs';
+import { deferred } from './login-hook-drivers.mjs';
 import { compileTree, make, moduleUrl } from './transpile-module.mjs';
 
 /**
@@ -54,26 +58,9 @@ const [
   ].map(async (path) => import(await compileTree(path, serviceIcons)))
 );
 
-const deferred = () => {
-  let resolve;
-  const promise = new Promise((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-};
-
-/** Lets every handler continuation that is already due run. */
-const settle = () => new Promise((resolve) => setImmediate(resolve));
-
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
 const ToggleSwitch = stub('ToggleSwitch');
-const UserSettingRow = stub('UserSettingRow');
+const PaneSettingRow = stub('PaneSettingRow');
+const SaveBar = stub('SaveBar');
 const Button = stub('Button');
 const Alert = stub('Alert');
 
@@ -140,9 +127,10 @@ const mountPane = () => {
     Tooltip: stub('Tooltip'),
     ConfirmationModal: stub('ConfirmationModal'),
     LoadingSpinner: stub('LoadingSpinner'),
-    UserPaneHeader: stub('UserPaneHeader'),
-    UserPaneSection: stub('UserPaneSection'),
-    UserSettingRow,
+    PaneHeader: stub('PaneHeader'),
+    PaneSection: stub('PaneSection'),
+    PaneSettingRow,
+    SaveBar,
     ApiService: {
       getFetchOptions: (options) => ({ ...options }),
       getJsonFetchOptions: (body, options) => ({ ...options, body: JSON.stringify(body) })
@@ -152,6 +140,7 @@ const mountPane = () => {
       return response;
     },
     getErrorMessage: (error) => String(error),
+    failedWith,
     PREFILL_SERVICES: prefillServices.PREFILL_SERVICES,
     prefillServiceRecord: prefillServices.prefillServiceRecord,
     TIME_SETTING_VALUES: timezone.TIME_SETTING_VALUES,
@@ -198,12 +187,12 @@ const mountPane = () => {
         return;
       }
       if (!React.isValidElement(node)) return;
-      const label = node.type === UserSettingRow ? node.props.label : rowLabel;
+      const label = node.type === PaneSettingRow ? node.props.label : rowLabel;
       if (node.type === ToggleSwitch) {
         const key = Object.keys(ROW_LABELS).find((name) => ROW_LABELS[name] === label);
         if (key) toggles[key] = node.props;
       }
-      if (node.type === Button && node.props.children === 'common.save') save = node.props;
+      if (node.type === SaveBar && node.props.label === 'common.save') save = node.props;
       // The confirmation dialogs draw warning alerts of their own.
       if (node.type === Alert && node.props.color === 'error') failure = node.props;
       Object.values(node.props).forEach((value) => walk(value, label));
@@ -234,29 +223,29 @@ test('guest access: a change sends nothing until Save is clicked', async () => {
   const requests = holdRequests();
   try {
     const pane = mountPane();
-    assert.equal(pane.draw().save.disabled, true, 'Save is enabled with nothing changed');
+    assert.equal(pane.draw().save.dirty, false, 'Save is enabled with nothing changed');
 
     pane.draw().toggles.sharpCorners.onChange('on');
     await settle();
     const changed = pane.draw();
     assert.deepEqual(requests, {}, 'the change was saved before Save was clicked');
     assert.equal(changed.toggles.sharpCorners.value, 'on', 'the change does not show');
-    assert.equal(changed.save.disabled, false);
+    assert.equal(changed.save.dirty, true);
 
-    changed.save.onClick();
+    changed.save.onSave();
     await settle();
     const saving = pane.draw();
     assert.equal(requests.sharpCorners?.length, 1);
     assert.equal(requests.sharpCorners[0].method, 'PATCH');
-    assert.equal(saving.save.loading, true, 'Save does not show busy while it runs');
+    assert.equal(saving.save.saving, true, 'Save does not show busy while it runs');
     for (const toggle of Object.values(saving.toggles))
       assert.notEqual(toggle.loading, true, 'a control shows busy while Save runs');
 
     requests.sharpCorners[0].answer.resolve(ok);
     await settle();
     const saved = pane.draw();
-    assert.equal(saved.save.loading, false);
-    assert.equal(saved.save.disabled, true, 'the saved change still counts as unsaved');
+    assert.equal(saved.save.saving, false);
+    assert.equal(saved.save.dirty, false, 'the saved change still counts as unsaved');
     assert.equal(saved.toggles.sharpCorners.value, 'on');
   } finally {
     delete globalThis.fetch;
@@ -273,15 +262,15 @@ test('guest access: Save sends only the settings that changed, and a repeat clic
     pane.draw().toggles.showDatasourceLabels.onChange('off');
     pane.draw().toggles.showDatasourceLabels.onChange('on');
 
-    pane.draw().save.onClick();
-    pane.draw().save.onClick();
+    pane.draw().save.onSave();
+    pane.draw().save.onSave();
     await settle();
     assert.deepEqual(Object.keys(requests), ['disableTooltips']);
     assert.equal(requests.disableTooltips.length, 1, 'the repeat click sent the change again');
     assert.deepEqual(pane.lockCalls, [true], 'the sign-in lock was not stored once');
     requests.disableTooltips[0].answer.resolve(ok);
     await settle();
-    assert.equal(pane.draw().save.disabled, true);
+    assert.equal(pane.draw().save.dirty, false);
   } finally {
     delete globalThis.fetch;
   }
@@ -292,19 +281,19 @@ test('guest access: a refused setting keeps its change and names itself above Sa
   try {
     const pane = mountPane();
     pane.draw().toggles.sharpCorners.onChange('on');
-    pane.draw().save.onClick();
+    pane.draw().save.onSave();
     await settle();
     requests.sharpCorners[0].answer.resolve({ ok: false, status: 500 });
     await settle();
 
     const failed = pane.draw();
     assert.equal(failed.toggles.sharpCorners.value, 'on', 'the refused change was dropped');
-    assert.equal(failed.save.disabled, false, 'Save cannot send the refused change again');
-    assert.equal(failed.save.loading, false);
+    assert.equal(failed.save.dirty, true, 'Save cannot send the refused change again');
+    assert.equal(failed.save.saving, false);
     assert.equal(failed.failure?.title, 'user.guest.errors.updateDefault');
 
     // The failure stays while the next Save runs, and a stored retry clears it.
-    failed.save.onClick();
+    failed.save.onSave();
     await settle();
     assert.ok(pane.draw().failure, 'the failure was cleared at the click');
     requests.sharpCorners[1].answer.resolve(ok);

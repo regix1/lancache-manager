@@ -19,6 +19,8 @@ public class BattleNetMappingStartupResolveService : BackgroundService
 
     private readonly BattleNetMappingService _mappingService;
     private readonly ILogger<BattleNetMappingStartupResolveService> _logger;
+    private readonly TaskCompletionSource<bool> _firstPassComplete = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private volatile bool _passStarted;
 
     public BattleNetMappingStartupResolveService(
         BattleNetMappingService mappingService,
@@ -26,6 +28,39 @@ public class BattleNetMappingStartupResolveService : BackgroundService
     {
         _mappingService = mappingService;
         _logger = logger;
+    }
+
+    /// <summary>
+    /// Marks the pass as started before the host moves on. Set here rather than in ExecuteAsync because
+    /// StartAsync returns before ExecuteAsync runs, and a scan asked in that window must still wait. The
+    /// host calls this only when the pass is registered as a hosted service.
+    /// </summary>
+    public override Task StartAsync(CancellationToken cancellationToken)
+    {
+        _passStarted = true;
+        return base.StartAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Waits for the first pass, so a detection scan asked at boot reads the Blizzard downloads the pass
+    /// names. Returns at once when the pass never started (no database, or background services disabled).
+    /// Waits at most 60 s, the bound the start-up detection run uses for the reconciliation scan; past it
+    /// the scan runs and rows the pass has not named yet appear at the next scan. Never throws, so a scan
+    /// canceled while waiting ends through its own canceled token.
+    /// </summary>
+    public async Task WaitForFirstPassAsync(CancellationToken ct)
+    {
+        if (!_passStarted)
+        {
+            return;
+        }
+
+        var timeoutTask = Task.Delay(TimeSpan.FromSeconds(60), ct);
+        // A canceled token also ends the delay, and that is the scan stopping, not a timeout.
+        if (await Task.WhenAny(_firstPassComplete.Task, timeoutTask) == timeoutTask && !ct.IsCancellationRequested)
+        {
+            _logger.LogWarning("Timed out waiting for the startup Blizzard mapping pass; detecting anyway");
+        }
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -51,6 +86,11 @@ public class BattleNetMappingStartupResolveService : BackgroundService
             // Best-effort backfill: the post-ingest resolve covers the same rows on the next
             // processed batch, so a startup failure must never take the app down.
             _logger.LogWarning(ex, "Startup Blizzard mapping pass failed (non-fatal)");
+        }
+        finally
+        {
+            // A failed or canceled pass still releases the detection scans waiting on it.
+            _firstPassComplete.TrySetResult(true);
         }
     }
 }

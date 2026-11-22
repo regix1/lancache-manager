@@ -18,6 +18,7 @@ import { useGuestConfig } from '@contexts/useGuestConfig';
 import { useAuth } from '@contexts/useAuth';
 import { formatSessionTimeRemaining } from '@utils/timeFormatters';
 import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useHeldValue } from '@hooks/useHeldValue';
 
 interface AuthenticationManagerProps {
@@ -46,7 +47,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
   const [apiKey, setApiKey] = useState('');
   const [accountUsername, setAccountUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [authError, setAuthError] = useState('');
+  const [authError, setAuthError] = useState<FailureAttempt | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   // Null until a status call answers. A failed checkAuth used to write false here, which is the
   // same value as "no download rows / setup unfinished", and that hid both guest buttons.
@@ -55,7 +56,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
   const [timeRemaining, setTimeRemaining] = useState<string | null>(null);
   const [showRegenerateConfirm, setShowRegenerateConfirm] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
-  const [regenerateError, setRegenerateError] = useState('');
+  const [regenerateError, setRegenerateError] = useState<FailureAttempt | null>(null);
   // Held from the rotation's own answer. There is no second chance to read it: the request that
   // produced it ended this session, so everything after it is answered 401.
   const [rotatedKey, setRotatedKey] = useState<string | null>(null);
@@ -163,13 +164,12 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
       return;
     }
     if (requiresApiKey(accountMode) && !apiKey.trim()) {
-      setAuthError(t('auth.errors.missingKey'));
+      setAuthError(failedAttempt(t('auth.errors.missingKey')));
       return;
     }
     authenticateInProgressRef.current = true;
 
     setAuthLoading(true);
-    setAuthError('');
 
     try {
       if (usesOidc(accountMode)) {
@@ -186,13 +186,14 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
         // Close modal and clear
         setShowAuthModal(false);
         clearCredentials();
+        setAuthError(null);
         onSuccess?.(t('management.auth.notifications.authenticated'));
       } else {
-        setAuthError(result.message);
+        setAuthError(failedAttempt(result.message));
       }
     } catch (error: unknown) {
       console.error('Authentication error:', error);
-      setAuthError(getErrorMessage(error));
+      setAuthError(failedAttempt(getErrorMessage(error)));
     } finally {
       setAuthLoading(false);
       authenticateInProgressRef.current = false;
@@ -209,16 +210,15 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
   const startService = async (service: LoginService) => {
     if (startingService !== null) return;
     if (requiresApiKey(accountMode) && !apiKey.trim()) {
-      setAuthError(t('auth.errors.missingKey'));
+      setAuthError(failedAttempt(t('auth.errors.missingKey')));
       return;
     }
     setStartingService(service.id);
-    setAuthError('');
     try {
       const result = await authService.startLogin(service.id, apiKey.trim());
       window.location.assign(result.url);
     } catch (error: unknown) {
-      setAuthError(getErrorMessage(error));
+      setAuthError(failedAttempt(getErrorMessage(error)));
       setStartingService(null);
     }
   };
@@ -236,20 +236,19 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
   const handleStartGuestMode = async () => {
     const result = await startGuestSession();
     if (!result.success) {
-      setAuthError(result.message);
+      setAuthError(failedAttempt(result.message));
       onError?.(t('management.auth.errors.startGuestFailed'), result.message);
       return;
     }
 
     setShowAuthModal(false);
     clearCredentials();
-    setAuthError('');
+    setAuthError(null);
     onSuccess?.(t('management.auth.notifications.guestModeStarted', { count: guestDurationHours }));
   };
 
   const handleRegenerate = async () => {
     setRegenerating(true);
-    setRegenerateError('');
 
     try {
       const response = await fetch(
@@ -266,7 +265,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
     } catch (error: unknown) {
       // Shown in the confirmation rather than as a toast: the refusal is about the button that was
       // just pressed, and the dialog stays open to carry it.
-      setRegenerateError(getErrorMessage(error));
+      setRegenerateError(failedAttempt(getErrorMessage(error)));
     } finally {
       setRegenerating(false);
     }
@@ -387,7 +386,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
                     color="destructive"
                     size="sm"
                     onClick={() => {
-                      setRegenerateError('');
+                      setRegenerateError(null);
                       setShowRegenerateConfirm(true);
                     }}
                     disabled={authLoading}
@@ -464,7 +463,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
         onClose={() => {
           setShowAuthModal(false);
           clearCredentials();
-          setAuthError('');
+          setAuthError(null);
         }}
         title={
           <div className="flex items-center space-x-3">
@@ -492,8 +491,8 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
 
           {/* The dialog title already carries the Key icon; one icon per item. */}
           {authError && (
-            <Alert color="red" icon={null}>
-              {authError}
+            <Alert color="red" icon={null} key={authError.attempt}>
+              {authError.text}
             </Alert>
           )}
 
@@ -522,7 +521,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
                 onClick={() => {
                   setShowAuthModal(false);
                   clearCredentials();
-                  setAuthError('');
+                  setAuthError(null);
                 }}
                 disabled={authLoading}
               >
@@ -583,8 +582,8 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
 
         {/* The dialog title already carries the warning icon; one icon per item. */}
         {regenerateError && (
-          <Alert color="red" icon={null}>
-            {regenerateError}
+          <Alert color="red" icon={null} key={regenerateError.attempt}>
+            {regenerateError.text}
           </Alert>
         )}
       </ConfirmationModal>

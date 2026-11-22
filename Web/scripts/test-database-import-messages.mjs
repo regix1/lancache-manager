@@ -47,6 +47,7 @@ const buildForm = ({ connectionString, api }) => {
   const bindings = {
     t,
     getEffectiveConnectionString: () => connectionString,
+    validationRequestRef: { current: 0 },
     setValidationResult: (value) => {
       state.validationResult = value;
     },

@@ -58,7 +58,14 @@ export interface DashboardGameGroup {
   isPartiallyEvicted: boolean;
   /** The name is a resolved title rather than a service fallback. */
   hasRealGameName: boolean;
-  gameAppId?: number;
+  steamAppId?: number;
+  epicAppId?: string;
+  /** The Battle.net product code of a Blizzard game. */
+  battleNetAppId?: string;
+  /** The Riot patchline of a Riot game. */
+  riotAppId?: string;
+  /** The Xbox Store product id of an Xbox game. */
+  xboxAppId?: string;
   gameName?: string;
   /** The distinct client addresses that downloaded this game, so the dropdown can narrow without
    *  a refetch and the "N clients" text can read this list's length. */
@@ -137,7 +144,7 @@ interface DashboardDataContextType {
   // Game detection
   gameDetectionData: CachedDetectionResponse | null;
   gameDetectionLookup: Map<number, GameDetectionSummary> | null;
-  gameDetectionByName: Map<string, GameDetectionSummary> | null;
+  gameDetectionByKey: Map<string, GameDetectionSummary> | null;
   gameDetectionByService: Map<
     string,
     { service_name: string; cache_files_found: number; total_size_bytes: number }

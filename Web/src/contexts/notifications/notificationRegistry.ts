@@ -69,7 +69,8 @@ import {
   formatDatabaseResetProgressMessage,
   formatDatabaseResetCompleteMessage,
   formatEpicGameMappingsUpdatedMessage,
-  formatXboxGameMappingsUpdatedMessage
+  formatXboxGameMappingsUpdatedMessage,
+  labelClearedTable
 } from './detailMessageFormatters';
 import {
   buildScheduledRunEntry,
@@ -491,7 +492,7 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
     started: {
       defaultMessage: 'Starting game removal...',
       // Post-Phase-2 contract: GameRemovalStartedEvent carries a required i18n stageKey
-      // (replaced free-text `message`) and scope-aware identity (`gameAppId` for Steam,
+      // (replaced free-text `message`) and scope-aware identity (`steamAppId` for Steam,
       // `epicAppId` for Epic - exactly one is non-null). Mirrors the eviction_removal
       // scope-aware pattern below.
       getMessage: (event: GameRemovalStartedEvent) =>
@@ -501,11 +502,12 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
           operationId: event.operationId,
           gameName: event.gameName,
           ...(event.service != null && { service: event.service }),
+          ...(event.gameKey != null && { gameKey: event.gameKey }),
           stageKey: event.stageKey,
           canceling: false
         };
-        if (event.gameAppId !== null) {
-          return { ...base, gameAppId: event.gameAppId };
+        if (event.steamAppId !== null) {
+          return { ...base, steamAppId: event.steamAppId };
         }
         if (event.epicAppId !== null) {
           return { ...base, epicAppId: event.epicAppId };
@@ -529,18 +531,19 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
       getDetails: (event: GameRemovalProgressEvent) => ({
         operationId: event.operationId,
         gameName: event.gameName,
-        ...(event.gameAppId !== null && { gameAppId: event.gameAppId }),
+        ...(event.steamAppId !== null && { steamAppId: event.steamAppId }),
         ...(event.epicAppId !== null && { epicAppId: event.epicAppId }),
-        ...(event.service != null && { service: event.service })
+        ...(event.service != null && { service: event.service }),
+        ...(event.gameKey != null && { gameKey: event.gameKey })
       })
     },
     complete: {
       getSuccessDetails: (event: GameRemovalCompleteEvent, existing) => ({
         ...existing?.details,
         // Scope identity from the event, so a card first seen at its end (after a reload) still
-        // names its game. gameAppId/epicAppId are scope-exclusive (exactly one non-null).
+        // names its game. steamAppId/epicAppId are scope-exclusive (exactly one non-null).
         operationId: event.operationId,
-        ...(event.gameAppId !== null && { gameAppId: event.gameAppId }),
+        ...(event.steamAppId !== null && { steamAppId: event.steamAppId }),
         ...(event.epicAppId !== null && { epicAppId: event.epicAppId }),
         gameName: event.gameName,
         filesDeleted: event.filesDeleted,
@@ -1231,40 +1234,35 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
       // Scope → identifier-field mapping for eviction_removal:
       //
       // eviction_removal has a 4-way identifier union depending on scope:
-      //   steam   → details.gameAppId: number (Number(event.gameAppId)), details.steamAppId: string (raw)
-      //             IMPORTANT: SignalR event's gameAppId arrives as STRING - must Number() before storing
-      //             as details.gameAppId (typed as number). Also set steamAppId for parity with game_removal.
-      //   epic    → details.epicAppId: string (= event.epicAppId, with event.gameAppId as legacy fallback)
-      //             event.epicAppId is the dedicated field; event.gameAppId fallback handles pre-fix payloads.
+      //   steam   → details.steamAppId: number (Number(event.steamAppId)); the SignalR event's
+      //             steamAppId arrives as a string
+      //   epic    → details.epicAppId: string (= event.epicAppId)
       //             details.service: 'epicgames', so only the Epic game of that name reads as busy.
-      //   named   → details.service: string (= context.key, the lowercase service) + details.gameName
+      //   named   → details.service: string (= context.key, the lowercase service) + details.gameName,
+      //             + details.gameKey when the removal carries the game's key
       //   service → details.service: string (= context.key)
       //   bulk    → no entity identifier (scope/key are undefined); only operationId is set.
       //
       // Naming boundaries:
       //   SignalR (camelCase, global JsonNamingPolicy.CamelCase in Program.cs):
-      //     event.operationId, event.gameAppId, event.epicAppId, event.gameName, event.context.scope, event.context.key
+      //     event.operationId, event.steamAppId, event.epicAppId, event.gameName, event.gameKey, event.context.scope, event.context.key
       //   REST /api/cache/removals/active (camelCase via same global policy on EvictionRemovalInfo):
-      //     op.operationId, op.scope, op.key, op.gameName
+      //     op.operationId, op.scope, op.key, op.gameName, op.gameKey
       //   Both ingress points must map to the SAME details shape so recovery hydration
       //   (recovery.ts recoverEvictionRemovals) and SignalR live-start produce
       //   identical notification details. Any change here must be mirrored there.
       getDetails: (event: EvictionRemovalStartedEvent) => {
         const scope = (event.context?.scope as string | undefined)?.toLowerCase();
         const key = event.context?.key as string | undefined;
-        const gameAppIdNum = event.gameAppId !== undefined ? Number(event.gameAppId) : undefined;
+        const steamAppIdNum = event.steamAppId !== undefined ? Number(event.steamAppId) : undefined;
         return {
           operationId: event.operationId,
           ...(event.gameName !== undefined && { gameName: event.gameName }),
+          ...(event.gameKey != null && { gameKey: event.gameKey }),
           ...(scope === 'steam' &&
-            gameAppIdNum !== undefined &&
-            !Number.isNaN(gameAppIdNum) && { gameAppId: gameAppIdNum }),
-          ...(scope === 'epic' &&
-            (event.epicAppId !== undefined || event.gameAppId !== undefined) && {
-              epicAppId: event.epicAppId ?? event.gameAppId
-            }),
-          ...(scope === 'steam' &&
-            event.gameAppId !== undefined && { steamAppId: event.gameAppId }),
+            steamAppIdNum !== undefined &&
+            !Number.isNaN(steamAppIdNum) && { steamAppId: steamAppIdNum }),
+          ...(scope === 'epic' && event.epicAppId !== undefined && { epicAppId: event.epicAppId }),
           ...((scope === 'service' || scope === 'named') && key !== undefined && { service: key }),
           ...(scope === 'epic' && { service: 'epicgames' })
         };
@@ -1276,7 +1274,7 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
       getCompletedMessage: stageKeyMessage('signalr.evictionRemove.complete'),
       getErrorMessage: stageKeyMessage('signalr.evictionRemove.failed'),
       // EvictionRemovalProgressEvent does NOT carry scope identity fields
-      // (gameAppId, epicAppId, service, gameName are absent from the backend event).
+      // (steamAppId, epicAppId, service, gameName are absent from the backend event).
       // Only operationId is available here. Scope identity is set by the started
       // event and kept by the run store, which merges each event's details key by key
       // over the card's. A card seen first mid-run gets it from detail recovery
@@ -1364,6 +1362,7 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
       { stageKey: 'signalr.depotMapping.finalized', context: { updated: 1 } },
       { stageKey: 'signalr.depotMapping.canceled', context: {} },
       { stageKey: 'signalr.depotMapping.failed', context: {} },
+      { stageKey: 'signalr.depotMapping.mappingWriteBusy', context: {} },
       { stageKey: 'signalr.depotMapping.github.downloading', context: {} },
       { stageKey: 'signalr.depotMapping.github.complete', context: {} },
       { stageKey: 'signalr.depotMapping.github.failed', context: {} },
@@ -1417,6 +1416,9 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
     defaultMessage: 'Starting Xbox game mapping...',
     recoveryCases: [
       { stageKey: 'signalr.xboxMapping.starting', context: {} },
+      { stageKey: 'signalr.xboxMapping.codeAccepted', context: {} },
+      { stageKey: 'signalr.xboxMapping.readingLibrary', context: { done: 1, total: 2 } },
+      { stageKey: 'signalr.xboxMapping.mappingDone', context: { count: 1 } },
       { stageKey: 'signalr.xboxMapping.collecting', context: {} },
       { stageKey: 'signalr.xboxMapping.resolving', context: {} },
       { stageKey: 'signalr.xboxMapping.backfilling', context: {} },
@@ -1499,13 +1501,18 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
             context: { tableName: 'Events', count: 10 }
           },
           { stageKey: 'signalr.dbReset.cleanup', context: {} },
-          { stageKey: 'signalr.dbReset.failed', context: { errorDetail: 'error' } }
+          { stageKey: 'signalr.dbReset.failed', context: { errorDetail: 'error' } },
+          { stageKey: 'signalr.dbReset.writeBusy', context: {} }
         ]
       },
       apiEndpoint: '/api/database/reset-status',
       isProcessing: (data: DatabaseResetStatusResponse) => data.isProcessing,
       createNotification: (data: DatabaseResetStatusResponse) => ({
-        message: translateRecoveryStage(data.stageKey, data.context, 'signalr.dbReset.starting'),
+        message: translateRecoveryStage(
+          data.stageKey,
+          labelClearedTable(data.stageKey, data.context),
+          'signalr.dbReset.starting'
+        ),
         // `??` (not `||`): backend field is `double?` - nullable. `??` preserves 0.
         progress: data.percentComplete ?? 0,
         // The reset is marked as processing before its operationId is registered, so this can be

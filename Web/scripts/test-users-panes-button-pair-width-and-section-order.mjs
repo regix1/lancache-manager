@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  builtAppOrigin,
-  fakeHub,
-  server,
-  settle,
-  translator,
-  withBrowser
-} from './transpile-module.mjs';
+import { openUsers, showList } from './tab-page.mjs';
+import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, signed
 // in as the primary admin on the Users page with sign-in on. The admin and a user-role account are
@@ -227,54 +221,21 @@ const answers = () => {
   };
 };
 
-/** Opens the Users page in `language` at `width` by 900 (390 by 844 on a phone). */
-const openUsers = async (browser, width, language) => {
-  const context = await browser.newContext({
-    viewport: { width, height: width < 640 ? 844 : 900 },
-    timezoneId: 'UTC',
-    colorScheme: 'dark'
-  });
-  await context.addInitScript((chosen) => {
-    globalThis.localStorage.setItem('lancache_language', chosen);
-  }, language);
-  const page = await context.newPage();
-  await page.route('**/*', server(answers()));
-  await fakeHub(page);
-  await page.goto(`${builtAppOrigin}/`);
-  // The app listens for its tab links once it has mounted, so the link is sent until the page shows.
-  await page.waitForFunction(
-    () => {
-      globalThis.dispatchEvent(
-        new globalThis.CustomEvent('navigate-to-tab', { detail: { tab: 'users' } })
-      );
-      return globalThis.document.querySelector('.users-split ul.users-rows--people > li') !== null;
-    },
-    undefined,
-    { polling: 250 }
-  );
-  await page.evaluate(settle);
-  return { context, page };
-};
-
 /**
  * Picks the list row whose title is `title`, after choosing the list filter labeled `filterKey`
  * when one is given; on a phone it first goes back from the pane that covers the list.
  */
 const openPane = async (page, translate, title, filterKey = null) => {
-  const back = page.getByRole('button', { name: translate('user.panes.list.back'), exact: true });
-  if (await back.isVisible()) {
-    await back.click();
-    await page.evaluate(settle);
-  }
+  await showList(page, translate);
   if (filterKey !== null) {
     await page
-      .locator('.users-split .segmented-control-button', { hasText: translate(filterKey) })
+      .locator('.split-view .segmented-control-button', { hasText: translate(filterKey) })
       .first()
       .click();
     await page.evaluate(settle);
   }
   await page
-    .locator('.users-split li > button', { has: page.getByText(title, { exact: true }) })
+    .locator('.split-view li > button', { has: page.getByText(title, { exact: true }) })
     .first()
     .click();
   await page.evaluate(settle);
@@ -285,7 +246,7 @@ const openPane = async (page, translate, title, filterKey = null) => {
  * width, and whether its label is cut off or broken over two lines.
  */
 const measureButtons = (labels) =>
-  [...globalThis.document.querySelectorAll('.users-detail-pane button')]
+  [...globalThis.document.querySelectorAll('.split-view-detail button')]
     .filter(
       (button) => button.getClientRects().length > 0 && labels.includes(button.textContent.trim())
     )
@@ -320,7 +281,11 @@ test(
           translate('common.reset')
         ];
         for (const width of [1440, 390]) {
-          const { context, page } = await openUsers(browser, width, language);
+          const { context, page } = await openUsers(browser, {
+            width,
+            language,
+            route: server(answers())
+          });
           try {
             for (const [pane, titleKey] of [
               ['Sign-in', 'user.panes.list.signIn'],
@@ -355,7 +320,7 @@ test(
  * Runs in the page. The section headings of the detail pane, top to bottom in document order.
  */
 const paneHeadings = () =>
-  [...globalThis.document.querySelectorAll('.users-detail-pane h3')]
+  [...globalThis.document.querySelectorAll('.split-view-detail h3')]
     .filter((heading) => heading.getClientRects().length > 0)
     .map((heading) => heading.textContent.replace(/\s+/g, ' ').trim());
 
@@ -390,7 +355,11 @@ test(
         },
         { pane: 'ended session', title: memberName, filterKey: 'user.panes.list.filters.ended' }
       ];
-      const { context, page } = await openUsers(browser, 1440, 'en');
+      const { context, page } = await openUsers(browser, {
+        width: 1440,
+        language: 'en',
+        route: server(answers())
+      });
       try {
         const both = [];
         const wrong = [];

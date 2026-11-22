@@ -1,21 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  builtAppOrigin,
-  fakeHub,
-  server,
-  settle,
-  translator,
-  withBrowser
-} from './transpile-module.mjs';
+import { openUsers, showList } from './tab-page.mjs';
+import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, signed
 // in as the primary admin on the Users page with sign-in on and one tested sign-in connection. A
 // user-role account is signed in and has one ended session, and a disabled account has no session.
 // The test reads the width of every text button the detail panes draw in their header (Log out,
-// Revoke, Delete, Enable) and in the Sign-in pane body (Change, Remove, Reset to default): one
-// width on a wide screen, and on a phone, where the header's buttons fill its row, whole labels on
-// a header that keeps its buttons on one row. Runs only with PLAYWRIGHT_PATH set to a playwright-core install whose Chromium is downloaded.
+// Revoke, Delete, Enable) and in the Sign-in pane body (Change, Remove, Reset to default): the
+// header's share one width on a wide screen, the body's span the field column at the field height
+// (40px, 44px on a phone) at every width, and
+// on a phone, where the header's buttons fill its row, whole labels on a header that keeps its
+// buttons on one row. Runs only with PLAYWRIGHT_PATH set to a playwright-core install whose Chromium is downloaded.
 
 const ownSessionId = '4d6f8b0d-2e4a-4c6e-9a8c-1b3d5f7b9d1f';
 const memberSessionId = 'b8d0f2b4-6c8e-4a0c-8e2a-4c6e8a0c2e4b';
@@ -206,54 +202,21 @@ const answers = () => {
   };
 };
 
-/** Opens the Users page in `language` at `width` by 900 (390 by 844 on a phone). */
-const openUsers = async (browser, width, language) => {
-  const context = await browser.newContext({
-    viewport: { width, height: width < 640 ? 844 : 900 },
-    timezoneId: 'UTC',
-    colorScheme: 'dark'
-  });
-  await context.addInitScript((chosen) => {
-    globalThis.localStorage.setItem('lancache_language', chosen);
-  }, language);
-  const page = await context.newPage();
-  await page.route('**/*', server(answers()));
-  await fakeHub(page);
-  await page.goto(`${builtAppOrigin}/`);
-  // The app listens for its tab links once it has mounted, so the link is sent until the page shows.
-  await page.waitForFunction(
-    () => {
-      globalThis.dispatchEvent(
-        new globalThis.CustomEvent('navigate-to-tab', { detail: { tab: 'users' } })
-      );
-      return globalThis.document.querySelector('.users-split ul.users-rows--people > li') !== null;
-    },
-    undefined,
-    { polling: 250 }
-  );
-  await page.evaluate(settle);
-  return { context, page };
-};
-
 /**
  * Picks the list row whose title is `title`, after choosing the list filter labeled `filterKey`
  * when one is given; on a phone it first goes back from the pane that covers the list.
  */
 const openPane = async (page, translate, title, filterKey) => {
-  const back = page.getByRole('button', { name: translate('user.panes.list.back'), exact: true });
-  if (await back.isVisible()) {
-    await back.click();
-    await page.evaluate(settle);
-  }
+  await showList(page, translate);
   if (filterKey !== null) {
     await page
-      .locator('.users-split .segmented-control-button', { hasText: translate(filterKey) })
+      .locator('.split-view .segmented-control-button', { hasText: translate(filterKey) })
       .first()
       .click();
     await page.evaluate(settle);
   }
   await page
-    .locator('.users-split li > button', { has: page.getByText(title, { exact: true }) })
+    .locator('.split-view li > button', { has: page.getByText(title, { exact: true }) })
     .first()
     .click();
   await page.evaluate(settle);
@@ -264,7 +227,7 @@ const openPane = async (page, translate, title, filterKey) => {
  * width, and whether its label is cut off or broken over two lines.
  */
 const measureButtons = (labels) =>
-  [...globalThis.document.querySelectorAll('.users-detail-pane button')]
+  [...globalThis.document.querySelectorAll('.split-view-detail button')]
     .filter(
       (button) => button.getClientRects().length > 0 && labels.includes(button.textContent.trim())
     )
@@ -276,9 +239,27 @@ const measureButtons = (labels) =>
           .filter((rect) => rect.width > 0)
           .map((rect) => Math.round(rect.top))
       );
+      // A body button sits in the pane's field column: the pane's content box, at most 28rem.
+      const body = button.closest('.pane-body');
+      const style = body === null ? null : globalThis.getComputedStyle(body);
+      const root = globalThis.getComputedStyle(globalThis.document.documentElement);
+      const columnLeft =
+        body === null ? null : body.getBoundingClientRect().left + parseFloat(style.paddingLeft);
+      const columnWidth =
+        body === null
+          ? null
+          : Math.min(
+              28 * parseFloat(root.fontSize),
+              body.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+            );
       return {
         label: button.textContent.trim(),
         width: button.getBoundingClientRect().width,
+        height: button.getBoundingClientRect().height,
+        left: button.getBoundingClientRect().left,
+        inHeader: button.closest('.pane-head') !== null,
+        columnLeft,
+        columnWidth,
         cut: button.scrollWidth > button.clientWidth + 0.5 || lines.size > 1
       };
     });
@@ -288,9 +269,7 @@ const measureButtons = (labels) =>
  * buttons whose tops are within 1px as one row; 0 when the header shows no button.
  */
 const headerRows = () => {
-  const tops = [
-    ...globalThis.document.querySelectorAll('.users-detail-pane .users-pane-head button')
-  ]
+  const tops = [...globalThis.document.querySelectorAll('.split-view-detail .pane-head button')]
     .filter((button) => button.getClientRects().length > 0)
     .map((button) => button.getBoundingClientRect().top)
     .sort((a, b) => a - b);
@@ -311,13 +290,15 @@ const panes = (translate) => [
 ];
 
 test(
-  'every text button in the Users detail panes, header and body, has one width on a wide screen',
+  'the Users detail pane header buttons share one width on a wide screen and the body buttons span the field column at the field height',
   { skip: !process.env.PLAYWRIGHT_PATH },
   () =>
     withBrowser(async (browser) => {
       const empty = [];
       const cut = [];
       const uneven = [];
+      const offColumn = [];
+      const offHeight = [];
       const wrapped = [];
       for (const language of ['en', 'zh']) {
         const translate = translator(language);
@@ -332,7 +313,11 @@ test(
           translate('management.grafana.metricsToggle.resetToDefault')
         ];
         for (const width of [1440, 390]) {
-          const { context, page } = await openUsers(browser, width, language);
+          const { context, page } = await openUsers(browser, {
+            width,
+            language,
+            route: server(answers())
+          });
           try {
             const measured = [];
             for (const { pane, title, filterKey } of panes(translate)) {
@@ -352,16 +337,37 @@ test(
               if (button.cut) cut.push(`${where}, ${button.pane}: "${button.label}"`);
             }
             // On a phone the header's buttons fill its row, so one width is asked only when wide.
+            const header = measured.filter((button) => button.inHeader);
             if (
               width === 1440 &&
-              measured.some((button) => Math.abs(button.width - measured[0].width) >= 0.5)
+              header.some((button) => Math.abs(button.width - header[0].width) >= 0.5)
             ) {
               uneven.push(
                 `${where}: ` +
-                  measured
+                  header
                     .map((button) => `${button.pane} "${button.label}" ${button.width}px`)
                     .join(', ')
               );
+            }
+            // A button stacked in a pane body spans the field column, as the controls do, at
+            // the house field height: 40px, 44px on a phone.
+            const fieldHeight = width < 640 ? 44 : 40;
+            for (const button of measured.filter((item) => !item.inHeader)) {
+              if (Math.abs(button.height - fieldHeight) >= 0.5) {
+                offHeight.push(
+                  `${where}, ${button.pane}: "${button.label}" ${button.height}px tall, ` +
+                    `the field height is ${fieldHeight}px`
+                );
+              }
+              if (
+                Math.abs(button.left - button.columnLeft) >= 0.5 ||
+                Math.abs(button.width - button.columnWidth) >= 0.5
+              ) {
+                offColumn.push(
+                  `${where}, ${button.pane}: "${button.label}" ${button.width}px at ` +
+                    `${button.left - button.columnLeft}px, the field column is ${button.columnWidth}px`
+                );
+              }
             }
           } finally {
             await context.close();
@@ -375,6 +381,8 @@ test(
         [],
         'these pane headers break their buttons over more than one row'
       );
-      assert.deepEqual(uneven, [], 'at 1440 wide the Users pane text buttons differ in width');
+      assert.deepEqual(uneven, [], 'at 1440 wide the Users pane header buttons differ in width');
+      assert.deepEqual(offColumn, [], 'these pane body buttons do not span the field column');
+      assert.deepEqual(offHeight, [], 'these pane body buttons are not the field height');
     })
 );

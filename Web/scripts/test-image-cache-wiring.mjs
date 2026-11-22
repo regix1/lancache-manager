@@ -72,9 +72,17 @@ test('the one provider sits below SignalRProvider and above the app', () => {
 
 test('the image cache version is a counter seeded from the backend, not a timestamp', () => {
   const sourceFile = parse(PROVIDER_FILE);
-  const seeds = callsTo(sourceFile, 'useState').map((node) =>
-    node.arguments[0]?.getText(sourceFile)
+  // Only the provider's own state: other components in this file keep unrelated state.
+  const declaration = findSoleNode(
+    sourceFile,
+    'ImageCacheProvider declaration',
+    (node) =>
+      ts.isVariableDeclaration(node) && node.name.getText(sourceFile) === 'ImageCacheProvider'
   );
+  const seeds = collectNodes(
+    declaration,
+    (node) => ts.isCallExpression(node) && node.expression.getText(sourceFile) === 'useState'
+  ).map((node) => node.arguments[0]?.getText(sourceFile));
   assert.deepEqual(seeds, ['0']);
   assert.equal(callsTo(sourceFile, 'Date.now').length, 0);
 });

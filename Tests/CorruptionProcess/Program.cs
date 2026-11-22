@@ -6,6 +6,15 @@ internal static class Program
         {
             if (args.Length == 0) throw new ArgumentException("A supported corruption command is required");
             var command = args[0];
+            // remove and remove-logs pass their flags first and their values after "--", the way
+            // clap reads a value that begins with "-"; the values go back in front so the reads
+            // below stay positional.
+            if (command is "remove" or "remove-logs")
+            {
+                var separator = Array.IndexOf(args, "--");
+                if (separator < 0) throw new ArgumentException("The corruption values must follow --");
+                args = [command, .. args[(separator + 1)..], .. args[1..separator]];
+            }
             var progressIndex = command switch
             {
                 "remove" or "remove-logs" => 4,

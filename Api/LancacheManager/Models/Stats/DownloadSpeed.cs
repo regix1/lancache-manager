@@ -29,7 +29,27 @@ public class GameSpeedInfo
     /// <summary>
     /// Game app ID (if resolved from depot mapping)
     /// </summary>
-    public long? GameAppId { get; set; }
+    public long? SteamAppId { get; set; }
+
+    /// <summary>
+    /// Epic app ID (if resolved from the Epic CDN patterns)
+    /// </summary>
+    public string? EpicAppId { get; set; }
+
+    /// <summary>
+    /// Battle.net product code (if resolved from the TACT product)
+    /// </summary>
+    public string? BattleNetAppId { get; set; }
+
+    /// <summary>
+    /// Riot patchline (if resolved from the CDN host)
+    /// </summary>
+    public string? RiotAppId { get; set; }
+
+    /// <summary>
+    /// Xbox product ID (if resolved from the Xbox CDN patterns)
+    /// </summary>
+    public string? XboxAppId { get; set; }
 
     /// <summary>
     /// Service name (steam, origin, epic, etc.)

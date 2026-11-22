@@ -141,7 +141,7 @@ public sealed class SteamDepotOwnerMappingTests
         await GameNameResolver.ResolveAsync(context, downloads, CancellationToken.None);
 
         var download = Assert.Single(downloads);
-        Assert.Equal(1770480, download.GameAppId);
+        Assert.Equal(1770480, download.SteamAppId);
         Assert.Equal("VTOL VR: AH-94", download.GameName);
     }
 
@@ -170,7 +170,7 @@ public sealed class SteamDepotOwnerMappingTests
                 });
             context.CachedGameDetections.Add(new CachedGameDetection
             {
-                GameAppId = 1770481,
+                SteamAppId = 1770481,
                 GameName = "Unknown Game (Depot 1770481)",
                 IsUnresolvedDepot = true,
                 DepotIdsJson = JsonSerializer.Serialize(new[] { 1770481u })
@@ -188,7 +188,7 @@ public sealed class SteamDepotOwnerMappingTests
 
         await using var verification = new AppDbContext(options);
         var game = Assert.Single(await verification.CachedGameDetections.ToListAsync());
-        Assert.Equal(1770480, game.GameAppId);
+        Assert.Equal(1770480, game.SteamAppId);
         Assert.Equal("VTOL VR: AH-94", game.GameName);
     }
 
@@ -209,14 +209,14 @@ public sealed class SteamDepotOwnerMappingTests
             context.CachedGameDetections.AddRange(
                 new CachedGameDetection
                 {
-                    GameAppId = 1770480,
+                    SteamAppId = 1770480,
                     GameName = "VTOL VR: AH-94",
                     DepotIdsJson = JsonSerializer.Serialize(new[] { 1770480u }),
                     SliceSizes = "1048576"
                 },
                 new CachedGameDetection
                 {
-                    GameAppId = 1770481,
+                    SteamAppId = 1770481,
                     GameName = "Unknown Game (Depot 1770481)",
                     IsUnresolvedDepot = true,
                     DepotIdsJson = JsonSerializer.Serialize(new[] { 1770481u }),
@@ -233,7 +233,7 @@ public sealed class SteamDepotOwnerMappingTests
 
         await using var verification = new AppDbContext(options);
         var game = Assert.Single(await verification.CachedGameDetections.ToListAsync());
-        Assert.Equal(1770480, game.GameAppId);
+        Assert.Equal(1770480, game.SteamAppId);
         Assert.Equal("1048576,8388608", game.SliceSizes);
     }
 

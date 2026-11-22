@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  builtAppOrigin,
-  fakeHub,
-  server,
-  settle,
-  translator,
-  withBrowser
-} from './transpile-module.mjs';
+import { openUsers, showList } from './tab-page.mjs';
+import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, signed
 // in as the primary admin on the Users page with two user-role accounts and four guests signed in.
@@ -250,48 +244,10 @@ const heldServer = (holds) => {
   return { state, route, letGo };
 };
 
-/** Opens the Users page at `width` by 900 (390 by 844 on a phone) behind `held.route`. */
-const openUsers = async (browser, width, held) => {
-  const context = await browser.newContext({
-    viewport: { width, height: width < 640 ? 844 : 900 },
-    timezoneId: 'UTC',
-    colorScheme: 'dark'
-  });
-  await context.addInitScript(() => {
-    globalThis.localStorage.setItem('lancache_language', 'en');
-  });
-  const page = await context.newPage();
-  await page.route('**/*', held.route);
-  await fakeHub(page);
-  await page.goto(`${builtAppOrigin}/`);
-  // The app listens for its tab links once it has mounted, so the link is sent until the page shows.
-  await page.waitForFunction(
-    () => {
-      globalThis.dispatchEvent(
-        new globalThis.CustomEvent('navigate-to-tab', { detail: { tab: 'users' } })
-      );
-      return globalThis.document.querySelector('.users-split ul.users-rows--people > li') !== null;
-    },
-    undefined,
-    { polling: 250 }
-  );
-  await page.evaluate(settle);
-  return { context, page };
-};
-
-/** Shows the list on a phone, where a picked pane covers it; does nothing on a wide screen. */
-const showList = async (page) => {
-  const back = page.getByRole('button', { name: translate('user.panes.list.back'), exact: true });
-  if (await back.isVisible()) {
-    await back.click();
-    await page.evaluate(settle);
-  }
-};
-
 /** Chooses the list filter labeled by `filterKey`. */
 const pickFilter = async (page, filterKey) => {
   await page
-    .locator('.users-split .segmented-control-button', { hasText: translate(filterKey) })
+    .locator('.split-view .segmented-control-button', { hasText: translate(filterKey) })
     .first()
     .click();
   await page.evaluate(settle);
@@ -300,7 +256,7 @@ const pickFilter = async (page, filterKey) => {
 /** The list row button of `row`: a named row by its title, a guest by its place among guests. */
 const rowButton = (page, row) =>
   page
-    .locator('.users-split ul.users-rows--people li > button', {
+    .locator('.split-view ul.list-rows--items li > button', {
       has: page.getByText(row.title, { exact: true })
     })
     .nth(row.nth);
@@ -326,14 +282,14 @@ const installWatch = () => {
       if (element !== null && shown(element)) read[key] = box(element);
     };
     const document = globalThis.document;
-    add('tools row', document.querySelector('.users-split .users-tools'));
-    add('list', document.querySelector('.users-split .users-list-scroll'));
-    add('Create account', document.querySelector('.users-split .users-list-foot button'));
-    document.querySelectorAll('.users-split .users-rows li > button').forEach((row, index) => {
+    add('tools row', document.querySelector('.split-view .split-view-tools'));
+    add('list', document.querySelector('.split-view .split-view-list-scroll'));
+    add('Create account', document.querySelector('.split-view .split-view-list-foot button'));
+    document.querySelectorAll('.split-view .list-rows li > button').forEach((row, index) => {
       add(`row ${index + 1} "${(row.textContent ?? '').trim().slice(0, 40)}"`, row);
     });
     const loading = [...document.querySelectorAll('[aria-busy="true"], .skeleton-shimmer')].some(
-      (element) => shown(element) && element.closest('.users-detail-pane') === null
+      (element) => shown(element) && element.closest('.split-view-detail') === null
     );
     return { read, loading };
   };
@@ -419,16 +375,24 @@ test(
           (pathname) =>
             pathname.startsWith(sessionPreferencesPath) || guestConfigPaths.includes(pathname)
         );
-        const { context, page } = await openUsers(browser, width, held);
+        const { context, page } = await openUsers(browser, {
+          width,
+          language: 'en',
+          route: held.route
+        });
         try {
           await page.evaluate(installWatch);
           for (const { name, filterKey, from, to } of switches) {
             const where = `${name} at ${width} wide`;
-            await showList(page);
+            await showList(page, translate);
             await pickFilter(page, filterKey);
             await rowButton(page, from).click();
             await page.evaluate(settle);
             if (width === 1440) {
+              // The row to pick is brought fully into view first: the click's own scroll to a
+              // row cut by the list's edge is the test moving the list, not the switch.
+              await rowButton(page, to).scrollIntoViewIfNeeded();
+              await page.evaluate(settle);
               // The new pane's answers come late, the way a slow server sends them.
               const { read: before } = await page.evaluate(() => globalThis.listWatch.boxes());
               watched += Object.keys(before).length;
@@ -443,7 +407,9 @@ test(
               changes.push(...changesFrom(where, before, samples));
             } else {
               // On a phone the pane covers the list; the list comes back where it was.
-              await showList(page);
+              await showList(page, translate);
+              await rowButton(page, to).scrollIntoViewIfNeeded();
+              await page.evaluate(settle);
               const { read: before } = await page.evaluate(() => globalThis.listWatch.boxes());
               watched += Object.keys(before).length;
               await rowButton(page, to).click();
@@ -515,7 +481,7 @@ const releaseCases = [
 
 /** Runs in the page. Whether the detail pane shows the block titled `title`. */
 const paneShows = (title) =>
-  [...globalThis.document.querySelectorAll('.users-detail-pane *')].some(
+  [...globalThis.document.querySelectorAll('.split-view-detail *')].some(
     (element) =>
       element.children.length === 0 &&
       element.getClientRects().length > 0 &&
@@ -532,7 +498,11 @@ test(
       const asks = [];
       for (const { name, steps } of releaseCases) {
         const held = heldServer((pathname) => guestConfigPaths.includes(pathname));
-        const { context, page } = await openUsers(browser, 1440, held);
+        const { context, page } = await openUsers(browser, {
+          width: 1440,
+          language: 'en',
+          route: held.route
+        });
         try {
           await pickFilter(page, 'user.panes.list.filters.signedIn');
           await rowButton(page, guestRow(0)).click();

@@ -65,22 +65,22 @@ public class DownloadsController : ControllerBase
 
         download.WithUtcMarking();
 
-        // Get events for this download
-        var eventDownloads = await _context.EventDownloads
+        // The events whose dates cover this download: the same overlap as
+        // DownloadQueryExtensions.ApplyEventFilter, seen from the download.
+        var downloadStart = download.StartTimeUtc;
+        var downloadEnd = download.EndTimeUtc;
+        var events = await _context.Events
             .AsNoTracking()
-            .Include(ed => ed.Event)
-            .Where(ed => ed.DownloadId == id)
+            .Where(e => e.StartTimeUtc <= downloadEnd && e.EndTimeUtc >= downloadStart)
+            .Select(e => new DownloadEventAssociation
+            {
+                Id = e.Id,
+                Name = e.Name,
+                ColorIndex = e.ColorIndex,
+                StartTimeUtc = e.StartTimeUtc,
+                EndTimeUtc = e.EndTimeUtc
+            })
             .ToListAsync();
-
-        var events = eventDownloads.Select(ed => new DownloadEventAssociation
-        {
-            Id = ed.Event.Id,
-            Name = ed.Event.Name,
-            ColorIndex = ed.Event.ColorIndex,
-            StartTimeUtc = ed.Event.StartTimeUtc,
-            EndTimeUtc = ed.Event.EndTimeUtc,
-            AutoTagged = ed.AutoTagged
-        }).ToList();
 
         return Ok(new DownloadWithEventsResponse
         {
@@ -105,11 +105,14 @@ public class DownloadsController : ControllerBase
         const int maxIds = 500;
         var downloadIds = request.DownloadIds.Take(maxIds).ToList();
 
-        // Get all events for these downloads in a single query
-        var eventDownloads = await _context.EventDownloads
-            .AsNoTracking()
-            .Include(ed => ed.Event)
-            .Where(ed => downloadIds.Contains(ed.DownloadId))
+        // Every event covering any of these downloads, in a single query
+        var pairs = await (
+                from d in _context.Downloads.AsNoTracking()
+                where downloadIds.Contains(d.Id)
+                from e in _context.Events.AsNoTracking()
+                // Same overlap as DownloadQueryExtensions.ApplyEventFilter, seen from the download.
+                where e.StartTimeUtc <= d.EndTimeUtc && e.EndTimeUtc >= d.StartTimeUtc
+                select new { DownloadId = d.Id, e.Id, e.Name, e.ColorIndex })
             .ToListAsync();
 
         // Group by download ID and return as dictionary
@@ -117,14 +120,13 @@ public class DownloadsController : ControllerBase
             id => id,
             id => new DownloadEventBatchEntry
             {
-                Events = eventDownloads
-                    .Where(ed => ed.DownloadId == id)
-                    .Select(ed => new DownloadEventTag
+                Events = pairs
+                    .Where(pair => pair.DownloadId == id)
+                    .Select(pair => new DownloadEventTag
                     {
-                        Id = ed.Event.Id,
-                        Name = ed.Event.Name,
-                        ColorIndex = ed.Event.ColorIndex,
-                        AutoTagged = ed.AutoTagged
+                        Id = pair.Id,
+                        Name = pair.Name,
+                        ColorIndex = pair.ColorIndex
                     })
                     .ToList()
             }
@@ -174,16 +176,11 @@ public class DownloadsController : ControllerBase
             .Select(d => new
             {
                 Download = d,
-                Events = _context.EventDownloads
+                // Same overlap as DownloadQueryExtensions.ApplyEventFilter, seen from the download.
+                Events = _context.Events
                     .AsNoTracking()
-                    .Where(ed => ed.DownloadId == d.Id)
-                    .Select(ed => new
-                    {
-                        ed.Event.Id,
-                        ed.Event.Name,
-                        ed.Event.ColorIndex,
-                        ed.AutoTagged
-                    })
+                    .Where(e => e.StartTimeUtc <= d.EndTimeUtc && e.EndTimeUtc >= d.StartTimeUtc)
+                    .Select(e => new { e.Id, e.Name, e.ColorIndex })
                     .ToList()
             })
             .ToListAsync();
@@ -204,8 +201,7 @@ public class DownloadsController : ControllerBase
                 {
                     Id = ed.Id,
                     Name = ed.Name,
-                    ColorIndex = ed.ColorIndex,
-                    AutoTagged = ed.AutoTagged
+                    ColorIndex = ed.ColorIndex
                 }).ToList()
             };
         }).ToList();
@@ -253,7 +249,7 @@ public class DownloadsController : ControllerBase
         query.PageSize = Math.Clamp(query.PageSize, 1, maxPageSize);
         if (query.Page < 1) query.Page = 1;
 
-        // A cascade delete removes the event's EventDownloads rows, so an unknown id would
+        // A deleted event matches no downloads, so an unknown id would
         // otherwise flow through BuildRetroBaseQuery as an empty (but 200 OK) result instead of
         // a clear signal that the id is gone.
         if (query.EventId.HasValue)
@@ -418,17 +414,22 @@ public class DownloadsController : ControllerBase
                     }
                     else if (query.MergeAcrossServices)
                     {
-                        // The grouped Downloads views key a game bucket on the title alone, so one
-                        // game seen under two services stays a single row. Their key spellings are
-                        // reproduced exactly, because a group id is what the views use to remember
-                        // which rows are expanded.
+                        // A game bucket is keyed on the game's own key, never its title: two
+                        // editions, or two stores, that share a title are separate games with
+                        // separate files. A named row with no key falls to its service bucket.
                         if (row.SteamAppId.HasValue && row.SteamAppId.Value != 0)
                         {
                             mergeKey = $"game-appid-{row.SteamAppId.Value}";
                         }
-                        else if (!row.IsUnmappedSteam && IsRealGameName(row.AppName, row.Service))
+                        else if (!row.IsUnmappedSteam && IsRealGameName(row.AppName, row.Service)
+                                 && !string.IsNullOrEmpty(row.EpicAppId))
                         {
-                            mergeKey = $"game-{row.AppName}";
+                            mergeKey = $"game-epic-{row.EpicAppId}";
+                        }
+                        else if (!row.IsUnmappedSteam && IsRealGameName(row.AppName, row.Service)
+                                 && (row.BattleNetAppId ?? row.RiotAppId ?? row.XboxAppId) is { } gameKey)
+                        {
+                            mergeKey = $"game-{normalizedService.ToLowerInvariant()}-{gameKey}";
                         }
                         else if (query.GroupUnknownGames && row.IsUnmappedSteam)
                         {
@@ -453,9 +454,9 @@ public class DownloadsController : ControllerBase
                     {
                         mergeKey = $"{normalizedService}-epic-{row.EpicAppId}";
                     }
-                    else if (!string.IsNullOrEmpty(row.AppName) && row.AppName != row.Service)
+                    else if ((row.BattleNetAppId ?? row.RiotAppId ?? row.XboxAppId) is { } gameKey)
                     {
-                        mergeKey = $"{normalizedService}-name-{row.AppName.ToLowerInvariant()}";
+                        mergeKey = $"{normalizedService}-key-{gameKey}";
                     }
                     else
                     {
@@ -559,6 +560,9 @@ public class DownloadsController : ControllerBase
                         Id = key,
                         DepotId = hideRowIdentity ? null : first.DepotId,
                         EpicAppId = hideRowIdentity ? null : first.EpicAppId,
+                        BattleNetAppId = hideRowIdentity ? null : first.BattleNetAppId,
+                        RiotAppId = hideRowIdentity ? null : first.RiotAppId,
+                        XboxAppId = hideRowIdentity ? null : first.XboxAppId,
                         ClientIp = first.ClientIp,
                         Service = kind == RetroBucketKind.Unknown ? "unknown" : bucketService,
                         Datasource = first.Datasource,
@@ -693,9 +697,11 @@ public class DownloadsController : ControllerBase
         public string Service { get; set; } = string.Empty;
         public string Datasource { get; set; } = string.Empty;
         public string? GameName { get; set; }
-        public long? GameAppId { get; set; }
+        public long? SteamAppId { get; set; }
         public string? EpicAppId { get; set; }
-        public string? XboxProductId { get; set; }
+        public string? XboxAppId { get; set; }
+        public string? BattleNetAppId { get; set; }
+        public string? RiotAppId { get; set; }
         public long CacheHitBytes { get; set; }
         public long CacheMissBytes { get; set; }
         public DateTime StartTimeUtc { get; set; }
@@ -747,22 +753,21 @@ public class DownloadsController : ControllerBase
                 || string.Equals(gameName, service, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// Whether a resolved group name names a game rather than echoing the service back or standing
-    /// in for content that could not be identified. The Steam placeholder and the per-service
-    /// fallback labels are read from <see cref="RustSpeedTrackerService"/>, which already owns both
-    /// tables, so the browser's copy of this rule has one counterpart here instead of several.
+    /// Whether a resolved group name names a game rather than echoing the service back or being the
+    /// service's own label. The per-service labels are read from <see cref="RustSpeedTrackerService"/>,
+    /// which already owns that table, so the browser's copy of this rule has one counterpart here
+    /// instead of several.
     /// </summary>
     internal static bool IsRealGameName(string appName, string service) =>
         HasOwnGameName(appName, service, IsUnmappedSteam(service, appName))
-        && !RustSpeedTrackerService._steamAppPlaceholder.IsMatch(appName)
         && !(RustSpeedTrackerService._serviceFallbackLabels.TryGetValue(service.ToLowerInvariant(), out var fallbackLabel)
              && string.Equals(appName, fallbackLabel, StringComparison.Ordinal));
 
     /// <summary>
-    /// Whether a retro row's name is a name of its own rather than the unidentified-content
-    /// placeholder or the service echoed back. Not <see cref="IsRealGameName"/>: the views hide the
-    /// title outright when the flag this feeds is false, so a game named like the Steam placeholder,
-    /// or one named "Epic Games", would render with no title at all rather than with a weaker one.
+    /// Whether a retro row's name is a name of its own: present, not the service echoed back, and
+    /// not unmapped Steam content. Not <see cref="IsRealGameName"/>, which also rejects the service's
+    /// own label: the views hide the title outright when the flag this feeds is false, so a game
+    /// named "Epic Games" would render with no title at all rather than with a weaker one.
     /// </summary>
     private static bool HasOwnGameName(string appName, string service, bool isUnmappedSteam) =>
         !isUnmappedSteam
@@ -822,14 +827,11 @@ public class DownloadsController : ControllerBase
                 && d.StartTimeUtc <= endDate);
         }
 
-        // Filter: event tag (only downloads associated with the event)
+        // Filter: event (only downloads inside the event's dates)
         if (query.EventId.HasValue)
         {
             var eventId = query.EventId.Value;
-            baseQuery = baseQuery.Where(d => _context.EventDownloads
-                .Where(ed => ed.EventId == eventId)
-                .Select(ed => ed.DownloadId)
-                .Contains(d.Id));
+            baseQuery = baseQuery.ApplyEventFilter([eventId], _context.Events);
         }
 
         // Filter: hide localhost
@@ -901,9 +903,11 @@ public class DownloadsController : ControllerBase
                 Service = g.Max(d => d.Service)!,
                 Datasource = g.Max(d => d.Datasource)!,
                 GameName = g.Max(d => d.GameName),
-                GameAppId = g.Max(d => d.GameAppId),
+                SteamAppId = g.Max(d => d.SteamAppId),
                 EpicAppId = g.Max(d => d.EpicAppId),
-                XboxProductId = g.Max(d => d.XboxProductId),
+                XboxAppId = g.Max(d => d.XboxAppId),
+                BattleNetAppId = g.Max(d => d.BattleNetAppId),
+                RiotAppId = g.Max(d => d.RiotAppId),
                 CacheHitBytes = g.Sum(d => d.CacheHitBytes),
                 CacheMissBytes = g.Sum(d => d.CacheMissBytes),
                 StartTimeUtc = g.Min(d => d.StartTimeUtc),
@@ -980,13 +984,16 @@ public class DownloadsController : ControllerBase
                 : $"no-depot-{r.Service}-{r.ClientIp}-{r.RowKey}",
             DepotId = r.DepotId,
             EpicAppId = r.EpicAppId,
+            BattleNetAppId = r.BattleNetAppId,
+            RiotAppId = r.RiotAppId,
+            XboxAppId = r.XboxAppId,
             ClientIp = r.ClientIp,
             Service = r.Service,
             Datasource = r.Datasource,
             AppName = appName,
             IsUnmappedSteam = isUnmappedSteam,
             HasRealGameName = HasOwnGameName(appName, r.Service, isUnmappedSteam),
-            SteamAppId = r.GameAppId,
+            SteamAppId = r.SteamAppId,
             StartTimeUtc = r.StartTimeUtc,
             LastStartTimeUtc = r.LastStartTimeUtc,
             EndTimeUtc = r.EndTimeUtc,

@@ -16,7 +16,7 @@ namespace LancacheManager.Tests;
 public class GameDetectionSaveDeletedRowTests
 {
     /// <summary>Deletes one detection row from a second connection the first time a save begins.</summary>
-    private sealed class DeleteRowBeforeFirstSave(TestDatabase database, long gameAppId) : SaveChangesInterceptor
+    private sealed class DeleteRowBeforeFirstSave(TestDatabase database, long steamAppId) : SaveChangesInterceptor
     {
         private bool _deleted;
 
@@ -30,7 +30,7 @@ public class GameDetectionSaveDeletedRowTests
                 _deleted = true;
                 await using var context = database.Factory.CreateDbContext();
                 await context.CachedGameDetections
-                    .Where(g => g.GameAppId == gameAppId)
+                    .Where(g => g.SteamAppId == steamAppId)
                     .ExecuteDeleteAsync(cancellationToken);
             }
 
@@ -64,12 +64,12 @@ public class GameDetectionSaveDeletedRowTests
     public async Task SaveGamesAsync_UniqueKeyClash_FailsInsteadOfDroppingTheScanAsync()
     {
         await using var database = await TestDatabase.CreateAsync();
-        const long epicGameAppId = 2_147_483_700;
+        const long epicGameAppId = 0;
         var interceptedOptions = new DbContextOptionsBuilder<AppDbContext>()
             .UseNpgsql(database.ConnectionString)
             .AddInterceptors(new InsertClashingRowBeforeFirstSave(database, new CachedGameDetection
             {
-                GameAppId = epicGameAppId,
+                SteamAppId = epicGameAppId,
                 GameName = "Epic Game",
                 Service = "epicgames",
                 EpicAppId = "epic-1",
@@ -86,7 +86,7 @@ public class GameDetectionSaveDeletedRowTests
             {
                 new()
                 {
-                    GameAppId = epicGameAppId,
+                    SteamAppId = epicGameAppId,
                     GameName = "Epic Game",
                     Service = "epicgames",
                     EpicAppId = "epic-1",
@@ -102,21 +102,21 @@ public class GameDetectionSaveDeletedRowTests
         // rather than report a scan whose rows were all rolled back.
         Assert.IsAssignableFrom<DbUpdateException>(failure);
         await using var check = database.Factory.CreateDbContext();
-        Assert.False(await check.CachedGameDetections.AnyAsync(g => g.GameAppId == 30));
+        Assert.False(await check.CachedGameDetections.AnyAsync(g => g.SteamAppId == 30));
     }
 
-    private static CachedGameDetection NewRow(long gameAppId, string gameName) => new()
+    private static CachedGameDetection NewRow(long steamAppId, string gameName) => new()
     {
-        GameAppId = gameAppId,
+        SteamAppId = steamAppId,
         GameName = gameName,
         Service = "steam",
         CacheFilesFound = 1,
         TotalSizeBytes = 100
     };
 
-    private static GameCacheInfo NewGame(long gameAppId, string gameName) => new()
+    private static GameCacheInfo NewGame(long steamAppId, string gameName) => new()
     {
-        GameAppId = gameAppId,
+        SteamAppId = steamAppId,
         GameName = gameName,
         Service = "steam",
         CacheFilesFound = 5,
@@ -136,7 +136,7 @@ public class GameDetectionSaveDeletedRowTests
 
         var interceptedOptions = new DbContextOptionsBuilder<AppDbContext>()
             .UseNpgsql(database.ConnectionString)
-            .AddInterceptors(new DeleteRowBeforeFirstSave(database, gameAppId: 10))
+            .AddInterceptors(new DeleteRowBeforeFirstSave(database, steamAppId: 10))
             .Options;
         var service = new GameCacheDetectionDataService(
             new TestDbContextFactory(interceptedOptions),
@@ -154,8 +154,8 @@ public class GameDetectionSaveDeletedRowTests
         Assert.Null(failure);
 
         await using var check = database.Factory.CreateDbContext();
-        var rows = await check.CachedGameDetections.OrderBy(g => g.GameAppId).ToListAsync();
-        Assert.Equal(new long[] { 20, 30 }, rows.Select(g => g.GameAppId).ToArray());
+        var rows = await check.CachedGameDetections.OrderBy(g => g.SteamAppId).ToListAsync();
+        Assert.Equal(new long[] { 20, 30 }, rows.Select(g => g.SteamAppId).ToArray());
         Assert.All(rows, row => Assert.Equal(5000UL, row.TotalSizeBytes));
     }
 }

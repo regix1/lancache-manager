@@ -97,12 +97,30 @@ public static class DownloadQueryExtensions
 
     private static readonly string[] _placeholderServices = ["localhost", "ip-address"];
 
-    public static IQueryable<Download> ApplyEventFilter(this IQueryable<Download> query, List<long> eventIds, HashSet<long>? eventDownloadIds)
+    public static IQueryable<Download> ApplyEventFilter(this IQueryable<Download> query, List<long> eventIds, IQueryable<Event> events)
     {
-        if (eventIds.Count == 0 || eventDownloadIds == null)
+        if (eventIds.Count == 0)
             return query;
 
-        // Filter to only downloads that are tagged to the events
-        return query.Where(d => eventDownloadIds.Contains((long)d.Id));
+        // A download belongs to an event when its time overlaps the event's start and end, both inclusive.
+        return query.Where(d => events.Any(e => eventIds.Contains(e.Id)
+            && d.StartTimeUtc <= e.EndTimeUtc && d.EndTimeUtc >= e.StartTimeUtc));
+    }
+
+    /// <summary>
+    /// The downloads of one Blizzard, Riot or Xbox game: no Steam or Epic id, the lowercased
+    /// <paramref name="service"/>, and the game's key (product code, patchline or product id). A
+    /// renamed game matches under every name, and a second edition sharing the title, or a download
+    /// that carries no key, is never selected.
+    /// </summary>
+    public static IQueryable<Download> WhereNamedGame(
+        this IQueryable<Download> downloads,
+        string service,
+        string gameKey)
+    {
+        return downloads.Where(d => d.SteamAppId == null
+            && d.EpicAppId == null
+            && d.Service.ToLower() == service
+            && (d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId) == gameKey);
     }
 }

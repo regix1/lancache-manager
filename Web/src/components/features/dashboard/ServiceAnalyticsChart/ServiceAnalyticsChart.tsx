@@ -7,7 +7,6 @@ import { useGameDetection, useStats } from '@contexts/DashboardDataContext/hooks
 import { Card } from '@components/ui/Card';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
 import { Button } from '@components/ui/Button';
-import Badge from '@components/ui/Badge';
 import { SegmentedControl } from '@components/ui/SegmentedControl';
 import { EnhancedDropdown } from '@components/ui/EnhancedDropdown';
 import { Tooltip } from '@components/ui/Tooltip';
@@ -388,15 +387,6 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
                             </span>
                           )}
                         </span>
-                        <Badge
-                          variant="neutral"
-                          className="badge-count"
-                          ariaLabel={t('dashboard.serviceAnalytics.itemCount', {
-                            count: legendItems.length
-                          })}
-                        >
-                          {legendItems.length}
-                        </Badge>
                       </div>
                       <ChartLegend items={legendItems} />
                     </div>

@@ -607,20 +607,22 @@ public abstract class DaemonClientBase : IDaemonClient
         Action? onCommandDispatched = null,
         string? commandId = null,
         long? expectedGeneration = null,
-        DateTimeOffset? expiresAtUtc = null)
+        DateTimeOffset? expiresAtUtc = null,
+        DateTimeOffset? sendExpiresAtUtc = null)
     {
-        var remaining = expiresAtUtc.HasValue
-            ? expiresAtUtc.Value - CacheStatusClock.GetUtcNow()
+        // A send-only deadline bounds the lock wait and the write; the reply then waits on `timeout` as before.
+        var deadlineUtc = expiresAtUtc ?? sendExpiresAtUtc;
+        var remaining = deadlineUtc.HasValue
+            ? deadlineUtc.Value - CacheStatusClock.GetUtcNow()
             : Timeout.InfiniteTimeSpan;
-        if (expiresAtUtc.HasValue && remaining <= TimeSpan.Zero)
+        if (deadlineUtc.HasValue && remaining <= TimeSpan.Zero)
             throw new OperationCanceledException("The cache-status deadline has been reached.");
-        using var deadline = expiresAtUtc.HasValue
-            ? new CancellationTokenSource(remaining, CacheStatusClock)
-            : null;
-        using var operation = deadline is null
-            ? null
-            : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-        var operationToken = operation?.Token ?? cancellationToken;
+        // A daemon that keeps its socket open but stops reading would hold the send lock, and every command behind it,
+        // for good, so a command with no deadline of its own gives up its send 10 s after it began, as a Start does.
+        using var deadline = new CancellationTokenSource(
+            deadlineUtc.HasValue ? remaining : TimeSpan.FromSeconds(10), CacheStatusClock);
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        var operationToken = operation.Token;
         var command = new CommandRequest
         {
             Id = commandId ?? Guid.NewGuid().ToString(),
@@ -644,46 +646,56 @@ public abstract class DaemonClientBase : IDaemonClient
             var json = JsonSerializer.Serialize(command, _jsonOptions);
             var bytes = Encoding.UTF8.GetBytes(json);
 
-            await _sendLock.WaitAsync(operationToken);
             try
             {
-                NetworkStream stream;
-                lock (_transportSync)
-                {
-                    if (_connectionLifecycle.CurrentGeneration != generation || _stream == null)
-                    {
-                        throw new IOException("Daemon connection changed before the command was sent");
-                    }
-
-                    stream = _stream;
-                }
-
-                // Length prefix (4 bytes, little-endian) and body go out as one write, so a cancel
-                // cannot land between them.
-                var frame = new byte[sizeof(int) + bytes.Length];
-                BitConverter.TryWriteBytes(frame, bytes.Length);
-                bytes.CopyTo(frame, sizeof(int));
-                operationToken.ThrowIfCancellationRequested();
+                await _sendLock.WaitAsync(operationToken);
                 try
                 {
-                    await stream.WriteAsync(frame, operationToken);
+                    NetworkStream stream;
+                    lock (_transportSync)
+                    {
+                        if (_connectionLifecycle.CurrentGeneration != generation || _stream == null)
+                        {
+                            throw new IOException("Daemon connection changed before the command was sent");
+                        }
+
+                        stream = _stream;
+                    }
+
+                    // Length prefix (4 bytes, little-endian) and body go out as one write, so a cancel
+                    // cannot land between them.
+                    var frame = new byte[sizeof(int) + bytes.Length];
+                    BitConverter.TryWriteBytes(frame, bytes.Length);
+                    bytes.CopyTo(frame, sizeof(int));
+                    operationToken.ThrowIfCancellationRequested();
+                    try
+                    {
+                        await stream.WriteAsync(frame, operationToken);
+                    }
+                    catch
+                    {
+                        // Part of the frame may be on the wire; the daemon would read the next command as the
+                        // rest of it.
+                        await EndConnectionAfterFailedSendAsync(stream);
+                        throw;
+                    }
+
+                    await stream.FlushAsync(operationToken);
+                    onCommandDispatched?.Invoke();
+
+                    _logger?.LogDebug("Sent command: {Type} ({Id})", type, command.Id);
                 }
-                catch
+                finally
                 {
-                    // Part of the frame may be on the wire; the daemon would read the next command as the
-                    // rest of it.
-                    await EndConnectionAfterFailedSendAsync(stream);
-                    throw;
+                    _sendLock.Release();
                 }
-
-                await stream.FlushAsync(operationToken);
-                onCommandDispatched?.Invoke();
-
-                _logger?.LogDebug("Sent command: {Type} ({Id})", type, command.Id);
             }
-            finally
+            // Nobody canceled a send that ran out its 10 s: the daemon stopped taking commands, which callers handle
+            // as the lost connection it is, not as a person's cancel.
+            catch (OperationCanceledException ex) when (!deadlineUtc.HasValue && deadline.IsCancellationRequested
+                && !cancellationToken.IsCancellationRequested)
             {
-                _sendLock.Release();
+                throw new IOException("The daemon took no command for 10 s.", ex);
             }
 
             using var timeoutCts = expiresAtUtc.HasValue
@@ -1367,12 +1379,18 @@ public abstract class DaemonClientBase : IDaemonClient
     /// Get selected apps status with download sizes.
     /// </summary>
     public async Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(
-        List<string>? operatingSystems = null,
+        List<string>? operatingSystems,
+        List<CachedAppInput> cachedApps,
+        List<CachedDepotInput> cachedDepots,
         CancellationToken cancellationToken = default)
     {
+        // The run gets these same lists, so the estimate decides from what the run decides from; an empty
+        // list is sent too, so a daemon never falls back to its own markers.
         var parameters = new Dictionary<string, string>
         {
-            ["os"] = FormatOperatingSystems(operatingSystems)
+            ["os"] = FormatOperatingSystems(operatingSystems),
+            ["cachedDepots"] = JsonSerializer.Serialize(cachedDepots, _jsonOptions),
+            ["cachedApps"] = JsonSerializer.Serialize(cachedApps, _jsonOptions)
         };
 
         return await ReadResultAsync<SelectedAppsStatus>("get-selected-apps-status", parameters,
@@ -1708,6 +1726,19 @@ public abstract class DaemonClientBase : IDaemonClient
         return snapshot;
     }
 
+    public async Task ChangeConcurrencyAsync(Guid runId, string daemonInstanceId, int maxConcurrency,
+        CancellationToken cancellationToken = default)
+    {
+        var response = await SendCommandAsync("change-concurrency", new Dictionary<string, string>
+        {
+            ["operationId"] = runId.ToString(),
+            ["daemonInstanceId"] = daemonInstanceId,
+            ["maxConcurrency"] = maxConcurrency.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        }, TimeSpan.FromSeconds(10), cancellationToken);
+        if (!response.Success)
+            throw new DaemonCommandException(response.ErrorCode, response.RequiresLogin == true, SignInLostStageKey);
+    }
+
     public async Task<DaemonOperationPage> GetOperationAsync(Guid runId, string daemonInstanceId,
         int offset = 0, int limit = 100, CancellationToken cancellationToken = default)
     {
@@ -1762,8 +1793,12 @@ public abstract class DaemonClientBase : IDaemonClient
         if (cachedDepots is not null)
             parameters["cachedDepots"] = JsonSerializer.Serialize(cachedDepots, _jsonOptions);
         parameters["cachedApps"] = JsonSerializer.Serialize(options.CachedApps, _jsonOptions);
+        // A daemon that stopped reading would hold this Start, and the run it holds, until the session ends, so the
+        // send gives up 10 s after it began. The acknowledgment keeps its 30 s: the daemon answers a prefill only
+        // after any serialized command ahead of it.
         var response = await SendCoreAsync("prefill", parameters, TimeSpan.FromSeconds(30), cancellationToken,
-            commandId: runId.ToString(), expectedGeneration: generation);
+            commandId: runId.ToString(), expectedGeneration: generation,
+            sendExpiresAtUtc: CacheStatusClock.GetUtcNow() + TimeSpan.FromSeconds(10));
         if (!response.Success || response.RequiresLogin == true)
             return new PrefillResult
             {

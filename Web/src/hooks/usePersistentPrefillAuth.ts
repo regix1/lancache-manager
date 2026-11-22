@@ -17,6 +17,7 @@ import {
   consumePersistentLoginStartRequest,
   derivePersistentChallengeFlags,
   endPersistentLogin,
+  endPersistentLoginClock,
   ensurePersistentLoginTimeout,
   extractPersistentSessionId,
   getPersistentLoginEpoch,
@@ -129,7 +130,10 @@ export function usePersistentPrefillAuth(
   // doc comment. Recomputed each render from `stored.pendingChallenge`, which is cheap (a switch
   // over one string) and only actually changes reference when a new challenge is applied or the
   // store resets.
-  const challengeFlags = derivePersistentChallengeFlags(stored.pendingChallenge);
+  const challengeFlags = derivePersistentChallengeFlags(
+    stored.pendingChallenge,
+    stored.codeBoxOpen
+  );
 
   const [useManualCode, setUseManualCode] = useState(false);
   const [username, setUsername] = useState('');
@@ -141,10 +145,9 @@ export function usePersistentPrefillAuth(
   // The challenge-type flags (needsTwoFactor/waitingForMobileConfirmation/etc.) are now derived
   // read-only from `stored.pendingChallenge` (see derivePersistentChallengeFlags) instead of being
   // independently-settable store fields. SteamAuthModal only calls these two setters from its
-  // "switch to manual code entry" escape hatch, which it renders exclusively when `isPrefillMode`
-  // is false - every persistent-login caller of this hook always passes `isPrefillMode={true}`, so
-  // these are structurally unreachable here. Kept as no-ops only to satisfy the shared
-  // SteamAuthActions interface.
+  // "switch to manual code entry" button, after `switchToManualCode` below has already applied the
+  // held code ask to the store, which derives the same flags. So they stay no-ops, kept to satisfy
+  // the shared SteamAuthActions interface.
   const setNeedsTwoFactor = useCallback((_value: boolean) => undefined, []);
   const setWaitingForMobileConfirmation = useCallback((_value: boolean) => undefined, []);
 
@@ -405,6 +408,7 @@ export function usePersistentPrefillAuth(
         // login could go invisible forever - nothing else ever re-fetches this attempt's result
         // (diagnostic §3.2, wedge W1). Surface it as a real error instead so the card's existing
         // error alert shows it.
+        endPersistentLoginClock(service);
         fail(t('prefill.persistent.errors.noResult'));
         return null;
       } catch (err) {
@@ -436,10 +440,12 @@ export function usePersistentPrefillAuth(
           // the internal session id, so show a translated one instead. Deliberately no automatic
           // retry - the server already waits before refusing, so a click that gets here has
           // genuinely lost the race and the wait could be a long one.
+          endPersistentLoginClock(service);
           fail(t('prefill.persistent.loginBusy'));
           return null;
         }
         const message = getErrorMessage(err);
+        endPersistentLoginClock(service);
         fail(message);
         return null;
       }
@@ -522,13 +528,19 @@ export function usePersistentPrefillAuth(
     )
       return false;
     const attemptEpoch = getPersistentLoginEpoch(service);
-    const flags = derivePersistentChallengeFlags(stored.pendingChallenge);
+    const flags = derivePersistentChallengeFlags(stored.pendingChallenge, stored.codeBoxOpen);
 
     if (flags.needsTwoFactor) {
       if (!twoFactorCode.trim()) {
         fail(t('prefill.auth.errors.twoFactorRequired'));
         return false;
       }
+      // A code sent beside the phone approval that Steam refuses comes back as a new ask, which shows this.
+      if (getPersistentLoginState(service).codeBoxOpen)
+        updatePersistentLoginState(service, (current) => ({
+          ...current,
+          codeRejectedError: t('modals.steamAuth.errors.codeRejected')
+        }));
       return submit(twoFactorCode);
     }
 
@@ -625,6 +637,7 @@ export function usePersistentPrefillAuth(
     start,
     service,
     stored.authenticated,
+    stored.codeBoxOpen,
     stored.pendingChallenge,
     submit,
     submitChallenge,
@@ -632,6 +645,19 @@ export function usePersistentPrefillAuth(
     twoFactorCode,
     username
   ]);
+
+  // Opens the code box on the held ask; the daemon keeps waiting for the phone approval meanwhile.
+  const heldCode = challengeFlags.waitingForMobileConfirmation ? stored.phoneWaitCode : null;
+  const switchToManualCode = useCallback(() => {
+    const held = getPersistentLoginState(service).phoneWaitCode;
+    if (!held) return;
+    updatePersistentLoginState(service, (current) => ({
+      ...current,
+      phoneWaitCode: null,
+      codeBoxOpen: true
+    }));
+    applyChallenge(held);
+  }, [applyChallenge, service]);
 
   const state: PersistentPrefillAuthState = {
     loading: stored.loading,
@@ -642,7 +668,9 @@ export function usePersistentPrefillAuth(
     twoFactorCode,
     emailCode,
     authorizationCode,
-    error: stored.error,
+    // The sign-in window shows a refused code here too; the store keeps it apart from its own `error`, so the
+    // scheduled card's alert shows only a sign-in that failed.
+    error: stored.error ?? stored.refusedCodeError,
     authenticated: stored.authenticated,
     hasChallenge: stored.pendingChallenge !== null,
     dismissed: stored.dismissed
@@ -664,7 +692,8 @@ export function usePersistentPrefillAuth(
     submit,
     cancel,
     dismissModal,
-    resumeModal
+    resumeModal,
+    ...(heldCode ? { switchToManualCode } : {})
   };
 
   return { state, actions };

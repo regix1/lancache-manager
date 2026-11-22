@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
-import { compileToUrl, make, parseSource } from './transpile-module.mjs';
+import { hookStore, loadLifecycle, quietConsole, turn } from './component-hooks.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
+import { compileToUrl, inert, make } from './transpile-module.mjs';
 
 /**
  * A Retry in an error box stays busy until the read it stands for has answered. Three boxes start
@@ -24,128 +25,14 @@ import { compileToUrl, make, parseSource } from './transpile-module.mjs';
 
 const SESSION_PREFERENCES = 'src/components/features/user/SessionPreferences.tsx';
 const CLIENT_GROUPS = 'src/contexts/ClientGroupContext.tsx';
-const LOAD_LIFECYCLE = 'src/hooks/useLoadLifecycle.ts';
 const CLIENTS = 'src/components/features/management/sections/ClientsSection.tsx';
 const STORAGE = 'src/components/features/management/sections/StorageSection.tsx';
 const ERROR_BLOCK = 'src/components/ui/ErrorBlock.tsx';
 
 const { DEFAULT_PREFERENCES } = await import(await compileToUrl('../src/types/userPreferences.ts'));
 
-/** Every name `path` imports. */
-const importedNames = (path) =>
-  parseSource(path, typescript.ScriptKind.TSX)
-    .statements.filter(typescript.isImportDeclaration)
-    .flatMap((declaration) => {
-      const clause = declaration.importClause;
-      if (!clause || clause.isTypeOnly) return [];
-      const names = clause.name ? [clause.name.text] : [];
-      const bindings = clause.namedBindings;
-      if (bindings && typescript.isNamedImports(bindings))
-        names.push(
-          ...bindings.elements
-            .filter((element) => !element.isTypeOnly)
-            .map((element) => element.name.text)
-        );
-      return names;
-    });
-
-/**
- * An inert stand-in for an import the test does not bind: callable, any field of it is another
- * stand-in kept for the next read, it lists nothing and it is not a promise, so a component that
- * reads it draws without a crash and without sending anything.
- */
-const inert = () => {
-  const fields = new Map();
-  let result;
-  return new Proxy(() => undefined, {
-    get: (_target, key) => {
-      if (key === Symbol.iterator) return () => [][Symbol.iterator]();
-      if (key === Symbol.toPrimitive) return () => '';
-      if (key === 'length') return 0;
-      if (key === 'then' || key === '$$typeof') return undefined;
-      if (!fields.has(key)) fields.set(key, inert());
-      return fields.get(key);
-    },
-    apply: () => (result ??= inert()),
-    construct: () => inert()
-  });
-};
-
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-const turn = () => new Promise((resolve) => setImmediate(resolve));
-
-/** Whether a dependency list changed since the last render. */
-const changed = (previous, next) =>
-  !previous || !next || next.some((value, index) => !Object.is(value, previous[index]));
-
-/** One mounted component's hooks; `render` draws it and runs the effects whose dependencies moved. */
-const hookStore = () => {
-  const slots = [];
-  let cursor = 0;
-  let effects = [];
-  const hooks = {
-    useState: (initial) => {
-      const slot = (slots[cursor++] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => (slots[cursor++] ??= { current: initial }),
-    useMemo: (build, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!('value' in slot) || changed(slot.deps, deps)) {
-        slot.value = build();
-        slot.deps = deps;
-      }
-      return slot.value;
-    },
-    useCallback: (callback, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!slot.callback || changed(slot.deps, deps)) {
-        slot.callback = callback;
-        slot.deps = deps;
-      }
-      return slot.callback;
-    },
-    useEffect: (effect, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!slot.ran || changed(slot.deps, deps)) {
-        slot.ran = true;
-        slot.deps = deps;
-        effects.push({ slot, effect });
-      }
-    },
-    useId: () => {
-      cursor++;
-      return 'id';
-    }
-  };
-  hooks.useLayoutEffect = hooks.useEffect;
-  const render = (draw) => {
-    cursor = 0;
-    effects = [];
-    const tree = draw();
-    for (const { slot, effect } of effects) {
-      if (typeof slot.cleanup === 'function') slot.cleanup();
-      slot.cleanup = effect();
-    }
-    return tree;
-  };
-  return { hooks, render };
-};
-
 const Button = stub('Button');
+const SaveBar = stub('SaveBar');
 const ErrorBlockElement = stub('ErrorBlock');
 
 /** Reads the test answers when it chooses, oldest first. */
@@ -205,24 +92,31 @@ const mountWhole = (path, name, boxTitle, props, bindings) => {
     debounced.push(callback);
   };
   const translation = { t: (key) => key, i18n: { exists: () => false, language: 'en' } };
-  const Component = make(path, name, {
-    ...Object.fromEntries(importedNames(path).map((imported) => [imported, inert()])),
-    React: { ...React, ...store.hooks },
-    ...store.hooks,
-    useTranslation: () => translation,
-    useSignalR: () => signalR,
-    useTimeoutCallback: () => scheduleDebounced,
-    useReconnectRefetch: () => undefined,
-    getErrorMessage: (error) => error.message,
-    isAbortError: (error) => error?.name === 'AbortError',
-    ErrorBlock: ErrorBlockElement,
-    Button,
-    ...(typeof bindings === 'function' ? bindings(store.hooks) : bindings)
-  });
+  const Component = make(
+    path,
+    name,
+    withStubs(
+      path,
+      {
+        React: { ...React, ...store.hooks },
+        ...store.hooks,
+        useTranslation: () => translation,
+        useSignalR: () => signalR,
+        useTimeoutCallback: () => scheduleDebounced,
+        useReconnectRefetch: () => undefined,
+        getErrorMessage: (error) => error.message,
+        isAbortError: (error) => error?.name === 'AbortError',
+        ErrorBlock: ErrorBlockElement,
+        Button,
+        ...(typeof bindings === 'function' ? bindings(store.hooks) : bindings)
+      },
+      () => inert()
+    )
+  );
 
   // The error block drawn in the box, with its own state while the box stays drawn.
   let block = null;
-  const tree = () => store.render(() => Component(props));
+  const tree = () => store.draw(() => Component(props));
   const retry = () => {
     const box = elementsOf(tree()).find(
       (element) => element.type === ErrorBlockElement && element.props.title === boxTitle
@@ -235,18 +129,19 @@ const mountWhole = (path, name, boxTitle, props, bindings) => {
       const blockStore = hookStore();
       block = {
         blockStore,
-        component: make(ERROR_BLOCK, 'ErrorBlock', {
-          ...Object.fromEntries(
-            importedNames(ERROR_BLOCK).map((imported) => [imported, stub(imported)])
-          ),
-          React: { ...React, ...blockStore.hooks },
-          ...blockStore.hooks,
-          useConnectionLost: () => false,
-          Button
-        })
+        component: make(
+          ERROR_BLOCK,
+          'ErrorBlock',
+          withStubs(ERROR_BLOCK, {
+            React: { ...React, ...blockStore.hooks },
+            ...blockStore.hooks,
+            useConnectionLost: () => false,
+            Button
+          })
+        )
       };
     }
-    const drawn = block.blockStore.render(() => block.component(box.props));
+    const drawn = block.blockStore.draw(() => block.component(box.props));
     return (
       elementsOf(drawn).find(
         (element) => element.type === Button && element.props.children === 'common.retry'
@@ -279,19 +174,6 @@ const quietApi = (overrides) =>
     get: (target, key) => (key in target ? target[key] : () => new Promise(() => undefined))
   });
 
-const quietConsole = async (run) => {
-  const consoleError = console.error;
-  const consoleWarn = console.warn;
-  console.error = () => undefined;
-  console.warn = () => undefined;
-  try {
-    await run();
-  } finally {
-    console.error = consoleError;
-    console.warn = consoleWarn;
-  }
-};
-
 test('session preferences: a Retry clicked while a switch is saving stays busy until its read answers', async () => {
   await quietConsole(async () => {
     const reads = heldReads();
@@ -314,6 +196,7 @@ test('session preferences: a Retry clicked while a switch is saving stays busy u
         refreshRateOptions: [],
         useErrorHandler: () => ({ notifyError: () => undefined }),
         useDefaultGuestPreferences: () => ({ prefs: { allowedTimeFormats: [] } }),
+        SaveBar,
         ApiService: quietApi({
           getSessionPreferences: reads.start,
           saveSessionPreferences: writes.start,
@@ -342,10 +225,10 @@ test('session preferences: a Retry clicked while a switch is saving stays busy u
     sharpCorners.props.onChange('on');
     await pane.settle();
     const save = elementsOf(pane.tree()).find(
-      (element) => element.type === Button && element.props.children === 'common.save'
+      (element) => element.type === SaveBar && element.props.label === 'common.save'
     );
     assert.ok(save, 'the pane draws no Save button');
-    save.props.onClick();
+    save.props.onSave();
     await pane.settle();
     reads.out.shift().succeed({ ...DEFAULT_PREFERENCES });
     await pane.settle();
@@ -425,11 +308,20 @@ test('excluded clients and orphaned downloads: Retry stays busy when DownloadsRe
                 onSuccess: () => undefined
               },
               {
-                ApiService: quietApi({ getStatsExclusions: exclusionReads.start })
+                ApiService: quietApi({ getStatsExclusions: exclusionReads.start }),
+                // The nicknames and the known addresses have loaded; only the rule list fails.
+                useClientGroups: () => ({
+                  clientGroups: [],
+                  loading: false,
+                  error: null,
+                  deleteClientGroup: async () => undefined,
+                  refreshGroups: async () => undefined
+                }),
+                useKnownClientIps: () => ({ clientIps: [], loading: false })
               }
             ),
           exclusionReads,
-          { rules: [] },
+          { rules: [], prefillRunAddresses: [] },
           `excluded clients, ${order}`
         ))
       );
@@ -500,11 +392,7 @@ const mountNicknames = () => {
     useMockMode: () => ({ mockMode: false }),
     useManagerLoading: () => managerLoading,
     ClientGroupContext: { Provider: stub('ClientGroupContext') },
-    useLoadLifecycle: make(LOAD_LIFECYCLE, 'useLoadLifecycle', {
-      ...hooks,
-      getErrorMessage: (error) => error.message,
-      isAbortError: (error) => error?.name === 'AbortError'
-    }),
+    useLoadLifecycle: loadLifecycle(hooks),
     ApiService: quietApi({ getClientGroups: heldGroupsRead })
   });
   const list = mountWhole(CLIENT_GROUPS, 'ClientGroupProvider', null, {}, bindings);

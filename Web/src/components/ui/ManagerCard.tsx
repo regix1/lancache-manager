@@ -527,10 +527,10 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
     );
   }
   if (variant === 'text') {
-    return <p className="py-4 text-center text-sm text-themed-muted">{title}</p>;
+    return <p className="py-4 px-3 text-center text-sm text-themed-muted">{title}</p>;
   }
   return (
-    <div className="text-center py-8 text-themed-muted">
+    <div className="text-center py-8 px-3 text-themed-muted">
       {Icon && <Icon className="w-12 h-12 mx-auto mb-3 opacity-50" />}
       <div className="mb-2">{title}</div>
       {subtitle && <div className="text-xs">{subtitle}</div>}

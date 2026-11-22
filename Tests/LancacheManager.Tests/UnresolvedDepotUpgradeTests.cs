@@ -41,8 +41,8 @@ public sealed class UnresolvedDepotUpgradeTests
 
             await context.Database.MigrateAsync();
 
-            var rows = await context.CachedGameDetections.AsNoTracking().OrderBy(g => g.GameAppId).ToListAsync();
-            Assert.Equal(new long[] { 9001, 9002, 9003 }, rows.Select(g => g.GameAppId).ToArray());
+            var rows = await context.CachedGameDetections.AsNoTracking().OrderBy(g => g.SteamAppId).ToListAsync();
+            Assert.Equal(new long[] { 9001, 9002, 9003 }, rows.Select(g => g.SteamAppId).ToArray());
             Assert.True(rows[0].IsUnresolvedDepot);
             Assert.True(rows[1].IsUnresolvedDepot);
             Assert.False(rows[2].IsUnresolvedDepot);
@@ -51,7 +51,7 @@ public sealed class UnresolvedDepotUpgradeTests
                 "WHERE table_name = 'CachedGameDetections' AND column_name = 'IsUnresolvedDepot'").SingleAsync());
 
             var unknown = await GameCacheDetectionService.GetUnknownGamesCachedAsync(context);
-            Assert.Equal(new long[] { 9001, 9002 }, unknown.Select(g => g.GameAppId).OrderBy(id => id).ToArray());
+            Assert.Equal(new long[] { 9001, 9002 }, unknown.Select(g => g.SteamAppId).OrderBy(id => id).ToArray());
 
             // An incremental detection merges the stored rows back in; each must match its own row.
             var service = new GameCacheDetectionDataService(
@@ -60,8 +60,8 @@ public sealed class UnresolvedDepotUpgradeTests
             await service.SaveGamesAsync(rows.Select(service.ToGameCacheInfo).ToList(), incremental: true);
 
             await using var check = new AppDbContext(options);
-            var saved = await check.CachedGameDetections.AsNoTracking().OrderBy(g => g.GameAppId).ToListAsync();
-            Assert.Equal(new long[] { 9001, 9002, 9003 }, saved.Select(g => g.GameAppId).ToArray());
+            var saved = await check.CachedGameDetections.AsNoTracking().OrderBy(g => g.SteamAppId).ToListAsync();
+            Assert.Equal(new long[] { 9001, 9002, 9003 }, saved.Select(g => g.SteamAppId).ToArray());
             Assert.Equal(new[] { true, true, false }, saved.Select(g => g.IsUnresolvedDepot == true).ToArray());
         }
         finally

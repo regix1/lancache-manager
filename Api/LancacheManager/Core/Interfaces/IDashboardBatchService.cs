@@ -60,8 +60,8 @@ public interface IDashboardBatchService
     void InvalidateDetectionCache();
 
     /// <summary>
-    /// Invalidates every dashboard batch variant after a successful cache clear.
-    /// Cache totals and detection-derived slices can both change.
+    /// Expires every dashboard batch variant, live and fixed ranges, for a change that alters
+    /// cache totals and detection-derived slices in every range.
     /// </summary>
     void InvalidateAllCache();
 }

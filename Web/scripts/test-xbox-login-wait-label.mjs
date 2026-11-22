@@ -45,6 +45,7 @@ const modalUrl = await compileToUrl(
     '@hooks/useCopyFeedback': moduleUrl(
       'export const useCopyFeedback = () => [false, () => undefined];'
     ),
+    '@hooks/useHeldValue': await compileToUrl('../src/hooks/useHeldValue.ts', { react }),
     '@utils/clipboard': moduleUrl('export const copyText = async () => true;'),
     'react-i18next': moduleUrl(
       'export const useTranslation = () => ({ t: globalThis.xboxWaitLabelTest.translate });'

@@ -876,22 +876,22 @@ Returns the cached Epic game header image.
 Parameters: `epicAppId` (path): string, `version` (path): integer
 Response 200: no body
 
-### GET /api/game-images/name/{service}/{slug}/header
+### GET /api/game-images/key/{service}/{gameKey}/header
 
 Access: public
 
-Returns the cached banner image for a name-keyed service.
+Returns the cached banner image for a keyed service.
 
-Parameters: `service` (path): string, `slug` (path): string
+Parameters: `service` (path): string, `gameKey` (path): string
 Response 200: no body
 
-### GET /api/game-images/name/{service}/{slug}/header/{version}
+### GET /api/game-images/key/{service}/{gameKey}/header/{version}
 
 Access: public
 
-Returns the cached banner image for a name-keyed service.
+Returns the cached banner image for a keyed service.
 
-Parameters: `service` (path): string, `slug` (path): string, `version` (path): integer
+Parameters: `service` (path): string, `gameKey` (path): string, `version` (path): integer
 Response 200: no body
 
 ### GET /api/games/detect/active
@@ -969,7 +969,7 @@ Access: requires a signed-in session
 
 Starts a background count of the cache files a removal of this Epic game would delete.
 
-Parameters: `gameName` (path): string
+Parameters: `gameName` (path): string, `epicAppId` (query): string
 Response 202 (`OperationStartResponse`): `followUpWaiting?: boolean?`, `operationId?: string`, `status?: OperationStartStatus`, `skippedReason?: string?`
 
 ### POST /api/cache/count/game/named/{service}/{gameName}
@@ -1230,9 +1230,9 @@ Response 202 (`GameRemovalStartResponse`): `message?: string`, `operationId?: st
 
 Access: requires a signed-in session
 
-Removes an Epic game from the cache by name.
+Removes an Epic game from the cache by its Epic app id.
 
-Parameters: `gameName` (path): string, `scope`? (query): string
+Parameters: `gameName` (path): string, `scope`? (query): string, `epicAppId` (query): string
 Response 202 (`GameRemovalStartResponse`): `message?: string`, `operationId?: string`, `appId?: string`, `gameName?: string`, `status?: OperationStatus`
 
 ### DELETE /api/games/named/{service}/{gameName}
@@ -2684,7 +2684,7 @@ Access: requires a signed-in session
 Gets the default prefill panel settings.
 
 Parameters: `service`? (query): string
-Response 200 (`PrefillDefaultsResponse`): `operatingSystems?: string[]`, `maxConcurrency?: string`, `maxThreadLimit?: integer?`
+Response 200 (`PrefillDefaultsResponse`): `operatingSystems?: string[]`, `maxConcurrency?: string`, `maxThreadLimit?: integer?`, `autoMaxConcurrency?: integer`
 
 ### GET /api/system/refresh-rate
 
@@ -2913,11 +2913,10 @@ Response 200 (`GuestRefreshRateLockResponse`): `success?: boolean`, `locked?: bo
 
 Access: requires a signed-in session
 
-Updates the default prefill panel settings. `epicDefaultPrefillMaxConcurrency` is still accepted and
-stored, but nothing reads it: every service's prefill panel, Epic included, uses `maxConcurrency`.
+Updates the default prefill panel settings.
 
-Body (`SetPrefillDefaultsRequest`): `operatingSystems?: array?`, `maxConcurrency?: string?`, `epicDefaultPrefillMaxConcurrency?: string?`
-Response 200 (`PrefillDefaultsResponse`): `operatingSystems?: string[]`, `maxConcurrency?: string`, `maxThreadLimit?: integer?`
+Body (`SetPrefillDefaultsRequest`): `operatingSystems?: array?`, `maxConcurrency?: string?`
+Response 200 (`PrefillDefaultsResponse`): `operatingSystems?: string[]`, `maxConcurrency?: string`, `maxThreadLimit?: integer?`, `autoMaxConcurrency?: integer`
 
 ### PATCH /api/system/refresh-rate
 

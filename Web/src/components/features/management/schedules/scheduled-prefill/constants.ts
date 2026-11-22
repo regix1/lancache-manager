@@ -5,6 +5,7 @@ import type {
   ScheduledPrefillPreset,
   ScheduledPrefillServiceKey
 } from './types';
+import { MAX_THREAD_VALUE } from '@components/features/prefill/hooks/prefillConstants';
 
 export const SCHEDULED_PREFILL_SERVICE_RUN_ORDER = [
   'steam',
@@ -135,7 +136,7 @@ export const SCHEDULED_PREFILL_SUPPORTED_OPERATING_SYSTEMS: Record<
 
 export const SCHEDULED_PREFILL_MAX_CONCURRENCY_BOUNDS = {
   min: 1,
-  max: 256
+  max: MAX_THREAD_VALUE
 } as const;
 
 /**

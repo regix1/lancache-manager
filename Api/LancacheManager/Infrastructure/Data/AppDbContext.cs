@@ -22,13 +22,13 @@ public class AppDbContext : DbContext
     public DbSet<IdentityAuditEntry> IdentityAuditEntries { get; set; }
     public DbSet<ScheduleExecution> ScheduleExecutions { get; set; }
     public DbSet<Event> Events { get; set; }
-    public DbSet<EventDownload> EventDownloads { get; set; }
     public DbSet<ClientGroup> ClientGroups { get; set; }
     public DbSet<ClientGroupMember> ClientGroupMembers { get; set; }
     public DbSet<BannedPrefillUser> BannedPrefillUsers { get; set; }
     public DbSet<PrefillSession> PrefillSessions { get; set; }
     public DbSet<PrefillHistoryEntry> PrefillHistoryEntries { get; set; }
     public DbSet<PrefillRun> PrefillRuns => Set<PrefillRun>();
+    public DbSet<PrefillAddressProbe> PrefillAddressProbes => Set<PrefillAddressProbe>();
     public DbSet<PrefillCachedDepot> PrefillCachedDepots { get; set; }
     public DbSet<CacheSnapshot> CacheSnapshots { get; set; }
     public DbSet<EvictionScanCheckpoint> EvictionScanCheckpoints { get; set; }
@@ -63,6 +63,12 @@ public class AppDbContext : DbContext
             .HasIndex(d => new { d.ClientIp, d.Service, d.IsActive })
             .HasDatabaseName("IX_Downloads_Client_Service_Active");
 
+        // The prefill marking pass updates one run's rows by address, service and EndTimeUtc at or
+        // after the run's start; without this range each run reads every row of its address and service.
+        modelBuilder.Entity<Download>()
+            .HasIndex(d => new { d.ClientIp, d.Service, d.EndTimeUtc })
+            .HasDatabaseName("IX_Downloads_Client_Service_EndTime");
+
         modelBuilder.Entity<Download>()
             .HasIndex(d => d.StartTimeUtc)
             .HasDatabaseName("IX_Downloads_StartTime")
@@ -91,19 +97,29 @@ public class AppDbContext : DbContext
             .HasIndex(d => d.EpicAppId)
             .HasDatabaseName("IX_Downloads_EpicAppId");
 
-        // XboxProductId index for Xbox / Microsoft Store download resolution (metadata + art lookup)
+        // XboxAppId index for Xbox / Microsoft Store download resolution (metadata + art lookup)
         modelBuilder.Entity<Download>()
-            .HasIndex(d => d.XboxProductId)
-            .HasDatabaseName("IX_Downloads_XboxProductId");
+            .HasIndex(d => d.XboxAppId)
+            .HasDatabaseName("IX_Downloads_XboxAppId");
+
+        // BattleNetAppId index for the cached-apps check (a server-side EXISTS over Downloads)
+        modelBuilder.Entity<Download>()
+            .HasIndex(d => d.BattleNetAppId)
+            .HasDatabaseName("IX_Downloads_BattleNetAppId");
+
+        // RiotAppId index for the cached-apps check (a server-side EXISTS over Downloads)
+        modelBuilder.Entity<Download>()
+            .HasIndex(d => d.RiotAppId)
+            .HasDatabaseName("IX_Downloads_RiotAppId");
 
         // Every game removal reads Downloads by the game it is removing, several times over: the
         // depot lookup, the URL collection and the delete all filter on one of these two columns.
         // Without them Postgres reads the whole table for each of those, which is what a removal on
-        // a busy install spends its time doing. GameName is the name-keyed path (Blizzard, Riot,
-        // Xbox), GameAppId the Steam and Epic one.
+        // a busy install spends its time doing. GameName is the named path (Blizzard, Riot,
+        // Xbox), SteamAppId the Steam and Epic one.
         modelBuilder.Entity<Download>()
-            .HasIndex(d => d.GameAppId)
-            .HasDatabaseName("IX_Downloads_GameAppId");
+            .HasIndex(d => d.SteamAppId)
+            .HasDatabaseName("IX_Downloads_SteamAppId");
 
         modelBuilder.Entity<Download>()
             .HasIndex(d => d.GameName)
@@ -160,16 +176,16 @@ public class AppDbContext : DbContext
             .IsUnique();
 
         // CachedGameDetection indexes
-        // Composite unique index on (GameAppId, EpicAppId) - matches the FixEpicGameDetectionIndex
+        // Composite unique index on (SteamAppId, EpicAppId) - matches the FixEpicGameDetectionIndex
         // migration that is already applied to live databases. A single-column unique index on
-        // GameAppId would collapse every Epic AND named (Blizzard/Riot) game, since they all share
-        // GameAppId = 0. Steam rows are distinct by GameAppId; Epic rows by EpicAppId; named rows
+        // SteamAppId would collapse every Epic AND named (Blizzard/Riot) game, since they all share
+        // SteamAppId = 0. Steam rows are distinct by SteamAppId; Epic rows by EpicAppId; named rows
         // are (0, NULL) and coexist via PostgreSQL's NULLS-DISTINCT semantics. Identity-keyed
         // upserts in SaveGamesAsync prevent duplicate named rows; this index is non-load-bearing
-        // for named uniqueness but must stay composite so it never blocks GameAppId = 0 rows.
+        // for named uniqueness but must stay composite so it never blocks SteamAppId = 0 rows.
         modelBuilder.Entity<CachedGameDetection>()
-            .HasIndex(c => new { c.GameAppId, c.EpicAppId })
-            .HasDatabaseName("IX_CachedGameDetection_GameAppId_EpicAppId")
+            .HasIndex(c => new { c.SteamAppId, c.EpicAppId })
+            .HasDatabaseName("IX_CachedGameDetection_SteamAppId_EpicAppId")
             .IsUnique();
 
         modelBuilder.Entity<CachedGameDetection>()
@@ -303,6 +319,11 @@ public class AppDbContext : DbContext
             .Property(s => s.SessionType)
             .HasConversion(new Converters.LowercaseStringEnumConverter<SessionType>());
 
+        // Stored as its name, like IdentityAuditEntry.Event, so a row stays readable after a member is added.
+        modelBuilder.Entity<UserSession>()
+            .Property(s => s.SignInMethod)
+            .HasConversion<string>();
+
         // UserSession indexes
         modelBuilder.Entity<UserSession>()
             .HasIndex(s => s.SessionTokenHash)
@@ -364,33 +385,6 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<Event>()
             .HasIndex(e => e.EndTimeUtc)
             .HasDatabaseName("IX_Events_EndTimeUtc");
-
-        // EventDownload configuration - many-to-many junction table
-        modelBuilder.Entity<EventDownload>()
-            .HasIndex(ed => new { ed.EventId, ed.DownloadId })
-            .HasDatabaseName("IX_EventDownloads_EventId_DownloadId")
-            .IsUnique();
-
-        modelBuilder.Entity<EventDownload>()
-            .HasIndex(ed => ed.DownloadId)
-            .HasDatabaseName("IX_EventDownloads_DownloadId");
-
-        modelBuilder.Entity<EventDownload>()
-            .HasIndex(ed => ed.TaggedAtUtc)
-            .HasDatabaseName("IX_EventDownloads_TaggedAtUtc");
-
-        // Configure relationships
-        modelBuilder.Entity<EventDownload>()
-            .HasOne(ed => ed.Event)
-            .WithMany(e => e.EventDownloads)
-            .HasForeignKey(ed => ed.EventId)
-            .OnDelete(DeleteBehavior.Cascade);
-
-        modelBuilder.Entity<EventDownload>()
-            .HasOne(ed => ed.Download)
-            .WithMany()
-            .HasForeignKey(ed => ed.DownloadId)
-            .OnDelete(DeleteBehavior.Cascade);
 
         // ClientGroup configuration
         modelBuilder.Entity<ClientGroup>()
@@ -489,6 +483,13 @@ public class AppDbContext : DbContext
             .Property(r => r.Revision).IsConcurrencyToken();
         modelBuilder.Entity<PrefillRun>()
             .HasIndex(r => new { r.SessionId, r.CompletedAtUtc });
+        // The token is the run's id, written by the Rust log ingest, never generated here.
+        modelBuilder.Entity<PrefillAddressProbe>(probe =>
+        {
+            probe.ToTable("PrefillAddressProbes");
+            probe.HasKey(entry => entry.Token);
+            probe.Property(entry => entry.Token).ValueGeneratedNever();
+        });
         modelBuilder.Entity<PrefillHistoryEntry>()
             .HasOne(h => h.Run).WithMany().HasForeignKey(h => h.RunId)
             .OnDelete(DeleteBehavior.Cascade);

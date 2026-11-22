@@ -63,6 +63,10 @@ export interface PrefillRun {
     maxConcurrency: number;
     topCount?: number | null;
   };
+  // The request count the daemon runs now; 0 while unknown, after a restart or a failed change.
+  currentMaxConcurrency: number;
+  // Set only for a run on Auto: the most Auto may give it.
+  autoConcurrencyCap?: number | null;
   snapshot: {
     operationId: string;
     daemonInstanceId: string;
@@ -301,9 +305,11 @@ export function applyPrefillRunProgress(
       !isPrefillRunActive(run)
     )
       return run;
+    // A newer progress is the server's live state; it cleared its own recovering mark when it applied it.
     return {
       ...run,
       progress,
+      recovering: false,
       snapshot: {
         ...run.snapshot,
         sequence: progress.sequence,

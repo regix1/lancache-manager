@@ -265,14 +265,14 @@ public sealed class GameImagesControllerCacheContractTests
     }
 
     [Fact]
-    public async Task AvailableImages_ReportsTheSteamVersionForASteamFirstSlug_SoItsUrlIsSafeToPinAsync()
+    public async Task AvailableImages_ReportsTheSteamVersionForASteamFirstKey_SoItsUrlIsSafeToPinAsync()
     {
-        // Sea of Thieves is one of the 38 Xbox titles steam_fallback_appids.json maps to a Steam
-        // appId, so the name-keyed route serves Steam's header for it once one has been fetched.
-        const string slug = "sea-of-thieves";
+        // Sea of Thieves' Store product id is one of the Xbox keys steam_fallback_appids.json maps to
+        // a Steam appId, so the keyed route serves Steam's header for it once one has been fetched.
+        const string gameKey = "9P2N57MC619K";
         const string steamAppId = "1172620";
         var steamStoredAtUtc = new DateTime(2026, 8, 1, 12, 0, 0, DateTimeKind.Utc);
-        var slugStoredAtUtc = new DateTime(2026, 8, 1, 9, 30, 0, DateTimeKind.Utc);
+        var keyStoredAtUtc = new DateTime(2026, 8, 1, 9, 30, 0, DateTimeKind.Utc);
 
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"game-images-steam-first-{Guid.NewGuid():N}")
@@ -289,11 +289,11 @@ public sealed class GameImagesControllerCacheContractTests
             },
             new GameImage
             {
-                AppId = slug,
+                AppId = gameKey,
                 Service = "xbox",
                 ImageData = [9, 9, 9],
                 ContentType = "image/jpeg",
-                FetchedAtUtc = slugStoredAtUtc
+                FetchedAtUtc = keyStoredAtUtc
             });
         await context.SaveChangesAsync();
 
@@ -317,32 +317,32 @@ public sealed class GameImagesControllerCacheContractTests
             Assert.IsType<OkObjectResult>(
                 (await controller.GetAvailableImageIdsAsync(CancellationToken.None)).Result).Value);
 
-        // The version advertised for the slug has to be the one the bytes behind it were stored at.
+        // The version advertised for the key has to be the one the bytes behind it were stored at.
         // Advertising the Xbox row's own timestamp instead puts a number in the URL that the served
         // Steam bytes never had, and the two landing in the same second would then be read as "this
         // URL is current" and cached for a year holding art that was never behind it.
-        var advertised = Assert.Contains(slug, (IDictionary<string, long>)listed.Images);
+        var advertised = Assert.Contains(gameKey, (IDictionary<string, long>)listed.Images["xbox"]);
         Assert.Equal(new DateTimeOffset(steamStoredAtUtc).ToUnixTimeSeconds(), advertised);
-        Assert.NotEqual(new DateTimeOffset(slugStoredAtUtc).ToUnixTimeSeconds(), advertised);
+        Assert.NotEqual(new DateTimeOffset(keyStoredAtUtc).ToUnixTimeSeconds(), advertised);
 
         // And because it is that row's own version, the URL the frontend builds from it is the one
         // the browser is allowed to keep.
         Assert.IsType<FileContentResult>(
-            await controller.GetNameKeyedHeaderImageAsync("xbox", slug, advertised, CancellationToken.None));
+            await controller.GetKeyedHeaderImageAsync("xbox", gameKey, advertised, CancellationToken.None));
         Assert.Equal(
             "public, max-age=31536000, immutable",
             controller.Response.Headers["Cache-Control"].ToString());
     }
 
     [Fact]
-    public async Task AvailableImages_AdvertisesASteamFirstSlugThatHasNoRowOfItsOwnAsync()
+    public async Task AvailableImages_AdvertisesASteamFirstKeyThatHasNoRowOfItsOwnAsync()
     {
         // Minecraft Dungeons is Steam-first with NO Xbox row and no embedded banner, so neither the
         // stored-row pass nor the curated pass reaches it, yet the serve route answers it from Steam's
-        // header. The row that decides whether to draw a banner asks by SLUG, so leaving the slug out
+        // header. The row that decides whether to draw a banner asks by KEY, so leaving the key out
         // read as "no artwork" for a game the server was serving perfectly well. Its Steam id was
         // advertised the whole time, which is why only some Xbox games lost their art.
-        const string slug = "minecraft-dungeons";
+        const string gameKey = "9N8NJ74FZTG9";
         const string steamAppId = "1672970";
         var steamStoredAtUtc = new DateTime(2026, 8, 3, 7, 15, 0, DateTimeKind.Utc);
 
@@ -380,26 +380,103 @@ public sealed class GameImagesControllerCacheContractTests
             Assert.IsType<OkObjectResult>(
                 (await controller.GetAvailableImageIdsAsync(CancellationToken.None)).Result).Value);
 
-        // Advertised by slug, at the version of the bytes actually served.
-        var advertised = Assert.Contains(slug, (IDictionary<string, long>)listed.Images);
+        // Advertised by key, at the version of the bytes actually served.
+        var advertised = Assert.Contains(gameKey, (IDictionary<string, long>)listed.Images["xbox"]);
         Assert.Equal(new DateTimeOffset(steamStoredAtUtc).ToUnixTimeSeconds(), advertised);
 
         // And the route really does serve it, so the advertisement is not a promise nothing keeps.
         Assert.IsType<FileContentResult>(
-            await controller.GetNameKeyedHeaderImageAsync("xbox", slug, advertised, CancellationToken.None));
+            await controller.GetKeyedHeaderImageAsync("xbox", gameKey, advertised, CancellationToken.None));
+    }
+
+    /// <summary>
+    /// An id only names a game together with its store. An Epic app id equal to a Blizzard product
+    /// code must not make the Blizzard game's banner look stored, or the other way round.
+    /// </summary>
+    [Fact]
+    public async Task AvailableImages_GroupsIdsByServiceSoOneIdInTwoStoresKeepsBothBannersAsync()
+    {
+        var epicStoredAtUtc = new DateTime(2026, 8, 5, 10, 0, 0, DateTimeKind.Utc);
+        await using var context = EmbeddedBannerVersionTests.CreateContext();
+        context.GameImages.AddRange(
+            new GameImage { AppId = "wow", Service = "epicgames", ImageData = ArtBytes, FetchedAtUtc = epicStoredAtUtc },
+            new GameImage { AppId = "pro2x", Service = "epicgames", ImageData = ArtBytes, FetchedAtUtc = epicStoredAtUtc });
+        await context.SaveChangesAsync();
+        var controller = EmbeddedBannerVersionTests.CreateController(context);
+
+        var listed = Assert.IsType<AvailableGameImagesResponse>(
+            Assert.IsType<OkObjectResult>(
+                (await controller.GetAvailableImageIdsAsync(CancellationToken.None)).Result).Value);
+
+        Assert.Equal(new DateTimeOffset(epicStoredAtUtc).ToUnixTimeSeconds(), listed.Images["epicgames"]["wow"]);
+        Assert.Equal(new DateTimeOffset(epicStoredAtUtc).ToUnixTimeSeconds(), listed.Images["epicgames"]["pro2x"]);
+        Assert.True(listed.Images["blizzard"]["wow"] < 0, "the shipped World of Warcraft banner is not versioned as a shipped banner");
+        Assert.False(listed.Images.TryGetValue("xbox", out var xbox)
+            && (xbox.ContainsKey("wow") || xbox.ContainsKey("pro2x")));
+    }
+
+    [Fact]
+    public async Task AvailableImages_ListsNoEpicAppIdFromTheSteamListAsync()
+    {
+        // Cyberpunk 2077's Epic app id is in the Steam list, and its Steam header is stored. The Epic
+        // route serves an Epic game from its own row, so the Steam list must not advertise its id.
+        await using var context = EmbeddedBannerVersionTests.CreateContext();
+        context.GameImages.Add(
+            new GameImage { AppId = "1091500", Service = "steam", ImageData = ArtBytes, FetchedAtUtc = StoredAtUtc });
+        await context.SaveChangesAsync();
+        var controller = EmbeddedBannerVersionTests.CreateController(context);
+
+        var listed = Assert.IsType<AvailableGameImagesResponse>(
+            Assert.IsType<OkObjectResult>(
+                (await controller.GetAvailableImageIdsAsync(CancellationToken.None)).Result).Value);
+
+        Assert.DoesNotContain("epic", listed.Images.Keys);
+        Assert.DoesNotContain(listed.Images.Values, set => set.ContainsKey("Ginger"));
+    }
+
+    /// <summary>
+    /// A game whose key the Steam list names shows Steam's header even when its own store's art is
+    /// stored or shipped; a key the list does not name shows its own art.
+    /// </summary>
+    [Fact]
+    public async Task KeyRoute_ServesSteamFirstForAListedKeyAndTheOwnArtForAnUnlistedOneAsync()
+    {
+        var haloSteam = Enumerable.Repeat((byte)0x01, 6000).ToArray();
+        var overwatchSteam = Enumerable.Repeat((byte)0x02, 6000).ToArray();
+        var haloXbox = Enumerable.Repeat((byte)0x03, 6000).ToArray();
+        var unlistedXbox = Enumerable.Repeat((byte)0x04, 6000).ToArray();
+        await using var context = EmbeddedBannerVersionTests.CreateContext();
+        context.GameImages.AddRange(
+            new GameImage { AppId = "1240440", Service = "steam", ImageData = haloSteam, FetchedAtUtc = StoredAtUtc },
+            new GameImage { AppId = "2357570", Service = "steam", ImageData = overwatchSteam, FetchedAtUtc = StoredAtUtc },
+            // Halo Infinite's Store product id, which the Steam list names.
+            new GameImage { AppId = "9NP1P1WFS0LB", Service = "xbox", ImageData = haloXbox, FetchedAtUtc = StoredAtUtc },
+            new GameImage { AppId = "9NUNLISTED00", Service = "xbox", ImageData = unlistedXbox, FetchedAtUtc = StoredAtUtc });
+        await context.SaveChangesAsync();
+        var controller = EmbeddedBannerVersionTests.CreateController(context);
+
+        async Task<byte[]> ServedAsync(string service, string gameKey) =>
+            Assert.IsType<FileContentResult>(
+                await controller.GetKeyedHeaderImageAsync(service, gameKey, null, CancellationToken.None)).FileContents;
+
+        Assert.Equal(haloSteam, await ServedAsync("xbox", "9NP1P1WFS0LB"));
+        Assert.Equal(unlistedXbox, await ServedAsync("xbox", "9NUNLISTED00"));
+        // Overwatch ships a banner too, and Steam's header still comes first.
+        Assert.True(BannerSource.TryGetEmbeddedBytes("embedded://overwatch", out _, out _));
+        Assert.Equal(overwatchSteam, await ServedAsync("blizzard", "pro"));
     }
 
     /// <summary>
     /// A curated banner with no row is versioned by the cache generation, and a row's version is the
     /// second its bytes were stored. Both were unix seconds, so they could land on the same number,
-    /// and then a slug that gains a row in the second the generation moved keeps the URL a browser
+    /// and then a key that gains a row in the second the generation moved keeps the URL a browser
     /// was already told to hold for a year. The sign is what keeps the two apart, so the sign is what
-    /// this asserts: the rowless slug's version is negative and no row's version can be.
+    /// this asserts: the rowless key's version is negative and no row's version can be.
     /// </summary>
     [Fact]
-    public async Task AvailableImages_VersionsARowlessCuratedSlugOutsideTheRangeAnyRowCanOccupyAsync()
+    public async Task AvailableImages_VersionsARowlessCuratedKeyOutsideTheRangeAnyRowCanOccupyAsync()
     {
-        var slug = NameKeyedBannerSource.EmbeddedBannerSlugs().First();
+        var (service, gameKey) = BannerSource.EmbeddedBannerKeys().First();
 
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"game-images-embedded-{Guid.NewGuid():N}")
@@ -430,16 +507,16 @@ public sealed class GameImagesControllerCacheContractTests
             Assert.IsType<OkObjectResult>(
                 (await controller.GetAvailableImageIdsAsync(CancellationToken.None)).Result).Value);
 
-        var embedded = Assert.Contains(slug, (IDictionary<string, long>)listed.Images);
-        var row = Assert.Contains("730", (IDictionary<string, long>)listed.Images);
+        var embedded = Assert.Contains(gameKey, (IDictionary<string, long>)listed.Images[service]);
+        var row = Assert.Contains("730", (IDictionary<string, long>)listed.Images["steam"]);
 
-        Assert.True(embedded < 0, $"the rowless curated slug reported {embedded}, which a row could also report");
+        Assert.True(embedded < 0, $"the rowless curated key reported {embedded}, which a row could also report");
         Assert.True(row > 0, $"a stored row reported {row}, which is inside the range reserved for rowless banners");
         Assert.NotEqual(row, embedded);
 
         // The header route has to agree, or the version it hands out is not the one it checks.
         Assert.IsType<FileContentResult>(
-            await controller.GetNameKeyedHeaderImageAsync("blizzard", slug, embedded, CancellationToken.None));
+            await controller.GetKeyedHeaderImageAsync(service, gameKey, embedded, CancellationToken.None));
         Assert.Equal(
             "public, max-age=31536000, immutable",
             controller.Response.Headers["Cache-Control"].ToString());
@@ -510,7 +587,7 @@ public sealed class GameImagesControllerCacheContractTests
                  {
                      nameof(GameImagesController.GetHeaderImageAsync),
                      nameof(GameImagesController.GetEpicHeaderImageAsync),
-                     nameof(GameImagesController.GetNameKeyedHeaderImageAsync)
+                     nameof(GameImagesController.GetKeyedHeaderImageAsync)
                  })
         {
             var templates = typeof(GameImagesController)

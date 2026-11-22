@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
-import { make, parseSource } from './transpile-module.mjs';
+import { turn } from './component-hooks.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
+import { make } from './transpile-module.mjs';
 
 /**
  * Turning mock mode off in Settings starts a real client-hostname read, which waits on reverse DNS
@@ -20,31 +21,6 @@ const HOSTNAMES = 'src/contexts/ClientHostnameContext.tsx';
 const LAN_ADDRESS = '192.168.1.40';
 const LAN_HOSTNAME = 'living-room-pc.lan';
 const FAILURE = 'Reverse lookup failed';
-
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-const importedNames = parseSource(HOSTNAMES, typescript.ScriptKind.TSX)
-  .statements.filter(typescript.isImportDeclaration)
-  .flatMap((declaration) => {
-    const clause = declaration.importClause;
-    if (!clause || clause.isTypeOnly) return [];
-    const names = clause.name ? [clause.name.text] : [];
-    const bindings = clause.namedBindings;
-    if (bindings && typescript.isNamedImports(bindings))
-      names.push(
-        ...bindings.elements
-          .filter((element) => !element.isTypeOnly)
-          .map((element) => element.name.text)
-      );
-    return names;
-  });
-
-const turn = () => new Promise((resolve) => setImmediate(resolve));
 
 const changed = (previous, next) =>
   !previous || !next || next.some((value, index) => !Object.is(value, previous[index]));
@@ -104,7 +80,7 @@ const mountHostnames = () => {
   const reads = [];
   const mock = { mockMode: true };
   const Hostnames = make(HOSTNAMES, 'ClientHostnameProvider', {
-    ...Object.fromEntries(importedNames.map((name) => [name, stub(name)])),
+    ...withStubs(HOSTNAMES, {}),
     React: { ...React, ...hooks },
     ...hooks,
     ApiService: {

@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  builtAppOrigin,
-  fakeHub,
-  server,
-  settle,
-  translator,
-  withBrowser
-} from './transpile-module.mjs';
+import { openUsers } from './tab-page.mjs';
+import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium at 390 by 844 with every API answer
 // faked, signed in as the primary admin on the Users page with ten guests and four other accounts
@@ -227,36 +221,7 @@ const answers = () => {
   };
 };
 
-/** Opens the Users page at 390 by 844 and waits for its list. */
-const openUsers = async (browser) => {
-  const context = await browser.newContext({
-    viewport: { width: 390, height: 844 },
-    timezoneId: 'UTC',
-    colorScheme: 'dark'
-  });
-  await context.addInitScript(() => {
-    globalThis.localStorage.setItem('lancache_language', 'en');
-  });
-  const page = await context.newPage();
-  await page.route('**/*', server(answers()));
-  await fakeHub(page);
-  await page.goto(`${builtAppOrigin}/`);
-  // The app listens for its tab links once it has mounted, so the link is sent until the page shows.
-  await page.waitForFunction(
-    () => {
-      globalThis.dispatchEvent(
-        new globalThis.CustomEvent('navigate-to-tab', { detail: { tab: 'users' } })
-      );
-      return globalThis.document.querySelector('.users-split ul.users-rows--people > li') !== null;
-    },
-    undefined,
-    { polling: 250 }
-  );
-  await page.evaluate(settle);
-  return { context, page };
-};
-
-const rowSelector = '.users-split .users-rows li > button';
+const rowSelector = '.split-view .list-rows li > button';
 
 /**
  * Runs in the page. Scrolls the page as far down as it goes while the list row at `index` still
@@ -298,13 +263,13 @@ const detailTop = (backLabel) => {
       (rect) => rect.height > 0 && rect.top <= 0.5 && rect.height < globalThis.innerHeight / 2
     )
     .reduce((lowest, rect) => Math.max(lowest, Math.round(rect.bottom)), 0);
-  const back = [...document.querySelectorAll('.users-detail-pane button')].find(
+  const back = [...document.querySelectorAll('.split-view-detail button')].find(
     (button) => (button.textContent ?? '').trim() === backLabel
   );
   return {
     shownFrom: pinnedBottom,
     shownTo: globalThis.innerHeight,
-    name: read(document.querySelector('.users-detail-pane .users-pane-head__title')),
+    name: read(document.querySelector('.split-view-detail .pane-head__title')),
     back: read(back ?? null)
   };
 };
@@ -330,7 +295,11 @@ test(
       const backLabel = translate('user.panes.list.back');
       const problems = [];
       const scrolls = [];
-      const { context, page } = await openUsers(browser);
+      const { context, page } = await openUsers(browser, {
+        width: 390,
+        language: 'en',
+        route: server(answers())
+      });
       try {
         const rowCount = await page.locator(rowSelector).count();
         for (let index = 0; index < rowCount; index += 1) {

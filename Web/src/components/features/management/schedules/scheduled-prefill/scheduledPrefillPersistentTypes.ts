@@ -2,6 +2,7 @@ import type {
   PersistentIntegrationLoginAvailability,
   PersistentPrefillContainerDto
 } from '@components/features/prefill/persistentPrefillTypes';
+import type { FailureAttempt } from '@utils/failureAttempt';
 import type { ScheduledPrefillServiceKey } from './types';
 
 export type ScheduledPrefillPersistentAction =
@@ -30,9 +31,11 @@ export interface ScheduledPrefillPersistentCardProps {
   listFailed: boolean;
   /** Set until the dialog closes after a login succeeded, to show the logged-in note. */
   justLoggedIn: boolean;
+  /** True while this service's sign-in dialog is open over the card; it shows the sign-in failure. */
+  loginDialogOpen: boolean;
   /** The last Start, Stop, Log in or Log out error for this service. */
-  actionError?: string;
-  integrationLoginError?: string;
+  actionError?: FailureAttempt;
+  integrationLoginError?: FailureAttempt;
   authenticating?: boolean;
   integrationLoginAvailability?: PersistentIntegrationLoginAvailability;
   integrationLoginAvailabilityLoading?: boolean;

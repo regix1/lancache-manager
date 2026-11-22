@@ -7,6 +7,7 @@ import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import type { DaemonSessionTerminatedEvent } from '@contexts/SignalRContext/types';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { getErrorMessage, isAbortError } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import {
   dropUnlistedFinishedRuns,
   isPrefillRunActive,
@@ -77,18 +78,20 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
   const [loadingIntegrationLoginAvailability, setLoadingIntegrationLoginAvailability] =
     useState(false);
   const [integrationLoginErrors, setIntegrationLoginErrors] = useState<
-    Partial<Record<ScheduledPrefillServiceKey, string>>
+    Partial<Record<ScheduledPrefillServiceKey, FailureAttempt>>
   >({});
   const [integrationLoginErrorsIdentity, setIntegrationLoginErrorsIdentity] = useState('');
   const integrationLoginErrorsIdentityRef = useRef('');
   integrationLoginErrorsIdentityRef.current = integrationLoginErrorsIdentity;
-  const [persistentError, setPersistentError] = useState<string | null>(null);
+  const [persistentError, setPersistentError] = useState<FailureAttempt | null>(null);
   const [actions, setActions] = useState<
     Partial<Record<ScheduledPrefillServiceKey, ScheduledPrefillPersistentActionState['action']>>
   >({});
   const [cancelingRunIds, setCancelingRunIds] = useState<string[]>([]);
   const cancelingRunsRef = useRef(new Set<string>());
-  const [runErrors, setRunErrors] = useState<Record<string, string>>({});
+  const [endingRunIds, setEndingRunIds] = useState<string[]>([]);
+  const endingRunsRef = useRef(new Set<string>());
+  const [runErrors, setRunErrors] = useState<Record<string, FailureAttempt | null>>({});
 
   const [persistentLoginTarget, setPersistentLoginTarget] =
     useState<ScheduledPrefillServiceKey | null>(null);
@@ -178,7 +181,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
               !request.again &&
               !isAbortError(error)
             ) {
-              setPersistentError(getErrorMessage(error));
+              setPersistentError(failedAttempt(getErrorMessage(error)));
             }
           } finally {
             for (const resolve of readers) resolve(listed);
@@ -269,7 +272,8 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
             const next =
               integrationLoginErrorsIdentityRef.current === requestIdentity ? { ...current } : {};
             for (const entry of availability) {
-              if ('error' in entry) next[entry.serviceKey] = entry.error;
+              if (entry.error !== undefined)
+                next[entry.serviceKey] = failedAttempt(entry.error)(next[entry.serviceKey] ?? null);
               else delete next[entry.serviceKey];
             }
             return next;
@@ -279,11 +283,11 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
         }
       } catch (error: unknown) {
         if (!isAbortError(error) && isCurrent()) {
-          setIntegrationLoginErrors(
+          setIntegrationLoginErrors((current) =>
             Object.fromEntries(
               SCHEDULED_PREFILL_ACCOUNT_SERVICE_IDS.map((serviceKey) => [
                 serviceKey,
-                getErrorMessage(error)
+                failedAttempt(getErrorMessage(error))(current[serviceKey] ?? null)
               ])
             )
           );
@@ -334,7 +338,10 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
       const storeSession =
         getPersistentLoginState(serviceId).sessionId ??
         getPersistentLoginStartRequest(serviceId)?.sessionId;
-      if (storeSession === admitted.sessionId) resetPersistentLoginState(serviceId);
+      // A store pinned to no session holds only an ended attempt's failure, which belongs to the
+      // account that is leaving.
+      if (!storeSession || storeSession === admitted.sessionId)
+        resetPersistentLoginState(serviceId);
       login.current = null;
       setPersistentLoginTarget((current) => (current === admitted.serviceKey ? null : current));
     }
@@ -586,7 +593,9 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
     );
   });
 
-  const [errors, setErrors] = useState<Partial<Record<ScheduledPrefillServiceKey, string>>>({});
+  const [errors, setErrors] = useState<Partial<Record<ScheduledPrefillServiceKey, FailureAttempt>>>(
+    {}
+  );
   // Which action wrote each entry in `errors`, so a Services row shows only its own Start failure.
   const [errorActions, setErrorActions] = useState<
     Partial<Record<ScheduledPrefillServiceKey, ScheduledPrefillPersistentActionState['action']>>
@@ -715,7 +724,9 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
       const failed = current();
       setErrors((previous) => ({
         ...previous,
-        [serviceKey]: failed ? getErrorMessage(error) : undefined
+        [serviceKey]: failed
+          ? failedAttempt(getErrorMessage(error))(previous[serviceKey] ?? null)
+          : undefined
       }));
       setErrorActions((previous) => ({ ...previous, [serviceKey]: failed ? action : undefined }));
     } finally {
@@ -758,7 +769,12 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
       const serviceId = getPersistentServiceId(serviceKey);
       if (hasActivePersistentLogin(serviceId)) {
         const canceled = await endPersistentLogin(serviceId, container.sessionId);
-        if (!canceled) throw new Error(t('prefill.persistent.cancelLoginFailed'));
+        if (!canceled) {
+          // The sign-in is over on this card either way, so the Logout's failure replaces its
+          // last failure.
+          if (current()) resetPersistentLoginState(serviceId);
+          throw new Error(t('prefill.persistent.cancelLoginFailed'));
+        }
       } else {
         const { forgotten } = await ApiService.logoutPersistentPrefillContainer(
           serviceId,
@@ -893,7 +909,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
 
     try {
       await ApiService.cancelPersistentPrefill(serviceId, container.sessionId, runId);
-      setRunErrors((errors) => ({ ...errors, [runId]: '' }));
+      setRunErrors((errors) => ({ ...errors, [runId]: null }));
       setPersistentContainers(
         (current) =>
           current?.map((item) =>
@@ -909,10 +925,49 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
       );
       await loadPersistentContainers();
     } catch (error: unknown) {
-      setRunErrors((errors) => ({ ...errors, [runId]: getErrorMessage(error) }));
+      setRunErrors((errors) => ({
+        ...errors,
+        [runId]: failedAttempt(getErrorMessage(error))(errors[runId] ?? null)
+      }));
     } finally {
       cancelingRunsRef.current.delete(runId);
       setCancelingRunIds([...cancelingRunsRef.current]);
+    }
+  };
+
+  // Ends a run the server still shows reconnecting. A recorded cancel does not stop it: that run
+  // still needs ending by hand.
+  const handleEndReconnectingRun = async (
+    serviceKey: ScheduledPrefillServiceKey,
+    runId: string
+  ) => {
+    const serviceId = getPersistentServiceId(serviceKey);
+    const container = persistentContainerByService.get(serviceId);
+    const run = container?.runs?.find((item) => item.runId === runId);
+    if (
+      !container?.isRunning ||
+      !run ||
+      !isPrefillRunActive(run) ||
+      !run.recovering ||
+      endingRunsRef.current.has(runId)
+    ) {
+      return;
+    }
+    endingRunsRef.current.add(runId);
+    setEndingRunIds([...endingRunsRef.current]);
+
+    try {
+      await ApiService.endReconnectingPersistentRun(serviceId, container.sessionId, runId);
+      setRunErrors((errors) => ({ ...errors, [runId]: null }));
+      await loadPersistentContainers();
+    } catch (error: unknown) {
+      setRunErrors((errors) => ({
+        ...errors,
+        [runId]: failedAttempt(getErrorMessage(error))(errors[runId] ?? null)
+      }));
+    } finally {
+      endingRunsRef.current.delete(runId);
+      setEndingRunIds([...endingRunsRef.current]);
     }
   };
 
@@ -951,6 +1006,8 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
     handlePersistentLogin,
     handleCancelPersistentDownload,
     cancelingRunIds,
+    handleEndReconnectingRun,
+    endingRunIds,
     runErrors,
     clearLogins,
     privateAvailabilityIdentity

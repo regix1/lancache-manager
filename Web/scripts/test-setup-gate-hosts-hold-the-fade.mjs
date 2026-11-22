@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
-import { make, parseSource } from './transpile-module.mjs';
+import { turn } from './component-hooks.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
+import { make } from './transpile-module.mjs';
 
 /**
  * Every full-screen gate fades out when its task succeeds: the sign-in card once the browser signs
@@ -16,33 +17,6 @@ import { make, parseSource } from './transpile-module.mjs';
  * Every component they draw is a stub, and the test reads the props each gate is drawn with. The
  * fade is a hook that keeps a closed gate present until the test lets the fade end.
  */
-
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-/** Every name `path` imports, so a stub stands in for any the test does not bind itself. */
-const importedNames = (path) =>
-  parseSource(path)
-    .statements.filter(typescript.isImportDeclaration)
-    .flatMap((declaration) => {
-      const clause = declaration.importClause;
-      if (!clause || clause.isTypeOnly) return [];
-      const names = clause.name ? [clause.name.text] : [];
-      const bindings = clause.namedBindings;
-      if (bindings && typescript.isNamedImports(bindings))
-        names.push(
-          ...bindings.elements
-            .filter((element) => !element.isTypeOnly)
-            .map((element) => element.name.text)
-        );
-      return names;
-    });
-
-const turn = () => new Promise((resolve) => setImmediate(resolve));
 
 /** A hook store for one component, with a fade hook whose closed gates stay until `endFades`. */
 const hookStore = () => {
@@ -146,7 +120,7 @@ const mountApp = async (auth, setupStatus) => {
   const store = hookStore();
   const signalR = { on: () => undefined, off: () => undefined, isConnected: true };
   const AppContent = make('src/App.tsx', 'AppContent', {
-    ...Object.fromEntries(importedNames('src/App.tsx').map((name) => [name, stub(name)])),
+    ...withStubs('src/App.tsx', {}),
     React: { ...React, ...store.hooks },
     ...store.hooks,
     useExitPresence: store.useExitPresence,
@@ -317,7 +291,7 @@ const mountSetupGates = (auth, setup) => {
     useState: store.hooks.useState
   });
   const AppSetup = make(SETUP_GATES, 'AppSetup', {
-    ...Object.fromEntries(importedNames(SETUP_GATES).map((name) => [name, stub(name)])),
+    ...withStubs(SETUP_GATES, {}),
     React: { ...React, ...store.hooks },
     ...store.hooks,
     useExitPresence: store.useExitPresence,

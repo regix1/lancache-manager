@@ -14,6 +14,7 @@ import ApiService from '@services/api.service';
 import { API_BASE } from '@utils/constants';
 import { validateAccountCredentials } from '@utils/accountCredentials';
 import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 
 interface FormState {
   username: string;
@@ -59,7 +60,9 @@ export const AdminAccountStep: React.FC = () => {
     apiKey: null
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<FailureAttempt | null>(null);
+  // Moves on every check of the fields, so a check that fails the same way again is read out.
+  const [checkAttempt, setCheckAttempt] = useState(0);
   const [accountCreated, setAccountCreated] = useState(false);
 
   const validateForm = useCallback((): boolean => {
@@ -78,6 +81,7 @@ export const AdminAccountStep: React.FC = () => {
     };
 
     setErrors(newErrors);
+    setCheckAttempt((attempt) => attempt + 1);
     return Object.values(newErrors).every((error) => error === null);
   }, [form, t]);
 
@@ -96,7 +100,6 @@ export const AdminAccountStep: React.FC = () => {
     }
 
     setIsSubmitting(true);
-    setSubmitError(null);
 
     try {
       const response = await fetch(
@@ -114,7 +117,7 @@ export const AdminAccountStep: React.FC = () => {
       // The endpoint permits five attempts a minute per address, and a throttled request carries
       // no body at all, so parsing it as JSON would report a syntax error instead of the wait.
       if (response.status === 429) {
-        setSubmitError(t('initialization.adminAccount.errors.tooManyAttempts'));
+        setSubmitError(failedAttempt(t('initialization.adminAccount.errors.tooManyAttempts')));
         return;
       }
 
@@ -135,17 +138,19 @@ export const AdminAccountStep: React.FC = () => {
         // sentence. A body with no key (a framework exception in Development) gets this screen's
         // own sentence.
         setSubmitError(
-          data.stageKey
-            ? t(data.stageKey, data.context ?? undefined)
-            : t(
-                recovering
-                  ? 'initialization.adminAccount.errors.recoverFailed'
-                  : 'initialization.adminAccount.errors.createFailed'
-              )
+          failedAttempt(
+            data.stageKey
+              ? t(data.stageKey, data.context ?? undefined)
+              : t(
+                  recovering
+                    ? 'initialization.adminAccount.errors.recoverFailed'
+                    : 'initialization.adminAccount.errors.createFailed'
+                )
+          )
         );
       }
     } catch (error: unknown) {
-      setSubmitError(getErrorMessage(error));
+      setSubmitError(failedAttempt(getErrorMessage(error)));
     } finally {
       setIsSubmitting(false);
     }
@@ -208,7 +213,11 @@ export const AdminAccountStep: React.FC = () => {
 
       {/* Username Input */}
       <div>
-        <FormField label={t('initialization.adminAccount.usernameLabel')} error={errors.username}>
+        <FormField
+          label={t('initialization.adminAccount.usernameLabel')}
+          error={errors.username}
+          attempt={checkAttempt}
+        >
           {(field) => (
             <input
               {...field}
@@ -232,6 +241,7 @@ export const AdminAccountStep: React.FC = () => {
           value={form.password}
           onChange={handleInputChange('password')}
           error={errors.password}
+          attempt={checkAttempt}
           placeholder={t('initialization.adminAccount.passwordPlaceholder')}
           autoComplete="new-password"
           readOnly={isSubmitting}
@@ -254,6 +264,7 @@ export const AdminAccountStep: React.FC = () => {
           value={form.confirmPassword}
           onChange={handleInputChange('confirmPassword')}
           error={errors.confirmPassword}
+          attempt={checkAttempt}
           placeholder={t('initialization.adminAccount.confirmPasswordPlaceholder')}
           autoComplete="new-password"
           readOnly={isSubmitting}
@@ -268,6 +279,7 @@ export const AdminAccountStep: React.FC = () => {
         <FormField
           label={t('initialization.adminAccount.apiKeyLabel')}
           error={errors.apiKey}
+          attempt={checkAttempt}
           hint={t('initialization.adminAccount.apiKeyHint')}
         >
           {(field) => (
@@ -310,7 +322,11 @@ export const AdminAccountStep: React.FC = () => {
       </div>
 
       {/* Error */}
-      {submitError && <Alert color="error">{submitError}</Alert>}
+      {submitError && (
+        <Alert key={submitError.attempt} color="error">
+          {submitError.text}
+        </Alert>
+      )}
     </form>
   );
 };

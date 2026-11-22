@@ -5,11 +5,11 @@ using LancacheManager.Infrastructure.Services;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// Guards the Epic Steam-first image fallback: an Epic game whose name has a curated Steam appId
-/// (steam_fallback_appids.json "epic" section) renders Steam's header.jpg instead of Epic's own art.
-/// GameImageFetchService.FetchEpicImageAsync does real HTTP and DB work and is private, so these
-/// tests exercise GetEpicImageUrl directly - the one place that decides Steam-first vs Epic's own
-/// art, and the only Epic caller of NameKeyedSteamAppIds.TryGetSteamAppIdForSection. The GameImage
+/// Guards the Epic Steam-first image fallback: an Epic game whose Epic app id has a curated Steam
+/// appId (steam_fallback_appids.json "epic" section) renders Steam's header.jpg instead of Epic's own
+/// art. These tests exercise GetEpicImageUrl directly, the branch the stale refresh uses to pick
+/// Steam-first vs Epic's own art, and SteamAppIds.TryGetSteamAppIdForSection; the fetch
+/// pass itself is covered by GameImageRefreshInPlaceTests. The GameImage
 /// row FetchEpicImageAsync stores is unconditionally keyed by (AppId = mapping.AppId,
 /// Service = "epicgames") regardless of which branch produced the url - that key never changes,
 /// only the fetched bytes' source does.
@@ -40,38 +40,35 @@ public class GameImageFetchServiceEpicImageUrlTests
     [Fact]
     public void TryGetSteamAppIdForSection_ReachesARawSectionKeyThatNormalizeServiceRejects()
     {
-        // NormalizeService has no alias for "epic" (Epic is appId-keyed, not name-keyed), so
+        // NormalizeService has no alias for "epic" (Epic is keyed by its own store id, not by a game key), so
         // TryGetSteamAppId - which goes through NormalizeService - can never resolve it.
-        Assert.Null(NameKeyedBannerSource.NormalizeService("epic"));
-        Assert.Null(NameKeyedSteamAppIds.TryGetSteamAppId("epic", "Overwatch"));
+        Assert.Null(BannerSource.NormalizeService("epic"));
+        Assert.Null(SteamAppIds.TryGetSteamAppId("epic", "Ginger"));
 
-        // TryGetSteamAppIdForSection reads the raw JSON section directly, bypassing that gate. The
-        // shipped "epic" section is empty (candidate appIds are verified separately before being
-        // added), so today this still returns null - an empty-section miss, not the NormalizeService
-        // gate reasserting itself.
-        Assert.Null(NameKeyedSteamAppIds.TryGetSteamAppIdForSection("epic", "Overwatch"));
+        // TryGetSteamAppIdForSection reads the raw JSON section directly, bypassing that gate, so it
+        // resolves Cyberpunk 2077's Epic app id from the "epic" section.
+        Assert.Equal(1091500L, SteamAppIds.TryGetSteamAppIdForSection("epic", "Ginger"));
 
-        // The same lookup resolves a real entry once the section has one. "blizzard" is both a real,
-        // non-empty section AND (unlike "epic") one NormalizeService already accepts, so agreement
-        // here proves TryGetSteamAppIdForSection reads directly off the section key rather than
-        // depending on NormalizeService for the actual value.
+        // "blizzard" is both a real, non-empty section AND (unlike "epic") one NormalizeService
+        // already accepts, so agreement here proves TryGetSteamAppIdForSection reads directly off the
+        // section key rather than depending on NormalizeService for the actual value.
         Assert.Equal(
-            NameKeyedSteamAppIds.TryGetSteamAppId("blizzard", "Overwatch"),
-            NameKeyedSteamAppIds.TryGetSteamAppIdForSection("blizzard", "Overwatch"));
+            SteamAppIds.TryGetSteamAppId("blizzard", "pro"),
+            SteamAppIds.TryGetSteamAppIdForSection("blizzard", "pro"));
     }
 
     [Fact]
     public void TryGetSteamAppIdForSection_IsCaseInsensitiveOnTheSectionKey()
     {
-        Assert.Equal(2357570L, NameKeyedSteamAppIds.TryGetSteamAppIdForSection("Blizzard", "Overwatch"));
-        Assert.Equal(2357570L, NameKeyedSteamAppIds.TryGetSteamAppIdForSection("BLIZZARD", "Overwatch"));
+        Assert.Equal(2357570L, SteamAppIds.TryGetSteamAppIdForSection("Blizzard", "pro"));
+        Assert.Equal(2357570L, SteamAppIds.TryGetSteamAppIdForSection("BLIZZARD", "pro"));
     }
 
     [Fact]
-    public void TryGetSteamAppIdForSection_ReturnsNullForUnknownSectionOrGameName()
+    public void TryGetSteamAppIdForSection_ReturnsNullForUnknownSectionOrGameKey()
     {
-        Assert.Null(NameKeyedSteamAppIds.TryGetSteamAppIdForSection("not-a-real-service", "Overwatch"));
-        Assert.Null(NameKeyedSteamAppIds.TryGetSteamAppIdForSection("blizzard", "Definitely Not A Real Game"));
-        Assert.Null(NameKeyedSteamAppIds.TryGetSteamAppIdForSection("blizzard", ""));
+        Assert.Null(SteamAppIds.TryGetSteamAppIdForSection("not-a-real-service", "pro"));
+        Assert.Null(SteamAppIds.TryGetSteamAppIdForSection("blizzard", "definitely-not-a-real-game"));
+        Assert.Null(SteamAppIds.TryGetSteamAppIdForSection("blizzard", ""));
     }
 }

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import ApiService from '@services/api.service';
 import i18n from '@/i18n';
 import { assertOk } from '@services/apiError';
@@ -28,20 +28,25 @@ export const useDirectoryPermissions = (): DirectoryPermissions => {
   const [checkingPermissions, setCheckingPermissions] = useState(true);
   const [timedOut, setTimedOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The mount, a push, a reconnect and Recheck can overlap; only the newest check writes.
+  const permissionsRequestRef = useRef(0);
 
   const loadDirectoryPermissions = useCallback(async () => {
+    const request = ++permissionsRequestRef.current;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
     try {
       setCheckingPermissions(true);
-      setTimedOut(false);
-      setError(null);
+      // The last failure and its Recheck stay on screen until this check answers.
       const response = await fetch(
         '/api/system/permissions',
         ApiService.getFetchOptions({ cache: 'no-store', signal: controller.signal })
       );
       await assertOk(response);
       const data = await response.json();
+      if (request !== permissionsRequestRef.current) return;
+      setTimedOut(false);
+      setError(null);
       setLogsReadOnly(data.logs.readOnly);
       setCacheReadOnly(data.cache.readOnly);
       setLogsExist(data.logs.exists);
@@ -52,11 +57,13 @@ export const useDirectoryPermissions = (): DirectoryPermissions => {
       setLogsPath(data.logs.path);
       setDockerSocketAvailable(data.dockerSocket.available);
     } catch (err) {
+      if (request !== permissionsRequestRef.current) return;
       if (err instanceof Error && err.name === 'AbortError') {
         setTimedOut(true);
         setError(i18n.t('initialization.permissionsCheck.timedOut'));
       } else {
         console.error('Failed to check directory permissions:', err);
+        setTimedOut(false);
         setError(i18n.t('initialization.permissionsCheck.failedToCheck'));
       }
       // Fallback values on error
@@ -71,7 +78,9 @@ export const useDirectoryPermissions = (): DirectoryPermissions => {
       setDockerSocketAvailable(false);
     } finally {
       clearTimeout(timeoutId);
-      setCheckingPermissions(false);
+      if (request === permissionsRequestRef.current) {
+        setCheckingPermissions(false);
+      }
     }
   }, []);
 

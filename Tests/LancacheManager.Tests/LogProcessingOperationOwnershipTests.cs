@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Reflection;
@@ -12,6 +13,7 @@ using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -285,11 +287,7 @@ public sealed class LogProcessingOperationOwnershipTests
         await using var database = await TestDatabase.CreateAsync();
         var sessions = new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance);
         await using var fixture = new ProcessorFixture(transport: true, prefillSessions: sessions);
-        fixture.State.SetExcludedClientRules(
-        [
-            new ClientExclusionRule { Ip = "", Mode = ClientExclusionModes.Hide, Traffic = ClientExclusionTraffic.Prefill }
-        ]);
-        var window = fixture.State.GetPrefillMarkingSinceUtc()!.Value;
+        var window = DateTime.UtcNow.AddHours(-1);
         const string container = "172.17.0.2";
         // A run that ended before the pass below began. Its lines lie past where that pass stops.
         await using (var seed = new AppDbContext(database.Options))
@@ -321,24 +319,95 @@ public sealed class LogProcessingOperationOwnershipTests
         await fixture.Pipe.SendAsync(TerminalProgress(0, 0, "failed"), exitCode: 1);
         Assert.False(await run.WaitAsync(TimeSpan.FromSeconds(10)));
 
-        // The next pass reads the run's lines and saves its download, then marks.
+        // The failed pass stored no cursor. The next pass reads the run's lines and saves its download,
+        // then marks from the stored cursor.
+        Assert.Null(fixture.State.GetPrefillMarkingCursorUtc("alpha"));
         var row = new Download
         {
             Service = "steam",
             ClientIp = container,
             StartTimeUtc = window,
             EndTimeUtc = window.AddMinutes(5),
-            CacheMissBytes = 100
+            CacheMissBytes = 100,
+            Datasource = "alpha"
         };
         await using (var seed = new AppDbContext(database.Options))
         {
             seed.Downloads.Add(row);
             await seed.SaveChangesAsync();
         }
-        await sessions.MarkPrefillRowsAsync(window, "alpha", DateTime.UtcNow, CancellationToken.None);
+        await sessions.MarkPrefillRowsAsync("alpha", DateTime.UtcNow, fixture.State.GetPrefillMarkingCursorUtc("alpha"),
+            new Dictionary<Guid, string>(), CancellationToken.None);
 
         await using var read = new AppDbContext(database.Options);
         Assert.True(await read.Downloads.Where(d => d.Id == row.Id).Select(d => d.IsPrefill).SingleAsync());
+    }
+
+    // An ingest pass stores its cursor; a marking reset clears every stored cursor; a pass that a
+    // reset overlapped stores nothing, and the pass after it starts over. The overlapping reset is
+    // raised from the pass's own read of the runs.
+    [Fact]
+    public async Task AMarkingResetIsNeverUndoneByTheCursorOfAPassItOverlappedAsync()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var resetDuringRead = new ResetOnRunRead();
+        var sessions = new PrefillSessionService(
+            new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>(database.Options).AddInterceptors(resetDuringRead).Options),
+            NullLogger<PrefillSessionService>.Instance);
+        resetDuringRead.Sessions = sessions;
+        await using var fixture = new ProcessorFixture(transport: true, prefillSessions: sessions);
+
+        async Task PassAsync()
+        {
+            var pass = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath));
+            await fixture.Pipe!.ConnectAsync();
+            await fixture.Pipe.SendAsync(TerminalProgress(0, 0, "completed"), exitCode: 0);
+            Assert.True(await pass.WaitAsync(TimeSpan.FromSeconds(10)));
+            await fixture.Pipe.WaitForExitAsync();
+        }
+
+        await PassAsync();
+        var first = fixture.State.GetPrefillMarkingCursorUtc("alpha");
+        Assert.NotNull(first);
+        fixture.State.SetPrefillMarkingCursorUtc("beta", DateTime.UtcNow);
+
+        sessions.ResetMarkingPass(fixture.State);
+        Assert.Null(fixture.State.GetPrefillMarkingCursorUtc("alpha"));
+        await PassAsync();
+        var afterReset = fixture.State.GetPrefillMarkingCursorUtc("alpha");
+        Assert.Null(fixture.State.GetPrefillMarkingCursorUtc("beta"));
+        Assert.True(afterReset > first);
+
+        resetDuringRead.State = fixture.State;
+        resetDuringRead.Armed = true;
+        await PassAsync();
+        Assert.Null(fixture.State.GetPrefillMarkingCursorUtc("alpha"));
+
+        await PassAsync();
+        Assert.True(fixture.State.GetPrefillMarkingCursorUtc("alpha") > afterReset);
+    }
+
+    /// <summary>Raises one marking reset while a marking pass reads its runs, once armed.</summary>
+    private sealed class ResetOnRunRead : DbCommandInterceptor
+    {
+        public PrefillSessionService? Sessions { get; set; }
+        public IStateService? State { get; set; }
+        public volatile bool Armed;
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData commandEvent,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Armed && command.CommandText.Contains("\"PrefillRuns\"", StringComparison.Ordinal))
+            {
+                Armed = false;
+                Sessions!.ResetMarkingPass(State!);
+            }
+
+            return ValueTask.FromResult(result);
+        }
     }
 
     [Fact]
@@ -915,32 +984,6 @@ public sealed class LogProcessingOperationOwnershipTests
         Assert.Equal(databaseError, wire.GetProperty("DatabaseError").GetString());
         Assert.Equal("alpha", wire.GetProperty("FailedDatasource").GetString());
         Assert.Equal(25, fixture.State.GetLogSourcePositions("alpha")[LogSourceLayout.MonolithicStem]);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task APartialPassTagsTheDownloadsItSavedAsync(bool batch)
-    {
-        await using var fixture = new ProcessorFixture(
-            transport: true,
-            events: DispatchProxy.Create<IEventsService, TaggingEvents>());
-
-        var run = fixture.Track(batch
-            ? fixture.Processor.StartProcessingAsync()
-            : fixture.Processor.StartProcessingAsync(fixture.LogFilePath));
-        await fixture.Pipe!.ConnectAsync();
-        // log_processor after one rotated member failed: terminal "partial", exit 0, the file named
-        // "path: reason".
-        var partial = TerminalProgress(7, 11, "partial", sourcePosition: 25);
-        partial.FilesWithErrors =
-        [
-            Path.Combine(Path.GetDirectoryName(fixture.LogFilePath)!, "access.log.2.gz") + ": unexpected end of file"
-        ];
-        await fixture.Pipe.SendAsync(partial, exitCode: 0);
-
-        Assert.True(await run.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.Contains("auto-tag", fixture.Messages.RefreshSources);
     }
 
     [Fact]
@@ -1770,15 +1813,6 @@ public sealed class LogProcessingOperationOwnershipTests
         }
     }
 
-    /// <summary>Tags one download whenever a pass runs its auto-tag, so the "auto-tag" refresh shows it ran.</summary>
-    internal class TaggingEvents : NullReturningProxy
-    {
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
-            targetMethod!.Name == nameof(IEventsService.AutoTagActiveEventsAsync)
-                ? Task.FromResult(1)
-                : base.Invoke(targetMethod, args);
-    }
-
     private static OperationRepair RestoredRepair(RunNotice? notice)
     {
         return new OperationRepair
@@ -1983,7 +2017,6 @@ public sealed class LogProcessingOperationOwnershipTests
             IUnifiedOperationTracker? tracker = null,
             bool transport = false,
             int datasourceCount = 1,
-            IEventsService? events = null,
             TimeProvider? clock = null,
             PrefillSessionService? prefillSessions = null)
         {
@@ -2043,7 +2076,6 @@ public sealed class LogProcessingOperationOwnershipTests
                 .Build();
             var notifications = DispatchProxy.Create<ISignalRNotificationService, CompletionMessages>();
             Messages = (CompletionMessages)(object)notifications;
-            events ??= DispatchProxy.Create<IEventsService, NullReturningProxy>();
             var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
             Tracker = tracker ?? new UnifiedOperationTracker(
                 processManager,
@@ -2066,7 +2098,6 @@ public sealed class LogProcessingOperationOwnershipTests
                 .AddSingleton(datasources)
                 .AddSingleton(new DatasourceCapabilityService(datasources))
                 .AddSingleton(notifications)
-                .AddSingleton<IEventsService>(events)
                 .AddSingleton<IDbContextFactory<AppDbContext>>(contexts)
                 .AddScoped(_ => contexts.CreateDbContext());
             if (prefillSessions is not null)

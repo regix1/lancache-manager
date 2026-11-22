@@ -569,13 +569,6 @@
   color: var(--theme-text-secondary);
 }
 
-/* Caps readout label - the scheduled-prefill table's mobile cell labels reuse this.
-   Base type from shared .caps-label; this label reads at weight 500 not 600.
-   Compounded so the weight wins regardless of bundle order (see patterns.css). */
-.caps-label.schedule-timing-label {
-  font-weight: 500;
-}
-
 .schedule-timing-value {
   font-size: var(--font-size-base);
   color: var(--theme-text-secondary);
@@ -594,14 +587,6 @@
   font-weight: normal;
 }
 
-/* Quiet help copy - the scheduled-prefill config modal's help list items reuse this. */
-.schedule-extra-help {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--theme-text-muted);
-  line-height: 1.4;
-}
-
 /* Scheduled prefill card detail */
 .scheduled-prefill-card-summary {
   display: flex;
@@ -618,12 +603,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem 1rem;
-}
-
-.scheduled-prefill-card-summary__count {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--theme-text-secondary);
 }
 
 .scheduled-prefill-card-summary__actions {
@@ -687,11 +666,8 @@
   overflow-wrap: anywhere;
 }
 
-.am-dropdown.scheduled-prefill-action-menu > button > :is(svg, .loading-spinner),
-.am-dropdown.scheduled-prefill-action-menu
-  > .action-menu-group
-  > button
-  > :is(svg, .loading-spinner) {
+.am-dropdown.scheduled-prefill-action-menu > button > svg,
+.am-dropdown.scheduled-prefill-action-menu > .action-menu-group > button > svg {
   flex-shrink: 0;
 }
 
@@ -700,24 +676,6 @@
   .am-dropdown.scheduled-prefill-action-menu > .action-menu-group > button {
     min-height: 2.75rem;
   }
-}
-
-/* Holds everything in the summary except the toolbar and the zero-enabled warning, so
-   those (the way out of the disabled state) can stay at full opacity while the
-   schedule-card-disabled tint is applied here. */
-.scheduled-prefill-card-summary__dimmable {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  min-width: 0;
-}
-
-.scheduled-prefill-card-summary__loading {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: var(--font-size-sm);
-  color: var(--theme-text-muted);
 }
 
 /* Toolbar: Run all, Add schedule and Actions share one width on desktop, wide enough for the
@@ -1263,13 +1221,6 @@
 /* Overview header — lead copy + status + the subordinate global setting.
    The only primary action ("Save schedule") lives in the footer. */
 
-/* Composes the shared .help-list; only the top margin diverges (this list sits
-   under a heading inside the popover). This stylesheet loads after the main
-   bundle, so the margin override wins the tie deterministically. */
-.scheduled-prefill-config-modal__help-list {
-  margin: 0.5rem 0 0;
-}
-
 /* Own line instead of sharing the status row with the enabled-count badge - a full
    sentence squeezed into a pill next to another badge read as cramped and wrapped oddly. */
 
@@ -1400,30 +1351,7 @@
   overflow-wrap: anywhere;
 }
 
-/* Clear-stored-logins reads as an ordinary row at rest (matches its neighbors), but hovering
-   reveals a caution tint - a nudge that this touches every service's saved login, without the
-   permanently loud red "danger zone" box this used to sit in. Button's own .smooth-transition
-   class already covers background-color/color timing, so no transition is declared here. */
-.scheduled-prefill-clear-logins-button:hover:not(:disabled) {
-  background-color: var(--theme-action-reset-bg);
-  color: var(--theme-button-text);
-}
-
 /* Shape-matching skeleton: nav rail + stacked detail blocks (not a centered spinner) */
-
-.scheduled-prefill-config-modal__empty {
-  padding: 0.75rem;
-  border-radius: var(--theme-border-radius);
-  background-color: var(--theme-bg-tertiary);
-  border: 1px solid var(--theme-border-secondary);
-  color: var(--theme-text-muted);
-  font-size: var(--font-size-base);
-  line-height: 1.45;
-}
-
-.scheduled-prefill-config-modal__alert {
-  margin: 0;
-}
 
 .scheduled-prefill-config-modal__actions {
   display: flex;
@@ -1519,53 +1447,8 @@
   width: 14rem;
 }
 
-.scheduled-prefill-platforms__platform {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  min-width: 0;
-  margin-bottom: 1rem;
-}
-
-/* A bare glyph on the title's own line, not a boxed chip below it. */
-.scheduled-prefill-platforms__platform-icon {
-  display: inline-flex;
-  flex-shrink: 0;
-  width: 1.5rem;
-  height: 1.5rem;
-}
-
-.scheduled-prefill-platforms__platform-title {
-  margin: 0;
-  font-size: var(--font-size-lg);
-  line-height: 1.5rem;
-  font-weight: 700;
-  color: var(--theme-text-primary);
-}
-
 /* ActionMenu wraps its trigger in two shrink-to-fit flex boxes; both stretch so the w-full
    trigger fills the track. */
-
-/* The detail pane is its own surface: the well tone, which every theme keeps one step off its
-   card color, so a platform's settings read as a pane against the dialog. The blocks inside it
-   take a translucent step of the panel tone, one more step and never the modal color itself, so
-   each block stays visible on its pane. */
-.scheduled-prefill-platform-section {
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-  min-width: 0;
-  padding: 1rem;
-  background: var(--theme-bg-tertiary);
-  border: 1px solid var(--theme-border-secondary);
-  border-radius: var(--theme-border-radius);
-}
-
-/* Downloads share the dialog surface; only records and empty states need a separate fill. */
-.scheduled-prefill-platform-section--downloads {
-  background: transparent;
-  border-color: transparent;
-}
 
 /* A switched-off schedule's pane and its wells recede toward the modal color and take the
    quieter border, so the whole section reads as muted next to a live one. The header row that
@@ -1733,17 +1616,6 @@
     .scheduled-prefill-config-modal__setting-row {
     grid-template-columns: minmax(0, 1fr) minmax(14rem, 1fr);
     column-gap: 1rem;
-  }
-}
-
-@media (max-width: 767.98px) {
-  /* The nav keeps its desktop full-width rows here (one per platform). Two badges
-     share the first line and the notification badge wraps beneath them. */
-
-  /* The active nav item already shows the platform icon + name, so repeating
-     both in the detail header below is redundant on a narrow screen. */
-  .scheduled-prefill-platforms__platform-icon {
-    display: none;
   }
 }
 
@@ -1971,11 +1843,6 @@
 }
 
 @media (max-width: 639px) {
-  .scheduled-prefill-platform-section {
-    padding: 0.75rem;
-    border: 1px solid var(--theme-border-secondary);
-  }
-
   .scheduled-prefill-platform-block,
   .scheduled-prefill-content-dialog .scheduled-prefill-platform-block {
     padding: 0.75rem;

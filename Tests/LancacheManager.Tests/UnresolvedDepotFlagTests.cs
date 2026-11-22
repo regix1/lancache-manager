@@ -19,7 +19,7 @@ public sealed class UnresolvedDepotFlagTests
         var options = NewOptions();
         await SeedAsync(options, depotId: 5001, ownerAppId: 5000, new CachedGameDetection
         {
-            GameAppId = 5001,
+            SteamAppId = 5001,
             GameName = "Depot 5001",
             IsUnresolvedDepot = true,
             DepotIdsJson = JsonSerializer.Serialize(new[] { 5001u })
@@ -28,7 +28,7 @@ public sealed class UnresolvedDepotFlagTests
         await using (var context = new AppDbContext(options))
         {
             var unknown = await GameCacheDetectionService.GetUnknownGamesCachedAsync(context);
-            Assert.Equal(5001, Assert.Single(unknown).GameAppId);
+            Assert.Equal(5001, Assert.Single(unknown).SteamAppId);
         }
 
         var resolvedCount = await NewResolver(options).ResolveUnknownGamesAsync(CancellationToken.None);
@@ -36,7 +36,7 @@ public sealed class UnresolvedDepotFlagTests
         Assert.Equal(1, resolvedCount);
         await using var verification = new AppDbContext(options);
         var game = Assert.Single(await verification.CachedGameDetections.ToListAsync());
-        Assert.Equal(5000, game.GameAppId);
+        Assert.Equal(5000, game.SteamAppId);
         Assert.Equal("Resolved 5000", game.GameName);
         Assert.False(game.IsUnresolvedDepot);
     }
@@ -47,7 +47,7 @@ public sealed class UnresolvedDepotFlagTests
         var options = NewOptions();
         await SeedAsync(options, depotId: 5101, ownerAppId: 5100, new CachedGameDetection
         {
-            GameAppId = 5101,
+            SteamAppId = 5101,
             GameName = "Unknown Game (Depot 5101)",
             IsUnresolvedDepot = false,
             DepotIdsJson = JsonSerializer.Serialize(new[] { 5101u })
@@ -63,7 +63,7 @@ public sealed class UnresolvedDepotFlagTests
         Assert.Equal(0, resolvedCount);
         await using var verification = new AppDbContext(options);
         var game = Assert.Single(await verification.CachedGameDetections.ToListAsync());
-        Assert.Equal(5101, game.GameAppId);
+        Assert.Equal(5101, game.SteamAppId);
         Assert.Equal("Unknown Game (Depot 5101)", game.GameName);
     }
 

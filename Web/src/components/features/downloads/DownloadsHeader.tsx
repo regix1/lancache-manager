@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Zap, Clock, HardDrive, Users, TrendingUp } from 'lucide-react';
 import { useDownloads } from '@contexts/DashboardDataContext/hooks';
@@ -34,6 +34,8 @@ const DownloadsHeader: React.FC<DownloadsHeaderProps> = ({ activeTab, onTabChang
   const isHistoricalView = timeRange !== 'live';
 
   const [historySnapshot, setHistorySnapshot] = useState<SpeedHistorySnapshot | null>(null);
+  // The mount, refresh events and a reconnect can overlap; only the newest read is drawn.
+  const historyRequestRef = useRef(0);
 
   // Fetch aggregated 24h history for "today" total bytes stat.
   // This intentionally calls ApiService directly rather than using SpeedContext because
@@ -41,8 +43,10 @@ const DownloadsHeader: React.FC<DownloadsHeaderProps> = ({ activeTab, onTabChang
   // while this needs aggregated historical data (totalBytes over 24 hours) - a fundamentally
   // different concern that doesn't belong in the real-time speed context.
   const fetchHistory = useCallback(async () => {
+    const request = ++historyRequestRef.current;
     try {
       const data = await ApiService.getSpeedHistory(1440); // 24 hours
+      if (request !== historyRequestRef.current) return;
       setHistorySnapshot(data);
     } catch (err) {
       // Background refresh - retried on the next SignalR refresh event; the header's speed/count
@@ -142,23 +146,18 @@ const DownloadsHeader: React.FC<DownloadsHeaderProps> = ({ activeTab, onTabChang
                 label: (
                   <>
                     {t('downloads.header.activeTab')}
-                    <Badge variant="neutral" className="badge-count">
-                      {activeGamesCount}
-                    </Badge>
+                    {activeGamesCount > 0 && (
+                      <Badge variant="neutral" className="badge-count">
+                        {activeGamesCount}
+                      </Badge>
+                    )}
                   </>
                 )
               },
               {
                 value: 'recent',
                 icon: <Clock />,
-                label: (
-                  <>
-                    {t('downloads.header.recentTab')}
-                    <Badge variant="neutral" className="badge-count">
-                      {downloadTotals?.count ?? 0}
-                    </Badge>
-                  </>
-                )
+                label: t('downloads.header.recentTab')
               }
             ]}
           />

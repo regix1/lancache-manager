@@ -8,23 +8,30 @@ namespace LancacheManager.Models;
 public class EvictionRemovalMetadata
 {
     /// <summary>
-    /// The eviction scope: "steam", "epic", or "service".
+    /// The eviction scope: "steam", "epic", "service", or "named".
     /// Null means a bulk (all-evicted) removal triggered by the reconciliation scan.
     /// </summary>
     public string? Scope { get; set; }
 
     /// <summary>
     /// The entity key within the scope:
-    /// - steam: gameAppId as string (e.g. "480")
+    /// - steam: steamAppId as string (e.g. "480")
     /// - epic:  epicAppId (e.g. "fn")
     /// - service: service name (e.g. "steam")
+    /// - named: service name (the game is <see cref="GameName"/>, its typed key <see cref="GameKey"/>)
     /// - null: bulk removal (no specific entity)
     /// </summary>
     public string? Key { get; set; }
 
     /// <summary>
     /// Optional resolved game name for display in the frontend notification bar.
-    /// Populated for steam/epic scopes when a CachedGameDetection row exists.
+    /// Populated for steam/epic scopes when a CachedGameDetection row exists, and for the named scope.
     /// </summary>
     public string? GameName { get; set; }
+
+    /// <summary>
+    /// The game's typed key (product code, patchline or product id): set for a Named scope whose
+    /// request carried a key; null otherwise.
+    /// </summary>
+    public string? GameKey { get; set; }
 }

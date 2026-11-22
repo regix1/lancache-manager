@@ -87,6 +87,14 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     username: string;
     deadline: number;
   } | null>(null);
+  // The phone approval the code box was opened beside. It keeps waiting on the server, so its ending is read here
+  // while the code box stays usable: a phone approval given meanwhile still closes the window. A read for an attempt
+  // the form has left decides at once (readLoginEnding answers false), which ends this wait too.
+  const [phoneWait, setPhoneWait] = useState<{
+    attemptId: string;
+    username: string;
+    deadline: number;
+  } | null>(null);
   const accessUnavailable = Boolean(integration && (!formCurrent || integration.access === null));
   const canAuthenticate =
     formCurrent &&
@@ -205,6 +213,9 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     if (status.attemptId !== askedAttempt)
       return endWithError(t('errors.integration.attemptExpired'));
     if (status.pendingPrompt) {
+      // A code ask after the password or phone step moves the sign-in on; on a code step already
+      // open, the reason the last code was refused stays.
+      if (!needsTwoFactor && !needsEmailCode) setError(null);
       setWaitingForMobileConfirmation(false);
       if (status.pendingPrompt === 'email') setNeedsEmailCode(true);
       else setNeedsTwoFactor(true);
@@ -239,6 +250,25 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
       void integration?.refresh();
     });
   });
+
+  useSignInEndingWait(phoneWait, (final) => {
+    if (!phoneWait) return;
+    const waited = phoneWait.attemptId;
+    void readLoginEnding(waited, phoneWait.username, final).then((decided) => {
+      if (decided === null) return;
+      setPhoneWait((wait) => (wait?.attemptId === waited ? null : wait));
+      void integration?.refresh();
+    });
+  });
+
+  // Only this side's request for the phone wait ends; the server's wait goes on and takes the code.
+  const switchToManualCode = () => {
+    if (!formCurrent || identityRef.current !== integration?.identity) return;
+    const waiting = attemptRef.current;
+    cancelPendingRequest();
+    if (integration && waiting)
+      setPhoneWait({ attemptId: waiting, username, deadline: Date.now() + 15 * 60 * 1000 });
+  };
 
   const cancelLogin = () => {
     if (!formCurrent || identityRef.current !== integration?.identity) return;
@@ -322,8 +352,7 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
       return false;
     }
 
-    // A fresh attempt starts here, so the last one's failure stops being the current answer.
-    setError(null);
+    // The last attempt's failure stays on screen until this one answers; its answer replaces it.
     setLoading(true);
     busyRef.current = true;
     const request = ++requestRef.current;
@@ -416,6 +445,8 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
       } catch (_jsonError) {
         return await readLostAnswer();
       }
+      // The attempt answered. Nothing below waits, so a new failure replaces this in the same render.
+      setError(null);
 
       if (response.ok) {
         if (result.attemptId) {
@@ -464,6 +495,7 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
 
       setWaitingForMobileConfirmation(false);
       setLoading(false);
+      // A refusal that keeps the attempt asks for a code again with its reason, a code Steam refused among them.
       if (result.attemptId) {
         attemptRef.current = result.attemptId;
         setAttemptId(result.attemptId);
@@ -535,6 +567,7 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
       if (identityRef.current === integration?.identity && attemptRef.current === attemptId)
         cancelPendingRequest();
     },
+    switchToManualCode,
     ...(integration ? { cancelLogin } : {})
   };
 

@@ -523,7 +523,7 @@ public class PicsDataService
                     // Take the owner-row key before touching any mapping row, the order prefill's
                     // mapping writer uses too, so neither side can wait on the other's row locks.
                     // The commit, or the rollback before a retry, releases it.
-                    await db.Database.ExecuteSqlInterpolatedAsync(
+                    await db.Database.TakeAdvisoryLockAsync(
                         $"SELECT pg_advisory_xact_lock({PrefillCacheService.DepotOwnerLockKey})", cancellationToken);
                     // Read under the key so a prefill row committed before it is seen by the branch choice.
                     // An empty table takes the first-run plain INSERT (skips ON CONFLICT overhead).

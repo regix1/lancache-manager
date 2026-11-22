@@ -34,16 +34,6 @@
   outline-offset: 2px;
 }
 
-/* Bulleted help/explanation list with consistent spacing. */
-.help-list {
-  margin: 0;
-  padding-left: 1.1rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  list-style: disc;
-}
-
 /* Small uppercase section/field label. */
 .caps-label {
   font-size: var(--font-size-xs);

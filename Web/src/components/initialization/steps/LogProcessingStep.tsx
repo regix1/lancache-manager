@@ -393,7 +393,6 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
     if (processing) return;
 
     setProcessing(true);
-    setNotice(null);
     setComplete(false);
     setForceStopConfirmOpen(false);
     setActionLoading('all');
@@ -408,6 +407,9 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
       await ApiService.resetLogPosition('top');
       // The start answer names the pass, so a pass whose events are lost is still read by its own id.
       const started = await ApiService.processAllLogs();
+      // The last outcome stays until this start answers. A notice the new pass's own events wrote
+      // before the answer is newer, so it stays.
+      setNotice((current) => (current === notice ? null : current));
       const operationId =
         started.operationId ?? (await ApiService.getProcessingStatus()).operationId;
       if (operationId) {
@@ -429,7 +431,6 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
     if (processing) return;
 
     setProcessing(true);
-    setNotice(null);
     setComplete(false);
     setForceStopConfirmOpen(false);
     setActionLoading(datasourceName);
@@ -444,6 +445,8 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
       await ApiService.resetDatasourceLogPosition(datasourceName, 'top');
       // The start answer names the pass, so a pass whose events are lost is still read by its own id.
       const started = await ApiService.processDatasourceLogs(datasourceName);
+      // The last outcome stays until this start answers, as in Process all.
+      setNotice((current) => (current === notice ? null : current));
       const operationId =
         started.operationId ?? (await ApiService.getProcessingStatus()).operationId;
       if (operationId) {

@@ -19,7 +19,7 @@ public sealed class AccountResetService(
             await context.Database.OpenConnectionAsync(cancellationToken);
             var connection = (NpgsqlConnection)context.Database.GetDbConnection();
             Exception? failure = null;
-            try { await ResetAsync(connection, cancellationToken); }
+            try { await ResetAsync(cancellationToken); }
             catch (Exception ex) { failure = ex; }
 
             try { await ReleaseAsync(connection); }
@@ -31,13 +31,12 @@ public sealed class AccountResetService(
         });
     }
 
-    private async Task ResetAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    private async Task ResetAsync(CancellationToken cancellationToken)
     {
-        await using (var command = connection.CreateCommand())
-        {
-            command.CommandText = "SELECT pg_advisory_lock(hashtextextended(current_database() || ':' || current_schema() || ':account-reset', 0))";
-            await command.ExecuteNonQueryAsync(cancellationToken);
-        }
+        // Runs on the connection RunAsync opened, so ReleaseAsync unlocks the same session.
+        await context.Database.TakeAdvisoryLockAsync(
+            $"SELECT pg_advisory_lock(hashtextextended(current_database() || ':' || current_schema() || ':account-reset', 0))",
+            cancellationToken);
 
         var reset = await context.AccountResets.SingleOrDefaultAsync(cancellationToken);
         if (reset is not null)

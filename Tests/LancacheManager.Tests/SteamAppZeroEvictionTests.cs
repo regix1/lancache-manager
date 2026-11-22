@@ -7,10 +7,10 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// A <see cref="Download"/> carrying <c>GameAppId = 0</c> has no Steam identity: 0 is the
+/// A <see cref="Download"/> carrying <c>SteamAppId = 0</c> has no Steam identity: 0 is the
 /// sentinel a <see cref="CachedGameDetection"/> row uses for a named (Blizzard/Riot/Xbox) game,
 /// and the identity key built in GamesOnDiskCalculator treats null and 0 alike. The Steam arms of
-/// the eviction code used to test only <c>GameAppId != null</c>, so App 0 rows were pooled under
+/// the eviction code used to test only <c>SteamAppId != null</c>, so App 0 rows were pooled under
 /// key 0 and that pooled figure was read back as one entity's own evicted total.
 ///
 /// Two consequences are covered here: the detection load must not build a game out of the App 0
@@ -45,7 +45,7 @@ public class SteamAppZeroEvictionTests
             NullLogger<GameCacheDetectionDataService>.Instance);
 
     private static Download SteamDownload(
-        long? gameAppId,
+        long? steamAppId,
         string? gameName,
         bool isEvicted,
         string clientIp,
@@ -62,19 +62,19 @@ public class SteamAppZeroEvictionTests
             CacheMissBytes = missBytes,
             IsActive = false,
             IsEvicted = isEvicted,
-            GameAppId = gameAppId,
+            SteamAppId = steamAppId,
             GameName = gameName,
             Datasource = "default"
         };
 
     private static CachedGameDetection DetectionRow(
-        long gameAppId,
+        long steamAppId,
         string? service,
         string gameName,
         bool isEvicted = false)
         => new CachedGameDetection
         {
-            GameAppId = gameAppId,
+            SteamAppId = steamAppId,
             Service = service,
             GameName = gameName,
             CacheFilesFound = 0,
@@ -109,8 +109,8 @@ public class SteamAppZeroEvictionTests
         var response = await NewDataService(options).LoadDetectionAsync();
 
         Assert.NotNull(response);
-        Assert.Single(response!.Games!, g => g.GameAppId == 730);
-        Assert.DoesNotContain(response.Games!, g => g.GameAppId == 0);
+        Assert.Single(response!.Games!, g => g.SteamAppId == 730);
+        Assert.DoesNotContain(response.Games!, g => g.SteamAppId == 0);
     }
 
     [Fact]
@@ -131,7 +131,7 @@ public class SteamAppZeroEvictionTests
         var response = await NewDataService(options).LoadDetectionAsync();
 
         Assert.NotNull(response);
-        var row = Assert.Single(response!.Games!, g => g.GameAppId == 0);
+        var row = Assert.Single(response!.Games!, g => g.SteamAppId == 0);
         Assert.Equal(0, row.EvictedDownloadsCount);
         Assert.Equal(0ul, row.EvictedBytes);
         Assert.Empty(row.EvictedSampleUrls);
@@ -172,7 +172,7 @@ public class SteamAppZeroEvictionTests
         await using (var seed = new AppDbContext(options))
         {
             seed.CachedGameDetections.AddRange(
-                // Named row: identity is (Service, GameName); its GameAppId is the sentinel 0.
+                // Named row: identity is (Service, GameName); its SteamAppId is the sentinel 0.
                 DetectionRow(0, "blizzard", "Overwatch"),
                 // A serviceless zero row is what puts 0 into the Steam id list in the first place.
                 DetectionRow(0, service: null, gameName: "Legacy Row"),
@@ -204,7 +204,7 @@ public class SteamAppZeroEvictionTests
         var legacy = await assert.CachedGameDetections.SingleAsync(g => g.GameName == "Legacy Row");
         Assert.False(legacy.IsEvicted);
 
-        var steam = await assert.CachedGameDetections.SingleAsync(g => g.GameAppId == 730);
+        var steam = await assert.CachedGameDetections.SingleAsync(g => g.SteamAppId == 730);
         Assert.True(steam.IsEvicted);
     }
 }

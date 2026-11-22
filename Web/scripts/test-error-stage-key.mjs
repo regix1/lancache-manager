@@ -1,21 +1,23 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import i18next from 'i18next';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import {
+  appTranslator as translator,
   bindLifted,
   collectNodes,
   compileToUrl,
   compileTree,
+  declaredValue,
   findSoleNode,
   liftConstArrow,
   liftHookCallback,
   moduleUrl,
   parseSource
 } from './transpile-module.mjs';
+import { failedAttempt, shownText } from './failure-attempt.mjs';
 
 /**
  * The API names the reason it refused a request as an i18n key sent beside the English sentence.
@@ -36,19 +38,6 @@ const read = (path) => readFileSync(new URL(`../src/${path}`, import.meta.url), 
 
 const en = localeFile('en');
 const zh = localeFile('zh');
-
-/**
- * i18next itself, initialized the way `src/i18n/index.ts` initializes it, so `defaultValue` and the
- * English fallback behave here exactly as they do in the app.
- */
-const translator = i18next.createInstance();
-await translator.init({
-  resources: { en: { translation: en }, zh: { translation: zh } },
-  lng: 'en',
-  fallbackLng: 'en',
-  supportedLngs: ['en', 'zh'],
-  interpolation: { escapeValue: false }
-});
 
 globalThis.testTranslator = translator;
 const i18nStub = moduleUrl('export default globalThis.testTranslator;');
@@ -397,7 +386,9 @@ const submitErrorExpression = findSoleNode(
 /** What the screen puts under the form for one response body. */
 const accountStepShows = (data) => {
   const t = (key, options) => translator.t(key, options);
-  return bindLifted(`() => (${submitErrorExpression})`, { data, t, recovering: false })();
+  return shownText(
+    bindLifted(`() => (${submitErrorExpression})`, { data, t, recovering: false, failedAttempt })()
+  );
 };
 
 test('the account screen reads a refusal it has words for in the reader language', async () => {
@@ -500,6 +491,7 @@ const passwordIsTheUsername = {
 
 test('the password recovery form reads a refusal in the reader language', async () => {
   await translator.changeLanguage('zh');
+  const { failedAttempt } = await import(await compileToUrl('../src/utils/failureAttempt.ts'));
   const shown = [];
   const handleSubmit = bindLifted(
     liftHookCallback('src/contexts/ConfigContext.tsx', 'useCallback', 'setup/credentials'),
@@ -507,7 +499,8 @@ test('the password recovery form reads a refusal in the reader language', async 
       canSubmit: true,
       isSaving: false,
       setIsSaving: () => undefined,
-      setFailureMessage: (message) => shown.push(message),
+      failedAttempt,
+      setFailureMessage: (update) => shown.push(update === null ? null : update(null).text),
       setSavedMessage: () => undefined,
       fetch: async () => refusedWith(400, passwordIsTheUsername),
       API_BASE: '/api',
@@ -539,7 +532,8 @@ test('the setup wizard database step reads a refusal in the reader language', as
     {
       validateForm: () => true,
       setIsSubmitting: () => undefined,
-      setSubmitError: (message) => shown.push(message),
+      setSubmitError: (update) => shown.push(shownText(update)),
+      failedAttempt,
       fetch: async () => refusedWith(400, passwordIsTheUsername),
       API_BASE: '/api',
       ApiService: { getJsonFetchOptions: () => ({}), handleResponse },
@@ -578,7 +572,8 @@ test('the external database step reads a refusal and its values in the reader la
     {
       validateForm: () => true,
       setIsSubmitting: () => undefined,
-      setSubmitError: (message) => shown.push(message),
+      setSubmitError: (update) => shown.push(shownText(update)),
+      failedAttempt,
       ApiService: {
         setExternalDbCredentials: liftExternalCredentialsRequest(async () =>
           refusedWith(400, unreachable)
@@ -693,11 +688,22 @@ test('a refused guest session reads in the reader language', async (t) => {
 // the handler it registered.
 const subscribeResetHandler = (setters) => {
   const handlers = new Map();
+  const labelClearedTable = bindLifted(
+    liftConstArrow('src/contexts/notifications/detailMessageFormatters.ts', 'labelClearedTable'),
+    {
+      i18n: translator,
+      DATABASE_RESET_TABLE_LABEL_KEYS: declaredValue(
+        'src/contexts/notifications/detailMessageFormatters.ts',
+        'DATABASE_RESET_TABLE_LABEL_KEYS'
+      )
+    }
+  );
   const formatters = Object.fromEntries(
     ['formatDatabaseResetProgressMessage', 'formatDatabaseResetCompleteMessage'].map((name) => [
       name,
       bindLifted(liftConstArrow('src/contexts/notifications/detailMessageFormatters.ts', name), {
-        i18n: translator
+        i18n: translator,
+        labelClearedTable
       })
     ])
   );

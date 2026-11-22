@@ -711,7 +711,6 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
             title={t('management.themes.title')}
             titleAccessory={helpContent}
             icon={Palette}
-            count={themes.length > 0 ? themes.length : undefined}
             isExpanded={themeManagementExpanded}
             onToggle={() => setThemeManagementExpanded((prev) => !prev)}
             badge={themeManagementActions}

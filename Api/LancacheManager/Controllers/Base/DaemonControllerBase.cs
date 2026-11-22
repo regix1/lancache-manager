@@ -157,16 +157,15 @@ public abstract class DaemonControllerBase<TService> : ControllerBase
             return ownershipResult;
         }
 
-        // Enforce thread limit for guest users
+        // Enforce thread limit for guest users: a picked value is capped here, and Auto stays Auto with the limit as
+        // its cap, so it shares the budget with the other runs and never goes above the limit.
         var userSession = HttpContext.GetUserSession();
+        int? threadLimit = null;
         if (userSession != null)
         {
-            var threadLimit = ResolveThreadLimit(userSession);
-            if (threadLimit.HasValue)
-            {
-                request ??= new StartPrefillRequest();
-                request.MaxConcurrency = Math.Min(request.MaxConcurrency ?? threadLimit.Value, threadLimit.Value);
-            }
+            threadLimit = ResolveThreadLimit(userSession);
+            if (threadLimit.HasValue && request?.MaxConcurrency is int picked)
+                request.MaxConcurrency = Math.Min(picked, threadLimit.Value);
         }
 
         _logger.LogInformation("Starting {Platform} prefill for session {SessionId}", _platformName, sessionId);
@@ -182,7 +181,8 @@ public abstract class DaemonControllerBase<TService> : ControllerBase
                 force: request?.Force ?? false,
                 operatingSystems: request?.OperatingSystems,
                 maxConcurrency: request?.MaxConcurrency, appIds: request?.AppIds,
-                cancellationToken: HttpContext.RequestAborted);
+                cancellationToken: HttpContext.RequestAborted,
+                autoConcurrencyCap: threadLimit);
 
             if (result.RequiresLogin)
             {

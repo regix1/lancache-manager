@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using LancacheManager.Models;
 using LancacheManager.Hubs;
@@ -225,10 +224,13 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
     }
 
     /// <summary>
-    /// The addresses of every live prefill container that a Hide prefill rule covers (its address,
+    /// The addresses of every prefill run still going that a Hide prefill rule covers (its address,
     /// or any address when empty; its platform, or every platform when empty), each with its cache
-    /// service, read from the daemons' sessions at the moment of the call. A session still tearing
-    /// down is included, so its traffic stays hidden until the container stops.
+    /// service, read from the active runs of the daemons' sessions at the moment of the call. A session
+    /// with no run going sends no prefill traffic, so an idle container's shared gateway or host alias
+    /// hides nothing. A run's address is the one the cache logged for its tagged request when the
+    /// daemon sends one, else the session's list copied at start. A session still tearing down is
+    /// included, so a run's traffic stays hidden until that run ends.
     /// </summary>
     private List<PrefillClientAddress> LivePrefillAddresses()
     {
@@ -242,8 +244,10 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
         // "riot", "Xbox"), and ToPrefillPlatform maps each of them, so .Value never meets null.
         return PrefillDaemonServiceBase.ResolveAllDaemons(_services)
             .SelectMany(daemon => daemon.GetAllSessions(includeTerminating: true))
-            .SelectMany(session => session.PrefillAddresses.Select(address =>
-                (Platform: session.Platform.ToPrefillPlatform()!.Value, Address: address)))
+            .SelectMany(session => session.Runs.Values
+                .Where(run => run.IsActive)
+                .SelectMany(run => run.PrefillAddresses)
+                .Select(address => (Platform: session.Platform.ToPrefillPlatform()!.Value, Address: address)))
             .Where(live => hiddenPrefillRules.Any(rule =>
                 (rule.Ip == "" || rule.Ip == live.Address)
                 && (rule.Services.Count == 0 || rule.Services.Contains(live.Platform))))
@@ -433,7 +437,11 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
         DepotId = game.DepotId,
         GameName = game.GameName,
         GameNameResolved = game.GameNameResolved,
-        GameAppId = game.GameAppId,
+        SteamAppId = game.SteamAppId,
+        EpicAppId = game.EpicAppId,
+        BattleNetAppId = game.BattleNetAppId,
+        RiotAppId = game.RiotAppId,
+        XboxAppId = game.XboxAppId,
         Service = game.Service,
         ClientIp = game.ClientIp,
         BytesPerSecond = game.BytesPerSecond,
@@ -463,11 +471,9 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
         CacheMissBytes = source.CacheMissBytes,
     };
 
-    // Download rows written by older versions can carry the Steam placeholder or a service's own label
-    // as their game name, so DownloadsController.IsRealGameName still reads both tables. The live
-    // tracker no longer decides by them: speed_tracker.rs sends game_name_resolved on each GameSpeedInfo.
-    internal static readonly Regex _steamAppPlaceholder = new(@"^Steam App \d+$", RegexOptions.Compiled);
-
+    // A Download row's game name can be its service's own label, because the live tracker and the Epic
+    // catalog send that label as a name, so DownloadsController.IsRealGameName still reads this table.
+    // The live tracker does not decide by it: speed_tracker.rs sends game_name_resolved on each GameSpeedInfo.
     internal static readonly Dictionary<string, string> _serviceFallbackLabels =
         new(StringComparer.Ordinal)
         {
@@ -498,10 +504,10 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
             ["unknown"] = "Unknown Service",
         };
 
-    // Mirror of the frontend buildTrafficKey (Web/src/components/features/downloads/liveDownloadPreviews.ts):
-    // the live-download status dots read activity by this exact client-qualified identity, so this and the
-    // TypeScript version must stay in sync. Identity tiers: app id (Steam always keys by app, never by name),
-    // then unresolved depot, then a title the tracker resolved, then the service-only bucket.
+    // The client-qualified identity the live-download status dots read activity by. The browser takes
+    // it as game.key and builds none of its own. Identity tiers: app id (Steam always keys by app, never
+    // by name), then unresolved depot, then the game's store key (epic:, battlenet:, riot:, xbox:, the
+    // text the tracker's traffic_key writes), then the service-only bucket.
     internal static string BuildDownloadActivityKey(GameSpeedInfo game)
     {
         var service = NormalizeServiceName(game.Service);
@@ -518,9 +524,21 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
         {
             identity = $"depot:{depotId}";
         }
-        else if (game.GameNameResolved)
+        else if (game.EpicAppId is not null)
         {
-            identity = $"name:{NormalizeTitle(game.GameName)}";
+            identity = $"epic:{game.EpicAppId}";
+        }
+        else if (game.BattleNetAppId is not null)
+        {
+            identity = $"battlenet:{game.BattleNetAppId}";
+        }
+        else if (game.RiotAppId is not null)
+        {
+            identity = $"riot:{game.RiotAppId}";
+        }
+        else if (game.XboxAppId is not null)
+        {
+            identity = $"xbox:{game.XboxAppId}";
         }
         else
         {
@@ -530,16 +548,13 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
         return $"{service}|{client}|{identity}";
     }
 
-    private static long? PreviewGameAppId(GameSpeedInfo game) => game.GameAppId is > 0 ? game.GameAppId : null;
+    private static long? PreviewGameAppId(GameSpeedInfo game) => game.SteamAppId is > 0 ? game.SteamAppId : null;
 
     private static long? PreviewDepotId(GameSpeedInfo game) =>
         PreviewGameAppId(game) is null && game.DepotId > 0 ? game.DepotId : null;
 
     private static string NormalizeServiceName(string? service) =>
         (service ?? string.Empty).Trim().ToLowerInvariant();
-
-    private static string NormalizeTitle(string? title) =>
-        (title ?? string.Empty).Trim().ToLowerInvariant();
 
     private DateTime UtcNow() => _clock.GetUtcNow().UtcDateTime;
 
@@ -595,7 +610,11 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
             if (!string.Equals(leftGame.Key, rightGame.Key, StringComparison.Ordinal) ||
                 leftGame.DepotId != rightGame.DepotId ||
                 !string.Equals(leftGame.GameName, rightGame.GameName, StringComparison.Ordinal) ||
-                leftGame.GameAppId != rightGame.GameAppId ||
+                leftGame.SteamAppId != rightGame.SteamAppId ||
+                !string.Equals(leftGame.EpicAppId, rightGame.EpicAppId, StringComparison.Ordinal) ||
+                !string.Equals(leftGame.BattleNetAppId, rightGame.BattleNetAppId, StringComparison.Ordinal) ||
+                !string.Equals(leftGame.RiotAppId, rightGame.RiotAppId, StringComparison.Ordinal) ||
+                !string.Equals(leftGame.XboxAppId, rightGame.XboxAppId, StringComparison.Ordinal) ||
                 !string.Equals(leftGame.Service, rightGame.Service, StringComparison.Ordinal) ||
                 !string.Equals(leftGame.ClientIp, rightGame.ClientIp, StringComparison.Ordinal) ||
                 leftGame.BytesPerSecond != rightGame.BytesPerSecond ||
@@ -772,7 +791,11 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
                     DepotId = basis.DepotId,
                     GameName = basis.GameName,
                     GameNameResolved = basis.GameNameResolved,
-                    GameAppId = basis.GameAppId,
+                    SteamAppId = basis.SteamAppId,
+                    EpicAppId = basis.EpicAppId,
+                    BattleNetAppId = basis.BattleNetAppId,
+                    RiotAppId = basis.RiotAppId,
+                    XboxAppId = basis.XboxAppId,
                     Service = basis.Service,
                     ClientIp = basis.ClientIp,
                     BytesPerSecond = sources.Sum(source => source.BytesPerSecond),

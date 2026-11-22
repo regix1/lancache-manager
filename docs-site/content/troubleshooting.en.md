@@ -112,18 +112,13 @@ Usually nothing is wrong - the number includes the prefill itself. The dashboard
 
 On an empty cache, a prefill run is close to 100% MISS and the install that follows is close to 100% HIT. Together, one game blends to roughly 50%. Each reinstall pushes the number toward 66%, 75%, and higher, because the MISS bytes are a fixed floor while every install adds more HIT bytes.
 
-To hide the prefill traffic by client, find the daemon's client:
-
-- With host networking on the cache machine, it shows as the cache address the container dials, which is the cache machine's own address.
-- In bridge mode, the cache sees the Docker gateway address of the network the container joined.
-
-Then pick one:
+To keep prefill traffic out of the figures, pick one:
 
 | Option | Effect |
 |---|---|
-| Filter it out in the Downloads or Dashboard client filter | Hides its traffic from view. The data is not changed. |
-| Add it to Client Exclusions under **Management → Clients** | Also leaves it out of [`/metrics`](prometheus-metrics.md) |
-| Add a **Prefill traffic** rule to Client Exclusions under **Management → Clients** | Leaves prefill runs out of the figures, for any address or one client. Needs no client address. See [Prefill traffic rules](#prefill-traffic-rules). |
+| Add a rule in the **Prefill traffic** pane on **Management → Clients** | Leaves prefill runs out of the figures and out of [`/metrics`](prometheus-metrics.md), for any address. Needs no client address. See [Prefill traffic rules](#prefill-traffic-rules). |
+| Click **Add prefill rule** in a client's pane on **Management → Clients** | The same, for the prefill runs recorded with that client's address |
+| Filter a client out in the Downloads or Dashboard client filter | Hides its traffic from view. The data is not changed. |
 
 For a specific install's real hit rate, switch Downloads to the **Retro** view, open the settings panel, leave **Group by game** unchecked under **Display**, and check that client's own row - or grep `access.log` for its IP. The manager only counts literal `HIT`/`MISS` from nginx's `upstream_cache_status`, so it always agrees with a manual log count.
 
@@ -136,7 +131,7 @@ Some real misses are normal even on a clean install:
 
 #### Prefill traffic rules { #prefill-traffic-rules }
 
-Each rule under **Client Exclusions** on the **Management → Clients** page applies to **All traffic** or to **Prefill traffic**. A prefill rule matches only downloads the manager marks as coming from a prefill run. Nothing changes until you click **Save Changes**.
+Prefill rules are set on the **Management → Clients** page, in the **Prefill traffic** pane (rules for **Any address**) or in a client's pane (a rule added with **Add prefill rule**, listed under **Stats** below the **All traffic** row). A prefill rule matches only downloads the manager marks as coming from a prefill run. Each pane has its own **Save**; nothing changes until you click it.
 
 | Rule field | Choices |
 |---|---|
@@ -153,11 +148,35 @@ A prefill rule handles the downloads it matches like this:
 
 With a prefill rule saved, **Total served** no longer equals **Saved** plus **Added to cache**.
 
-- Marking starts when the first prefill rule is saved. Prefill runs from before that moment keep counting.
+- Marking runs all the time, with or without a rule. Prefill runs recorded before this install was updated to record run addresses keep counting.
+- A prefill rule applies to every run recorded with an address. New runs are covered within one log read. After an update, earlier runs are marked oldest first as new log lines are read, so for the first minutes some older runs can still count. A cache that logs nothing marks nothing until it logs again.
 - A prefill rule for an address still lets you add an all-traffic rule for the same address.
-- The manager learns the prefill container's own address on each network it joins and marks downloads from that address, for the same service, during the run.
-- A container on host networking has no address of its own, so the manager marks downloads from the cache address it dials. This works when the cache runs on the same machine.
-- Prefill traffic is not marked when a host-network container reaches a cache on another machine, or when the cache sees the traffic from a shared address, such as the Docker bridge gateway (NAT) or a proxy. No prefill rule can hide those downloads, and they keep counting.
+
+##### How prefill runs are recognized
+
+When a prefill run starts, it sends one small request (`/lancache-heartbeat`) to the cache it downloads from. The manager records the address the cache logged for that request as the run's address, and marks downloads from that address, for the same service, during the run.
+
+| Setup | Recognized |
+|---|---|
+| Host mode (the cache logs the daemon under its `LANCACHE_IP` address) | Yes |
+| Bridge mode, on the same Docker network as the cache or another one | Yes |
+| Host-mode prefill with a bridge-mode cache | Yes |
+| Docker Desktop | Yes, through a shared address (see below) |
+| macvlan or ipvlan | Yes |
+| Rootless Docker, Podman | Yes |
+| A proxy in front of the cache that passes `X-Forwarded-For` | Yes |
+| A cache on another machine whose log this manager reads | Yes, through a shared address (see below) |
+
+When the run's address is shared with other devices, only the run's time window and service separate prefill traffic from other traffic, so another device downloading the same service during a prefill is counted as prefill. Docker Desktop logs every device behind a published port under one gateway address, and a cache on another machine sees the Docker host's address for every container on it.
+
+These runs are not recognized and keep counting:
+
+- Runs recorded before this install was updated to record run addresses. The help on the **Prefill traffic** pane gives the start of the last of them.
+- Bridge runs from before this update whose Docker network no longer exists. The update rewrites older bridge runs to the gateway of the Docker network that holds their stored address; a run whose network is gone is left as it was.
+- A run whose start request failed. The daemon log names the failure.
+- A run whose start request was answered by a cache whose log this manager does not read. Nothing is logged where the manager looks; check that the cache's log is a datasource of this manager.
+- A run whose start request was answered by a proxy that answers `/lancache-heartbeat` itself. The cache never sees the request, so nothing is logged.
+- Runs from prefill images older than this release are recognized only as before: in host mode, and in bridge mode where the cache logs the container's own address.
 
 ### Debug logging
 

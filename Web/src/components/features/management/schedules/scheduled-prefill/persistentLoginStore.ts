@@ -62,6 +62,20 @@ interface PersistentLoginStoreState {
   confirmationErrorChallengeId: string | null;
   /** What the server says this Log in waits for before it starts; null when it waits for nothing. */
   loginWaitKey: PersistentLoginWaitKey | null;
+  /** The daemon's code ask held behind the phone approval until the person opens the code box. */
+  phoneWaitCode: CredentialChallenge | null;
+  /** True once the person opened the code box beside the phone approval on this attempt. */
+  codeBoxOpen: boolean;
+  /**
+   * The error shown when the daemon asks for a code again after one was sent beside the phone approval (Steam
+   * refused it). Set when the code is sent; null otherwise.
+   */
+  codeRejectedError: string | null;
+  /**
+   * The code box's error once Steam refused a code sent beside the phone approval. The sign-in still waits, so this
+   * is not `error`, which says a sign-in failed. Cleared when the next answer is sent.
+   */
+  refusedCodeError: string | null;
 }
 
 /** The i18n keys the server sends while a person's Log in waits before it starts. */
@@ -114,7 +128,11 @@ const INITIAL_PERSISTENT_LOGIN_STATE: PersistentLoginStoreState = {
   step: null,
   endReason: null,
   confirmationErrorChallengeId: null,
-  loginWaitKey: null
+  loginWaitKey: null,
+  phoneWaitCode: null,
+  codeBoxOpen: false,
+  codeRejectedError: null,
+  refusedCodeError: null
 };
 
 /**
@@ -151,7 +169,8 @@ export function isPersistentLoginCredentialChallenge(
  * of sync with the challenge that produced them. `null` (no pending challenge) maps to all-false.
  */
 export function derivePersistentChallengeFlags(
-  challenge: CredentialChallenge | null
+  challenge: CredentialChallenge | null,
+  codeBoxOpen: boolean
 ): PersistentChallengeFlags {
   if (!challenge) {
     return EMPTY_CHALLENGE_FLAGS;
@@ -159,7 +178,9 @@ export function derivePersistentChallengeFlags(
   const flags: PersistentChallengeFlags = { ...EMPTY_CHALLENGE_FLAGS };
   switch (challenge.credentialType) {
     case '2fa':
-      flags.needsTwoFactor = true;
+      // A code ask beside the phone approval is that wait until the person opens the code box.
+      if (challenge.duringPhoneApproval && !codeBoxOpen) flags.waitingForMobileConfirmation = true;
+      else flags.needsTwoFactor = true;
       break;
     case 'steamguard':
       flags.needsEmailCode = true;
@@ -356,11 +377,12 @@ export function beginPersistentLoginStep(
     challengeIds
   };
   stepCounters.set(service, step.actionId);
+  // The last failure stays on screen until this step is answered (applyPersistentLoginChallenge,
+  // the sign-in's end, or the step's own failure).
   updatePersistentLoginState(service, (state) => ({
     ...state,
     step,
     loading: true,
-    error: null,
     endReason: null
   }));
   return step;
@@ -630,7 +652,7 @@ export async function endPersistentLogin(
   const sessionId = current.sessionId ?? fallbackSessionId;
   const loginId = current.loginId;
   const loginAttempt = current.pendingChallenge?.loginAttempt ?? null;
-  resetPersistentLoginState(service);
+  resetPersistentLoginAttempt(service);
   if (!sessionId) {
     return true;
   }
@@ -668,11 +690,42 @@ export function usePersistentLoginCanceling(service: PersistentPrefillServiceId)
   );
 }
 
-export function resetPersistentLoginState(service: PersistentPrefillServiceId): void {
+/**
+ * Stops the clock of a start that failed before the service asked for anything. That attempt is
+ * over, so the next start begins one of its own with a full window; the failure, the pinned
+ * session and a hidden dialog stay as they are.
+ */
+export function endPersistentLoginClock(service: PersistentPrefillServiceId): void {
+  clearPersistentLoginClock(service);
+  clearPersistentLoginTimeout(service);
+  updatePersistentLoginState(service, (state) => ({ ...state, loginDeadline: null }));
+}
+
+function clearPersistentLoginFlow(service: PersistentPrefillServiceId): void {
   clearPersistentLoginClock(service);
   clearPersistentLoginTimeout(service);
   requestedLoginStarts.delete(service);
   integrationReuseEpochs.delete(service);
+}
+
+/**
+ * Resets the flow like `resetPersistentLoginState` but keeps the failure the dialog shows: a new
+ * start or an ending begins here, and its answer replaces or clears that failure, so the click
+ * does not take it off the screen to draw it again when the attempt fails too.
+ */
+export function resetPersistentLoginAttempt(service: PersistentPrefillServiceId): void {
+  clearPersistentLoginFlow(service);
+  const current = states.get(service);
+  // Already at rest, with no failure to keep: the same skip as resetPersistentLoginState.
+  if (current === undefined || current === INITIAL_PERSISTENT_LOGIN_STATE) return;
+  const { error, refusedCodeError } = current;
+  invalidateInFlightLogin(service);
+  states.set(service, { ...INITIAL_PERSISTENT_LOGIN_STATE, error, refusedCodeError });
+  notify(service);
+}
+
+export function resetPersistentLoginState(service: PersistentPrefillServiceId): void {
+  clearPersistentLoginFlow(service);
   const current = states.get(service);
   if (current === undefined || current === INITIAL_PERSISTENT_LOGIN_STATE) {
     // Already at rest - skip the Map write + subscriber notify. Matters because a container-list
@@ -799,6 +852,20 @@ export function applyPersistentLoginChallenge(
     return true;
   }
 
+  const codeBesideWait = challenge.duringPhoneApproval === true && !current.codeBoxOpen;
+  if (
+    codeBesideWait &&
+    derivePersistentChallengeFlags(current.pendingChallenge, false).waitingForMobileConfirmation
+  ) {
+    // The phone approval keeps waiting, with its own deadline; the code is offered beside it.
+    updatePersistentLoginState(service, (state) => ({ ...state, phoneWaitCode: challenge }));
+    return true;
+  }
+  // With no phone wait shown (a reload or a reopened window), the code ask is all the server still holds of the
+  // wait, so it is shown as the wait below and keeps its clock.
+  // Asked again after a code went in beside the phone approval: Steam refused that code.
+  const refusedCode = challenge.duringPhoneApproval ? current.codeRejectedError : null;
+
   const deadline = Math.min(stored.deadline, expiry);
   clocks.set(service, {
     version: 1,
@@ -809,13 +876,21 @@ export function applyPersistentLoginChallenge(
   });
   const submitted = current.step;
   const nextStep =
-    submitted && submitted.stage === stage
+    submitted && submitted.stage === stage && refusedCode === null
       ? {
           ...submitted,
           challengeIds: new Set([...submitted.challengeIds, challenge.challengeId])
         }
       : null;
   if (submitted && !nextStep) retirePersistentLoginStep(service, submitted);
+  // A new ask answers the submitted step: a new stage, or the same stage asked again with a new
+  // challenge (a re-push of the one the step holds is not an answer). The username and password
+  // asks are two parts of one credentials submit, whose answer comes after both; the username ask
+  // that answers a start is that start's answer. A refused code below still lands in
+  // refusedCodeError.
+  const answered =
+    submitted !== null &&
+    (!nextStep || (stage !== 'credentials' && !submitted.challengeIds.has(challenge.challengeId)));
   updatePersistentLoginState(service, (state) => {
     return {
       ...state,
@@ -824,7 +899,10 @@ export function applyPersistentLoginChallenge(
       dismissed: state.dismissed,
       sessionId: session,
       loginDeadline: deadline,
-      step: nextStep
+      step: nextStep,
+      ...(answered ? { error: null, refusedCodeError: null } : {}),
+      ...(codeBesideWait ? { phoneWaitCode: challenge } : {}),
+      ...(refusedCode === null ? {} : { refusedCodeError: refusedCode, codeRejectedError: null })
     };
   });
   armPersistentLoginTimeout(service, deadline, messages);

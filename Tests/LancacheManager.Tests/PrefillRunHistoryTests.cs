@@ -64,8 +64,9 @@ public sealed class PrefillRunHistoryTests
                 await context.Database.ExecuteSqlRawAsync(command.CommandText);
             foreach (var command in sql.Generate(migration.UpOperations))
                 await context.Database.ExecuteSqlRawAsync(command.CommandText);
-            // A later migration adds a PrefillRuns column; the recreated table needs it before a run is saved.
+            // Later migrations add PrefillRuns columns; the recreated table needs them before a run is saved.
             var laterColumns = new AddPrefillTrafficAndSliceSizes().UpOperations
+                .Concat(new AddPrefillRunAutoConcurrencyCap().UpOperations)
                 .OfType<AddColumnOperation>()
                 .Where(operation => operation.Table == "PrefillRuns")
                 .ToList();

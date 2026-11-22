@@ -13,8 +13,8 @@ namespace LancacheManager.Infrastructure.Services;
 /// Upgrades download history written by older versions. The duplicate-check index gains the byte
 /// range key, and the per-pass rows for one download merge into one row. The operation enters through
 /// the existing queue as a visible global operation. An empty plan table marks completion. Every
-/// transaction uses the database execution strategy, and each batch locks Downloads, LogEntries and
-/// EventDownloads in that order so writers outside the conflict checker wait for the batch in flight.
+/// transaction uses the database execution strategy, and each batch locks Downloads and LogEntries in
+/// that order so writers outside the conflict checker wait for the batch in flight.
 /// </summary>
 public sealed class DownloadHistoryUpgradeService : BackgroundService
 {
@@ -310,17 +310,14 @@ public sealed class DownloadHistoryUpgradeService : BackgroundService
                             batchSkipped = 0;
                             await using var transaction = await context.Database.BeginTransactionAsync(ct);
 
-                            // The global slot excludes waiting writers. Manual tagging, stale-row cleanup,
-                            // scheduled resolvers, PICS apply, orphan removal, eviction reset, and a live
+                            // The global slot excludes waiting writers. Stale-row cleanup, scheduled resolvers,
+                            // PICS apply, orphan removal, eviction reset, and a live
                             // pass admitted immediately before registration still need the ordered locks.
                             await context.Database.ExecuteSqlRawAsync(
                                 "LOCK TABLE \"Downloads\" IN SHARE ROW EXCLUSIVE MODE",
                                 ct);
                             await context.Database.ExecuteSqlRawAsync(
                                 "LOCK TABLE \"LogEntries\" IN SHARE ROW EXCLUSIVE MODE",
-                                ct);
-                            await context.Database.ExecuteSqlRawAsync(
-                                "LOCK TABLE \"EventDownloads\" IN SHARE ROW EXCLUSIVE MODE",
                                 ct);
                             await context.Database.ExecuteSqlRawAsync(
                                 DownloadHistoryUpgradeSql.PrepareBatch,

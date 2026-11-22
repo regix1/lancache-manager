@@ -1,4 +1,12 @@
+using System.Reflection;
+using LancacheManager.Core.Interfaces;
+using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.BattleNet;
+using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Models;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
@@ -39,5 +47,41 @@ public sealed class BattleNetTactExtractionTests
     {
         Assert.Null(BattleNetMappingService.ExtractCdnPathRootSegment(""));
         Assert.Null(BattleNetMappingService.ExtractCdnPathRootSegment("/"));
+    }
+
+    // A download on a product-agnostic path is keyed by the catalog's shared code, the same key the
+    // log ingest stores, so a shared row is selected by key like every other Blizzard row.
+    [Fact]
+    public async Task ResolveDownloads_SharedPathStoresTheSharedCodeAsync()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"battle-net-shared-code-{Guid.NewGuid():N}")
+            .Options;
+        await using (var seed = new AppDbContext(options))
+        {
+            seed.Downloads.Add(new Download
+            {
+                Service = "blizzard",
+                ClientIp = "127.0.0.1",
+                LastUrl = "/tpr/configs/data/ab/cd/abcdef",
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var service = new BattleNetMappingService(
+            new TestDbContextFactory(options),
+            DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
+            new UnifiedOperationTracker(
+                new ProcessManager(NullLogger<ProcessManager>.Instance),
+                NullLogger<UnifiedOperationTracker>.Instance),
+            NullLogger<BattleNetMappingService>.Instance);
+
+        Assert.Equal(1, await service.ResolveDownloadsAsync(new RunNotice(NotificationMode.Hidden, RunTrigger.Scheduled)));
+
+        await using var context = new AppDbContext(options);
+        var download = await context.Downloads.SingleAsync();
+        Assert.Equal(
+            ("Battle.net (shared)", "shared"),
+            (download.GameName, download.BattleNetAppId));
     }
 }

@@ -9,6 +9,7 @@ using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -188,7 +189,7 @@ public sealed class CacheSizeWaitlistTests
             .GetField("_operationTracker", BindingFlags.Instance | BindingFlags.NonPublic)!
             .SetValue(detection, tracker);
         var controller = new CacheController(null!, null!, detection, NullLogger<CacheController>.Instance,
-            null!, null!, null!, null!, tracker, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!);
+            null!, null!, null!, null!, tracker, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!);
 
         var result = Assert.IsType<OkObjectResult>(controller.GetCorruptionDetectionStatus());
 
@@ -254,7 +255,9 @@ public sealed class CacheSizeWaitlistTests
             cacheScanGate: CacheScanGateHarness.Idle(),
             cacheSizeScan: cacheSizeScan,
             operationStateService: null!,
-            stateService: null!);
+            stateService: null!,
+            // A clear reads the prefill daemons from the request; none is registered here.
+            services: new ServiceCollection().BuildServiceProvider());
     }
 
     private sealed class RecordingOperationWaitlist(OperationStartResponse response) : IOperationWaitlist

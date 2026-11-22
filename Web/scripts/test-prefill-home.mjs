@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import i18next from 'i18next';
 import typescript from 'typescript';
 import {
+  appTranslator as translator,
   bindLifted,
   collectNodes,
   compileToUrl,
@@ -215,41 +215,86 @@ test('a failed or overtaken settings read never shows values nobody saved', asyn
   const shownOS = [];
   const errors = [];
   const replies = [];
-  const urls = [];
+  const services = [];
   const load = bindLifted(liftHookCallback(panelPath, 'useCallback', 'setMaxThreadLimit'), {
-    API_BASE: '/api',
+    ApiService: {
+      getPrefillDefaults: (service) => {
+        services.push(service);
+        return new Promise((resolve, reject) => replies.push({ resolve, reject }));
+      }
+    },
     serviceId: 'steam',
-    fetch: (url) => {
-      urls.push(url);
-      return new Promise((resolve) => replies.push(resolve));
-    },
-    assertOk: async (response) => {
-      if (!response.ok) throw new Error('HTTP 502');
-      return response;
-    },
+    MAX_THREAD_VALUE: 128,
     getErrorMessage: (error) => error.message,
     defaultsRequestRef: { current: 0 },
+    localPickRef: { current: null },
+    localOsPickRef: { current: null },
     setSelectedOS: (value) => shownOS.push(value),
     setMaxThreadLimit: () => undefined,
+    setAutoMaxConcurrency: () => undefined,
     setMaxConcurrency: () => undefined,
     setDefaultsError: (value) => errors.push(value)
   });
-  const saved = (operatingSystems) => ({ ok: true, json: async () => ({ operatingSystems }) });
+  const saved = (operatingSystems) => ({ operatingSystems });
 
   const overtaken = load();
   const current = load();
-  replies[1](saved(['linux']));
+  replies[1].resolve(saved(['linux']));
   await current;
-  replies[0](saved(['windows']));
+  replies[0].resolve(saved(['windows']));
   await overtaken;
   assert.deepEqual(shownOS, [['linux']]);
 
   const failed = load();
-  replies[2]({ ok: false, status: 502 });
+  replies[2].reject(new Error('HTTP 502'));
   await failed;
   assert.deepEqual(errors, [null, 'HTTP 502']);
   // Each panel reads the settings of its own service.
-  assert.deepEqual(urls, Array(3).fill('/api/system/prefill-defaults?service=steam'));
+  assert.deepEqual(services, Array(3).fill('steam'));
+});
+
+test('a settings read keeps an unsaved pick and caps every value at the thread limit', async () => {
+  const shown = [];
+  const autoBudgets = [];
+  const localPickRef = { current: null };
+  let reply;
+  const load = bindLifted(liftHookCallback(panelPath, 'useCallback', 'setMaxThreadLimit'), {
+    ApiService: { getPrefillDefaults: async () => reply },
+    serviceId: 'steam',
+    MAX_THREAD_VALUE: 128,
+    getErrorMessage: (error) => error.message,
+    defaultsRequestRef: { current: 0 },
+    localPickRef,
+    localOsPickRef: { current: null },
+    setSelectedOS: () => undefined,
+    setMaxThreadLimit: () => undefined,
+    setAutoMaxConcurrency: (value) => autoBudgets.push(value),
+    setMaxConcurrency: (value) => shown.push(value),
+    setDefaultsError: () => undefined
+  });
+  const defaults = (maxConcurrency, maxThreadLimit) => ({
+    operatingSystems: ['windows'],
+    maxConcurrency,
+    maxThreadLimit,
+    autoMaxConcurrency: 64
+  });
+
+  reply = defaults('256', null);
+  await load();
+  reply = defaults('max', null);
+  await load();
+  reply = defaults('max', 256);
+  await load();
+  reply = defaults('32', 8);
+  await load();
+  // A pick whose save has not answered yet.
+  localPickRef.current = { value: '16', save: new Promise(() => undefined) };
+  reply = defaults('32', null);
+  await load();
+  reply = defaults('32', 8);
+  await load();
+  assert.deepEqual(shown, ['128', '128', '128', '8', '16', '8']);
+  assert.deepEqual(autoBudgets, Array(6).fill(64));
 });
 
 test('a reconnect reload clears a failed settings read and brings the controls back', async () => {
@@ -263,22 +308,21 @@ test('a reconnect reload clears a failed settings read and brings the controls b
       node.arguments[1]?.getText(panel).includes('loadPrefillDefaults')
   );
   const replies = [
-    { ok: false, status: 502 },
-    { ok: true, json: async () => ({ operatingSystems: ['linux'] }) }
+    () => Promise.reject(new Error('HTTP 502')),
+    () => Promise.resolve({ operatingSystems: ['linux'] })
   ];
   let shownError;
   const load = bindLifted(liftHookCallback(panelPath, 'useCallback', 'setMaxThreadLimit'), {
-    API_BASE: '/api',
+    ApiService: { getPrefillDefaults: () => replies.shift()() },
     serviceId: 'steam',
-    fetch: async () => replies.shift(),
-    assertOk: async (response) => {
-      if (!response.ok) throw new Error('HTTP 502');
-      return response;
-    },
+    MAX_THREAD_VALUE: 128,
     getErrorMessage: (error) => error.message,
     defaultsRequestRef: { current: 0 },
+    localPickRef: { current: null },
+    localOsPickRef: { current: null },
     setSelectedOS: () => undefined,
     setMaxThreadLimit: () => undefined,
+    setAutoMaxConcurrency: () => undefined,
     setMaxConcurrency: () => undefined,
     setDefaultsError: (value) => {
       shownError = value;
@@ -1117,6 +1161,7 @@ test('a hub connect that finishes after the page left stops its socket and is ne
     setSession: () => undefined,
     setTimeRemaining: () => undefined,
     setIsLoggedIn: () => undefined,
+    setCreateSessionError: () => undefined,
     setIsPrefillActive: () => undefined,
     setPrefillProgress: () => undefined,
     endSession: () => undefined,
@@ -1245,14 +1290,6 @@ test('two runs that end within the same second are told apart by their fractions
 test("a refusal that names its key shows that key in the reader's language, never the English sentence", async () => {
   const en = localeFile('en');
   const zh = localeFile('zh');
-  const translator = i18next.createInstance();
-  await translator.init({
-    resources: { en: { translation: en }, zh: { translation: zh } },
-    lng: 'en',
-    fallbackLng: 'en',
-    supportedLngs: ['en', 'zh'],
-    interpolation: { escapeValue: false }
-  });
   globalThis.testTranslator = translator;
   const i18nStub = moduleUrl('export default globalThis.testTranslator;');
   const apiErrorUrl = await compileToUrl('../src/services/apiError.ts', {

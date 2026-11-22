@@ -19,14 +19,14 @@ public sealed class EvictedDetectionPreservationService
             .ToList();
         var distinctNamedKeys = namedGameKeys.Distinct().ToList();
 
-        // Exclude named (Blizzard/Riot) rows (GameAppId==0 && Service set) from the Steam arm so a
+        // Exclude named (Blizzard/Riot) rows (SteamAppId==0 && Service set) from the Steam arm so a
         // stray appId 0 can't un-evict named games; named games self-heal via the named arm below.
         var steamGamesUpdated = distinctSteamAppIds.Count == 0
             ? 0
             : await context.CachedGameDetections
                 .Where(g => g.IsEvicted && g.EpicAppId == null
-                    && !(g.GameAppId == 0 && g.Service != null && g.GameName != null && g.GameName != "")
-                    && distinctSteamAppIds.Contains(g.GameAppId))
+                    && !(g.SteamAppId == 0 && g.Service != null && g.GameName != null && g.GameName != "")
+                    && distinctSteamAppIds.Contains(g.SteamAppId))
                 .ExecuteUpdateAsync(
                     setters => setters.SetProperty(g => g.IsEvicted, false),
                     cancellationToken);
@@ -44,18 +44,18 @@ public sealed class EvictedDetectionPreservationService
         {
             var namedServices = distinctNamedKeys.Select(k => k.Service).Distinct().ToList();
             // Materialize candidate evicted named rows for the incoming services, then filter the
-            // exact (Service, GameName) matches in memory (EF can't translate composite tuple
-            // membership over a list).
+            // exact identity matches (service and key) in memory (EF can't translate composite
+            // membership over a list). A row without a key matches no game.
             var candidateRows = await context.CachedGameDetections
-                .Where(g => g.IsEvicted && g.EpicAppId == null && g.GameAppId == 0
-                    && g.Service != null && g.GameName != ""
+                .Where(g => g.IsEvicted && g.EpicAppId == null && g.SteamAppId == 0
+                    && g.Service != null && g.GameName != "" && (g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId) != null
                     && namedServices.Contains(g.Service!.ToLower()))
                 .ToListAsync(cancellationToken);
 
-            var targetSet = distinctNamedKeys.Select(k => (k.Service, k.GameName)).ToHashSet();
+            var targetSet = distinctNamedKeys.ToHashSet();
             foreach (var row in candidateRows)
             {
-                if (targetSet.Contains((row.Service!.ToLower(), row.GameName)))
+                if (targetSet.Contains(NamedGameKey.For(row.Service!, (row.BattleNetAppId ?? row.RiotAppId ?? row.XboxAppId)!)))
                 {
                     row.IsEvicted = false;
                     namedGamesUpdated++;

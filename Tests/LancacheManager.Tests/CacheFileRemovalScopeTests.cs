@@ -34,7 +34,8 @@ public sealed partial class CacheFileRemovalScopeTests
         cacheScanGate: CacheScanGateHarness.Idle(),
         cacheSizeScan: null!,
         operationStateService: null!,
-        stateService: null!);
+        stateService: null!,
+        services: null!);
 
     private static GamesController NewGamesController() => new GamesController(
         gameCacheDetectionService: null!,
@@ -46,7 +47,8 @@ public sealed partial class CacheFileRemovalScopeTests
         operationTracker: null!,
         operationQueue: null!,
         capabilityService: null!,
-        cacheScanGate: CacheScanGateHarness.Idle());
+        cacheScanGate: CacheScanGateHarness.Idle(),
+        services: null!);
 
     [Fact]
     public async Task RemoveUnmappedFiles_WithNoDeclaredScope_IsRefusedAsync()
@@ -94,6 +96,34 @@ public sealed partial class CacheFileRemovalScopeTests
             CancellationToken.None);
 
         AssertRefused(result);
+    }
+
+    // Two Epic games can share a title, so a request without the app id has nothing to select by.
+    [Theory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    public async Task RemoveEpicGameFromCache_WithoutAnAppId_IsRefusedAsync(string? epicAppId)
+    {
+        var result = await NewGamesController().RemoveEpicGameFromCacheAsync(
+            "Fortnite",
+            CancellationToken.None,
+            CacheRemovalScope.CacheFiles,
+            epicAppId);
+
+        AssertAppIdRefused(result);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    public async Task StartEpicGameCacheFileCount_WithoutAnAppId_IsRefusedAsync(string? epicAppId)
+    {
+        var result = await NewCacheController().StartEpicGameCacheFileCountAsync(
+            "Fortnite",
+            CancellationToken.None,
+            epicAppId);
+
+        AssertAppIdRefused(result);
     }
 
     [Fact]
@@ -153,6 +183,13 @@ public sealed partial class CacheFileRemovalScopeTests
         Assert.Contains(CacheRemovalScope.CacheFiles, message, StringComparison.Ordinal);
     }
 
+    // The controllers are built with no services, so a refusal that came any later would have thrown.
+    private static void AssertAppIdRefused(IActionResult result)
+    {
+        var refusal = Assert.IsType<BadRequestObjectResult>(result);
+        Assert.Contains("epicAppId", Assert.IsType<ErrorResponse>(refusal.Value).Error, StringComparison.Ordinal);
+    }
+
     private static string ReadWebSource(params string[] pathSegments) =>
         File.ReadAllText(Path.Combine([FindRepositoryRoot(), "Web", "src", .. pathSegments]));
 
@@ -170,10 +207,10 @@ public sealed partial class CacheFileRemovalScopeTests
     [GeneratedRegex(@"const\s+CACHE_FILE_REMOVAL_SCOPE\s*=\s*['""]scope=" + CacheRemovalScope.CacheFiles + @"['""]")]
     private static partial Regex ScopeConstantRegex();
 
-    [GeneratedRegex(@"/games/\$\{\s*gameAppId\s*\}\?\$\{\s*CACHE_FILE_REMOVAL_SCOPE\s*\}")]
+    [GeneratedRegex(@"/games/\$\{\s*steamAppId\s*\}\?\$\{\s*CACHE_FILE_REMOVAL_SCOPE\s*\}")]
     private static partial Regex GameRouteRegex();
 
-    [GeneratedRegex(@"/games/epic/\$\{\s*encodeURIComponent\(\s*gameName\s*\)\s*\}\?\$\{\s*CACHE_FILE_REMOVAL_SCOPE\s*\}")]
+    [GeneratedRegex(@"/games/epic/\$\{\s*encodeURIComponent\(\s*gameName\s*\)\s*\}\?\$\{\s*CACHE_FILE_REMOVAL_SCOPE\s*\}&epicAppId=\$\{\s*encodeURIComponent\(\s*epicAppId\s*\)\s*\}")]
     private static partial Regex EpicGameRouteRegex();
 
     [GeneratedRegex(@"/games/named/\$\{\s*encodeURIComponent\(\s*service\s*\)\s*\}/\$\{\s*encodeURIComponent\(\s*gameName\s*\)\s*\}\?\$\{\s*CACHE_FILE_REMOVAL_SCOPE\s*\}")]

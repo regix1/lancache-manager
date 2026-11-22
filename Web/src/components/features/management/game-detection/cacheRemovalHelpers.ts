@@ -11,6 +11,7 @@ import {
   FULL_PROGRESS_PERCENT
 } from '@contexts/notifications/constants';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
+import { useNotifications } from '@contexts/notifications';
 import type {
   EvictionRemovalCompleteEvent,
   GameRemovalCompleteEvent,
@@ -30,13 +31,9 @@ import { classifyGameFromCacheInfo } from './gameRemovalEntity';
 
 interface FinalizeBulkRemovalText {
   completeKey: string;
-  completeDefaultValue: string;
   partialFailureKey: string;
-  partialFailureDefaultValue: string;
   canceledKey: string;
-  canceledDefaultValue: string;
   canceledWithFailuresKey: string;
-  canceledWithFailuresDefaultValue: string;
 }
 
 interface FinalizeBulkRemovalNotificationArgs {
@@ -96,15 +93,21 @@ export function useCompletedRemovalPruning({
   removalTargetRef
 }: UseCompletedRemovalPruningArgs): void {
   const { on, off } = useSignalR();
+  const { runs } = useNotifications();
 
   useEffect(() => {
     // A canceled or failed removal leaves the entity on disk, and so does one that failed on a datasource, so only a removal that finished everywhere prunes it.
     const handleGameRemovalComplete = (event: GameRemovalCompleteEvent) => {
       if (!event.success || event.canceled === true || event.entityKept === true) return;
+      // The complete event names no service or key. The run's own row has both, from the
+      // started event or, after a reload, from the recovered operation.
+      // A named-game run with no key prunes nothing here; the scheduled reload refreshes the list.
+      const run = runs.find((n) => n.details?.operationId === event.operationId);
       const target: CacheRemovalTarget = {
-        gameAppId: event.gameAppId ?? undefined,
+        steamAppId: event.steamAppId ?? undefined,
         epicAppId: event.epicAppId ?? undefined,
-        gameName: event.gameName
+        serviceName: run?.details?.service,
+        gameKey: run?.details?.gameKey
       };
       setGames((prev) => pruneGamesByRemovalTarget(prev, target));
     };
@@ -131,7 +134,7 @@ export function useCompletedRemovalPruning({
       off('ServiceRemovalComplete', handleServiceRemovalComplete);
       off('EvictionRemovalComplete', handleEvictionRemovalComplete);
     };
-  }, [on, off, removalTargetRef, setGames, setServices]);
+  }, [on, off, runs, removalTargetRef, setGames, setServices]);
 }
 
 // The server's run row opens the removal's card. A request the server never accepted has no
@@ -146,11 +149,16 @@ export async function runTrackedGameRemoval({
   const entity = classifyGameFromCacheInfo(game);
 
   try {
-    await (entity.kind === 'epicGame'
-      ? ApiService.removeEpicGameFromCache(game.game_name)
-      : entity.kind === 'namedGame'
-        ? ApiService.removeNamedGameFromCache(entity.service, entity.gameName)
-        : ApiService.removeGameFromCache(entity.gameAppId));
+    if (entity.kind === 'epicGame') {
+      if (!entity.epicAppId) {
+        throw new Error(t(FAILED_TO_REMOVE_GAME_I18N_KEY));
+      }
+      await ApiService.removeEpicGameFromCache(game.game_name, entity.epicAppId);
+    } else {
+      await (entity.kind === 'namedGame'
+        ? ApiService.removeNamedGameFromCache(entity.service, entity.gameName, entity.gameKey)
+        : ApiService.removeGameFromCache(entity.steamAppId));
+    }
 
     scheduleRemovalRefresh(onDataRefresh);
   } catch (err: unknown) {
@@ -200,13 +208,11 @@ export const finalizeBulkRemovalNotification = ({
             ? t(text.canceledWithFailuresKey, {
                 count: succeeded,
                 failed,
-                total,
-                defaultValue: text.canceledWithFailuresDefaultValue
+                total
               })
             : t(text.canceledKey, {
                 count: succeeded,
-                total,
-                defaultValue: text.canceledDefaultValue
+                total
               }),
         details: { ...card.details, canceled: !holdsFailure, canceling: false }
       };
@@ -223,8 +229,7 @@ export const finalizeBulkRemovalNotification = ({
       message: t(text.partialFailureKey, {
         count: succeeded,
         failed,
-        total,
-        defaultValue: text.partialFailureDefaultValue
+        total
       }),
       details:
         succeeded > 0 ? { ...card.details, notificationType: 'warning' as const } : card.details
@@ -238,8 +243,7 @@ export const finalizeBulkRemovalNotification = ({
     progress: FULL_PROGRESS_PERCENT,
     message: t(text.completeKey, {
       count: succeeded,
-      total,
-      defaultValue: text.completeDefaultValue
+      total
     }),
     ...(warned > 0
       ? {

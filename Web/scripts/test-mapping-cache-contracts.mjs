@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
+import { elementOpening } from './source-contracts.mjs';
 import { bindLifted, liftHookCallback } from './transpile-module.mjs';
 
 const readWebSource = (relativePath) =>
@@ -80,9 +81,6 @@ const evalExpression = (expression, bindings) => {
   const names = Object.keys(bindings);
   return new Function(...names, `return (${expression});`)(...names.map((name) => bindings[name]));
 };
-
-const elementOpening = (element) =>
-  ts.isJsxSelfClosingElement(element) ? element : element.openingElement;
 
 const jsxAttributeExpression = (sourceFile, element, attributeName) => {
   const attribute = elementOpening(element).attributes.properties.find(
@@ -211,10 +209,10 @@ test('cache-size action uses scan wording without changing the global Refresh la
   assert.match(zh.management.cache.clickScanToCalculate, /扫描/);
 });
 
-test('successful cache clearing forces all-range dashboard refresh while ordinary events stay live-only', () => {
+test('cache clearing keeps detection on screen and forces an all-range refresh on every ending while ordinary events stay live-only', () => {
   assert.match(
     dashboardContext,
-    /handleCacheClearingComplete[\s\S]*?if \(!event\.success \|\| event\.canceled\) return;[\s\S]*?handleForcedRefreshEvent\('CacheClearingComplete'\)/
+    /handleCacheClearingComplete = \(\) => \{\n\s*handleForcedRefreshEvent\('CacheClearingComplete'\);\n\s*\};/
   );
   assert.match(
     dashboardContext,
@@ -222,14 +220,14 @@ test('successful cache clearing forces all-range dashboard refresh while ordinar
   );
 });
 
-test('successful eviction scan and removal force all-range dashboard refresh like cache clear', () => {
+test('every eviction scan that ran and every eviction removal ending force an all-range dashboard refresh like cache clear, keeping detection on screen', () => {
   assert.match(
     dashboardContext,
-    /handleEvictionScanComplete[\s\S]*?if \(!event\.success \|\| isSkippedRun\(event\)\) return;[\s\S]*?handleForcedRefreshEvent\('EvictionScanComplete'\)/
+    /handleEvictionScanComplete = \(event: EvictionScanCompleteEvent\) => \{\n\s*if \(isSkippedRun\(event\)\) return;\n\s*handleForcedRefreshEvent\('EvictionScanComplete'\);\n\s*\};/
   );
   assert.match(
     dashboardContext,
-    /handleEvictionRemovalComplete[\s\S]*?if \(!event\.success \|\| event\.canceled\) return;[\s\S]*?clearDetectionState\(\);[\s\S]*?handleForcedRefreshEvent\('EvictionRemovalComplete'\)/
+    /handleEvictionRemovalComplete = \(\) => \{\n\s*handleForcedRefreshEvent\('EvictionRemovalComplete'\);\n\s*\};/
   );
 });
 
@@ -405,38 +403,12 @@ test('unmapped groups count, summarize, and stay visible without mapped removal 
     return found[0];
   };
 
-  const outerCount = jsxAttributeExpression(
-    sourceFile,
-    openingElement('AccordionSection', "management.gameDetection.title')"),
-    'count'
+  const outerCount = elementOpening(
+    openingElement('AccordionSection', "management.gameDetection.title')")
+  ).attributes.properties.find(
+    (property) => ts.isJsxAttribute(property) && property.name.getText(sourceFile) === 'count'
   );
-  assert.equal(
-    evalExpression(outerCount, {
-      hasResults: true,
-      filteredGames: [{}, {}],
-      filteredServices: [{}],
-      unmappedServices: [{}, {}, {}]
-    }),
-    6
-  );
-  assert.equal(
-    evalExpression(outerCount, {
-      hasResults: unmappedOnly,
-      filteredGames: [],
-      filteredServices: [],
-      unmappedServices: [{ total_bytes: 10 }]
-    }),
-    1
-  );
-  assert.equal(
-    evalExpression(outerCount, {
-      hasResults: false,
-      filteredGames: [],
-      filteredServices: [],
-      unmappedServices: []
-    }),
-    undefined
-  );
+  assert.equal(outerCount, undefined, 'the game detection header carries no count chip');
 
   const summaryGuard = soleNode(
     sourceFile,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compileToUrl } from './transpile-module.mjs';
+import { moduleUrl, preferencesServiceUrl } from './transpile-module.mjs';
 
 /**
  * The clock a reader picks stays on screen until the save behind it answers, so the save has to
@@ -10,28 +10,18 @@ import { compileToUrl } from './transpile-module.mjs';
  * arrive.
  */
 
-const moduleUrl = (source) =>
-  `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
-
 const CLOCK = { useUtcTimezone: true, useLocalTimezone: false, use24HourFormat: true };
 
 /** The service, wired to stubs for everything it imports that is not the clock save itself. */
 const loadPreferencesService = async () => {
-  const constants = moduleUrl(
-    `export const API_BASE = '/api';
-     export const APP_EVENTS = { PREFERENCES_RESET: 'preferences-reset' };`
-  );
-  const url = await compileToUrl('../src/services/preferences.service.ts', {
-    '../utils/constants': constants,
-    '@utils/constants': constants,
+  const url = await preferencesServiceUrl({
     './api.service': moduleUrl(
       `export default class ApiService {
          static getJsonFetchOptions(body, options = {}) {
            return { ...options, body: JSON.stringify(body) };
          }
        }`
-    ),
-    '@/types/userPreferences': await compileToUrl('../src/types/userPreferences.ts')
+    )
   });
   const { default: preferencesService } = await import(url);
   return preferencesService;

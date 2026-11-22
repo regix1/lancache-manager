@@ -689,13 +689,13 @@ test('scheduled picker refreshes from an external cache-change event without cac
       gameSelectionRef: picker.bindings.gameSelectionRef,
       loadGameSelection: picker.load,
       onSignalR: (name, callback) => {
-        assert.equal(name, 'PrefillCacheChanged');
-        refresh = callback;
+        if (name === 'PrefillCacheChanged') refresh = callback;
       },
       offSignalR: () => undefined
     }
   );
   effect();
+  assert.equal(typeof refresh, 'function', 'PrefillCacheChanged has no handler');
   refresh();
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(picker.state().selection.cachedAppIds, ['A']);

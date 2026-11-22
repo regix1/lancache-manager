@@ -1,12 +1,5 @@
-/* Setting rows of the Users detail panes: the label + control row, the fixed-width dropdown
-   wrapper and the spinner over it. Section stacks use .user-settings-group. */
-
-.user-settings-group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  min-width: 0;
-}
+/* The Users detail panes' own setting pieces: the fixed-width dropdown wrapper, the spinner over
+   it and the metrics note. The section and setting-row layout is in split-view.css. */
 
 .user-settings-dropdown {
   position: relative;
@@ -14,9 +7,10 @@
   align-items: center;
   /* Fixed control width: the multi-select trigger's label changes with the
      selection ("2 selected" / "All selected"), and a content-sized wrapper made
-     the control and its menu shift on every change. 12rem fits the longest theme
-     name in one line, and every setting row's dropdown uses it, so the column is uniform. */
-  width: 12rem;
+     the control and its menu shift on every change. Every setting row's dropdown takes the
+     field column, the width of the Clients panes' controls, and the pane's width on a phone. */
+  width: 28rem;
+  max-width: 100%;
 }
 
 .user-settings-inline-spinner {
@@ -28,110 +22,8 @@
   pointer-events: none;
 }
 
-/* One setting: label on the left, its controls on the right at the 40px control height. */
-.user-settings-field-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem 1rem;
-  min-height: 2.5rem;
-}
-
-/* Grows from a 6rem basis, so on a phone a long label wraps beside its switch instead of pushing
-   the switch onto a line of its own; a 12rem dropdown plus Use default still wraps the row. */
-.user-settings-field-label {
-  display: inline-flex;
-  flex: 1 1 0;
-  align-items: center;
-  gap: 0.5rem;
-  min-width: 6rem;
-  font-size: var(--font-size-base);
-  color: var(--theme-text-primary);
-}
-
-/* On a phone a 12rem dropdown leaves a two-word label too little room, so it takes at most 55% of
-   its row. The row is the size container because the controls box around the dropdown is sized by
-   its content, which a percentage width cannot resolve against. */
-@media (max-width: 639.98px) {
-  .user-settings-field-row {
-    container-type: inline-size;
-  }
-
-  .user-settings-dropdown {
-    width: min(12rem, 55cqi);
-  }
-}
-
-/* Pushed right even when the row wraps on a phone, so the controls keep their own edge. */
-.user-settings-field-controls {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-left: auto;
-}
-
-/* The Users panes' Save bar. It stays in view while the pane scrolls, so a change is never left
-   unsaved below the fold; the opaque card color lets the rows scroll under it. */
-.users-save-bar {
-  position: sticky;
-  bottom: 0;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  padding: 1rem;
-  border-top: 1px solid var(--theme-border-secondary);
-  background-color: var(--theme-card-bg);
-}
-
-.users-save-bar__row {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.75rem;
-}
-
-@media (min-width: 1024px) {
-  .users-save-bar {
-    padding-inline: 1.5rem;
-  }
-
-  /* Inside a padded pane body the sticky bar reaches the pane's edges, like the Guest access bar,
-     and as the body's last child it covers the body's bottom padding, so the pane does not end
-     below Save. Below 1024px the bar is fixed to the screen, where these margins would move it. */
-  .users-pane-body > .users-save-bar {
-    margin-inline: -1.5rem;
-  }
-
-  .users-pane-body > .users-save-bar:last-child {
-    margin-bottom: -1.5rem;
-  }
-}
-
-/* Below 1024px the page scrolls, not the pane, and the pane's scroll box stops a sticky bar, so
-   the bar is pinned to the screen and the page ends with room for it, which keeps the page's last
-   line clear of the bar. 7rem holds the bar with its note above a full-width Save. */
-@media (max-width: 1023.98px) {
-  .users-save-bar {
-    position: fixed;
-    inset-inline: 0;
-    z-index: 20;
-  }
-
-  body:has(.users-split[data-phone-view='detail'] .users-save-bar) {
-    padding-bottom: 7rem;
-  }
-}
-
-@media (max-width: 639.98px) {
-  .users-save-bar__row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 0.5rem;
-  }
-
-  .users-save-bar__row .users-pane-btn {
-    width: 100%;
-  }
+/* The metrics row's "Source: UI override" note follows its switch, so on a phone, where the note
+   wraps, the switch still sits right under its label. */
+.user-settings-field-controls:has(> .metrics-toggle-row) > span {
+  order: 1;
 }

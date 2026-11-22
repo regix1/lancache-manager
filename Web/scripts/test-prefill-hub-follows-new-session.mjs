@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import typescript from 'typescript';
+import { createRedrawingComponent, redrawingReactUrl } from './redrawing-react.mjs';
+import { reply } from './sign-out-auth-service.mjs';
 import { moduleUrl } from './transpile-module.mjs';
 
 /**
@@ -45,114 +47,6 @@ const pump = async (turns = 12) => {
     await new Promise((resolve) => nextTurn(resolve));
   }
 };
-
-/**
- * The smallest React that runs the providers and the hook: ordered hook slots, effects with
- * cleanup, and a render loop that keeps going while a state write dirties it.
- */
-const reactUrl = moduleUrl(`
-let slots = null;
-let cursor = 0;
-let pendingEffects = [];
-let currentRender = null;
-
-export const useState = (initial) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { value: typeof initial === 'function' ? initial() : initial, render: currentRender };
-  }
-  const slot = slots[cursor++];
-  const setValue = (update) => {
-    const next = typeof update === 'function' ? update(slot.value) : update;
-    if (Object.is(next, slot.value)) return;
-    slot.value = next;
-    slot.render();
-  };
-  return [slot.value, setValue];
-};
-
-export const useRef = (initial) => {
-  if (!slots[cursor]) slots[cursor] = { current: initial };
-  return slots[cursor++];
-};
-
-export const useCallback = (fn, deps) => {
-  if (!slots[cursor]) slots[cursor] = { fn, deps };
-  const slot = slots[cursor++];
-  if (deps.some((value, index) => !Object.is(value, slot.deps[index]))) {
-    slot.fn = fn;
-    slot.deps = deps;
-  }
-  return slot.fn;
-};
-
-export const useMemo = (build, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { value: build(), deps };
-    return slots[cursor++].value;
-  }
-  const slot = slots[cursor++];
-  if (deps.some((value, index) => !Object.is(value, slot.deps[index]))) {
-    slot.value = build();
-    slot.deps = deps;
-  }
-  return slot.value;
-};
-
-export const useEffect = (run, deps) => {
-  if (!slots[cursor]) slots[cursor] = { deps: null, ran: false, cleanup: null };
-  const slot = slots[cursor++];
-  const changed =
-    !slot.ran || !deps || deps.some((value, index) => !Object.is(value, slot.deps[index]));
-  slot.ran = true;
-  slot.deps = deps;
-  if (changed) pendingEffects.push({ slot, run });
-};
-
-export const useLayoutEffect = useEffect;
-
-export const createElement = (type, props, ...children) => ({ type, props, children });
-
-export default { createElement, useState, useRef, useCallback, useMemo, useEffect, useLayoutEffect };
-
-export const createComponent = (body) => {
-  const componentSlots = [];
-  const component = {};
-  let dirty = false;
-  let rendering = false;
-  const renderOnce = () => {
-    slots = componentSlots;
-    cursor = 0;
-    pendingEffects = [];
-    currentRender = component.render;
-    body();
-    const effects = pendingEffects;
-    pendingEffects = [];
-    slots = null;
-    currentRender = null;
-    for (const { slot, run } of effects) {
-      if (slot.cleanup) slot.cleanup();
-      slot.cleanup = run() || null;
-    }
-  };
-  component.render = () => {
-    if (rendering) {
-      dirty = true;
-      return;
-    }
-    rendering = true;
-    try {
-      do {
-        dirty = false;
-        renderOnce();
-      } while (dirty);
-    } finally {
-      rendering = false;
-    }
-  };
-  return component;
-};
-`);
-const { createComponent } = await import(reactUrl);
 
 /**
  * Modules that stand in for the browser edge, keyed by the source path they replace. The prefill
@@ -262,7 +156,7 @@ const compileForWindow = (windowId, run) => {
       const end = pos + name.length + 2;
       assert.equal(source.slice(pos, end).slice(1, -1), name, `import ${name} was not found`);
       let replacement;
-      if (name === 'react') replacement = reactUrl;
+      if (name === 'react') replacement = redrawingReactUrl;
       else if (name === '@microsoft/signalr') replacement = signalRUrl(windowId);
       else {
         const base = sourceBase(name, fileUrl);
@@ -317,17 +211,6 @@ const handshakeStopped = () => {
   stopped.name = 'AbortError';
   return stopped;
 };
-
-/** A JSON answer the way `fetch` resolves one. */
-const reply = (status, body) => ({
-  ok: status >= 200 && status < 300,
-  status,
-  statusText: '',
-  headers: new Headers({ 'content-type': 'application/json' }),
-  json: async () => body,
-  text: async () => JSON.stringify(body),
-  clone: () => reply(status, body)
-});
 
 /**
  * One browser: the cookie jar its windows share, their shared storage and channels, and the server
@@ -645,14 +528,14 @@ const openBrowser = ({ eventOrder, abortOrder, cookieTiming }) => {
     // Drawn in the order AppProviders.tsx nests them: the auth provider inside the SignalR one.
     const signalRContext = await import(compile(SIGNALR_CONTEXT_FILE));
     const authContext = await import(compile(AUTH_CONTEXT_FILE));
-    const appShell = createComponent(() => {
+    const appShell = createRedrawingComponent(() => {
       target.signalR = signalRContext.SignalRProvider({ children: null }).props.value;
       target.auth = authContext.AuthProvider({ children: null }).props.value;
     });
     // The prefill page draws inside the providers, so it renders after them.
     const prefillHook = prefillPage ? await import(compile(PREFILL_HOOK_FILE)) : null;
     const prefillPanel = prefillHook
-      ? createComponent(() => {
+      ? createRedrawingComponent(() => {
           target.prefill = prefillHook.usePrefillSignalR({
             addLog: () => undefined,
             onAuthStateChanged: () => undefined,

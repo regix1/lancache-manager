@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
-import { bindLifted, compileToUrl, findSoleNode, parseSource } from './transpile-module.mjs';
+import { createRedrawingComponent, redrawingReactUrl } from './redrawing-react.mjs';
+import {
+  bindLifted,
+  compileToUrl,
+  findSoleNode,
+  moduleUrl,
+  parseSource
+} from './transpile-module.mjs';
 
 /**
  * `globalLocked` and `isControlledByAdmin` decide whether a guest may change their own refresh rate.
@@ -13,113 +20,6 @@ import { bindLifted, compileToUrl, findSoleNode, parseSource } from './transpile
  * must not produce a second fetch, a recovery must re-read the lock, and a resync response that was
  * overtaken while in flight must lose to the newer value.
  */
-
-const toUrl = (source) => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
-
-/**
- * The smallest React that can run the provider: ordered slots for state, refs, memoized callbacks
- * and effects with cleanup, a render loop that keeps going while a state write dirties it, and an
- * element factory that hands the test the context value the provider published.
- */
-const reactStubSource = `
-let slots = null;
-let cursor = 0;
-let pendingEffects = [];
-let currentRender = null;
-
-export const useState = (initial) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { value: initial, render: currentRender };
-  }
-  const slot = slots[cursor++];
-  const setValue = (next) => {
-    if (Object.is(next, slot.value)) return;
-    slot.value = next;
-    slot.render();
-  };
-  return [slot.value, setValue];
-};
-
-export const useRef = (initial) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { current: initial };
-  }
-  return slots[cursor++];
-};
-
-export const useCallback = (fn, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { fn, deps };
-  }
-  const slot = slots[cursor++];
-  if (deps.some((value, index) => !Object.is(value, slot.deps[index]))) {
-    slot.fn = fn;
-    slot.deps = deps;
-  }
-  return slot.fn;
-};
-
-export const useEffect = (run, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { deps: null, ran: false, cleanup: null };
-  }
-  const slot = slots[cursor++];
-  const changed = !slot.ran || deps.some((value, index) => !Object.is(value, slot.deps[index]));
-  slot.ran = true;
-  slot.deps = deps;
-  if (changed) {
-    pendingEffects.push({ slot, run });
-  }
-};
-
-export const createElement = (type, props, ...children) => ({ type, props, children });
-
-export default { createElement };
-
-export const createComponent = (body) => {
-  const componentSlots = [];
-  const component = { output: null };
-  let dirty = false;
-  let rendering = false;
-
-  const renderOnce = () => {
-    slots = componentSlots;
-    cursor = 0;
-    pendingEffects = [];
-    currentRender = component.render;
-    component.output = body();
-    const effects = pendingEffects;
-    pendingEffects = [];
-    slots = null;
-    currentRender = null;
-    for (const { slot, run } of effects) {
-      if (slot.cleanup) slot.cleanup();
-      slot.cleanup = run() || null;
-    }
-  };
-
-  component.render = () => {
-    if (rendering) {
-      dirty = true;
-      return;
-    }
-    rendering = true;
-    try {
-      do {
-        dirty = false;
-        renderOnce();
-      } while (dirty);
-    } finally {
-      rendering = false;
-    }
-  };
-
-  return component;
-};
-`;
-
-const reactStubUrl = toUrl(reactStubSource);
-const { createComponent } = await import(reactStubUrl);
 
 const state = {
   authMode: 'guest',
@@ -143,21 +43,21 @@ globalThis.fetch = (url) =>
     });
   });
 
-const signalRStubUrl = toUrl(`
+const signalRStubUrl = moduleUrl(`
 export const useSignalR = () => {
   const state = globalThis.refreshRateTestState;
   return { on: state.on, off: state.off, isConnected: state.isConnected };
 };
 `);
 
-const authStubUrl = toUrl(`
+const authStubUrl = moduleUrl(`
 export const useAuth = () => ({
   authMode: globalThis.refreshRateTestState.authMode,
   sessionId: globalThis.refreshRateTestState.sessionId
 });
 `);
 
-const sessionPreferencesStubUrl = toUrl(`
+const sessionPreferencesStubUrl = moduleUrl(`
 export const useSessionPreferences = () => ({
   currentPreferences: globalThis.refreshRateTestState.currentPreferences,
   error: null,
@@ -165,15 +65,17 @@ export const useSessionPreferences = () => ({
 });
 `);
 
-const apiStubUrl = toUrl(`export default { getJsonFetchOptions: () => ({}) };`);
-const apiErrorStubUrl = toUrl(`export const assertOk = async (response) => {
+const apiStubUrl = moduleUrl(`export default { getJsonFetchOptions: () => ({}) };`);
+const apiErrorStubUrl = moduleUrl(`export const assertOk = async (response) => {
   if (!response.ok) throw new Error(\`HTTP \${response.status}\`);
 };`);
-const contextTypesStubUrl = toUrl(`export const RefreshRateContext = { Provider: 'provider' };`);
+const contextTypesStubUrl = moduleUrl(
+  `export const RefreshRateContext = { Provider: 'provider' };`
+);
 
 // The real constants module reads `import.meta.env`, which node has no value for, so the two names
 // the provider uses are supplied directly with the rate keys the app ships.
-const constantsUrl = toUrl(`
+const constantsUrl = moduleUrl(`
 export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };
 export const REFRESH_RATES = {
   LIVE: 0,
@@ -185,7 +87,7 @@ export const REFRESH_RATES = {
 };
 `);
 const reconnectRefetchUrl = await compileToUrl('../src/hooks/useReconnectRefetch.ts', {
-  react: reactStubUrl
+  react: redrawingReactUrl
 });
 
 /**
@@ -206,12 +108,12 @@ const compileProvider = () => {
     }
   }).outputText;
   const aliasUrls = {
-    react: reactStubUrl,
-    '@/i18n': toUrl(`export default { t: (k) => k };`),
+    react: redrawingReactUrl,
+    '@/i18n': moduleUrl(`export default { t: (k) => k };`),
     '@utils/constants': constantsUrl,
     '@services/api.service': apiStubUrl,
     '@services/apiError': apiErrorStubUrl,
-    '@utils/error': toUrl(`export const getErrorMessage = (error) => error.message;`),
+    '@utils/error': moduleUrl(`export const getErrorMessage = (error) => error.message;`),
     '@contexts/SignalRContext/useSignalR': signalRStubUrl,
     '@hooks/useReconnectRefetch': reconnectRefetchUrl,
     '@contexts/useAuth': authStubUrl,
@@ -222,7 +124,7 @@ const compileProvider = () => {
     (text, [alias, url]) => text.split(`'${alias}'`).join(`'${url}'`),
     compiled
   );
-  return toUrl(resolved);
+  return moduleUrl(resolved);
 };
 
 const { RefreshRateProvider } = await import(compileProvider());
@@ -247,7 +149,7 @@ const mount = ({
   state.requests = [];
   state.handlers = new Map();
 
-  const component = createComponent(() => RefreshRateProvider({ children: null }));
+  const component = createRedrawingComponent(() => RefreshRateProvider({ children: null }));
   component.render();
   return {
     component,

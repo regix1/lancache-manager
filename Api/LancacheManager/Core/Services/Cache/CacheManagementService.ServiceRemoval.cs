@@ -17,9 +17,6 @@ public partial class CacheManagementService
         Func<double, string, Dictionary<string, object?>?, int, long, Task>? onProgress = null,
         Guid? operationId = null)
     {
-        // Sanitize user-provided service name to prevent process argument injection
-        serviceName = RustProcessHelper.SanitizeProcessArgument(serviceName);
-
         // Service-scoped cache removal requires an unambiguous key scheme; fail closed
         // across every datasource rather than partially deleting a mixed or unknown fleet. The
         // shared launch helper revalidates again after the lock wait, immediately before
@@ -86,14 +83,29 @@ public partial class CacheManagementService
                         execution,
                         () =>
                         {
-                            var operationArgument = operationId.HasValue
-                                ? $" --operation-id {operationId.Value}"
-                                : string.Empty;
+                            // One entry per argument, so the service reaches the remover as given.
+                            // clap reads every entry after `--` as a value, so a service that begins
+                            // with "-" is never taken for a flag.
                             var startInfo = _rustProcessHelper.CreateProcessStartInfo(
                                 rustBinaryPath,
-                                $"\"{datasource.LogPath}\" \"{datasource.CachePath}\" \"{serviceName}\" \"{execution.OutputJsonPath}\" \"{execution.ProgressJsonPath}\" --progress --key-scheme {_capabilityService.GetKeySchemeWireValue(datasource)}{RustProcessHelper.SliceSizeFlag(_stateService.GetCacheSliceSizeBytes())} --skip-db-delete --datasource \"{datasource.Name}\"{operationArgument}");
+                                [
+                                    "--progress",
+                                    "--key-scheme",
+                                    _capabilityService.GetKeySchemeWireValue(datasource),
+                                    .. RustProcessHelper.SliceSizeArguments(_stateService.GetCacheSliceSizeBytes()),
+                                    "--skip-db-delete",
+                                    "--datasource",
+                                    datasource.Name,
+                                    .. operationId.HasValue ? new[] { "--operation-id", operationId.Value.ToString() } : [],
+                                    "--",
+                                    datasource.LogPath,
+                                    datasource.CachePath,
+                                    serviceName,
+                                    execution.OutputJsonPath,
+                                    execution.ProgressJsonPath
+                                ]);
                             _logger.LogInformation("[ServiceRemoval] Running removal for datasource '{DatasourceName}': {Binary} {Args}",
-                                datasource.Name, rustBinaryPath, startInfo.Arguments);
+                                datasource.Name, rustBinaryPath, startInfo.ArgumentList);
                             return startInfo;
                         },
                         "service_remover",
@@ -262,25 +274,26 @@ public partial class CacheManagementService
                     .Where(s => s.ServiceName == serviceName)
                     .ExecuteDeleteAsync();
                 _logger.LogInformation("[ServiceRemoval] Removed cached service detection entry for: {Service}", serviceName);
-            }
 
-            // Prefill records a depot and manifest per app, which is Steam's content model, so every
-            // row in the table belongs to this one platform and removing its service deletes the
-            // files behind all of them - the prefill game picker would otherwise keep showing
-            // "Cached" for every game. Removing any other service leaves the Steam cache untouched
-            // and those rows still true. Compared against the platform rather than a bare string so
-            // the tie to the table's owner is visible.
-            var platform = serviceName.ToPrefillPlatform();
-            var prefillAppsDeleted = platform.HasValue
-                ? await dbContext.PrefillCachedApps.Where(a => a.Platform == platform.Value).ExecuteDeleteAsync() : 0;
-            var prefillDepotsDeleted = 0;
-            if (platform == PrefillPlatform.Steam)
-            {
-                prefillDepotsDeleted = await dbContext.PrefillCachedDepots.ExecuteDeleteAsync();
-            }
-            if (prefillAppsDeleted + prefillDepotsDeleted > 0)
-            {
-                await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
+                // Prefill records a depot and manifest per app, which is Steam's content model, so every
+                // row in the table belongs to this one platform and removing its service deletes the
+                // files behind all of them - the prefill game picker would otherwise keep showing
+                // "Cached" for every game. Removing any other service leaves the Steam cache untouched
+                // and those rows still true. Compared against the platform rather than a bare string so
+                // the tie to the table's owner is visible. A kept service still has files on a
+                // datasource, so its prefill records of them stay true.
+                var platform = serviceName.ToPrefillPlatform();
+                var prefillAppsDeleted = platform.HasValue
+                    ? await dbContext.PrefillCachedApps.Where(a => a.Platform == platform.Value).ExecuteDeleteAsync() : 0;
+                var prefillDepotsDeleted = 0;
+                if (platform == PrefillPlatform.Steam)
+                {
+                    prefillDepotsDeleted = await dbContext.PrefillCachedDepots.ExecuteDeleteAsync();
+                }
+                if (prefillAppsDeleted + prefillDepotsDeleted > 0)
+                {
+                    await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
+                }
             }
 
             if (!operationId.HasValue)

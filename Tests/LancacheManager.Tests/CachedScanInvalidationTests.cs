@@ -5,7 +5,7 @@ using LancacheManager.Models;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// A cache clear or removal invalidates the persisted cache-size scan. A dashboard read that was
+/// A finished Clear all deletes the persisted cache-size scan. A dashboard read that was
 /// already loading the scan file when that happened must not put the old scan back.
 /// </summary>
 public sealed class CachedScanInvalidationTests : IDisposable

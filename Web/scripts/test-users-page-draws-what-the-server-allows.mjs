@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
-import { featureTree, inert } from './component-tree.mjs';
+import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import { compileToUrl, compileTree, moduleUrl } from './transpile-module.mjs';
 
 /**
@@ -33,20 +33,6 @@ const { PREFILL_SERVICES, prefillServiceRecord } = await import(
     )
   )
 );
-
-/** Every element in a drawn tree that `matches`, children and element props included. */
-const elementsIn = (node, matches) => {
-  const found = [];
-  const walk = (value) => {
-    if (Array.isArray(value)) value.forEach(walk);
-    else if (React.isValidElement(value)) {
-      if (matches(value)) found.push(value);
-      Object.values(value.props).forEach(walk);
-    }
-  };
-  walk(node);
-  return found;
-};
 
 /** The elements a person can see that `matches`: a closed dialog's contents are left out. */
 const shownElementsIn = (node, matches) => {
@@ -145,8 +131,8 @@ const mountUsersPage = async ({ viewer, sessions, stored, guestsLocked, pick }) 
     String(url).endsWith('/system/default-guest-refresh-rate')
       ? Promise.resolve(Response.json({ ...guestRate }))
       : never();
-  const UserSettingRow = inert('UserSettingRow');
-  const UserPaneSection = inert('UserPaneSection');
+  const PaneSettingRow = inert('PaneSettingRow');
+  const PaneSection = inert('PaneSection');
   const ToggleSwitch = inert('ToggleSwitch');
   const Button = inert('Button');
   const tree = await featureTree(USERS, 'UserTab', {
@@ -224,8 +210,8 @@ const mountUsersPage = async ({ viewer, sessions, stored, guestsLocked, pick }) 
     DEFAULT_PREFERENCES,
     PREFILL_SERVICES,
     prefillServiceRecord,
-    UserSettingRow,
-    UserPaneSection,
+    PaneSettingRow,
+    PaneSection,
     ToggleSwitch,
     Button
   });
@@ -238,23 +224,20 @@ const mountUsersPage = async ({ viewer, sessions, stored, guestsLocked, pick }) 
   };
   /** The switch of the preferences row that says whether the session may change its own rate. */
   const rateLockRow = (drawn) => {
-    const [prefs] = elementsIn(
-      drawn,
-      (element) => element.type === UserPaneSection && element.props.title === PREFERENCES_SECTION
+    const [prefs] = elementsIn(drawn).filter(
+      (element) => element.type === PaneSection && element.props.title === PREFERENCES_SECTION
     );
     assert.ok(prefs, 'the session pane drew no preferences section');
-    const rows = elementsIn(
-      prefs,
+    const rows = elementsIn(prefs).filter(
       (element) =>
-        element.type === UserSettingRow &&
+        element.type === PaneSettingRow &&
         /rate/i.test(String(element.props.label)) &&
-        elementsIn(element, (inner) => inner.type === ToggleSwitch).length > 0
+        elementsIn(element).filter((inner) => inner.type === ToggleSwitch).length > 0
     );
     assert.equal(rows.length, 1, 'the preferences section has no single refresh-rate lock row');
     return {
-      value: elementsIn(rows[0], (inner) => inner.type === ToggleSwitch)[0].props.value,
-      useDefault: elementsIn(
-        rows[0],
+      value: elementsIn(rows[0]).filter((inner) => inner.type === ToggleSwitch)[0].props.value,
+      useDefault: elementsIn(rows[0]).filter(
         (inner) => inner.type === Button && textOf(inner) === USE_DEFAULT
       )[0]?.props
     };

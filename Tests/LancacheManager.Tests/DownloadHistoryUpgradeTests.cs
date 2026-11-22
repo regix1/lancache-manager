@@ -177,58 +177,6 @@ public class DownloadHistoryUpgradeTests
         Assert.Equal(2, await check.Downloads.CountAsync(row => row.ClientIp == "10.0.0.5"));
     }
 
-    [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public async Task ManualEventTagWinsFromEitherSideAsync(
-        bool survivorAutoTagged,
-        bool absorbedAutoTagged)
-    {
-        await using var harness = await UpgradeHarness.CreateAsync();
-        var ids = await SeedIslandAsync(harness, rows: 2, logsPerRow: 0);
-        await using (var context = harness.SeedContexts.CreateDbContext())
-        {
-            var eventRow = NewEvent();
-            context.Events.Add(eventRow);
-            await context.SaveChangesAsync();
-            context.EventDownloads.AddRange(
-                NewTag(eventRow.Id, ids[0], survivorAutoTagged),
-                NewTag(eventRow.Id, ids[1], absorbedAutoTagged));
-            await context.SaveChangesAsync();
-        }
-
-        var operationId = harness.RegisterUpgrade();
-        await harness.Service.RunAsync(operationId, 5000, replan: false, CancellationToken.None);
-
-        await using var check = harness.Contexts.CreateDbContext();
-        var tag = await check.EventDownloads.SingleAsync();
-        Assert.Equal(ids[0], tag.DownloadId);
-        Assert.False(tag.AutoTagged);
-    }
-
-    [Fact]
-    public async Task AnAbsorbedOnlyTagMovesToTheSurvivorAsync()
-    {
-        await using var harness = await UpgradeHarness.CreateAsync();
-        var ids = await SeedIslandAsync(harness, rows: 2, logsPerRow: 0);
-        await using (var context = harness.SeedContexts.CreateDbContext())
-        {
-            var eventRow = NewEvent();
-            context.Events.Add(eventRow);
-            await context.SaveChangesAsync();
-            context.EventDownloads.Add(NewTag(eventRow.Id, ids[1], autoTagged: true));
-            await context.SaveChangesAsync();
-        }
-
-        var operationId = harness.RegisterUpgrade();
-        await harness.Service.RunAsync(operationId, 5000, replan: false, CancellationToken.None);
-
-        await using var check = harness.Contexts.CreateDbContext();
-        var tag = await check.EventDownloads.SingleAsync();
-        Assert.Equal(ids[0], tag.DownloadId);
-        Assert.True(tag.AutoTagged);
-    }
-
     [Fact]
     public async Task BatchSizeDoesNotChangeTheFoldResultAsync()
     {
@@ -282,12 +230,12 @@ public class DownloadHistoryUpgradeTests
         {
             var steam = NewDownload("10.0.0.1", "steam", SessionStart, 1, "default", false);
             steam.EndTimeUtc = SessionStart.AddHours(1);
-            steam.GameAppId = 101;
+            steam.SteamAppId = 101;
             var xbox = NewDownload("10.0.0.2", "xbox", SessionStart.AddHours(2), null, "default", false);
             xbox.EndTimeUtc = SessionStart.AddHours(2).AddMinutes(30);
             var knownApp = NewDownload("10.0.0.3", "steam", SessionStart, null, "default", false);
             knownApp.EndTimeUtc = SessionStart.AddHours(1);
-            knownApp.GameAppId = 101;
+            knownApp.SteamAppId = 101;
             var unknownApp = NewDownload("10.0.0.4", "steam", SessionStart, null, "default", false);
             unknownApp.EndTimeUtc = SessionStart.AddHours(1);
             context.Downloads.AddRange(steam, xbox, knownApp, unknownApp);
@@ -409,7 +357,6 @@ public class DownloadHistoryUpgradeTests
             var eventRow = NewEvent();
             context.Events.Add(eventRow);
             await context.SaveChangesAsync();
-            context.EventDownloads.Add(NewTag(eventRow.Id, rows[1].Id, autoTagged: false));
             context.LogEntries.AddRange(
                 NewLogEntry(rows[0].Id, "/retry/first", null),
                 NewLogEntry(rows[1].Id, "/retry/second", null));
@@ -435,9 +382,6 @@ public class DownloadHistoryUpgradeTests
             Assert.Equal(32, row.CacheMissBytes);
             Assert.Equal(2, await merged.LogEntries.CountAsync());
             Assert.All(await merged.LogEntries.ToListAsync(), entry => Assert.Equal(row.Id, entry.DownloadId));
-            var tag = await merged.EventDownloads.SingleAsync();
-            Assert.Equal(row.Id, tag.DownloadId);
-            Assert.False(tag.AutoTagged);
             Assert.True(await merged.Database
                 .SqlQueryRaw<bool>(DownloadHistoryUpgradeSql.PlanIsEmpty)
                 .SingleAsync());
@@ -453,7 +397,6 @@ public class DownloadHistoryUpgradeTests
         Assert.Equal(28, final.CacheHitBytes);
         Assert.Equal(32, final.CacheMissBytes);
         Assert.Equal(2, await unchanged.LogEntries.CountAsync());
-        Assert.False((await unchanged.EventDownloads.SingleAsync()).AutoTagged);
     }
 
     [Theory]
@@ -528,7 +471,6 @@ public class DownloadHistoryUpgradeTests
             var eventRow = NewEvent();
             committed.Events.Add(eventRow);
             await committed.SaveChangesAsync();
-            committed.EventDownloads.Add(NewTag(eventRow.Id, stored[1].Id, autoTagged: false));
             committed.LogEntries.AddRange(
                 NewLogEntry(stored[0].Id, "/interrupted/first", null),
                 NewLogEntry(stored[1].Id, "/interrupted/second", null));
@@ -551,9 +493,6 @@ public class DownloadHistoryUpgradeTests
         Assert.Equal(6, combined.CacheMissBytes);
         Assert.Equal(2, await check.LogEntries.CountAsync());
         Assert.All(await check.LogEntries.ToListAsync(), entry => Assert.Equal(combined.Id, entry.DownloadId));
-        var tag = await check.EventDownloads.SingleAsync();
-        Assert.Equal(combined.Id, tag.DownloadId);
-        Assert.False(tag.AutoTagged);
     }
 
     [Fact]
@@ -789,7 +728,6 @@ public class DownloadHistoryUpgradeTests
     {
         await using var harness = await UpgradeHarness.CreateAsync();
         long downloadId;
-        long eventId;
         await using (var context = harness.Contexts.CreateDbContext())
         {
             var merged = NewDownload("10.0.0.9", "steam", SessionStart, 9, "default", false);
@@ -800,11 +738,9 @@ public class DownloadHistoryUpgradeTests
             context.Downloads.Add(merged);
             context.Events.Add(eventRow);
             await context.SaveChangesAsync();
-            context.EventDownloads.Add(NewTag(eventRow.Id, merged.Id, autoTagged: false));
             context.LogEntries.Add(NewLogEntry(merged.Id, "/merged/history", null));
             await context.SaveChangesAsync();
             downloadId = merged.Id;
-            eventId = eventRow.Id;
         }
 
         var oldPass = NewDownload(
@@ -828,10 +764,6 @@ public class DownloadHistoryUpgradeTests
         Assert.Equal(SessionStart.AddHours(1), unchanged.EndTimeUtc);
         Assert.Equal(101, unchanged.CacheHitBytes);
         Assert.Equal(202, unchanged.CacheMissBytes);
-        var tag = await check.EventDownloads.SingleAsync();
-        Assert.Equal(eventId, tag.EventId);
-        Assert.Equal(downloadId, tag.DownloadId);
-        Assert.False(tag.AutoTagged);
         Assert.Equal(downloadId, (await check.LogEntries.SingleAsync()).DownloadId);
     }
 
@@ -844,7 +776,7 @@ public class DownloadHistoryUpgradeTests
         {
             var existing = NewDownload("10.0.0.10", "steam", SessionStart, null, "default", false);
             existing.EndTimeUtc = SessionStart.AddHours(1);
-            existing.GameAppId = 101;
+            existing.SteamAppId = 101;
             context.Downloads.Add(existing);
             await context.SaveChangesAsync();
             existingMaxId = existing.Id;
@@ -864,7 +796,7 @@ public class DownloadHistoryUpgradeTests
                 SessionStart.AddMinutes(11),
                 existingMaxId));
             var withoutAppIdentity = DataMigrationController.ImportCoveredRowSql.Replace(
-                "(\"DepotId\" IS NOT NULL OR \"GameAppId\" IS NOT DISTINCT FROM @gameAppId) AND ",
+                "(\"DepotId\" IS NOT NULL OR \"SteamAppId\" IS NOT DISTINCT FROM @steamAppId) AND ",
                 string.Empty,
                 StringComparison.Ordinal);
             Assert.NotEqual(DataMigrationController.ImportCoveredRowSql, withoutAppIdentity);
@@ -883,14 +815,14 @@ public class DownloadHistoryUpgradeTests
 
         var app202 = NewDownload(
             "10.0.0.10", "steam", SessionStart.AddMinutes(10), null, "default", false);
-        app202.GameAppId = 202;
+        app202.SteamAppId = 202;
         var differentApp = await ImportRowsAsync(harness, [app202]);
         Assert.Equal(1UL, differentApp.Imported);
         Assert.Equal(0UL, differentApp.Skipped);
 
         var app101 = NewDownload(
             "10.0.0.10", "steam", SessionStart.AddMinutes(20), null, "default", false);
-        app101.GameAppId = 101;
+        app101.SteamAppId = 101;
         var matchingApp = await ImportRowsAsync(harness, [app101]);
         Assert.Equal(0UL, matchingApp.Imported);
         Assert.Equal(1UL, matchingApp.Skipped);
@@ -904,13 +836,28 @@ public class DownloadHistoryUpgradeTests
 
         var app303 = NewDownload(
             "10.0.0.10", "steam", SessionStart.AddMinutes(40), null, "default", false);
-        app303.GameAppId = 303;
+        app303.SteamAppId = 303;
         var knownAgainstUnknown = await ImportRowsAsync(harness, [app303]);
         Assert.Equal(1UL, knownAgainstUnknown.Imported);
         Assert.Equal(0UL, knownAgainstUnknown.Skipped);
 
         await using var check = harness.Contexts.CreateDbContext();
         Assert.Equal(4, await check.Downloads.CountAsync());
+    }
+
+    [Fact]
+    public async Task ImportReadsTheAppIdFromASourceOnThisVersionAsync()
+    {
+        await using var harness = await UpgradeHarness.CreateAsync();
+        var row = NewDownload("10.0.0.11", "steam", SessionStart, null, "default", false);
+        row.SteamAppId = 404;
+
+        var response = await ImportRowsAsync(harness, [row], sourceNamesSteamAppId: true);
+
+        Assert.Equal(1UL, response.Imported);
+        Assert.Equal(0UL, response.Errors);
+        await using var check = harness.Contexts.CreateDbContext();
+        Assert.Equal(404, (await check.Downloads.SingleAsync()).SteamAppId);
     }
 
     [Theory]
@@ -920,7 +867,6 @@ public class DownloadHistoryUpgradeTests
     {
         await using var harness = await UpgradeHarness.CreateAsync();
         long downloadId;
-        long eventId;
         await using (var context = harness.Contexts.CreateDbContext())
         {
             var merged = NewDownload("10.0.0.11", "steam", SessionStart, 11, "default", false);
@@ -931,11 +877,9 @@ public class DownloadHistoryUpgradeTests
             context.Downloads.Add(merged);
             context.Events.Add(eventRow);
             await context.SaveChangesAsync();
-            context.EventDownloads.Add(NewTag(eventRow.Id, merged.Id, autoTagged: false));
             context.LogEntries.Add(NewLogEntry(merged.Id, "/merged/overwrite-history", null));
             await context.SaveChangesAsync();
             downloadId = merged.Id;
-            eventId = eventRow.Id;
         }
 
         await MarkUpgradeCompleteAsync(harness);
@@ -975,10 +919,6 @@ public class DownloadHistoryUpgradeTests
         Assert.Equal(SessionStart.AddMinutes(10), unchanged.EndTimeUtc);
         Assert.Equal(100, unchanged.CacheHitBytes);
         Assert.Equal(200, unchanged.CacheMissBytes);
-        var tag = await check.EventDownloads.SingleAsync();
-        Assert.Equal(eventId, tag.EventId);
-        Assert.Equal(downloadId, tag.DownloadId);
-        Assert.False(tag.AutoTagged);
         Assert.Equal(downloadId, (await check.LogEntries.SingleAsync()).DownloadId);
     }
 
@@ -1068,7 +1008,6 @@ public class DownloadHistoryUpgradeTests
     {
         await using var harness = await UpgradeHarness.CreateAsync();
         long downloadId;
-        long eventId;
         await using (var context = harness.Contexts.CreateDbContext())
         {
             var existing = NewDownload("10.0.0.14", "steam", SessionStart, 14, "default", false);
@@ -1079,10 +1018,7 @@ public class DownloadHistoryUpgradeTests
             context.Downloads.Add(existing);
             context.Events.Add(eventRow);
             await context.SaveChangesAsync();
-            context.EventDownloads.Add(NewTag(eventRow.Id, existing.Id, autoTagged: false));
-            await context.SaveChangesAsync();
             downloadId = existing.Id;
-            eventId = eventRow.Id;
         }
         await MarkUpgradeCompleteAsync(harness);
 
@@ -1101,10 +1037,6 @@ public class DownloadHistoryUpgradeTests
         Assert.Equal(source.EndTimeUtc, updated.EndTimeUtc);
         Assert.Equal(source.CacheHitBytes, updated.CacheHitBytes);
         Assert.Equal(source.CacheMissBytes, updated.CacheMissBytes);
-        var tag = await check.EventDownloads.SingleAsync();
-        Assert.Equal(eventId, tag.EventId);
-        Assert.Equal(downloadId, tag.DownloadId);
-        Assert.False(tag.AutoTagged);
         Assert.False(await check.Database
             .SqlQueryRaw<bool>(DownloadHistoryUpgradeSql.PlanExists)
             .SingleAsync());
@@ -1594,13 +1526,11 @@ public class DownloadHistoryUpgradeTests
     public async Task PartialMergePublishesFinalRefreshAndKeepsTerminalStatusAsync(bool canceled)
     {
         await using var harness = await UpgradeHarness.CreateAsync();
-        var ids = await SeedIslandAsync(harness, rows: 3, logsPerRow: 1);
+        await SeedIslandAsync(harness, rows: 3, logsPerRow: 1);
         await using (var context = harness.SeedContexts.CreateDbContext())
         {
             var eventRow = NewEvent();
             context.Events.Add(eventRow);
-            await context.SaveChangesAsync();
-            context.EventDownloads.Add(NewTag(eventRow.Id, ids[1], autoTagged: false));
             await context.SaveChangesAsync();
         }
 
@@ -1670,9 +1600,6 @@ public class DownloadHistoryUpgradeTests
         Assert.Equal(6, rows.Sum(row => row.CacheHitBytes));
         Assert.Equal(12, rows.Sum(row => row.CacheMissBytes));
         Assert.Equal(3, await check.LogEntries.CountAsync());
-        var tag = await check.EventDownloads.SingleAsync();
-        Assert.Equal(ids[0], tag.DownloadId);
-        Assert.False(tag.AutoTagged);
     }
 
     [Theory]
@@ -1841,7 +1768,7 @@ public class DownloadHistoryUpgradeTests
                 connection.Open();
                 using var update = new NpgsqlCommand("""
                     UPDATE "Downloads"
-                    SET "Service" = 'xbox', "GameName" = 'Game X', "XboxProductId" = 'P1'
+                    SET "Service" = 'xbox', "GameName" = 'Game X', "XboxAppId" = 'P1'
                     WHERE "Id" = ANY(@ids)
                     """, connection);
                 update.Parameters.AddWithValue("ids", new[] { ids[0], ids[1] });
@@ -1856,7 +1783,7 @@ public class DownloadHistoryUpgradeTests
         var download = await context.Downloads.SingleAsync();
         Assert.Equal("xbox", download.Service);
         Assert.Equal("Game X", download.GameName);
-        Assert.Equal("P1", download.XboxProductId);
+        Assert.Equal("P1", download.XboxAppId);
         Assert.True(download.IsActive);
     }
 
@@ -1936,40 +1863,6 @@ public class DownloadHistoryUpgradeTests
     }
 
     [Fact]
-    public async Task AResolvedTitleReplacesAPlaceholderDuringTheMergeAsync()
-    {
-        await using var harness = await UpgradeHarness.CreateAsync();
-        var ids = await SeedIslandAsync(harness, rows: 2, logsPerRow: 0);
-        var changed = 0;
-        harness.Recorder.OnExecuting = command =>
-        {
-            if (command.CommandText.StartsWith("LOCK TABLE \"Downloads\"", StringComparison.Ordinal)
-                && Interlocked.Exchange(ref changed, 1) == 0)
-            {
-                using var connection = new NpgsqlConnection(harness.ConnectionString);
-                connection.Open();
-                using var placeholder = new NpgsqlCommand(
-                    "UPDATE \"Downloads\" SET \"GameName\" = 'Steam App 10' WHERE \"Id\" = @id",
-                    connection);
-                placeholder.Parameters.AddWithValue("id", ids[0]);
-                placeholder.ExecuteNonQuery();
-                using var resolved = new NpgsqlCommand(
-                    "UPDATE \"Downloads\" SET \"GameName\" = 'Portal' WHERE \"Id\" = @id",
-                    connection);
-                resolved.Parameters.AddWithValue("id", ids[1]);
-                resolved.ExecuteNonQuery();
-            }
-        };
-
-        var operationId = harness.RegisterUpgrade();
-        await harness.Service.RunAsync(operationId, 5000, replan: false, CancellationToken.None);
-
-        await using var context = harness.Contexts.CreateDbContext();
-        var download = await context.Downloads.SingleAsync();
-        Assert.Equal("Portal", download.GameName);
-    }
-
-    [Fact]
     public async Task ConflictingResolvedTitlesStaySeparateAsync()
     {
         await using var harness = await UpgradeHarness.CreateAsync();
@@ -2001,56 +1894,6 @@ public class DownloadHistoryUpgradeTests
         Assert.Equal(
             [null, "Game X", "Game Y"],
             await context.Downloads.OrderBy(row => row.Id).Select(row => row.GameName).ToListAsync());
-    }
-
-    [Fact]
-    public async Task AManualTagDuringTheBatchIsRefusedVisiblyAsync()
-    {
-        await using var harness = await UpgradeHarness.CreateAsync();
-        var ids = await SeedIslandAsync(harness, rows: 2, logsPerRow: 0);
-        long eventId;
-        await using (var context = harness.Contexts.CreateDbContext())
-        {
-            var eventRow = NewEvent();
-            context.Events.Add(eventRow);
-            await context.SaveChangesAsync();
-            eventId = eventRow.Id;
-        }
-
-        Task? tagInsert = null;
-        var started = 0;
-        harness.Recorder.OnExecuting = command =>
-        {
-            if (command.CommandText.Contains("WITH members AS", StringComparison.Ordinal)
-                && Interlocked.Exchange(ref started, 1) == 0)
-            {
-                tagInsert = Task.Run(async () =>
-                {
-                    await using var connection = new NpgsqlConnection(harness.ConnectionString);
-                    await connection.OpenAsync();
-                    await using var insert = new NpgsqlCommand("""
-                        INSERT INTO "EventDownloads" ("EventId", "DownloadId", "TaggedAtUtc", "AutoTagged")
-                        VALUES (@eventId, @downloadId, now(), false)
-                        """, connection);
-                    insert.Parameters.AddWithValue("eventId", eventId);
-                    insert.Parameters.AddWithValue("downloadId", ids[1]);
-                    await insert.ExecuteNonQueryAsync();
-                });
-                WaitForWaitingLockAsync(harness.ConnectionString, "EventDownloads")
-                    .GetAwaiter()
-                    .GetResult();
-            }
-        };
-
-        var operationId = harness.RegisterUpgrade();
-        await harness.Service.RunAsync(operationId, 5000, replan: false, CancellationToken.None);
-
-        Assert.NotNull(tagInsert);
-        var exception = await Assert.ThrowsAsync<PostgresException>(async () => await tagInsert!);
-        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, exception.SqlState);
-        await using var check = harness.Contexts.CreateDbContext();
-        Assert.Empty(await check.EventDownloads.ToListAsync());
-        Assert.Single(await check.Downloads.ToListAsync());
     }
 
     [Fact]
@@ -2099,8 +1942,6 @@ public class DownloadHistoryUpgradeTests
             var eventRow = NewEvent();
             seed.Events.Add(eventRow);
             await seed.SaveChangesAsync();
-            seed.EventDownloads.Add(NewTag(eventRow.Id, ids[1], autoTagged: false));
-            await seed.SaveChangesAsync();
         }
         await SwapIndexAsync(harness.ConnectionString);
         await CreatePlanAsync(harness);
@@ -2132,11 +1973,6 @@ public class DownloadHistoryUpgradeTests
                 command => command.StartsWith(
                     "LOCK TABLE \"LogEntries\"",
                     StringComparison.Ordinal));
-            Assert.DoesNotContain(
-                harness.Recorder.Commands,
-                command => command.StartsWith(
-                    "LOCK TABLE \"EventDownloads\"",
-                    StringComparison.Ordinal));
         }
         finally
         {
@@ -2154,9 +1990,6 @@ public class DownloadHistoryUpgradeTests
         Assert.Equal(6, combined.CacheMissBytes);
         Assert.Equal(2, await check.LogEntries.CountAsync());
         Assert.All(await check.LogEntries.ToListAsync(), entry => Assert.Equal(combined.Id, entry.DownloadId));
-        var tag = await check.EventDownloads.SingleAsync();
-        Assert.Equal(combined.Id, tag.DownloadId);
-        Assert.False(tag.AutoTagged);
         Assert.Equal(
             [SignalREvents.DownloadsRefresh, SignalREvents.DownloadHistoryMergeComplete],
             MergeEvents(harness));
@@ -2389,13 +2222,11 @@ public class DownloadHistoryUpgradeTests
     public async Task CommitInterruptionResumesWithoutDoubleCountingAsync(bool after)
     {
         await using var harness = await UpgradeHarness.CreateAsync(new ResetCommitFault(2, after));
-        var ids = await SeedIslandAsync(harness, rows: 3, logsPerRow: 1);
+        await SeedIslandAsync(harness, rows: 3, logsPerRow: 1);
         await using (var context = harness.SeedContexts.CreateDbContext())
         {
             var eventRow = NewEvent();
             context.Events.Add(eventRow);
-            await context.SaveChangesAsync();
-            context.EventDownloads.Add(NewTag(eventRow.Id, ids[1], autoTagged: false));
             await context.SaveChangesAsync();
         }
         await SwapIndexAsync(harness.ConnectionString);
@@ -2414,7 +2245,6 @@ public class DownloadHistoryUpgradeTests
         {
             Assert.Equal(after ? 2 : 3, await interrupted.Downloads.CountAsync());
             Assert.Equal(3, await interrupted.LogEntries.CountAsync());
-            Assert.Single(await interrupted.EventDownloads.ToListAsync());
         }
 
         harness.NotificationRecorder.Invocations.Clear();
@@ -2429,9 +2259,6 @@ public class DownloadHistoryUpgradeTests
         Assert.Equal(6, download.CacheHitBytes);
         Assert.Equal(12, download.CacheMissBytes);
         Assert.Equal(3, await final.LogEntries.CountAsync());
-        var tag = await final.EventDownloads.SingleAsync();
-        Assert.Equal(download.Id, tag.DownloadId);
-        Assert.False(tag.AutoTagged);
         Assert.Equal(
             [SignalREvents.DownloadsRefresh, SignalREvents.DownloadHistoryMergeComplete],
             MergeEvents(harness));
@@ -2727,14 +2554,6 @@ public class DownloadHistoryUpgradeTests
         CreatedAtUtc = SessionStart.AddHours(-1)
     };
 
-    private static EventDownload NewTag(long eventId, long downloadId, bool autoTagged) => new()
-    {
-        EventId = eventId,
-        DownloadId = downloadId,
-        TaggedAtUtc = SessionStart,
-        AutoTagged = autoTagged
-    };
-
     private static string CreateLongValue(int seed)
     {
         var random = new Random(seed);
@@ -2793,7 +2612,8 @@ public class DownloadHistoryUpgradeTests
         int batchSize = 1000,
         bool overwriteExisting = false,
         Func<Task>? batchCommitted = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool sourceNamesSteamAppId = false)
     {
         await using (var context = harness.Contexts.CreateDbContext())
         {
@@ -2801,7 +2621,7 @@ public class DownloadHistoryUpgradeTests
             await context.Database.ExecuteSqlRawAsync(
                 "ALTER TABLE \"Downloads\" ALTER COLUMN \"IsEvicted\" SET DEFAULT FALSE");
         }
-        var sourceConnection = await CreateSourceAsync(harness.ConnectionString, rows);
+        var sourceConnection = await CreateSourceAsync(harness.ConnectionString, rows, sourceNamesSteamAppId);
         try
         {
             var settings = new Dictionary<string, string?>
@@ -2836,9 +2656,12 @@ public class DownloadHistoryUpgradeTests
         }
     }
 
+    // A source on an older install keeps the Steam app id column under the name it had before;
+    // sourceNamesSteamAppId gives it this version's name.
     private static async Task<string> CreateSourceAsync(
         string targetConnection,
-        IReadOnlyCollection<Download> rows)
+        IReadOnlyCollection<Download> rows,
+        bool sourceNamesSteamAppId)
     {
         var name = $"import_{Guid.NewGuid():N}";
         // CREATE DATABASE waits for a checkpoint. In the full suite that wait was measured at 24.6 s
@@ -2906,10 +2729,17 @@ public class DownloadHistoryUpgradeTests
             });
             insert.Parameters.Add(new NpgsqlParameter("gameAppId", NpgsqlDbType.Bigint)
             {
-                Value = (object?)row.GameAppId ?? DBNull.Value
+                Value = (object?)row.SteamAppId ?? DBNull.Value
             });
             insert.Parameters.AddWithValue("datasource", row.Datasource);
             await insert.ExecuteNonQueryAsync();
+        }
+
+        if (sourceNamesSteamAppId)
+        {
+            await using var rename = new NpgsqlCommand(
+                "ALTER TABLE public.\"Downloads\" RENAME COLUMN \"GameAppId\" TO \"SteamAppId\"", sourceConnection);
+            await rename.ExecuteNonQueryAsync();
         }
 
         return source.ConnectionString;
@@ -2920,7 +2750,7 @@ public class DownloadHistoryUpgradeTests
         string clientIp,
         string service,
         long? depotId,
-        long? gameAppId,
+        long? steamAppId,
         string datasource,
         DateTime start,
         DateTime end,
@@ -2930,7 +2760,7 @@ public class DownloadHistoryUpgradeTests
             clientIp,
             service,
             depotId,
-            gameAppId,
+            steamAppId,
             datasource,
             start,
             end,
@@ -2942,7 +2772,7 @@ public class DownloadHistoryUpgradeTests
         string clientIp,
         string service,
         long? depotId,
-        long? gameAppId,
+        long? steamAppId,
         string datasource,
         DateTime start,
         DateTime end,
@@ -2962,11 +2792,11 @@ public class DownloadHistoryUpgradeTests
         {
             Value = (object?)depotId ?? DBNull.Value
         });
-        if (commandText.Contains("@gameAppId", StringComparison.Ordinal))
+        if (commandText.Contains("@steamAppId", StringComparison.Ordinal))
         {
-            command.Parameters.Add(new NpgsqlParameter("gameAppId", NpgsqlDbType.Bigint)
+            command.Parameters.Add(new NpgsqlParameter("steamAppId", NpgsqlDbType.Bigint)
             {
-                Value = (object?)gameAppId ?? DBNull.Value
+                Value = (object?)steamAppId ?? DBNull.Value
             });
         }
         return (long)(await command.ExecuteScalarAsync())!;

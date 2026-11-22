@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Globalization;
 using System.Reflection;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
@@ -57,7 +58,7 @@ public sealed class ResolverUnmatchedScanTests
                 LastSeenAtUtc = DateTime.UtcNow
             });
             var download = NewDownload("xbox", "https://assets.example.test/no-pattern", active: false);
-            download.XboxProductId = ProductId;
+            download.XboxAppId = ProductId;
             seed.Downloads.Add(download);
             await seed.SaveChangesAsync();
         }
@@ -207,28 +208,24 @@ public sealed class ResolverUnmatchedScanTests
             var active = NewDownload("epicgames", EpicUrl("unmatched-b"), active: true);
             active.EndTimeUtc = earlierEnd;
             active.Datasource = "secondary";
-            seed.Downloads.AddRange(inactive, active);
+            // Already named, so not a candidate: the summary must leave it out.
+            var alreadyNamed = NewDownload("epicgames", EpicUrl("match"), active: true);
+            alreadyNamed.EpicAppId = "MatchedGame";
+            alreadyNamed.GameName = "Matched Game";
+            seed.Downloads.AddRange(inactive, active, alreadyNamed);
             await seed.SaveChangesAsync();
             activeId = active.Id;
         }
 
         var service = NewEpicService(options, NullLogger<EpicMappingService>.Instance);
+        recorder.Clear();
         Assert.Equal(0, await service.ResolveDownloadsAsync());
+        // The resolver's first command is its candidate summary, the key its memo compares between passes.
+        var summarySql = recorder.Commands.First(MentionsDownloads);
 
         await using var before = database.Factory.CreateDbContext();
-        var beforeKey = await before.Downloads
-            .Where(download => EF.Functions.Like(download.Service, "%epic%")
-                               && (string.IsNullOrEmpty(download.EpicAppId) || download.GameName == null)
-                               && download.LastUrl != null)
-            .GroupBy(download => 1)
-            .Select(group => new
-            {
-                Count = group.Count(),
-                MaxId = group.Max(download => download.Id),
-                IdSum = group.Sum(download => download.Id),
-                MaxInactiveEnd = group.Max(download => download.IsActive ? (DateTime?)null : download.EndTimeUtc)
-            })
-            .SingleAsync();
+        var beforeKey = await ReadCandidateSummaryAsync(before, summarySql);
+        Assert.Equal((2, 1), (beforeKey.Count, beforeKey.InactiveCount));
         Assert.Equal(1, await before.Downloads.CountAsync(download => !download.IsActive));
 
         await before.Downloads
@@ -238,20 +235,9 @@ public sealed class ResolverUnmatchedScanTests
                 .SetProperty(download => download.LastUrl, EpicUrl("match")));
 
         await using var after = database.Factory.CreateDbContext();
-        var afterKey = await after.Downloads
-            .Where(download => EF.Functions.Like(download.Service, "%epic%")
-                               && (string.IsNullOrEmpty(download.EpicAppId) || download.GameName == null)
-                               && download.LastUrl != null)
-            .GroupBy(download => 1)
-            .Select(group => new
-            {
-                Count = group.Count(),
-                MaxId = group.Max(download => download.Id),
-                IdSum = group.Sum(download => download.Id),
-                MaxInactiveEnd = group.Max(download => download.IsActive ? (DateTime?)null : download.EndTimeUtc)
-            })
-            .SingleAsync();
-        Assert.Equal(beforeKey, afterKey);
+        var afterKey = await ReadCandidateSummaryAsync(after, summarySql);
+        // Only the inactive count moves: every other part of the key is blind to this transition.
+        Assert.Equal(beforeKey with { InactiveCount = 2 }, afterKey);
         Assert.Equal(2, await after.Downloads.CountAsync(download => !download.IsActive));
 
         recorder.Clear();
@@ -309,29 +295,27 @@ public sealed class ResolverUnmatchedScanTests
                 active: true);
             active.EndTimeUtc = earlierEnd;
             active.Datasource = "secondary";
-            seed.Downloads.AddRange(inactive, active);
+            // Already named, so not a candidate: the summary must leave it out.
+            var alreadyNamed = NewDownload(
+                "blizzard",
+                "https://blizzard.example.test/tpr/wow/data/hash",
+                active: true);
+            alreadyNamed.GameName = "World of Warcraft";
+            seed.Downloads.AddRange(inactive, active, alreadyNamed);
             await seed.SaveChangesAsync();
             activeId = active.Id;
         }
 
         var service = NewBattleNetService(options, NewTracker());
         var notice = new RunNotice(NotificationMode.Hidden, RunTrigger.Scheduled);
+        recorder.Clear();
         Assert.Equal(0, await service.ResolveDownloadsAsync(notice));
+        // The resolver's first command is its candidate summary, the key its memo compares between passes.
+        var summarySql = recorder.Commands.First(MentionsDownloads);
 
         await using var before = database.Factory.CreateDbContext();
-        var beforeKey = await before.Downloads
-            .Where(download => EF.Functions.Like(download.Service, "%blizzard%")
-                               && download.GameName == null
-                               && download.LastUrl != null)
-            .GroupBy(download => 1)
-            .Select(group => new
-            {
-                Count = group.Count(),
-                MaxId = group.Max(download => download.Id),
-                IdSum = group.Sum(download => download.Id),
-                MaxInactiveEnd = group.Max(download => download.IsActive ? (DateTime?)null : download.EndTimeUtc)
-            })
-            .SingleAsync();
+        var beforeKey = await ReadCandidateSummaryAsync(before, summarySql);
+        Assert.Equal((2, 1), (beforeKey.Count, beforeKey.InactiveCount));
         Assert.Equal(1, await before.Downloads.CountAsync(download => !download.IsActive));
 
         await before.Downloads
@@ -343,20 +327,9 @@ public sealed class ResolverUnmatchedScanTests
                     "https://blizzard.example.test/tpr/wow/data/hash"));
 
         await using var after = database.Factory.CreateDbContext();
-        var afterKey = await after.Downloads
-            .Where(download => EF.Functions.Like(download.Service, "%blizzard%")
-                               && download.GameName == null
-                               && download.LastUrl != null)
-            .GroupBy(download => 1)
-            .Select(group => new
-            {
-                Count = group.Count(),
-                MaxId = group.Max(download => download.Id),
-                IdSum = group.Sum(download => download.Id),
-                MaxInactiveEnd = group.Max(download => download.IsActive ? (DateTime?)null : download.EndTimeUtc)
-            })
-            .SingleAsync();
-        Assert.Equal(beforeKey, afterKey);
+        var afterKey = await ReadCandidateSummaryAsync(after, summarySql);
+        // Only the inactive count moves: every other part of the key is blind to this transition.
+        Assert.Equal(beforeKey with { InactiveCount = 2 }, afterKey);
         Assert.Equal(2, await after.Downloads.CountAsync(download => !download.IsActive));
 
         recorder.Clear();
@@ -461,7 +434,7 @@ public sealed class ResolverUnmatchedScanTests
         var named = await after.Downloads.SingleAsync(download => download.Id == activeId);
         Assert.Equal("Halo Infinite", named.GameName);
         Assert.Equal("xbox", named.Service);
-        Assert.Equal(ProductId, named.XboxProductId);
+        Assert.Equal(ProductId, named.XboxAppId);
     }
 
     [Fact]
@@ -567,6 +540,24 @@ public sealed class ResolverUnmatchedScanTests
             .AddInterceptors(recorder)
             .Options;
 
+    private sealed record CandidateSummary(int Count, int InactiveCount, long MaxId, long IdSum, DateTime? MaxInactiveEnd);
+
+    /// <summary>Runs a resolver's own recorded candidate summary, so the key read here is the one its query computes.</summary>
+    private static async Task<CandidateSummary> ReadCandidateSummaryAsync(AppDbContext context, string summarySql)
+    {
+        await context.Database.OpenConnectionAsync();
+        await using var command = context.Database.GetDbConnection().CreateCommand();
+        command.CommandText = summarySql;
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync(), $"The candidate summary returned no row: {summarySql}");
+        return new CandidateSummary(
+            Convert.ToInt32(reader["Count"], CultureInfo.InvariantCulture),
+            Convert.ToInt32(reader["InactiveCount"], CultureInfo.InvariantCulture),
+            Convert.ToInt64(reader["MaxId"], CultureInfo.InvariantCulture),
+            Convert.ToInt64(reader["IdSum"], CultureInfo.InvariantCulture),
+            reader["MaxInactiveEnd"] as DateTime?);
+    }
+
     internal static XboxMappingService NewXboxService(DbContextOptions<AppDbContext> options)
     {
         var notifications = DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>();
@@ -577,7 +568,7 @@ public sealed class ResolverUnmatchedScanTests
             NullLogger<XboxMappingService>.Instance);
     }
 
-    private static EpicMappingService NewEpicService(
+    internal static EpicMappingService NewEpicService(
         DbContextOptions<AppDbContext> options,
         ILogger<EpicMappingService> logger)
     {
@@ -596,7 +587,7 @@ public sealed class ResolverUnmatchedScanTests
             state);
     }
 
-    private static BattleNetMappingService NewBattleNetService(
+    internal static BattleNetMappingService NewBattleNetService(
         DbContextOptions<AppDbContext> options,
         IUnifiedOperationTracker tracker) =>
         new(
@@ -605,12 +596,12 @@ public sealed class ResolverUnmatchedScanTests
             tracker,
             NullLogger<BattleNetMappingService>.Instance);
 
-    private static UnifiedOperationTracker NewTracker() =>
+    internal static UnifiedOperationTracker NewTracker() =>
         new(
             new ProcessManager(NullLogger<ProcessManager>.Instance),
             NullLogger<UnifiedOperationTracker>.Instance);
 
-    private static Download NewDownload(string service, string url, bool active) =>
+    internal static Download NewDownload(string service, string url, bool active) =>
         new()
         {
             Service = service,
@@ -632,7 +623,7 @@ public sealed class ResolverUnmatchedScanTests
             LastSeenAtUtc = DateTime.UtcNow
         };
 
-    private static EpicCdnPattern NewEpicPattern(string path, string name) =>
+    internal static EpicCdnPattern NewEpicPattern(string path, string name) =>
         new()
         {
             AppId = name.Replace(" ", "", StringComparison.Ordinal),
@@ -641,7 +632,7 @@ public sealed class ResolverUnmatchedScanTests
             LastSeenAtUtc = DateTime.UtcNow
         };
 
-    private static string EpicUrl(string path) =>
+    internal static string EpicUrl(string path) =>
         $"https://epic.example.test/Builds/{path}/CloudDir/chunk";
 
     private static bool MentionsDownloads(string command) =>

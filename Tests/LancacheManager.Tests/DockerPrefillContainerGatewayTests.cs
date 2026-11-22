@@ -11,7 +11,8 @@ namespace LancacheManager.Tests;
 
 /// <summary>
 /// Drives the production Docker gateway against a TCP endpoint that answers the first request with a
-/// version, so the gateway connects, and then accepts every connection and never answers, which is how a
+/// version and the second with the engine's system read, so the gateway connects, and then accepts every
+/// connection and never answers, which is how a
 /// Docker daemon waiting on a container lock looks to its client.
 /// </summary>
 public sealed class DockerPrefillContainerGatewayTests : IAsyncLifetime
@@ -39,10 +40,15 @@ public sealed class DockerPrefillContainerGatewayTests : IAsyncLifetime
         {
             var stream = first.GetStream();
             await ReadRequestAsync(stream);
-            const string body = "{\"Version\":\"test-engine\"}";
-            var answer = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n" +
-                $"Content-Length: {body.Length}\r\n\r\n{body}";
-            await stream.WriteAsync(Encoding.ASCII.GetBytes(answer));
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(HttpAnswer("200 OK", "{\"Version\":\"test-engine\"}")));
+        }
+
+        // The gateway reads the engine kind right after the version check.
+        using (var second = await _listener.AcceptTcpClientAsync())
+        {
+            var stream = second.GetStream();
+            await ReadRequestAsync(stream);
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(HttpAnswer("200 OK", "{\"OperatingSystem\":\"Ubuntu 24.04\"}")));
         }
 
         while (true)
@@ -55,6 +61,10 @@ public sealed class DockerPrefillContainerGatewayTests : IAsyncLifetime
             }
         }
     }
+
+    private static string HttpAnswer(string status, string body)
+        => $"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\n"
+            + $"Content-Length: {body.Length}\r\n\r\n{body}";
 
     private static async Task AnswerAsync(NetworkStream stream, Func<NetworkStream, Task> answer)
     {
@@ -201,6 +211,25 @@ public sealed class DockerPrefillContainerGatewayTests : IAsyncLifetime
         Assert.True(await Task.WhenAny(connect, Task.Delay(TimeSpan.FromSeconds(15))) == connect);
         await Assert.ThrowsAsync<DockerTimeoutException>(() => connect);
         Assert.False(gateway.IsAvailable);
+    }
+
+    // A socket proxy that allows the version check but refuses the system read still runs prefill, and its
+    // engine counts as Docker Desktop so no old run gets a gateway.
+    [Fact]
+    public async Task Connect_EngineRefusesSystemRead_StaysAvailableAndCountsAsDesktop()
+    {
+        var answers = new Queue<string>(
+        [
+            HttpAnswer("200 OK", "{\"Version\":\"test-engine\"}"),
+            HttpAnswer("403 Forbidden", "{\"message\":\"forbidden\"}")
+        ]);
+        _laterAnswer = stream => stream.WriteAsync(Encoding.ASCII.GetBytes(answers.Dequeue())).AsTask();
+        using var gateway = new DockerPrefillContainerGateway();
+
+        await gateway.ConnectAsync(DockerUri, CancellationToken.None);
+
+        Assert.True(gateway.IsAvailable);
+        Assert.True(gateway.IsDockerDesktop);
     }
 
     // A cancel of the caller's own token stays a cancel, so a request the person abandoned is not

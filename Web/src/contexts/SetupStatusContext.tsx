@@ -5,6 +5,7 @@ import ApiService from '@services/api.service';
 import { assertOk } from '@services/apiError';
 import { API_BASE } from '@utils/constants';
 import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { SetupStatusContext, type SetupStatus } from './SetupStatusContext.types';
 
 interface SetupStatusProviderProps {
@@ -37,7 +38,7 @@ export const SetupStatusProvider: React.FC<SetupStatusProviderProps> = ({ childr
   // tell "setup is not finished" from "nobody has managed to ask yet".
   const [isSetupStatusKnown, setIsSetupStatusKnown] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
-  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<FailureAttempt | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { isLoading: authLoading, authMode } = useAuth();
 
@@ -181,7 +182,7 @@ export const SetupStatusProvider: React.FC<SetupStatusProviderProps> = ({ childr
             error,
             updates
           );
-          setSyncError(i18n.t('initialization.errors.syncProgressFailed'));
+          setSyncError(failedAttempt(i18n.t('initialization.errors.syncProgressFailed')));
           return false;
         }
 

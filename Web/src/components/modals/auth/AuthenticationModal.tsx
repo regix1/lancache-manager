@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next';
 import { useTimeoutCallback } from '@hooks/useTimeoutCallback';
 import { formatPercent } from '@utils/formatters';
 import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 
 interface DatabaseResetStatus {
   isResetting: boolean;
@@ -68,9 +69,9 @@ const AuthenticationModal: React.FC<AuthenticationModalProps> = ({
   const [startingService, setStartingService] = useState<string | null>(null);
   // A failed external sign-in lands back here with a bounded category in the URL; the text the
   // identity service produced never reaches this screen.
-  const [authError, setAuthError] = useState<string | null>(() => {
+  const [authError, setAuthError] = useState<FailureAttempt | null>(() => {
     const code = new URLSearchParams(window.location.search).get('oidcError');
-    return code === null ? null : t(loginErrorKey(code));
+    return code === null ? null : { text: t(loginErrorKey(code)), attempt: 0 };
   });
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -227,14 +228,12 @@ const AuthenticationModal: React.FC<AuthenticationModalProps> = ({
       return;
     }
     if (requiresApiKey(accountMode) && !apiKey.trim()) {
-      setAuthError(t('modals.auth.errors.apiKeyRequired'));
+      setAuthError(failedAttempt(t('modals.auth.errors.apiKeyRequired')));
       return;
     }
     authenticateInProgressRef.current = true;
 
     setAuthenticating(true);
-    setAuthError(null);
-    setSignInRefused(false);
 
     try {
       if (usesOidc(accountMode)) {
@@ -248,11 +247,12 @@ const AuthenticationModal: React.FC<AuthenticationModalProps> = ({
       if (result.success) {
         onAuthComplete();
       } else {
-        setAuthError(result.message);
+        setAuthError(failedAttempt(result.message));
         setSignInRefused(true);
       }
     } catch (error: unknown) {
-      setAuthError(getErrorMessage(error));
+      setAuthError(failedAttempt(getErrorMessage(error)));
+      setSignInRefused(false);
     } finally {
       setAuthenticating(false);
       authenticateInProgressRef.current = false;
@@ -269,17 +269,16 @@ const AuthenticationModal: React.FC<AuthenticationModalProps> = ({
   const startService = async (service: LoginService) => {
     if (startingService !== null) return;
     if (requiresApiKey(accountMode) && !apiKey.trim()) {
-      setAuthError(t('modals.auth.errors.apiKeyRequired'));
+      setAuthError(failedAttempt(t('modals.auth.errors.apiKeyRequired')));
       return;
     }
     setStartingService(service.id);
-    setAuthError(null);
-    setSignInRefused(false);
     try {
       const result = await authService.startLogin(service.id, apiKey.trim());
       window.location.assign(result.url);
     } catch (error: unknown) {
-      setAuthError(getErrorMessage(error));
+      setAuthError(failedAttempt(getErrorMessage(error)));
+      setSignInRefused(false);
       setStartingService(null);
     }
   };
@@ -296,13 +295,13 @@ const AuthenticationModal: React.FC<AuthenticationModalProps> = ({
 
   const handleStartGuestMode = async () => {
     if (guestModeLocked) {
-      setAuthError(t('modals.auth.errors.guestModeDisabled'));
+      setAuthError(failedAttempt(t('modals.auth.errors.guestModeDisabled')));
       return;
     }
 
     const hasData = await checkDataAvailability();
     if (hasData === false) {
-      setAuthError(t('modals.auth.errors.guestModeNoData'));
+      setAuthError(failedAttempt(t('modals.auth.errors.guestModeNoData')));
       return;
     }
 
@@ -314,10 +313,10 @@ const AuthenticationModal: React.FC<AuthenticationModalProps> = ({
       if (result.success) {
         onAuthComplete();
       } else {
-        setAuthError(result.message);
+        setAuthError(failedAttempt(result.message));
       }
     } catch {
-      setAuthError(t('modals.auth.errors.guestModeUnavailable'));
+      setAuthError(failedAttempt(t('modals.auth.errors.guestModeUnavailable')));
     }
   };
 
@@ -501,8 +500,8 @@ const AuthenticationModal: React.FC<AuthenticationModalProps> = ({
       )}
 
       {authError && (
-        <div role="alert" className="mt-4">
-          <Alert color="error">{authError}</Alert>
+        <div className="mt-4" key={authError.attempt}>
+          <Alert color="error">{authError.text}</Alert>
         </div>
       )}
 

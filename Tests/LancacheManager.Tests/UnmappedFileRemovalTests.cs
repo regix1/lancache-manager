@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Core.Services.BattleNet;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
@@ -462,7 +463,8 @@ public sealed partial class UnmappedFileRemovalTests
             cacheScanGate: CacheScanGateHarness.Idle(),
             cacheSizeScan: null!,
             operationStateService: null!,
-            stateService: null!);
+            stateService: null!,
+            services: null!);
         var clearing = tracker.RegisterOperation(OperationType.CacheClearing, "Cache Clear (All)", new CancellationTokenSource());
 
         async Task<OperationStartResponse> RemoveAsync(long maxFiles, long maxBytes)
@@ -1083,7 +1085,7 @@ public sealed partial class UnmappedFileRemovalTests
     /// One real removal service wired over a stand-in for the Rust binary, a real tracker, log
     /// lock and detection service, and an in-memory store for the unmapped list.
     /// </summary>
-    private sealed partial class Run : IAsyncDisposable
+    internal sealed partial class Run : IAsyncDisposable
     {
         private readonly string _root;
 
@@ -1153,7 +1155,14 @@ public sealed partial class UnmappedFileRemovalTests
                 repairs.Tracker,
                 gate,
                 new StateService(NullLogger<StateService>.Instance, Paths, null!, null!),
-                checker);
+                checker,
+                new BattleNetMappingStartupResolveService(
+                    new BattleNetMappingService(
+                        Contexts,
+                        Notifications,
+                        repairs.Tracker,
+                        NullLogger<BattleNetMappingService>.Instance),
+                    NullLogger<BattleNetMappingStartupResolveService>.Instance));
             Service = CacheFileCountContractTests.NewServiceForCountState(
                 repairs.Tracker,
                 Notifications,
@@ -1212,7 +1221,8 @@ public sealed partial class UnmappedFileRemovalTests
                 cacheScanGate: CacheScanGateHarness.Idle(),
                 cacheSizeScan: null!,
                 operationStateService: null!,
-                stateService: null!);
+                stateService: null!,
+                services: null!);
         }
 
         public SemaphoreSlim CacheLock => (SemaphoreSlim)typeof(CacheManagementService)
@@ -1330,7 +1340,7 @@ public sealed partial class UnmappedFileRemovalTests
     }
 
     /// <summary>Runs <see cref="OnSaved"/> after each save the database has committed.</summary>
-    private sealed class SaveHook : SaveChangesInterceptor
+    internal sealed class SaveHook : SaveChangesInterceptor
     {
         public Func<CancellationToken, Task>? OnSaved { get; set; }
 
@@ -1348,7 +1358,7 @@ public sealed partial class UnmappedFileRemovalTests
         }
     }
 
-    private sealed class ScriptedRust(IPathResolver paths, IUnifiedOperationTracker tracker)
+    internal sealed class ScriptedRust(IPathResolver paths, IUnifiedOperationTracker tracker)
         : RustProcessHelper(
             NullLogger<RustProcessHelper>.Instance,
             new ProcessManager(NullLogger<ProcessManager>.Instance),

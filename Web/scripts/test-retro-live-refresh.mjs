@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import typescript from 'typescript';
+import { createRedrawingComponent, redrawingReactUrl } from './redrawing-react.mjs';
 import {
   bindLifted,
   collectNodes,
@@ -21,104 +22,6 @@ import {
 
 const HOOK_PATH = 'src/components/features/downloads/useRetroDownloads.ts';
 const RETRO_VIEW_PATH = 'src/components/features/downloads/RetroView.tsx';
-
-/**
- * The smallest React that can run this hook: ordered slots for state, refs, callbacks and effects,
- * a re-render when state changes (including one raised from a timer after the render finished),
- * and cleanups on unmount.
- */
-const reactStubSource = `
-let slots = null;
-let cursor = 0;
-let pendingEffects = [];
-let scheduleRender = null;
-
-const depsChanged = (slot, deps) =>
-  !slot.ran || deps.length !== slot.deps.length || deps.some((v, i) => !Object.is(v, slot.deps[i]));
-
-export const useState = (initial) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { value: typeof initial === 'function' ? initial() : initial };
-  }
-  const slot = slots[cursor++];
-  const set = (next) => {
-    const value = typeof next === 'function' ? next(slot.value) : next;
-    if (Object.is(value, slot.value)) return;
-    slot.value = value;
-    scheduleRender();
-  };
-  return [slot.value, set];
-};
-
-export const useRef = (initial) => {
-  if (!slots[cursor]) slots[cursor] = { current: initial };
-  return slots[cursor++];
-};
-
-export const useCallback = (fn, deps) => {
-  if (!slots[cursor]) slots[cursor] = { ran: false, deps: null, value: null };
-  const slot = slots[cursor++];
-  if (depsChanged(slot, deps)) {
-    slot.ran = true;
-    slot.deps = deps;
-    slot.value = fn;
-  }
-  return slot.value;
-};
-
-export const useEffect = (run, deps) => {
-  if (!slots[cursor]) slots[cursor] = { ran: false, deps: null, cleanup: null, next: null };
-  const slot = slots[cursor++];
-  if (depsChanged(slot, deps)) {
-    slot.ran = true;
-    slot.deps = deps;
-    slot.next = run;
-    pendingEffects.push(slot);
-  }
-};
-
-export const createComponent = (body) => {
-  const componentSlots = [];
-  let rendering = false;
-  let pending = false;
-
-  const render = () => {
-    if (rendering) {
-      pending = true;
-      return;
-    }
-    rendering = true;
-    do {
-      pending = false;
-      slots = componentSlots;
-      cursor = 0;
-      pendingEffects = [];
-      scheduleRender = render;
-      body();
-      const effects = pendingEffects;
-      pendingEffects = [];
-      slots = null;
-      effects.forEach((slot) => {
-        if (slot.cleanup) slot.cleanup();
-        const cleanup = slot.next();
-        slot.cleanup = typeof cleanup === 'function' ? cleanup : null;
-      });
-    } while (pending);
-    rendering = false;
-  };
-
-  const unmount = () => {
-    componentSlots.forEach((slot) => {
-      if (slot && slot.cleanup) {
-        slot.cleanup();
-        slot.cleanup = null;
-      }
-    });
-  };
-
-  return { render, unmount };
-};
-`;
 
 const signalRStubSource = `
 export const hub = {
@@ -181,7 +84,6 @@ export const header = { timeRange: 'live' };
 export const useTimeFilter = () => header;
 `;
 
-const reactUrl = moduleUrl(reactStubSource);
 const signalRUrl = moduleUrl(signalRStubSource);
 const apiUrl = moduleUrl(apiStubSource);
 const apiErrorUrl = moduleUrl(apiErrorStubSource);
@@ -210,7 +112,6 @@ export default {
 };
 `);
 
-const { createComponent } = await import(reactUrl);
 const { hub } = await import(signalRUrl);
 const { calls, control } = await import(apiUrl);
 const { header } = await import(timeFilterUrl);
@@ -220,7 +121,7 @@ const { SIGNALR_REFRESH_EVENTS } = await import(eventsUrl);
 const importHook = async (relativePath) =>
   import(
     await compileToUrl(relativePath, {
-      react: reactUrl,
+      react: redrawingReactUrl,
       '@services/api.service': apiUrl,
       '@services/apiError': apiErrorUrl,
       '@contexts/SignalRContext/types': eventsUrl,
@@ -229,11 +130,11 @@ const importHook = async (relativePath) =>
       '@contexts/useMockMode': mockModeUrl,
       '@/test/mockData.service': mockDataUrl,
       '@hooks/useReconnectRefetch': await compileToUrl('../src/hooks/useReconnectRefetch.ts', {
-        react: reactUrl
+        react: redrawingReactUrl
       }),
       '@contexts/useRefreshRate': refreshRateUrl,
       '@hooks/useRefreshThrottle': await compileToUrl('../src/hooks/useRefreshThrottle.ts', {
-        react: reactUrl
+        react: redrawingReactUrl
       }),
       '@hooks/useRepairEnd': moduleUrl('export const useRepairEnd = () => undefined;')
     })
@@ -268,7 +169,7 @@ const mountRetro = ({ isConnected = true, timeRange = 'live' } = {}) => {
   header.timeRange = timeRange;
   let props = PROPS;
   let result;
-  const component = createComponent(() => {
+  const component = createRedrawingComponent(() => {
     result = useRetroDownloads(props);
   });
   component.render();

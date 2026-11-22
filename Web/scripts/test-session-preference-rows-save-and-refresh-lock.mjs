@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
-import { featureTree, inert } from './component-tree.mjs';
+import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import { compileToUrl, compileTree, moduleUrl, ordersOf } from './transpile-module.mjs';
 
 /**
@@ -55,20 +55,6 @@ const storedRow = (changes = {}) => ({
   riotMaxThreadCount: null,
   ...changes
 });
-
-/** Every element in a drawn tree that `matches`, children and element props included. */
-const elementsIn = (node, matches) => {
-  const found = [];
-  const walk = (value) => {
-    if (Array.isArray(value)) value.forEach(walk);
-    else if (React.isValidElement(value)) {
-      if (matches(value)) found.push(value);
-      Object.values(value.props).forEach(walk);
-    }
-  };
-  walk(node);
-  return found;
-};
 
 /** The text written anywhere inside a node. */
 const textOf = (node) =>
@@ -147,8 +133,9 @@ const mountPane = async (session, row) => {
   globalThis.fetch = () => new Promise(() => undefined);
   const ToggleSwitch = inert('ToggleSwitch');
   const Button = inert('Button');
-  const UserPaneSection = inert('UserPaneSection');
-  const UserSettingRow = inert('UserSettingRow');
+  const PaneSection = inert('PaneSection');
+  const PaneSettingRow = inert('PaneSettingRow');
+  const SaveBar = inert('SaveBar');
   const LoadingSpinner = inert('LoadingSpinner');
   const { Root: Pane } = await featureTree(PANE, 'SessionPreferences', {
     React: { ...React, ...hooks },
@@ -171,8 +158,9 @@ const mountPane = async (session, row) => {
     prefillServiceRecord,
     ToggleSwitch,
     Button,
-    UserPaneSection,
-    UserSettingRow,
+    PaneSection,
+    PaneSettingRow,
+    SaveBar,
     LoadingSpinner
   });
   const props = {
@@ -196,34 +184,31 @@ const mountPane = async (session, row) => {
     }
   };
   const section = (tree, title) =>
-    elementsIn(
-      tree,
-      (element) => element.type === UserPaneSection && element.props.title === title
+    elementsIn(tree).filter(
+      (element) => element.type === PaneSection && element.props.title === title
     )[0];
   const rowLabels = (tree) =>
-    elementsIn(
-      section(tree, PREFERENCES_SECTION),
-      (element) => element.type === UserSettingRow
-    ).map((element) => element.props.label);
+    elementsIn(section(tree, PREFERENCES_SECTION))
+      .filter((element) => element.type === PaneSettingRow)
+      .map((element) => element.props.label);
   const rowSwitch = (tree, label) => {
-    const [row] = elementsIn(
-      tree,
-      (element) => element.type === UserSettingRow && element.props.label === label
+    const [row] = elementsIn(tree).filter(
+      (element) => element.type === PaneSettingRow && element.props.label === label
     );
     assert.ok(row, `the pane draws no ${label} row`);
-    return elementsIn(row, (element) => element.type === ToggleSwitch)[0].props;
+    return elementsIn(row).filter((element) => element.type === ToggleSwitch)[0].props;
   };
   /** The pane's one Save, in the save bar under its sections. */
   const saveButton = (tree) =>
-    elementsIn(tree, (element) => element.type === Button && textOf(element) === 'common.save')[0]
-      ?.props;
+    elementsIn(tree).filter(
+      (element) => element.type === SaveBar && element.props.label === 'common.save'
+    )[0]?.props;
   /** Whether any control of the preferences section other than its Save button shows busy. */
   const rowsBusy = (tree) => {
     const prefs = section(tree, PREFERENCES_SECTION);
     return (
-      elementsIn(prefs, (element) => element.type === LoadingSpinner).length > 0 ||
-      elementsIn(
-        prefs,
+      elementsIn(prefs).filter((element) => element.type === LoadingSpinner).length > 0 ||
+      elementsIn(prefs).filter(
         (element) =>
           element.props.loading === true &&
           !(element.type === Button && textOf(element) === 'common.save')
@@ -303,22 +288,18 @@ test("a session's preference rows wait for one Save, keep a pushed change, and o
       `a push from another window dropped the unsaved change, or the pushed change was not drawn ${where}`
     );
     assert.equal(
-      cleanSave?.disabled,
-      true,
+      cleanSave?.dirty,
+      false,
       'before any change the pane must offer a Save with nothing to save'
     );
     assert.ok(pane.saveButton(unsaved), 'the pane has no Save button');
-    assert.notEqual(
-      pane.saveButton(unsaved).disabled,
-      true,
-      'an unsaved change left Save disabled'
-    );
+    assert.equal(pane.saveButton(unsaved).dirty, true, 'an unsaved change left Save disabled');
 
-    pane.saveButton(unsaved).onClick();
+    pane.saveButton(unsaved).onSave();
     await pane.settle();
     const saving = pane.view();
     assert.deepEqual(
-      { saveBusy: pane.saveButton(saving)?.loading === true, rowsBusy: pane.rowsBusy(saving) },
+      { saveBusy: pane.saveButton(saving)?.saving === true, rowsBusy: pane.rowsBusy(saving) },
       { saveBusy: true, rowsBusy: false },
       `while the save runs only the Save button may show busy ${where}`
     );
@@ -335,7 +316,7 @@ test("a session's preference rows wait for one Save, keep a pushed change, and o
     );
     assert.deepEqual(
       {
-        saveDisabled: pane.saveButton(saved)?.disabled,
+        saveDisabled: pane.saveButton(saved)?.dirty === false,
         sharpCorners: pane.rowSwitch(saved, SHARP_CORNERS).value,
         tooltips: pane.rowSwitch(saved, TOOLTIPS).value
       },
@@ -383,8 +364,7 @@ const mountRefreshRates = async (auth, currentPreferences, hub = handlerHub()) =
     }
   );
   const published = () =>
-    elementsIn(
-      draw(() => RefreshRates({ children: null })),
+    elementsIn(draw(() => RefreshRates({ children: null }))).filter(
       (element) => element.type === ContextValue
     )[0]?.props.value;
   return { published, requests, preferences, ContextValue };
@@ -506,8 +486,7 @@ const mountGuestWindow = async (stored) => {
   // mountRefreshRates set the window; the preferences provider dispatches events on it too.
   globalThis.window = { dispatchEvent: () => true };
   const shown = () => {
-    rates.preferences.current = elementsIn(
-      draw(() => Preferences({ children: null })),
+    rates.preferences.current = elementsIn(draw(() => Preferences({ children: null }))).filter(
       (element) => element.type === PreferencesValue
     )[0]?.props.value.currentPreferences;
     return rates.published();

@@ -29,6 +29,16 @@ export const PicsProgressStep: React.FC<PicsProgressStepProps> = ({
   // the server-ack→completion window. UniversalNotificationBar is NOT mounted during
   // onboarding, so this component owns its own cancel-button spinner lifecycle.
   const [cancelInFlight, setCancelInFlight] = useState(false);
+  // The start time the progress held when Retry was pressed, and why that press started nothing.
+  // Both belong to that failure only: the next run's Started event writes a new start time, which
+  // ends the wait even when that run fails at once and its start and end land in the same update,
+  // so no render ever sees it running.
+  const [retry, setRetry] = useState<{
+    startTime: string | undefined;
+    error: string | null;
+  } | null>(null);
+  // Moves on every Retry, so a press that fails the same way again is read out.
+  const [retryAttempt, setRetryAttempt] = useState(0);
   const completeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -52,6 +62,38 @@ export const PicsProgressStep: React.FC<PicsProgressStepProps> = ({
       onCancel?.();
     } finally {
       setCancelInFlight(false);
+    }
+  };
+
+  // A failed crawl reports `failed` on its completion event and `error` on the progress poll. A
+  // canceled one reports `canceled` on both, also when the cancel came from another window, and it
+  // offers the same way back as a failed one.
+  const isFailed =
+    !!progress &&
+    !progress.isProcessing &&
+    (progress.status === 'failed' || progress.status === 'error');
+  const isCanceled = !!progress && !progress.isProcessing && progress.status === 'canceled';
+  const hasEnded = isFailed || isCanceled;
+  const shownRetry = retry !== null && progress?.startTime === retry.startTime ? retry : null;
+  const retrying = shownRetry !== null && shownRetry.error === null;
+
+  const handleRetry = async () => {
+    if (retrying) return;
+    const startTime = progress?.startTime;
+    setRetry({ startTime, error: null });
+    setRetryAttempt((attempt) => attempt + 1);
+    try {
+      const response = await ApiService.triggerSteamKitRebuild(false);
+      if (!response.started) {
+        setRetry({
+          startTime,
+          error: response.rebuildInProgress
+            ? t('initialization.depotInit.operationInProgress')
+            : t('initialization.depotInit.failedToGenerate')
+        });
+      }
+    } catch (error: unknown) {
+      setRetry({ startTime, error: getErrorMessage(error) });
     }
   };
 
@@ -98,11 +140,17 @@ export const PicsProgressStep: React.FC<PicsProgressStepProps> = ({
       <div className="flex flex-col items-center text-center">
         <div
           className={`w-16 h-16 rounded-full flex items-center justify-center mb-4 ${
-            isComplete ? 'bg-themed-success' : 'bg-themed-primary-subtle'
+            isComplete
+              ? 'bg-themed-success'
+              : hasEnded
+                ? 'bg-themed-error'
+                : 'bg-themed-primary-subtle'
           }`}
         >
           {isComplete ? (
             <CheckCircle className="w-8 h-8 icon-success" />
+          ) : hasEnded ? (
+            <Database className="w-8 h-8 icon-error" />
           ) : (
             <Database className="w-8 h-8 animate-pulse icon-primary" />
           )}
@@ -110,17 +158,38 @@ export const PicsProgressStep: React.FC<PicsProgressStepProps> = ({
         <h3 className="text-xl font-semibold text-themed-primary mb-1">
           {isComplete
             ? t('initialization.picsProgress.complete')
-            : t('initialization.picsProgress.building')}
+            : isCanceled
+              ? t('initialization.picsProgress.canceled')
+              : isFailed
+                ? t('initialization.picsProgress.failed')
+                : t('initialization.picsProgress.building')}
         </h3>
         <p className="text-sm text-themed-secondary max-w-md">
           {isComplete
             ? t('initialization.picsProgress.completeDesc')
-            : t('initialization.picsProgress.buildingDesc')}
+            : isCanceled
+              ? t('initialization.picsProgress.canceledDesc')
+              : isFailed
+                ? t('initialization.picsProgress.failedDesc')
+                : t('initialization.picsProgress.buildingDesc')}
         </p>
       </div>
 
       {/* Progress Section */}
-      {isComplete ? (
+      {hasEnded ? (
+        (progress.stageKey || shownRetry?.error) && (
+          <div className="p-4 rounded-lg text-center bg-themed-tertiary">
+            {progress.stageKey && (
+              <p className="text-base font-medium text-themed-primary">{getStatusMessage()}</p>
+            )}
+            {shownRetry?.error && (
+              <p key={retryAttempt} className="text-sm text-themed-error mt-1" role="alert">
+                {shownRetry.error}
+              </p>
+            )}
+          </div>
+        )
+      ) : isComplete ? (
         <div className="p-4 rounded-lg text-center bg-themed-success">
           <p className="text-sm font-medium text-themed-success">
             {progress?.depotMappingsFound
@@ -178,7 +247,18 @@ export const PicsProgressStep: React.FC<PicsProgressStepProps> = ({
       )}
 
       {/* Action Buttons */}
-      <div className="pt-2">
+      <div className="pt-2 space-y-3">
+        {hasEnded && (
+          <Button
+            variant="filled"
+            color="primary"
+            onClick={handleRetry}
+            loading={retrying}
+            fullWidth
+          >
+            {t('common.retry')}
+          </Button>
+        )}
         {isComplete ? (
           <Button variant="filled" color="secondary" onClick={onComplete} fullWidth>
             {t('initialization.picsProgress.continue')}

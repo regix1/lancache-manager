@@ -576,7 +576,7 @@ public sealed class AccessService
             return true;
         }
 
-        var owner = string.Equals(settings.OwnerIssuer, issuer, StringComparison.Ordinal)
+        var owner = SameIssuer(settings.OwnerIssuer, issuer)
             && string.Equals(settings.OwnerSubject, subject, StringComparison.Ordinal);
         if (ownerOnly)
         {
@@ -1009,6 +1009,15 @@ public sealed class AccessService
         return Convert.ToHexString(bytes);
     }
 
+    /// <summary>
+    /// Issuer equality that ignores a trailing slash on either side. The stored default issuer is
+    /// the trimmed authority, while the handler accepts the issuer from the discovery document, which
+    /// OpenID Connect Discovery 1.0 §4.3 lets carry the trailing slash the trimmed authority lacks.
+    /// </summary>
+    internal static bool SameIssuer(string? left, string right)
+        => left is not null
+            && string.Equals(left.TrimEnd('/'), right.TrimEnd('/'), StringComparison.Ordinal);
+
     private List<OidcSettings> ActiveSettings(AccessSettings access)
     {
         var stored = (access.Logins ?? []).ToList();
@@ -1063,12 +1072,13 @@ public sealed class AccessService
                 return true;
             }
 
-            var issuer = settings.OwnerIssuer ?? DefaultIssuer(settings);
+            // A link is keyed by the token's issuer, which may carry a trailing slash the default lacks.
+            var trimmed = (settings.OwnerIssuer ?? DefaultIssuer(settings)).TrimEnd('/');
             var subjects = (fields.Contains(EnvironmentField.AllowedSubjects) ? settings.AllowedSubjects : [])
                 .Concat(owner && settings.OwnerSubject is { } ownerSubject ? [ownerSubject] : []);
             if (subjects.Any(subject =>
-                    settings.AccountIds.TryGetValue(IdentityKey(issuer, subject), out var linked)
-                    && linked == accountId))
+                    (settings.AccountIds.TryGetValue(IdentityKey(trimmed, subject), out var linked) && linked == accountId)
+                    || (settings.AccountIds.TryGetValue(IdentityKey(trimmed + "/", subject), out var slashed) && slashed == accountId)))
             {
                 return true;
             }

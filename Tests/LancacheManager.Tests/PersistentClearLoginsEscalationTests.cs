@@ -332,7 +332,7 @@ public class PersistentClearLoginsEscalationTests
         public Task<ClearCacheResult> GetCacheInfoAsync(CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems = null, CancellationToken cancellationToken = default)
+        public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
         public Task<CacheStatusResult> CheckCacheStatusAsync(List<uint> appIds, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)

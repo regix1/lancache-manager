@@ -44,6 +44,10 @@ public class RustLogProcessorService
     // would bound how many are alive. A tick that loses this gate does no work and returns.
     private readonly SemaphoreSlim _postPassLock = new(1, 1);
 
+    // The PrefillSessionService marking reset generation the stored cursors belong to. It starts at 0
+    // like the generation, so a restart keeps the stored cursors.
+    private long _markingResetGenerationSeen;
+
     private long? _steamNamesDrainedAtMaxId;
     private (long MaxDownloadId, int Catalog, DateTime? CatalogSeenUtc)? _lastEpicImageScan;
 
@@ -593,7 +597,7 @@ public class RustLogProcessorService
         _stateService.SetLogPosition(0);
         // Reprocessed logs can bring back rows of runs that ended long ago, so the next marking
         // pass reads the whole window.
-        _serviceProvider.GetRequiredService<PrefillSessionService>().ResetMarkingPass();
+        _serviceProvider.GetRequiredService<PrefillSessionService>().ResetMarkingPass(_stateService);
         _logger.LogInformation("Log position reset to 0 for all datasources");
     }
 
@@ -612,7 +616,7 @@ public class RustLogProcessorService
         _stateService.SetLogTotalLines(datasourceName, 0);
         // Reprocessed logs can bring back rows of runs that ended long ago, so the next marking
         // pass reads the whole window.
-        _serviceProvider.GetRequiredService<PrefillSessionService>().ResetMarkingPass();
+        _serviceProvider.GetRequiredService<PrefillSessionService>().ResetMarkingPass(_stateService);
         _logger.LogInformation("Log position reset to 0 for datasource '{DatasourceName}'", datasourceName);
     }
 
@@ -1169,7 +1173,7 @@ public class RustLogProcessorService
 
     /// <summary>
     /// Emits the committed-boundary <see cref="SignalREvents.DownloadsRefresh"/>: fired once
-    /// per run, immediately after terminal-checkpoint validation and BEFORE the auto-tag and
+    /// per run, immediately after terminal-checkpoint validation and BEFORE the
     /// mapping post-passes, so the frontend refetches inserted rows at commit latency instead
     /// of post-pass latency. Must stay on NotifyAllAsync: it bumps the dashboard batch cache
     /// generation before the hub send, which is what guarantees the event-driven refetch can
@@ -1671,7 +1675,7 @@ public class RustLogProcessorService
                 riotCompletedCleanly);
 
             // Committed rows become visible NOW, before any cancellation/partial/success
-            // branching and before the post-passes below (auto-tag and the Epic/Blizzard/Xbox
+            // branching and before the post-passes below (the Epic/Blizzard/Xbox
             // resolves each emit their own conditional refresh when they change rows). A
             // partial or canceled run whose earlier batches committed still exposes that
             // data here without ever being reported as a completed operation.
@@ -1685,11 +1689,26 @@ public class RustLogProcessorService
             // every pass, Riot run or not: exit 0 with a completed terminal checkpoint.
             try
             {
-                if (_stateService.GetPrefillMarkingSinceUtc() is { } since
-                    && _stateService.GetPrefillRules().Count > 0)
+                var prefillSessions = _serviceProvider.GetRequiredService<PrefillSessionService>();
+                var generation = prefillSessions.MarkingResetGeneration;
+                if (generation != _markingResetGenerationSeen)
                 {
-                    await _serviceProvider.GetRequiredService<PrefillSessionService>()
-                        .MarkPrefillRowsAsync(since, datasourceName, riotSuccess ? ingestStartedUtc : null, CancellationToken.None);
+                    _stateService.ClearPrefillMarkingCursors();
+                    _markingResetGenerationSeen = generation;
+                }
+                // The address the cache logged for each new run's tagged request; rows ingested before it
+                // arrived are marked in this pass. It is read whatever riotSuccess says: the Rust child wrote
+                // its rows before it exited, and an address is written once.
+                var measured = await prefillSessions.ReadMeasuredAddressesAsync(datasourceName, CancellationToken.None);
+                var cursor = await prefillSessions.MarkPrefillRowsAsync(datasourceName, riotSuccess ? ingestStartedUtc : null,
+                    _stateService.GetPrefillMarkingCursorUtc(datasourceName), measured.Addresses, CancellationToken.None);
+                // Written only after the marking returned, so a failed marking finds the same hits next pass.
+                await prefillSessions.CommitMeasuredAddressesAsync(measured, CancellationToken.None);
+                PrefillDaemonServiceBase.ApplyMeasuredAddresses(_serviceProvider, measured.Addresses);
+                // A reset during the pass means the runs it read may have changed; the next pass starts over.
+                if (cursor is DateTime value && prefillSessions.MarkingResetGeneration == generation)
+                {
+                    _stateService.SetPrefillMarkingCursorUtc(datasourceName, value);
                 }
             }
             catch (Exception ex)
@@ -1887,7 +1906,7 @@ public class RustLogProcessorService
                     _logger.LogWarning("{Message}: {Files}", partialMessage,
                         string.Join("; ", finalProgress.FilesWithErrors));
                     batch?.FailedFiles.AddRange(finalProgress.FilesWithErrors);
-                    // The entries the clean files saved get the same tagging and naming as a completed pass's.
+                    // The entries the clean files saved get the same naming as a completed pass's.
                     await RunPostPassesAsync(finalProgress.EntriesSaved, liveIngest);
                     if (ownerOperationId.HasValue && shouldFinalizeOperation)
                     {
@@ -2017,7 +2036,7 @@ public class RustLogProcessorService
                 {
                     // A live pass sets IsProcessing to false immediately. No trailing
                     // refresh here: the committed-boundary DownloadsRefresh already fired, and
-                    // the auto-tag/mapping passes emit their own conditional refreshes when
+                    // the mapping passes emit their own conditional refreshes when
                     // they change rows.
                     if (_currentOperationId == ownerOperationId) IsProcessing = false;
                 }
@@ -2442,7 +2461,7 @@ public class RustLogProcessorService
     }
 
     /// <summary>
-    /// Fetches game names for downloads that have a GameAppId but no GameName.
+    /// Fetches game names for downloads that have a SteamAppId but no GameName.
     /// Image bytes are fetched exclusively by <see cref="GameImageFetchService"/> (3-tier pipeline).
     /// This method only updates GameName, which GameImageFetchService does not enrich.
     /// </summary>
@@ -2466,8 +2485,8 @@ public class RustLogProcessorService
             // GameName here, since GameImageFetchService does not enrich Download.GameName.
             // Apps whose store lookup failed within the hour are left out so the batch moves on.
             var appIds = await context.Downloads
-                .Where(d => d.GameAppId.HasValue && string.IsNullOrEmpty(d.GameName) && !recentlyFailed.Contains(d.GameAppId!.Value))
-                .Select(d => d.GameAppId!.Value)
+                .Where(d => d.SteamAppId.HasValue && string.IsNullOrEmpty(d.GameName) && !recentlyFailed.Contains(d.SteamAppId!.Value))
+                .Select(d => d.SteamAppId!.Value)
                 .Distinct()
                 .Take(50)
                 .ToListAsync();
@@ -2494,7 +2513,7 @@ public class RustLogProcessorService
                     if (game != null)
                     {
                         updated += await context.Downloads
-                            .Where(d => d.GameAppId == appId && string.IsNullOrEmpty(d.GameName))
+                            .Where(d => d.SteamAppId == appId && string.IsNullOrEmpty(d.GameName))
                             .ExecuteUpdateAsync(s => s.SetProperty(d => d.GameName, game.Name));
                         named++;
                     }
@@ -2587,22 +2606,14 @@ public class RustLogProcessorService
     }
 
     /// <summary>
-    /// Runs after a pass that completed or partly completed has given the logs back: tags the new
-    /// downloads to active events, names Epic, Blizzard and Xbox downloads, then starts the missing-name
-    /// and image pass in the background. It reads only saved rows, never a log file.
+    /// Runs after a pass that completed or partly completed has given the logs back: names Epic,
+    /// Blizzard and Xbox downloads, then starts the missing-name and image pass in the background. It
+    /// reads only saved rows, never a log file.
     /// </summary>
     private async Task RunPostPassesAsync(long entriesSaved, bool liveIngest)
     {
         // Rust processor automatically maps depots during processing (auto_map_depots = 1);
         // game images are fetched from the Steam API in the background task below.
-        if (entriesSaved > 0)
-        {
-            // Auto-tag new downloads to active events for BOTH live and interactive
-            // passes (prevents duplicate grouping issues). The committed-boundary refresh
-            // above already made the inserted rows visible; the tag pass emits its own
-            // conditional DownloadsRefresh when it changes associations.
-            await AutoTagNewDownloadsAsync();
-        }
 
         // Resolve Epic downloads BEFORE the UI refresh so downloads show with game names.
         // This runs unconditionally (not gated on EntriesSaved > 0) because new CDN patterns
@@ -2711,47 +2722,6 @@ public class RustLogProcessorService
                 _postPassLock.Release();
             }
         });
-    }
-
-    /// <summary>
-    /// Auto-tags newly processed downloads to any currently active events and returns the
-    /// tagged count. Best-effort: a failure is logged and reported as zero tags, never as an
-    /// operation failure. When rows were tagged, emits its own conditional DownloadsRefresh
-    /// AFTER the service has committed the associations — DownloadAssociationsContext listens
-    /// to DownloadsRefresh (not LogProcessingComplete), and the committed-boundary refresh
-    /// fires before this pass runs, so without this emission a client could cache the newly
-    /// inserted rows and never invalidate their association state.
-    /// </summary>
-    private async Task<int> AutoTagNewDownloadsAsync()
-    {
-        try
-        {
-            using var scope = _serviceProvider.CreateScope();
-            var eventsService = scope.ServiceProvider.GetRequiredService<IEventsService>();
-
-            // AutoTagActiveEventsAsync saves its changes before returning the count, so the
-            // refresh below is post-commit. NotifyAllAsync only: the cache generation bump
-            // must precede the hub send (never fire-and-forget for DownloadsRefresh).
-            var taggedCount = await eventsService.AutoTagActiveEventsAsync();
-            if (taggedCount > 0)
-            {
-                _logger.LogInformation("Auto-tagged {Count} downloads to active events", taggedCount);
-
-                await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new
-                {
-                    source = "auto-tag",
-                    taggedCount,
-                    timestamp = DateTime.UtcNow
-                });
-            }
-
-            return taggedCount;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Error auto-tagging downloads to events - this is non-critical");
-            return 0;
-        }
     }
 
 }

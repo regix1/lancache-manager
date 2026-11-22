@@ -378,10 +378,6 @@ public class RustLogRemovalService
     /// </summary>
     private async Task<bool> StartRemovalForDatasourceAsync(string service, string datasourceName)
     {
-        // Sanitize user-provided inputs to prevent process argument injection
-        service = RustProcessHelper.SanitizeProcessArgument(service);
-        datasourceName = RustProcessHelper.SanitizeProcessArgument(datasourceName);
-
         string logDir;
 
         await _startLock.WaitAsync();
@@ -811,14 +807,17 @@ public class RustLogRemovalService
                 File.Delete(progressPath);
             }
             var rustExecutablePath = _pathResolver.GetRustLogManagerPath();
-            var arguments = $"remove \"{datasource.LogPath}\" \"{service}\" \"{progressPath}\" --progress";
+            // One entry per argument, so the service reaches the child as given.
+            List<string> arguments = ["--progress"];
             var stemPositionsPath = await _stateService.WriteStemPositionsTempFileAsync(datasource.Name);
             if (stemPositionsPath != null)
             {
-                arguments += $" --stem-positions \"{stemPositionsPath}\"";
+                arguments.AddRange(["--stem-positions", stemPositionsPath]);
             }
             // The resume record names the logs logrotate deleted, which the saved position still counts.
-            arguments += $" --resume \"{RustLogProcessorService.ResumePath(_pathResolver, datasource.Name)}\"";
+            arguments.AddRange(["--resume", RustLogProcessorService.ResumePath(_pathResolver, datasource.Name)]);
+            // The child looks for its flags only before `--`, so a service named like one stays the service.
+            arguments.AddRange(["--", "remove", datasource.LogPath, service, progressPath]);
             _logger.LogInformation("Rust arguments: {Arguments}", arguments);
 
             var start = _rustProcessHelper.CreateProcessStartInfo(
@@ -865,6 +864,14 @@ public class RustLogRemovalService
                     {
                         _logger.LogWarning(
                             "Could not reopen nginx after a canceled log step: {Error}",
+                            failedReopen.ErrorMessage);
+                        throw;
+                    }
+                    // A child the repair's silence limit stopped never published either; its key reaches the card.
+                    if (error is ApiException { StageKey: RustProcessHelper.SilenceStopStageKey })
+                    {
+                        _logger.LogWarning(
+                            "Could not reopen nginx after a log step stopped without progress: {Error}",
                             failedReopen.ErrorMessage);
                         throw;
                     }

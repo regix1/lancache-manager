@@ -110,6 +110,21 @@ public interface IUnifiedOperationTracker
     void RecordHandoff(Guid fromOperationId, Guid toOperationId);
 
     /// <summary>
+    /// Marks <paramref name="operationId"/> as a step whose run will register another step after it. Until
+    /// <see cref="HandOffStep"/> names that step, a cancel that reaches this one after it ended is kept for the next
+    /// step, and its row is not reaped.
+    /// </summary>
+    void ExpectNextStep(Guid operationId);
+
+    /// <summary>
+    /// Records that the run's next step <paramref name="toOperationId"/> took over from the step
+    /// <paramref name="fromOperationId"/>, so a cancel aimed at the old id reaches it (see <see cref="RecordHandoff"/>),
+    /// or, with null, that the run has no next step. The step must have been marked by <see cref="ExpectNextStep"/>.
+    /// True when a cancel reached the old step after it ended and before this call: the caller must cancel the next step.
+    /// </summary>
+    bool HandOffStep(Guid fromOperationId, Guid? toOperationId);
+
+    /// <summary>
     /// Ends a waiting card as joined to a run that does its work, so a cancel aimed at the card stops at
     /// the card and answers that it already finished. False, changing nothing, when the run is unknown,
     /// ending or being canceled, or the card is not waiting, was canceled or already has a link.
@@ -299,13 +314,6 @@ public interface IUnifiedOperationTracker
     /// <param name="onProgress">Publishes prepared progress state under the operation's synchronization
     /// only while live. Must not perform I/O or reenter completion. Rejected updates invoke nothing.</param>
     void UpdateProgress(Guid operationId, double percent, string message, Action<OperationInfo>? onProgress = null);
-
-    /// <summary>
-    /// Look up an operation by its canonical <see cref="ConflictScope"/>. Uses an unambiguous
-    /// <c>kind:key</c> lookup so a <c>ServiceRemoval</c> on service "steam" cannot collide with a
-    /// hypothetical steam appId.
-    /// </summary>
-    OperationInfo? GetOperationByScope(OperationType type, ConflictScope scope);
 
     /// <summary>
     /// Update the metadata object on an existing operation.

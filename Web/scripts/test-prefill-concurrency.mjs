@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { compileToUrl, bindLifted, liftHookCallback, liftConstArrow } from './transpile-module.mjs';
 import { moduleUrl } from './transpile-module.mjs';
+import { failedAttempt } from './failure-attempt.mjs';
 
 const {
   mergePrefillRuns,
@@ -290,7 +291,8 @@ test('persistent cancellation targets the selected run while another cancel is p
 });
 
 test('a persistent run cancel keeps the earlier error on screen until the cancel answers', async () => {
-  let runErrors = { 1: 'earlier' };
+  const earlier = { text: 'earlier', attempt: 1 };
+  let runErrors = { 1: earlier };
   let release;
   let fail = false;
   const container = { sessionId: 'session', isRunning: true, runs: [run('1')] };
@@ -310,6 +312,7 @@ test('a persistent run cancel keeps the earlier error on screen until the cancel
       },
       setPersistentContainers: (update) => update([container]),
       getErrorMessage: (error) => error.message,
+      failedAttempt,
       ApiService: {
         cancelPersistentPrefill: () =>
           new Promise((resolve, reject) => {
@@ -320,18 +323,22 @@ test('a persistent run cancel keeps the earlier error on screen until the cancel
     }
   );
   const succeeded = cancel('steam', '1');
-  assert.equal(runErrors['1'], 'earlier');
+  assert.equal(runErrors['1'], earlier);
   release();
   await succeeded;
-  assert.equal(runErrors['1'], '');
+  assert.equal(runErrors['1'], null);
 
-  runErrors = { 1: 'earlier' };
+  runErrors = { 1: earlier };
   fail = true;
   const refused = cancel('steam', '1');
-  assert.equal(runErrors['1'], 'earlier');
+  assert.equal(runErrors['1'], earlier);
   release();
   await refused;
-  assert.equal(runErrors['1'], 'refused');
+  assert.deepEqual(
+    runErrors['1'],
+    { text: 'refused', attempt: 2 },
+    'a refusal is a new failure, even with the same text'
+  );
 });
 
 test('a Prefill tab run cancel keeps the earlier error on screen until the cancel answers', async () => {
@@ -740,4 +747,20 @@ test("a run-list read for the new session is not merged into the old session's r
 
   assert.ok(asked.includes('B'), `asked ${asked.join(',')}`);
   assert.deepEqual(shown.at(-1), ['9']);
+});
+
+test('a newer progress clears the reconnecting mark and offers Start again; a replay of the same step keeps it', () => {
+  const marked = [{ ...run('1', 4), recovering: true }];
+  assert.equal(canStartPrefill({ features, runs: marked, maxConcurrentRuns: 4 }), false);
+
+  // The subscribe replay repeats the progress the listed snapshot already holds.
+  const replayed = applyPrefillRunProgress(marked, progress('1', 4));
+  assert.equal(replayed[0], marked[0]);
+  assert.equal(getPrefillRunProgress(replayed[0]).state, 'reconnecting');
+
+  const next = applyPrefillRunProgress(marked, progress('1', 5));
+  assert.equal(next[0].recovering, false);
+  assert.equal(getPrefillRunProgress(next[0]).state, 'downloading');
+  assert.equal(getPrefillRunProgress(next[0]).bytesPerSecond, 10);
+  assert.equal(canStartPrefill({ features, runs: next, maxConcurrentRuns: 4 }), true);
 });

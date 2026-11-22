@@ -28,6 +28,8 @@ export interface CredentialChallenge {
   operationId?: string;
   /** The server's attempt number: a persistent cancel names it, and a missed sign-in ending is matched by it. */
   loginAttempt?: number | null;
+  /** A `2fa` ask the daemon sends while Steam keeps waiting for the phone approval: the code is offered beside it. */
+  duringPhoneApproval?: boolean;
 }
 
 // The hub's Log in answer: the first challenge, or the key and values of the refusal.
@@ -91,6 +93,14 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
   const [loginDeadline, setLoginDeadline] = useState<number | null>(null);
   const waitRef = useRef<{ sessionId: string; challengeId: string; deadline: number } | null>(null);
   const loginEpochRef = useRef(0);
+  // The daemon's code ask held behind the phone approval until the person opens the code box, and the sign-in
+  // (by its login epoch) the code box was opened and a code sent on, so a later ask reads as a refused code.
+  const [phoneWaitCode, setPhoneWaitCode] = useState<{
+    signIn: number;
+    challenge: CredentialChallenge;
+  } | null>(null);
+  const codeBoxSignInRef = useRef<number | null>(null);
+  const codeSentSignInRef = useRef<number | null>(null);
   const authStepRef = useRef<AuthStep | null>(null);
   const authStepCounterRef = useRef(0);
   const retiredChallengeIdsRef = useRef<Set<string>>(new Set());
@@ -192,7 +202,8 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
       challengeIds
     };
     authStepRef.current = step;
-    setError(null);
+    // The last failure stays on screen until this step is answered (handleChallengeType, the
+    // sign-in's end, or the step's own failure).
     setLoading(true);
     return step;
   }, []);
@@ -229,23 +240,50 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
         setLoading(false);
         return false;
       }
+      // A code ask beside the phone approval is that wait until the person opens the code box.
+      const phoneWait =
+        challenge.credentialType === 'device-confirmation' ||
+        (challenge.duringPhoneApproval === true &&
+          codeBoxSignInRef.current !== loginEpochRef.current);
+      if (challenge.duringPhoneApproval) {
+        const signIn = loginEpochRef.current;
+        if (codeBoxSignInRef.current !== signIn) {
+          // The phone approval keeps waiting; the code is offered beside it.
+          setPhoneWaitCode({ signIn, challenge });
+          // With no wait shown (a reopened window), the ask is all the server still holds of it, so it is shown below.
+          if (isWaitingForDeviceConfirmationRef.current) return true;
+        }
+        if (codeSentSignInRef.current === signIn) {
+          // Asked again after a code went in: Steam refused that code.
+          codeSentSignInRef.current = null;
+          finishAuthStep();
+          setTwoFactorCode('');
+          setError(t('modals.steamAuth.errors.codeRejected'));
+        }
+      }
       const submitted = authStepRef.current;
       const sameStage = submitted?.stage === stage;
       const sameVisibleStage = getAuthStage(pendingChallengeRef.current?.credentialType) === stage;
+      // A new ask answers the submitted step: a new stage, or the same stage asked again with a new
+      // challenge (a re-push of the one the step holds is not an answer). The username and password
+      // asks are two parts of one credentials submit, whose answer comes after both.
+      if (
+        submitted &&
+        stage !== 'credentials' &&
+        (!sameStage || !submitted.challengeIds.has(challenge.challengeId))
+      )
+        setError(null);
       if (submitted && sameStage) {
         submitted.challengeIds.add(challenge.challengeId);
       } else if (submitted) {
         finishAuthStep(submitted.actionId);
       }
-      const waiting =
-        challenge.credentialType === 'device-confirmation' ||
-        challenge.credentialType === 'device-code';
+      const waiting = phoneWait || challenge.credentialType === 'device-code';
       if (waiting) {
         const current = waitRef.current;
-        const duration =
-          challenge.credentialType === 'device-confirmation'
-            ? STEAM_DEVICE_CONFIRMATION_TIMEOUT_MS
-            : loginAttemptTimeoutMs(serviceId);
+        const duration = phoneWait
+          ? STEAM_DEVICE_CONFIRMATION_TIMEOUT_MS
+          : loginAttemptTimeoutMs(serviceId);
         const deadline =
           current?.sessionId === sessionId && (sameStage || sameVisibleStage)
             ? Math.min(current.deadline, expiry)
@@ -275,7 +313,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
       loginAttemptRef.current = challenge.loginAttempt ?? null;
       setPendingChallenge(challenge);
       setNeedsDeviceCode(false);
-      switch (challenge.credentialType) {
+      switch (phoneWait ? 'device-confirmation' : challenge.credentialType) {
         case 'password':
           setNeedsTwoFactor(false);
           setNeedsEmailCode(false);
@@ -362,6 +400,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
         isWaitingForDeviceConfirmationRef.current = false;
         setWaitingForMobileConfirmation(false);
         setNeedsDeviceCode(false);
+        setError(null);
         setLoading(false);
 
         // Note: PrefillPanel's handleAuthStateChanged handles the log entry,
@@ -827,6 +866,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
           !ownsAuthStep(step, pendingChallenge.challengeId)
         )
           return false;
+        if (codeBoxSignInRef.current === attemptEpoch) codeSentSignInRef.current = attemptEpoch;
         notifySuccess(t('prefill.auth.status.twoFactorSent'));
 
         // Wait for next challenge or success
@@ -1294,6 +1334,21 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
     deviceVerificationUri
   };
 
+  // The code ask held for this sign-in while its phone approval still shows.
+  const heldCode =
+    waitingForMobileConfirmation && phoneWaitCode?.signIn === loginEpochRef.current
+      ? phoneWaitCode.challenge
+      : null;
+
+  // Opens the code box on the held ask; the daemon keeps waiting for the phone approval meanwhile.
+  const switchToManualCode = () => {
+    if (!heldCode) return;
+    codeBoxSignInRef.current = loginEpochRef.current;
+    setPhoneWaitCode(null);
+    isWaitingForDeviceConfirmationRef.current = false;
+    handleChallengeType(heldCode);
+  };
+
   const actions: SteamAuthActions = {
     setUsername,
     setPassword,
@@ -1305,7 +1360,8 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
     setAuthorizationCode,
     handleAuthenticate,
     resetAuthForm,
-    cancelPendingRequest
+    cancelPendingRequest,
+    ...(heldCode ? { switchToManualCode } : {})
   };
 
   return {

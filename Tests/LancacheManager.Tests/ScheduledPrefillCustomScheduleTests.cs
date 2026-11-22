@@ -223,7 +223,7 @@ public class ScheduledPrefillCustomScheduleTests
     [Fact]
     public void CurrentVersion_IsTheVersionThatCarriesCustomSchedules()
     {
-        Assert.Equal(6, ScheduledPrefillConfigFactory.CurrentVersion);
+        Assert.Equal(7, ScheduledPrefillConfigFactory.CurrentVersion);
     }
 
     [Fact]

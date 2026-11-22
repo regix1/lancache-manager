@@ -106,6 +106,9 @@ public sealed record LogoutOutcome(bool Success, bool RequiresLogin);
 
 public class DaemonStatus
 {
+    /// <summary>The most requests one run may use: every daemon refuses a larger <c>PREFILL_MAX_REQUESTS</c>.</summary>
+    public const int RequestCeiling = 128;
+
     [JsonPropertyName("protocolVersion")]
     public int ProtocolVersion { get; set; }
     /// <summary>Negotiated capabilities. Null for legacy daemons that do not advertise them.</summary>
@@ -134,10 +137,17 @@ public class DaemonStatus
     [JsonIgnore]
     public bool SupportsConcurrentPrefill => ProtocolVersion >= 2
         && Guid.TryParse(DaemonInstanceId, out var instance) && instance != Guid.Empty
-        && MaxConcurrentRuns is >= 1 and <= 16 && MaxConcurrentRequests is >= 1 and <= 128
+        && MaxConcurrentRuns is >= 1 and <= 16 && MaxConcurrentRequests is >= 1 and <= RequestCeiling
         && Features is not null && ActiveOperations is not null && RecentOperations is not null
         && new[] { "concurrentPrefill", "operationProgress", "targetedCancel", "inlineSelection", "activeOperations" }
             .All(feature => Features.Contains(feature, StringComparer.Ordinal));
+
+    /// <summary>
+    /// An older daemon image lacks the change-concurrency command; its runs keep the request count they started with.
+    /// </summary>
+    [JsonIgnore]
+    public bool SupportsConcurrencyChange => SupportsConcurrentPrefill
+        && Features!.Contains("changeConcurrency", StringComparer.Ordinal);
 
     [JsonPropertyName("type")]
     public string Type { get; set; } = string.Empty;
@@ -344,6 +354,13 @@ public class CredentialChallenge
 
     [JsonPropertyName("expiresAt")]
     public DateTime ExpiresAt { get; set; }
+
+    /// <summary>
+    /// Set by the manager on a <c>2fa</c> challenge a daemon advertising <c>phoneApprovalCode</c> opens while Steam
+    /// waits for the phone approval: the code is offered beside that wait, which keeps running.
+    /// </summary>
+    [JsonPropertyName("duringPhoneApproval")]
+    public bool DuringPhoneApproval { get; set; }
 
     /// <summary>
     /// Manager-side correlation only: the id of the <see cref="DaemonSession"/> this challenge was

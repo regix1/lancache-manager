@@ -12,6 +12,7 @@ import { useAuth } from '@contexts/useAuth';
 import ApiService from '@services/api.service';
 import { API_BASE } from '@utils/constants';
 import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 
 interface DatabaseSetupStepProps {
   onSetupComplete: () => void;
@@ -52,7 +53,9 @@ export const DatabaseSetupStep: React.FC<DatabaseSetupStepProps> = ({ onSetupCom
     apiKey: null
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<FailureAttempt | null>(null);
+  // Moves on every check of the fields, so a check that fails the same way again is read out.
+  const [checkAttempt, setCheckAttempt] = useState(0);
   const [setupSuccess, setSetupSuccess] = useState(false);
 
   const validateForm = useCallback((): boolean => {
@@ -102,6 +105,7 @@ export const DatabaseSetupStep: React.FC<DatabaseSetupStepProps> = ({ onSetupCom
     }
 
     setErrors(newErrors);
+    setCheckAttempt((attempt) => attempt + 1);
     return Object.values(newErrors).every((error) => error === null);
   }, [authenticationEnabled, form, t]);
 
@@ -120,7 +124,6 @@ export const DatabaseSetupStep: React.FC<DatabaseSetupStepProps> = ({ onSetupCom
     }
 
     setIsSubmitting(true);
-    setSubmitError(null);
 
     try {
       const response = await fetch(
@@ -147,7 +150,7 @@ export const DatabaseSetupStep: React.FC<DatabaseSetupStepProps> = ({ onSetupCom
         onSetupComplete();
       }, 1500);
     } catch (error: unknown) {
-      setSubmitError(getErrorMessage(error));
+      setSubmitError(failedAttempt(getErrorMessage(error)));
     } finally {
       setIsSubmitting(false);
     }
@@ -183,7 +186,11 @@ export const DatabaseSetupStep: React.FC<DatabaseSetupStepProps> = ({ onSetupCom
 
       {/* Username Input */}
       <div>
-        <FormField label={t('initialization.databaseSetup.usernameLabel')} error={errors.username}>
+        <FormField
+          label={t('initialization.databaseSetup.usernameLabel')}
+          error={errors.username}
+          attempt={checkAttempt}
+        >
           {(field) => (
             <input
               {...field}
@@ -207,6 +214,7 @@ export const DatabaseSetupStep: React.FC<DatabaseSetupStepProps> = ({ onSetupCom
           value={form.password}
           onChange={handleInputChange('password')}
           error={errors.password}
+          attempt={checkAttempt}
           placeholder={t('initialization.databaseSetup.passwordPlaceholder')}
           autoComplete="new-password"
           readOnly={isSubmitting}
@@ -229,6 +237,7 @@ export const DatabaseSetupStep: React.FC<DatabaseSetupStepProps> = ({ onSetupCom
           value={form.confirmPassword}
           onChange={handleInputChange('confirmPassword')}
           error={errors.confirmPassword}
+          attempt={checkAttempt}
           placeholder={t('initialization.databaseSetup.confirmPasswordPlaceholder')}
           autoComplete="new-password"
           readOnly={isSubmitting}
@@ -243,6 +252,7 @@ export const DatabaseSetupStep: React.FC<DatabaseSetupStepProps> = ({ onSetupCom
           <FormField
             label={t('initialization.databaseSetup.apiKeyLabel')}
             error={errors.apiKey}
+            attempt={checkAttempt}
             hint={t('initialization.databaseSetup.apiKeyHint')}
           >
             {(field) => (
@@ -288,7 +298,11 @@ export const DatabaseSetupStep: React.FC<DatabaseSetupStepProps> = ({ onSetupCom
       </div>
 
       {/* Error */}
-      {submitError && <Alert color="error">{submitError}</Alert>}
+      {submitError && (
+        <Alert key={submitError.attempt} color="error">
+          {submitError.text}
+        </Alert>
+      )}
     </form>
   );
 };

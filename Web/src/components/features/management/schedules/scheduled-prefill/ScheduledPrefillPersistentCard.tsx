@@ -9,6 +9,7 @@ import { formatTimeRemaining } from '@components/features/prefill/types';
 import { useFormattedDateTime } from '@hooks/useFormattedDateTime';
 import { useCountdownTimer } from '@hooks/useCountdownTimer';
 import { loginAttemptTimeoutMs } from '@hooks/loginAttemptTimeout';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { SCHEDULED_PREFILL_BUTTON_SIZE } from './constants';
 import {
   getPersistentServiceId,
@@ -36,6 +37,7 @@ export function ScheduledPrefillPersistentCard({
   listLoaded,
   listFailed,
   justLoggedIn,
+  loginDialogOpen,
   actionError,
   integrationLoginError,
   authenticating = false,
@@ -68,16 +70,24 @@ export function ScheduledPrefillPersistentCard({
     authenticating,
     loginError: isAnonymous ? null : getPersistentLoginFailure(loginState)
   });
-  // A new attempt clears the previous error the moment it starts. Holding that error on screen until
-  // the attempt ends keeps the dialog from shrinking and growing back when the retry fails too.
-  const [heldLoginError, setHeldLoginError] = useState(loginError);
+  // The last failure stays on screen while a new attempt runs, so the dialog does not shrink and
+  // grow back when the retry fails too. Each failure gets its own attempt count: a retry that fails
+  // with the same text is then a new alert, which a screen reader reads out again.
+  const [heldLoginError, setHeldLoginError] = useState<FailureAttempt | null>(() =>
+    loginError === null ? null : failedAttempt(loginError)(null)
+  );
+  const [retried, setRetried] = useState(false);
   const attemptRunning = status.account === 'loggingIn';
+  if (attemptRunning && heldLoginError !== null && !retried) setRetried(true);
   if (
-    loginError !== null ? loginError !== heldLoginError : !attemptRunning && heldLoginError !== null
+    loginError !== null
+      ? loginError !== heldLoginError?.text || (retried && !attemptRunning)
+      : !attemptRunning && heldLoginError !== null
   ) {
-    setHeldLoginError(loginError);
+    setHeldLoginError(loginError === null ? null : failedAttempt(loginError));
+    setRetried(false);
   }
-  const shownLoginError = loginError ?? (attemptRunning ? heldLoginError : null);
+  const shownLoginError = loginError !== null || attemptRunning ? heldLoginError : null;
   const containerFact = getScheduledPrefillStatusFact(status.container, container, t);
   // While a cancel is still ending the old attempt, Log in waits; the status line says why.
   const accountFact = loginCanceling
@@ -121,7 +131,9 @@ export function ScheduledPrefillPersistentCard({
     serviceKey === 'steam' ? 'loginToSteam' : serviceKey === 'epic' ? 'loginToEpic' : 'loginToXbox';
   const containerRunning = container?.isRunning === true;
   const actionErrorAlert = actionError && (
-    <Alert color="red">{t(`${baseKey}.persistentContainer.error`, { error: actionError })}</Alert>
+    <Alert key={actionError.attempt} color="red">
+      {t(`${baseKey}.persistentContainer.error`, { error: actionError.text })}
+    </Alert>
   );
 
   // With no status known the dialog shows only the load error and its Retry; sections would read
@@ -190,20 +202,31 @@ export function ScheduledPrefillPersistentCard({
           </h3>
           {actionErrorAlert}
           {integrationLoginError && (
-            <Alert color="red">
-              {t(`${baseKey}.summaryError`, { error: integrationLoginError })}
+            <Alert key={integrationLoginError.attempt} color="red">
+              {t(`${baseKey}.summaryError`, { error: integrationLoginError.text })}
             </Alert>
           )}
+          {/* The open sign-in dialog shows this failure in its own box; drawing it here as well would
+              read it out twice. */}
           {shownLoginError &&
+            !loginDialogOpen &&
             (loginState.endReason === 'timedOut' ? (
-              <Alert color="red" title={t('prefill.persistent.loginTimedOutTitle')}>
+              <Alert
+                key={shownLoginError.attempt}
+                color="red"
+                title={t('prefill.persistent.loginTimedOutTitle')}
+              >
                 {t('prefill.persistent.loginTimedOutBody', {
                   count: Math.round(loginAttemptTimeoutMs(serviceId) / 60_000)
                 })}
               </Alert>
             ) : (
-              <Alert color="red" title={t('common.errors.signInFailed', { platform: serviceName })}>
-                {shownLoginError}
+              <Alert
+                key={shownLoginError.attempt}
+                color="red"
+                title={t('common.errors.signInFailed', { platform: serviceName })}
+              >
+                {shownLoginError.text}
               </Alert>
             ))}
           {justLoggedIn && status.account === 'loggedIn' && (

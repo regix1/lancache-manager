@@ -139,9 +139,6 @@ public class ThemeInfo
     [JsonPropertyName("version")]
     public string Version { get; set; } = string.Empty;
 
-    [JsonPropertyName("isDefault")]
-    public bool IsDefault { get; set; }
-
     [JsonPropertyName("format")]
     public string Format { get; set; } = string.Empty;
 }

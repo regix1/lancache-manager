@@ -12,6 +12,8 @@ import EvictedBadge from '@components/common/EvictedBadge';
 import Badge from '@components/ui/Badge';
 import { useIsEntityBusy } from '@hooks/useIsEntityBusy';
 import { getNginxReopenGate } from '@utils/nginxReopenAvailability';
+import { detectionGameKey } from '@utils/gameDetection';
+import { formatServiceLabel, getServiceFilterKey } from '@utils/serviceDisplayName';
 
 interface GameCardProps {
   game: GameCacheInfo;
@@ -82,12 +84,15 @@ const GameCard: React.FC<GameCardProps> = ({
     });
   }
 
+  // Xbox games arrive under `xbox` and `xboxlive`; the fold gives both the one Xbox badge.
+  const namedService = isNamed ? getServiceFilterKey(entity.service) : '';
+
   // Service badge: Epic and Steam have dedicated styling; named (Blizzard/Riot and any future
-  // name-keyed service) get a per-service modifier when one exists, falling back to a neutral
+  // keyed service) get a per-service modifier when one exists, falling back to a neutral
   // named modifier so they never masquerade as Steam.
   const namedBadgeModifier =
-    game.service === 'blizzard' || game.service === 'riot' || game.service === 'xbox'
-      ? `game-card-service-badge--${game.service}`
+    namedService === 'blizzard' || namedService === 'riot' || namedService === 'xbox'
+      ? `game-card-service-badge--${namedService}`
       : 'game-card-service-badge--named';
   const serviceBadgeClass = isEpic
     ? 'themed-badge game-card-service-badge game-card-service-badge--epic'
@@ -95,18 +100,10 @@ const GameCard: React.FC<GameCardProps> = ({
       ? `themed-badge game-card-service-badge ${namedBadgeModifier}`
       : 'themed-badge game-card-service-badge game-card-service-badge--steam';
 
-  // Named-service label: prefer an explicit translation (blizzard/riot), otherwise capitalize the
-  // raw service id so unrecognized name-keyed services still render a sensible label.
-  const namedServiceLabel = (service: string): string => {
-    const key = `management.gameDetection.service${service.charAt(0).toUpperCase()}${service.slice(1)}`;
-    const translated = t(key);
-    return translated === key ? service.charAt(0).toUpperCase() + service.slice(1) : translated;
-  };
-
   const serviceBadgeLabel = isEpic
     ? t('management.gameDetection.serviceEpicGames')
     : isNamed
-      ? namedServiceLabel(game.service as string)
+      ? formatServiceLabel(namedService)
       : t('management.gameDetection.serviceSteam');
 
   const isEvicted = game.is_evicted === true;
@@ -117,9 +114,10 @@ const GameCard: React.FC<GameCardProps> = ({
         {isEpic && <EpicIcon size={10} className="game-card-epic-icon" />}
         {serviceBadgeLabel}
       </span>
+      {detectionGameKey(game) && <Badge variant="neutral">{detectionGameKey(game)}</Badge>}
       {isSteam && (
         <Badge variant="neutral">
-          {t('management.gameDetection.appIdLabel')} {game.game_app_id}
+          {t('management.gameDetection.appIdLabel')} {game.steam_app_id}
         </Badge>
       )}
       {game.slice_sizes && (
@@ -158,8 +156,9 @@ const GameCard: React.FC<GameCardProps> = ({
         title={game.game_name}
         isUnresolvedDepot={game.is_unresolved_depot}
         subtitle={subtitle}
-        gameAppId={game.game_app_id}
+        steamAppId={game.steam_app_id}
         epicAppId={game.epic_app_id}
+        gameKey={detectionGameKey(game)}
         service={game.service}
         stats={stats}
         datasources={game.datasources}

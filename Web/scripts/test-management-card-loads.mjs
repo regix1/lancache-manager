@@ -219,11 +219,7 @@ test('an update refresh during a search also refreshes the game count in the hea
   const count = accordion.attributes.properties.find(
     (attribute) => ts.isJsxAttribute(attribute) && attribute.name.getText(sourceFile) === 'count'
   );
-  assert.equal(
-    count.initializer.expression.getText(sourceFile),
-    'stats?.totalGames',
-    'the header count is the stats this refresh writes'
-  );
+  assert.equal(count, undefined, 'the game mappings header carries no count chip');
 });
 
 test('hub updates and reconnects refresh the query in the box, not the whole catalog', () => {
@@ -614,7 +610,7 @@ const STEAM_LOGIN_FLOW = 'src/hooks/useSteamLoginFlow.ts';
  * sign-in request. The sign-in dialog shows `setError`'s value, and `notifyLoginFailure` was the
  * popup behind it.
  */
-const liftSteamSignIn = (fetch) => {
+const liftSteamSignIn = (fetch, open = {}) => {
   const state = {
     popups: [],
     errors: [],
@@ -637,6 +633,8 @@ const liftSteamSignIn = (fetch) => {
     setError: (value) => state.errors.push(value),
     setLoading: (value) => state.loading.push(value),
     setWaitingForMobileConfirmation: () => undefined,
+    needsTwoFactor: false,
+    needsEmailCode: false,
     setNeedsTwoFactor: (value) => state.prompts.push(value ? 'twoFactor' : null),
     setNeedsEmailCode: (value) => state.prompts.push(value ? 'email' : null),
     setLoginDeadline: (value) => state.deadlines.push(value),
@@ -652,7 +650,9 @@ const liftSteamSignIn = (fetch) => {
     t: (key) => key,
     resetAuthForm: () => undefined,
     onSuccess: (message) => state.successes.push(message),
-    onError: undefined
+    onError: undefined,
+    // The step the dialog already shows, for example an open code box.
+    ...open
   };
   const readLoginEnding = bindLifted(liftConstArrow(STEAM_LOGIN_FLOW, 'readLoginEnding'), shared);
   const handleAuthenticate = bindLifted(liftConstArrow(STEAM_LOGIN_FLOW, 'handleAuthenticate'), {
@@ -853,6 +853,8 @@ test('a lost Steam answer that was a code prompt opens the code box', async () =
   );
   const { state, readLoginEnding, attemptRef } = liftSteamSignIn(fetch);
   attemptRef.current = 'attempt-a';
+  // The failure the dialog showed when the password went in.
+  state.errors.push('errors.steam.serversBusy');
 
   const decided = await readLoginEnding('attempt-a', 'user', false);
 
@@ -863,9 +865,33 @@ test('a lost Steam answer that was a code prompt opens the code box', async () =
   assert.equal(state.deadlines.at(-1), Date.parse('2030-01-01T00:00:00Z'));
   assert.deepEqual(state.successes, []);
   assert.deepEqual(
-    state.errors.filter((message) => message !== null),
-    []
+    state.errors.slice(1).filter((message) => message !== null),
+    [],
+    'the code ask is not a failure'
   );
+  assert.equal(state.errors.at(-1), null, 'the code ask moved the sign-in on past that failure');
+});
+
+test('a lost Steam answer read on an open code box keeps why the last code was refused', async () => {
+  const { fetch } = steamFetch(
+    async () => undefined,
+    [
+      async () =>
+        steamStatus({
+          attemptId: 'attempt-a',
+          pendingPrompt: 'twoFactor',
+          loginExpiresAtUtc: '2030-01-01T00:00:00Z'
+        })
+    ]
+  );
+  const { state, readLoginEnding, attemptRef } = liftSteamSignIn(fetch, { needsTwoFactor: true });
+  attemptRef.current = 'attempt-a';
+  state.errors.push('modals.steamAuth.errors.codeRejected');
+
+  assert.equal(await readLoginEnding('attempt-a', 'user', false), false);
+
+  assert.deepEqual(state.prompts, ['twoFactor']);
+  assert.deepEqual(state.errors, ['modals.steamAuth.errors.codeRejected']);
 });
 
 test('a Steam sign-in saved and then signed out reads as not gone through', async () => {

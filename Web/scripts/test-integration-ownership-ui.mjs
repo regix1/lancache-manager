@@ -5,6 +5,8 @@ import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { createComponent, reactUrl, turn as settle } from './component-hooks.mjs';
+import { deferred } from './login-hook-drivers.mjs';
 import {
   bindLifted,
   builtStyles,
@@ -16,33 +18,8 @@ import {
   parseSource,
   collectNodes
 } from './transpile-module.mjs';
+import { failedAttempt } from './failure-attempt.mjs';
 
-const reactUrl = moduleUrl(`
-let slots, cursor, effects;
-export const useRef = value => { const i=cursor++; return slots[i] ??= {current:value}; };
-export const useState = initial => {
-  const i=cursor++; const slot=slots[i] ??= {value:typeof initial==='function'?initial():initial};
-  return [slot.value, value=>{slot.value=typeof value==='function'?value(slot.value):value;}];
-};
-export const useCallback = (fn,deps) => {
-  const i=cursor++; const slot=slots[i];
-  if(!slot || deps.some((d,j)=>!Object.is(d,slot.deps[j]))) slots[i]={fn,deps};
-  return slots[i].fn;
-};
-export const useEffect = (run,deps) => {
-  const i=cursor++; const slot=slots[i] ??= {};
-  if(!slot.deps || deps.some((d,j)=>!Object.is(d,slot.deps[j]))) {
-    slot.deps=deps; effects.push(()=>{slot.cleanup?.();slot.cleanup=run();});
-  }
-};
-export const createComponent = () => {
-  const saved=[];
-  return { render(body) { slots=saved;cursor=0;effects=[];const result=body();const work=effects;work.forEach(run=>run());return result; },
-    unmount(){saved.forEach(slot=>slot.cleanup?.());} };
-};
-export default {useState,useRef,useEffect};
-`);
-const { createComponent } = await import(reactUrl);
 const reasonUrl = await compileToUrl('../src/types.ts');
 const { getIntegrationReasonKey, integrationReasonKeys, isIntegrationReason } = await import(
   reasonUrl
@@ -130,14 +107,6 @@ const { useSteamWebApiStatusState } = await import(
     '@hooks/useReconnectRefetch': aliases['./useReconnectRefetch']
   })
 );
-const settle = () => new Promise((resolve) => setImmediate(resolve));
-const deferred = () => {
-  let resolve;
-  const promise = new Promise((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-};
 const setup = (changes = {}) => {
   const state = {
     auth: {
@@ -244,7 +213,8 @@ const renderBindings = {
   useSignalR: () => ({ on: noop, off: noop }),
   useCopyFeedback: () => [false, noop],
   copyText: noop,
-  cancelAuthModalLogin: noop
+  cancelAuthModalLogin: noop,
+  useHeldValue: make('src/hooks/useHeldValue.ts', 'useHeldValue', { useState: React.useState })
 };
 renderBindings.SignInReason = make(
   'src/components/initialization/SignInReason.tsx',
@@ -1412,7 +1382,7 @@ const savedLoginAction = ({
   };
   const setErrors = (update) => {
     Object.assign(errorState, update(errorState));
-    counters.errors.push(errorState.steam);
+    counters.errors.push(errorState.steam?.text);
   };
   const errorActionState = {};
   const setErrorActions = (update) => {
@@ -1432,7 +1402,8 @@ const savedLoginAction = ({
     loadPersistentContainers: async () => {
       counters.loads += 1;
     },
-    getErrorMessage: (error) => error.message
+    getErrorMessage: (error) => error.message,
+    failedAttempt
   });
   const login = bindLifted(persistentLoginSource, {
     act,
@@ -1658,11 +1629,13 @@ test('all integration modal submissions and provider links refuse disabled actio
     })();
     assert.equal(mutations, 0);
     const source = readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
-    assert.match(source, /disabled=\{[^}]*state\.canAuthenticate === false/);
+    // The Xbox dialog draws from the values it holds while it fades out.
+    const drawn = platform === 'Xbox' ? 'shown' : 'state';
+    assert.match(source, new RegExp(`disabled=\\{[^}]*${drawn}\\.canAuthenticate === false`));
     assert.doesNotMatch(source, /handleSoftClose/);
     assert.match(source, /onClose=\{isKeepPending \? handleExplicitCancel : handleCloseModal\}/);
     assert.match(source, /dismissOnBackdrop=\{!isKeepPending\}/);
-    assert.match(source, /getIntegrationReasonKey\(state\.ownershipReason\)/);
+    assert.match(source, new RegExp(`getIntegrationReasonKey\\(${drawn}\\.ownershipReason\\)`));
   }
   let opens = 0;
   for (const [platform, name] of [
@@ -1984,6 +1957,7 @@ test(
       useCopyFeedback: () => [false, noop],
       copyText: async () => true,
       cancelAuthModalLogin: noop,
+      useHeldValue: make('src/hooks/useHeldValue.ts', 'useHeldValue', { useState: React.useState }),
       LoginSteps: () => null,
       LoginAttemptStatus: () => null,
       FormField: ({ label, children }) => h('label', null, label, children({})),
@@ -1995,9 +1969,11 @@ test(
     const device = await page.context().newCDPSession(page);
     await page.route('**/*', (route) => route.abort());
     const measurements = [];
-    const UserListRow = make('src/components/features/user/UserListRow.tsx', 'UserListRow', {
+    const ListRow = make('src/components/common/ListRow.tsx', 'ListRow', {
       React,
-      ChevronRight: icon
+      ChevronRight: icon,
+      Tooltip: passthrough,
+      useIsDesktop: () => false
     });
     try {
       for (const viewport of [
@@ -2100,7 +2076,7 @@ test(
                   'SteamWebApiStatus',
                   bindings
                 );
-                const sessionRow = h(UserListRow, {
+                const sessionRow = h(ListRow, {
                   lead: h('span', { className: 'w-2 h-2' }),
                   title:
                     locale === 'en'
@@ -2124,7 +2100,7 @@ test(
                     { className: 'p-4 space-y-6' },
                     h(Manager, { mockMode: false, authMode: 'authenticated' }),
                     h(KeyStatus),
-                    h('ul', { className: 'users-rows users-rows--people' }, sessionRow)
+                    h('ul', { className: 'list-rows list-rows--items' }, sessionRow)
                   )
                 );
                 await page.setContent(
@@ -2170,7 +2146,7 @@ test(
                     overflow:
                       globalThis.document.documentElement.scrollWidth >
                       globalThis.document.documentElement.clientWidth,
-                    session: rect(globalThis.document.querySelector('.users-row')),
+                    session: rect(globalThis.document.querySelector('.list-row')),
                     disabled: [...globalThis.document.querySelectorAll('button:disabled')].length,
                     coarse: globalThis.matchMedia('(pointer: coarse)').matches
                   };

@@ -65,7 +65,6 @@ public interface IStateService
 
     // Data Availability Methods
     bool HasDataLoaded();
-    void SetDataLoaded(bool loaded, int mappingCount = 0);
 
     // Has Processed Logs Methods
     bool HasProcessedLogs();
@@ -73,7 +72,6 @@ public interface IStateService
 
     // Last PICS Crawl Methods
     DateTime? GetLastPicsCrawl();
-    void SetLastPicsCrawl(DateTime crawlTime);
 
     // Status Check (DNS diagnostics) Methods
     StatusCheckResult? GetStatusCheckResult();
@@ -177,9 +175,7 @@ public interface IStateService
     SteamAuthMode? GetSteamAuthMode();
     void SetSteamAuthMode(SteamAuthMode mode);
     string? GetSteamUsername();
-    void SetSteamUsername(string? username);
     string? GetSteamRefreshToken();
-    void SetSteamRefreshToken(string? token);
 
     // Guest Session Duration Methods
     int? GetGuestSessionDurationHours();
@@ -241,8 +237,11 @@ public interface IStateService
     List<string> GetStatsExcludedOnlyClientIps();
     List<ClientExclusionRule> GetHiddenPrefillRules();
     List<ClientExclusionRule> GetPrefillRules();
-    /// <summary>Start of the current prefill marking window; null while no prefill rule exists.</summary>
-    DateTime? GetPrefillMarkingSinceUtc();
+
+    // Prefill marking cursor per datasource (ingest start of the last pass whose marking finished)
+    DateTime? GetPrefillMarkingCursorUtc(string datasource);
+    void SetPrefillMarkingCursorUtc(string datasource, DateTime value);
+    void ClearPrefillMarkingCursors();
 
     // Guest Prefill Permission Methods
     bool GetGuestPrefillEnabledByDefault();
@@ -271,7 +270,6 @@ public interface IStateService
     void SetEpicGuestPrefillDurationHours(int hours);
     int? GetEpicDefaultGuestMaxThreadCount();
     void SetEpicDefaultGuestMaxThreadCount(int? value);
-    void SetEpicDefaultPrefillMaxConcurrency(string value);
 
     // Battle.net Guest Prefill Permission Methods
     bool GetBattleNetGuestPrefillEnabledByDefault();

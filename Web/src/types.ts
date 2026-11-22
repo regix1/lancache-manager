@@ -19,7 +19,11 @@ export interface CacheInfo {
   cacheScanTimestampUtc?: string;
   /** Total bytes in the cache directory from the last cache file scan. */
   cacheScanTotalBytes?: number;
-  /** True when mount usage has drifted significantly since the last cache file scan. */
+  /**
+   * True when the last cache file scan no longer matches the disk: mount used space has changed
+   * past the drift tolerance, a cache root could not be read, or a removal deleted cache files
+   * since the scan.
+   */
   scanStale?: boolean;
 }
 
@@ -100,11 +104,14 @@ export interface Download {
   cacheHitPercent: number;
   isActive: boolean;
   gameName?: string;
-  gameAppId?: number;
+  steamAppId?: number;
   /** Banner art for the game, when one was resolved for it. */
   gameImageUrl?: string;
   depotId?: number;
   epicAppId?: string;
+  xboxAppId?: string | null;
+  battleNetAppId?: string | null;
+  riotAppId?: string | null;
   displayName?: string;
   /** The datasource this download belongs to (for multi-datasource support). */
   datasource?: string;
@@ -296,6 +303,18 @@ export interface ClientExclusionRule {
 export interface StatsExclusionsResponse {
   ips: string[];
   rules: ClientExclusionRule[];
+  /** Each service whose last prefill run recorded no address; empty in a save's answer. */
+  unmeasuredPrefillPlatforms: PersistentPrefillServiceId[];
+  /**
+   * Start of the newest prefill run recorded before this server recorded run addresses; absent when
+   * it has none, and in a save's answer.
+   */
+  lastRunBeforeAddressesUtc?: string;
+  /**
+   * Every address a prefill run was recorded under, the only ones a one-address prefill rule can
+   * match; empty in a save's answer.
+   */
+  prefillRunAddresses: string[];
 }
 
 export interface ProcessingStatus {
@@ -606,13 +625,19 @@ export type CacheEntityVariant = 'active' | 'evicted';
  * snake_case serialization. Must stay in sync with DashboardGameSummary.cs.
  */
 export interface GameDetectionSummary {
-  game_app_id: number;
+  steam_app_id: number;
   game_name: string;
   cache_files_found: number;
   total_size_bytes: number;
   service?: string;
   image_url?: string;
   epic_app_id?: string;
+  // The Battle.net product code of a Blizzard game; null for other stores.
+  battle_net_app_id?: string | null;
+  // The Riot patchline of a Riot game; null for other stores.
+  riot_app_id?: string | null;
+  // The Xbox Store product id of an Xbox game; null for other stores.
+  xbox_app_id?: string | null;
   is_evicted?: boolean;
   evicted_downloads_count?: number;
 }
@@ -631,7 +656,7 @@ export interface ServiceDetectionSummary {
 }
 
 export interface GameCacheInfo {
-  game_app_id: number;
+  steam_app_id: number;
   game_name: string;
   // True for a Steam depot no game could be matched to (game_name is a placeholder).
   is_unresolved_depot: boolean;
@@ -640,13 +665,20 @@ export interface GameCacheInfo {
   depot_ids: number[];
   sample_urls: string[];
   datasources: string[];
-  service?: string; // "steam" (default), "epicgames", "blizzard", or "riot" — blizzard/riot games have game_app_id 0
+  // "steam" (default), "epicgames", "blizzard", "riot" or "xbox"; every store but Steam has steam_app_id 0
+  service?: string;
   image_url?: string; // Game art URL (Steam header or Epic keyImages)
   epic_app_id?: string; // Epic Games catalog item ID for image proxy
   is_evicted?: boolean; // True if all cache files have been evicted (no longer on disk)
   // Slice sizes of the game's cache files in bytes, ascending and comma separated; absent when
   // detection resolved none of its files.
   slice_sizes?: string | null;
+  // The Battle.net product code of a Blizzard game; null for other stores.
+  battle_net_app_id?: string | null;
+  // The Riot patchline of a Riot game; null for other stores.
+  riot_app_id?: string | null;
+  // The Xbox Store product id of an Xbox game; null for other stores.
+  xbox_app_id?: string | null;
   evicted_downloads_count?: number;
   evicted_bytes?: number;
   evicted_sample_urls?: string[];
@@ -702,14 +734,12 @@ export interface UpdateEventRequest {
   colorIndex?: number; // 1-8, references theme event colors
 }
 
-export type EventFilterMode = 'timeWindow' | 'tagged';
 export type EventDataStackMode = 'eventOnly' | 'eventAndCurrent';
 
 export interface EventSummary {
   id: number;
   name: string;
   colorIndex: number; // 1-8, references theme event colors
-  autoTagged: boolean;
 }
 
 // Client Group Types
@@ -818,7 +848,11 @@ export interface GameSpeedInfo {
   key: string;
   depotId: number;
   gameName?: string | null;
-  gameAppId?: number | null;
+  steamAppId?: number | null;
+  epicAppId?: string | null;
+  battleNetAppId?: string | null;
+  riotAppId?: string | null;
+  xboxAppId?: string | null;
   // True only when gameName came from a game lookup; false when it is a service or fixed label.
   gameNameResolved: boolean;
   service: string;

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
-import { featureTree, inert } from './component-tree.mjs';
+import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import { ordersOf } from './transpile-module.mjs';
 
 /**
@@ -34,20 +34,6 @@ test.afterEach(() => {
   globalThis.fetch = shippedFetch;
   globalThis.window = shippedWindow;
 });
-
-/** Every element in a drawn tree that `matches`, children and element props included. */
-const elementsIn = (node, matches) => {
-  const found = [];
-  const walk = (value) => {
-    if (Array.isArray(value)) value.forEach(walk);
-    else if (React.isValidElement(value)) {
-      if (matches(value)) found.push(value);
-      Object.values(value.props).forEach(walk);
-    }
-  };
-  walk(node);
-  return found;
-};
 
 /** A hub that keeps every handler by event name, so a test can send any event to all of them. */
 const eventHub = () => {
@@ -202,11 +188,11 @@ test('a user-role or guest window whose own preferences cannot be read shows the
     );
     const drawn = () => {
       const tree = Selector({});
-      if (elementsIn(tree, (element) => element.type === SectionErrorChip).length > 0)
+      if (elementsIn(tree).filter((element) => element.type === SectionErrorChip).length > 0)
         return 'the failure with a Retry';
-      if (elementsIn(tree, (element) => element.type === Lock).length > 0)
+      if (elementsIn(tree).filter((element) => element.type === Lock).length > 0)
         return 'locked by the administrator';
-      const [picker] = elementsIn(tree, (element) => element.type === EnhancedDropdown);
+      const [picker] = elementsIn(tree).filter((element) => element.type === EnhancedDropdown);
       return picker ? `a picker on ${picker.props.value}` : 'nothing';
     };
 
@@ -221,7 +207,7 @@ test('a user-role or guest window whose own preferences cannot be read shows the
         'administrator, with no Retry, although its session is not locked'
     );
 
-    const [retry] = elementsIn(Selector({}), (element) => element.type === 'button');
+    const [retry] = elementsIn(Selector({})).filter((element) => element.type === 'button');
     retry.props.onClick();
     await client.settle();
     assert.deepEqual(

@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -447,14 +448,14 @@ public sealed class AccountResetTests
         Preferences = new UserPreferences { SelectedTheme = "dark" }
     };
 
-    internal static async Task RunAsync(TestDatabase database, IntegrationFixture files, DbContextOptions<AppDbContext>? options = null, CancellationToken cancellationToken = default)
+    internal static async Task RunAsync(TestDatabase database, IntegrationFixture files, DbContextOptions<AppDbContext>? options = null, CancellationToken cancellationToken = default, ILogger<AccountResetService>? logger = null)
     {
         await using var context = new AppDbContext(options ?? database.Options);
         using var services = new ServiceCollection()
             .AddSingleton<SteamAuthStorageService>(files.Storage).AddSingleton(files.Epic).AddSingleton(files.Xbox)
             .AddSingleton(new AccessService(files.State, new ConfigurationBuilder().Build(), database.Factory))
             .BuildServiceProvider();
-        await new AccountResetService(context, services, NullLogger<AccountResetService>.Instance).RunAsync(cancellationToken);
+        await new AccountResetService(context, services, logger ?? NullLogger<AccountResetService>.Instance).RunAsync(cancellationToken);
     }
 }
 

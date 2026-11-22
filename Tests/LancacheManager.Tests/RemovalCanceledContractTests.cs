@@ -41,14 +41,14 @@ public sealed class RemovalCanceledContractTests
         var withoutFlag = new SignalRNotifications.GameRemovalComplete(
             Success: false,
             OperationId: Guid.NewGuid(),
-            GameAppId: 730,
+            SteamAppId: 730,
             EpicAppId: null,
             StageKey: "signalr.gameRemove.canceled");
 
         var withFlag = new SignalRNotifications.GameRemovalComplete(
             Success: false,
             OperationId: Guid.NewGuid(),
-            GameAppId: 730,
+            SteamAppId: 730,
             EpicAppId: null,
             StageKey: "signalr.gameRemove.canceled",
             Canceled: true);

@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using LancacheManager.Core.Services;
+using LancacheManager.Core.Services.BattleNet;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -315,7 +316,10 @@ public sealed partial class OperationTerminalContractTests
             games = new GameCacheDetectionService(Logger<GameCacheDetectionService>(), paths, OperationState, Contexts,
                 detectionStore, null!, null!, rust,
                 notifications, sources, capability, forwarded, CacheScanGateHarness.Idle(), State,
-                new OperationConflictChecker(forwarded, OperationState, Logger<OperationConflictChecker>()));
+                new OperationConflictChecker(forwarded, OperationState, Logger<OperationConflictChecker>()),
+                new BattleNetMappingStartupResolveService(
+                    new BattleNetMappingService(Contexts, notifications, forwarded, Logger<BattleNetMappingService>()),
+                    Logger<BattleNetMappingStartupResolveService>()));
             Clear = clear = new CacheClearingService(Logger<CacheClearingService>(), notifications, configuration, paths, State,
                 rust, sources, forwarded, capability, OperationState,
                 new OperationConflictChecker(forwarded, OperationState, Logger<OperationConflictChecker>()));

@@ -849,6 +849,8 @@ public abstract partial class PrefillDaemonServiceBase
         else if (!session.Runs.IsEmpty)
         {
             session.Recovering = true;
+            foreach (var run in session.Runs.Values.Where(run => run.TerminalCompletedFlag == 0))
+                MarkRunRecovering(session, run);
             await SendRecoveryUpdateAsync(session);
         }
         return status;
@@ -2260,13 +2262,28 @@ public abstract partial class PrefillDaemonServiceBase
 
         EnsureCurrentSession(session);
 
+        // A page that reloads during the phone wait reads that wait back and confirms it again. Once that confirm has
+        // reached the daemon it is not sent twice; one whose send failed is still undelivered and goes out again.
+        if (challenge.CredentialType == "device-confirmation"
+            && string.Equals(challenge.ChallengeId, session.LastConsumedLoginChallengeId, StringComparison.Ordinal)
+            && !string.Equals(challenge.ChallengeId, session.UndeliveredPhoneWait?.ChallengeId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
         // The caller is answering the session's current pending challenge - drop the cache here so
         // no concurrent resume/poll (GET /challenge, the reopen reconcile, a SignalR-down poll
         // fallback) can serve this now-consumed challenge as if it were still live. If the daemon
         // needs another step, OnCredentialChallengeAsync re-populates the cache with that follow-on
         // challenge; if not, WaitForChallengeAsync correctly falls through to a live daemon wait
         // instead of replaying stale data.
-        ClearPendingLoginChallenge(session);
+        var consumed = ClearPendingLoginChallenge(session);
+        var resend = string.Equals(session.UndeliveredPhoneWait?.ChallengeId, challenge.ChallengeId, StringComparison.Ordinal);
+        if (challenge.CredentialType == "device-confirmation"
+            && string.Equals(consumed?.ChallengeId, challenge.ChallengeId, StringComparison.Ordinal))
+        {
+            session.UndeliveredPhoneWait = consumed;
+        }
 
         // Record the id of the challenge we are answering so a concurrent stale re-delivery of this
         // SAME challenge over the daemon's OTHER delivery channel (the OnCredentialChallenge event,
@@ -2299,7 +2316,32 @@ public abstract partial class PrefillDaemonServiceBase
         _logger.LogInformation("Providing encrypted {CredentialType} for session {SessionId}",
             challenge.CredentialType, sessionId);
 
-        await session.Client.ProvideCredentialAsync(challenge, credential, cancellationToken);
+        try
+        {
+            await session.Client.ProvideCredentialAsync(challenge, credential, cancellationToken);
+        }
+        catch (DaemonCredentialRejectedException) when (!resend)
+        {
+            // The daemon answered, so this confirm is never sent again; only a refusal of its first send is reported.
+            if (string.Equals(session.UndeliveredPhoneWait?.ChallengeId, challenge.ChallengeId, StringComparison.Ordinal))
+            {
+                session.UndeliveredPhoneWait = null;
+            }
+            throw;
+        }
+        catch (DaemonCredentialRejectedException)
+        {
+            // An earlier send of this confirm reached the daemon and only its reply was lost, so the daemon no longer
+            // holds the challenge and the phone wait goes on.
+            _logger.LogInformation(
+                "Daemon already took the {CredentialType} confirm for session {SessionId}; its earlier reply was lost",
+                challenge.CredentialType, sessionId);
+        }
+
+        if (string.Equals(session.UndeliveredPhoneWait?.ChallengeId, challenge.ChallengeId, StringComparison.Ordinal))
+        {
+            session.UndeliveredPhoneWait = null;
+        }
     }
 
     /// <summary>

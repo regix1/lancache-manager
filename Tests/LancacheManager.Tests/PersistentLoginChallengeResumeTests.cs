@@ -782,42 +782,6 @@ public class PersistentLoginChallengeResumeTests
         return (daemon, session);
     }
 
-    // Test-only seams: _sessions is `protected` and NotifyAuthStateChangeAsync/FailLoginFastAsync are
-    // protected/private on PrefillDaemonServiceBase, so production code never exposes a way to inject a
-    // session or drive these funnels without a real daemon round-trip. Mirrors the InjectSession seam
-    // already established in PersistentLoginFailFastTests.cs; the two extra invokers here let the
-    // clearing side effects at each documented clear-point (auth-success funnel, fail-fast failure) be
-    // asserted directly instead of being fought around the resume short-circuit they're testing against.
-    private sealed class TestableSteamDaemonService : SteamDaemonService
-    {
-        public TestableSteamDaemonService(
-            Microsoft.Extensions.Logging.ILogger<SteamDaemonService> logger,
-            ISignalRNotificationService notifications,
-            IConfiguration configuration,
-            IPathResolver pathResolver,
-            IStateService stateService,
-            PrefillSessionService sessionService,
-            PrefillCacheService cacheService,
-            IOptionsMonitor<PrefillNetworkOptions> networkOptions)
-            : base(logger, notifications, configuration, pathResolver, stateService, sessionService, cacheService, networkOptions, new TestLancacheServerLocator(), new UnavailableContainerGatewayFactory())
-        {
-        }
-
-        public void InjectSession(DaemonSession session) => _sessions[session.Id] = session;
-
-        public Task InvokeNotifyAuthStateChangeAsync(DaemonSession session) => NotifyAuthStateChangeAsync(session);
-
-        public Task<CredentialChallenge?> InvokeFailLoginFastAsync(DaemonSession session, string sessionId, string failureMessage)
-            => FailLoginFastAsync(session, sessionId, failureMessage);
-
-        // Test-only seam mirroring PersistentLoginChallengePushTests.cs: production wires
-        // IDaemonClient.OnCredentialChallenge to this during real session creation, which
-        // InjectSession bypasses. Lets MultiStepLoginDaemonClient simulate the daemon dispatching a
-        // follow-on challenge exactly as the real socket event loop would.
-        public Task InvokeOnCredentialChallengeAsync(DaemonSession session, CredentialChallenge challenge)
-            => OnCredentialChallengeAsync(session, challenge);
-    }
-
     private sealed class InMemoryDbContextFactory : IDbContextFactory<AppDbContext>
     {
         private readonly DbContextOptions<AppDbContext> _options;
@@ -917,7 +881,7 @@ public class PersistentLoginChallengeResumeTests
         public Task<ClearCacheResult> GetCacheInfoAsync(CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems = null, CancellationToken cancellationToken = default)
+        public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
         public Task<CacheStatusResult> CheckCacheStatusAsync(List<uint> appIds, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)

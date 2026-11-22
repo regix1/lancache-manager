@@ -7,6 +7,7 @@ import { LoginSteps } from './LoginSteps';
 import { LoginAttemptStatus } from './LoginAttemptStatus';
 import { cancelAuthModalLogin } from './authModalCancel';
 import { useCopyFeedback } from '@hooks/useCopyFeedback';
+import { useHeldValue } from '@hooks/useHeldValue';
 import { copyText } from '@utils/clipboard';
 import { useTranslation } from 'react-i18next';
 import { getIntegrationReasonKey } from '../../../types';
@@ -47,8 +48,8 @@ interface XboxAuthModalProps {
    * backdrop click does nothing.
    */
   dismissBehavior?: 'cancel' | 'keep-pending';
-  /** Epoch ms this login attempt expires at, from whichever timer governs THIS mount: the
-   *  persistent-container store, or `usePrefillSteamAuth`'s device-code wait. `null`/unset renders
+  /** Milliseconds since 1970-01-01 UTC at which this login attempt expires, from whichever timer
+   *  governs THIS mount: the persistent-container store, or `usePrefillSteamAuth`'s device-code wait. `null`/unset renders
    *  no countdown, which is the honest answer where nothing client-side is counting - the
    *  manager-side mapping login is polled by the backend and has no timer here. */
   loginDeadline?: number | null;
@@ -77,8 +78,14 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
 }) => {
   const { t } = useTranslation();
   const isKeepPending = dismissBehavior === 'keep-pending';
-  const { loading, needsDeviceCode, deviceUserCode, deviceVerificationUri, error, loginWaitKey } =
-    state;
+  const { loading, needsDeviceCode, deviceUserCode, deviceVerificationUri } = state;
+  // A sign-in that ends clears its step in the same update that closes the dialog, so the dialog
+  // draws what it showed when it was closed until it has faded out.
+  const live = React.useMemo(
+    () => ({ ...state, loginDeadline, onRetry }),
+    [state, loginDeadline, onRetry]
+  );
+  const shown = useHeldValue(opened ? live : null) ?? live;
 
   const { handleAuthenticate, cancelPendingRequest } = actions;
 
@@ -87,7 +94,7 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
   const [copyFailed, setCopyFailed] = React.useState(false);
 
   // The device-code challenge has not come back from the daemon yet.
-  const isConnecting = (loading || isSubmitting) && !needsDeviceCode;
+  const isConnecting = (shown.loading || isSubmitting) && !shown.needsDeviceCode;
 
   const handleCloseModal = () => {
     if (loading || isSubmitting || needsDeviceCode) {
@@ -175,19 +182,19 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
           railPlacement="outer"
           radius="none"
         >
-          {state.canAuthenticate === false && (
+          {shown.canAuthenticate === false && (
             <p className="text-sm text-themed-muted" role="status">
-              {state.accessUnavailable
+              {shown.accessUnavailable
                 ? t('errors.integration.statusUnavailable')
-                : t(getIntegrationReasonKey(state.ownershipReason))}
+                : t(getIntegrationReasonKey(shown.ownershipReason))}
             </p>
           )}
-          {state.recovering && (
+          {shown.recovering && (
             <p className="text-sm text-themed-muted">{t('errors.integration.recovery')}</p>
           )}
           <LoginSteps
             steps={[t('modals.xboxAuth.steps.code'), t('modals.xboxAuth.steps.approve')]}
-            pastFirstStep={needsDeviceCode}
+            pastFirstStep={shown.needsDeviceCode}
           />
 
           <div className="login-states">
@@ -198,19 +205,19 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
               screen at all. */}
             <LoginAttemptStatus
               label={
-                isConnecting && loginWaitKey
-                  ? t(loginWaitKey)
+                isConnecting && shown.loginWaitKey
+                  ? t(shown.loginWaitKey)
                   : isConnecting
                     ? t('modals.xboxAuth.connectingSubtitle')
-                    : needsDeviceCode
+                    : shown.needsDeviceCode
                       ? t('modals.xboxAuth.waitingMessage')
-                      : onRetry
+                      : shown.onRetry
                         ? t('common.pressRetry')
                         : ''
               }
-              busy={isConnecting || needsDeviceCode}
-              deadline={loginDeadline}
-              error={error}
+              busy={isConnecting || shown.needsDeviceCode}
+              deadline={shown.loginDeadline}
+              error={shown.error}
               errorTitle={t('common.errors.signInFailed', {
                 platform: t('prefill.persistent.services.xbox')
               })}
@@ -219,7 +226,7 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
             {/* Sign-in prompt, and the connect that follows it: the same box either way, so pressing
               Continue changes the line in the strip and moves the panel no pixels. A failed attempt
               swaps it for the error, so the prompt keeps about the same height. */}
-            {!needsDeviceCode && !onRetry && (
+            {!shown.needsDeviceCode && !shown.onRetry && (
               <div>
                 <h3 className="text-base font-semibold text-themed-primary">
                   {t('modals.xboxAuth.signInTitle')}
@@ -231,16 +238,16 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
             )}
 
             {/* Device-code state - show the user code + verification URL */}
-            {needsDeviceCode && (
+            {shown.needsDeviceCode && (
               <>
                 <h3 className="text-base font-semibold text-themed-primary">
                   {t('modals.xboxAuth.enterCodeTitle')}
                 </h3>
                 <div className="login-task">
-                  {deviceUserCode && (
+                  {shown.deviceUserCode && (
                     <div className="well-surface flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
                       <span className="font-mono text-xl font-bold tracking-widest text-themed-primary select-all break-all">
-                        {deviceUserCode}
+                        {shown.deviceUserCode}
                       </span>
                       <span className="caps-label">{t('modals.xboxAuth.yourCode')}</span>
                     </div>
@@ -250,11 +257,11 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
                       They stack below 640px: at 390px half the row is narrower than "Open
                       Microsoft page" on one line. */}
                   <div className="flex flex-col gap-3 sm:flex-row">
-                    {deviceUserCode && (
+                    {shown.deviceUserCode && (
                       <Button
                         variant="default"
                         onClick={handleCopyCode}
-                        disabled={state.canAuthenticate === false}
+                        disabled={shown.canAuthenticate === false}
                         className="sm:w-48 min-h-[44px] sm:min-h-10"
                       >
                         {copied
@@ -264,11 +271,11 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
                             : t('modals.xboxAuth.copyCode')}
                       </Button>
                     )}
-                    {deviceVerificationUri && (
+                    {shown.deviceVerificationUri && (
                       <Button
                         variant="default"
                         onClick={handleOpenVerificationUrl}
-                        disabled={state.canAuthenticate === false}
+                        disabled={shown.canAuthenticate === false}
                         className="sm:w-48 min-h-[44px] sm:min-h-10"
                       >
                         {t('modals.xboxAuth.openVerification')}
@@ -295,13 +302,13 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
           >
             {t('common.cancel')}
           </Button>
-          {!needsDeviceCode &&
-            (onRetry ? (
+          {!shown.needsDeviceCode &&
+            (shown.onRetry ? (
               <Button
                 variant="filled"
                 color="primary"
                 onClick={onRetry}
-                loading={loading}
+                loading={shown.loading}
                 className="min-h-[44px] sm:min-h-10"
               >
                 {t('common.retry')}
@@ -311,7 +318,7 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
                 variant="filled"
                 color="primary"
                 onClick={handleSubmit}
-                disabled={state.canAuthenticate === false || loading || isSubmitting}
+                disabled={shown.canAuthenticate === false || shown.loading || isSubmitting}
                 className="min-h-[44px] sm:min-h-10"
               >
                 {t('modals.xboxAuth.actions.continue')}

@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Middleware;
 
@@ -38,10 +37,6 @@ public partial class RustProcessHelper
     /// </summary>
     public const int ProgressEmitMinIntervalMs = 250;
 
-    // Matches characters that could be used for argument injection or shell escaping
-    [GeneratedRegex(@"[""'`$\\!;|&<>(){}\[\]\r\n\0]")]
-    private static partial Regex DangerousArgumentCharsRegex();
-
     public RustProcessHelper(
         ILogger<RustProcessHelper> logger,
         ProcessManager processManager,
@@ -52,18 +47,6 @@ public partial class RustProcessHelper
         _processManager = processManager;
         _pathResolver = pathResolver;
         _operationTracker = operationTracker;
-    }
-
-    /// <summary>
-    /// Sanitizes a user-provided string for safe use as a process argument.
-    /// Strips characters that could break quoted argument boundaries or enable injection.
-    /// </summary>
-    public static string SanitizeProcessArgument(string input)
-    {
-        if (string.IsNullOrEmpty(input))
-            return input;
-
-        return DangerousArgumentCharsRegex().Replace(input, "");
     }
 
     /// <summary>
@@ -953,25 +936,23 @@ public partial class RustProcessHelper
         string? progressFile = null,
         string? service = null)
     {
+        string? outputFile = null;
         try
         {
-            // Sanitize user-provided service name to prevent process argument injection
-            if (service != null)
-                service = SanitizeProcessArgument(service);
-
             // Use path resolver to get the correct Rust binary path for the current platform
             var rustBinaryPath = _pathResolver.GetRustLogManagerPath();
             EnsureBinaryExists(rustBinaryPath, "log_manager");
 
             // Create temp file path once if not provided
-            var outputFile = progressFile ?? Path.GetTempFileName();
+            outputFile = progressFile ?? Path.GetTempFileName();
 
-            // Build arguments based on command
-            var arguments = command switch
+            // One entry per argument, so the service reaches the child as given.
+            IReadOnlyList<string> arguments = command switch
             {
-                "count" => $"count \"{logsPath}\" \"{outputFile}\" --progress",
+                "count" => ["count", logsPath, outputFile, "--progress"],
+                // The child looks for its flags only before `--`, so a service named like one stays the service.
                 "remove" when !string.IsNullOrEmpty(service) =>
-                    $"remove \"{logsPath}\" \"{service}\" \"{outputFile}\" --progress",
+                    ["--progress", "--", "remove", logsPath, service, outputFile],
                 _ => throw new ArgumentException($"Invalid command or missing parameters: {command}")
             };
 
@@ -1004,12 +985,6 @@ public partial class RustProcessHelper
                     try
                     {
                         data = await DeserializeOutputFileAsync(outputFile, "log_manager");
-
-                        // Clean up temp file
-                        if (progressFile == null)
-                        {
-                            await DeleteTempFileAsync(outputFile);
-                        }
                     }
                     catch (Exception ex)
                     {
@@ -1044,6 +1019,14 @@ public partial class RustProcessHelper
                 Data = null,
                 Error = ex.Message
             };
+        }
+        finally
+        {
+            // Only the temp this call made; the caller owns a progress file it passed in.
+            if (progressFile == null && outputFile != null)
+            {
+                await DeleteTempFileAsync(outputFile);
+            }
         }
     }
 
@@ -1339,10 +1322,6 @@ public partial class RustProcessHelper
 
         try
         {
-            // Sanitize user-provided service name to prevent process argument injection
-            if (service != null)
-                service = SanitizeProcessArgument(service);
-
             // Use path resolver to get the correct Rust binary path for the current platform
             var rustBinaryPath = _pathResolver.GetRustCorruptionManagerPath();
             EnsureBinaryExists(rustBinaryPath, "corruption_manager");
@@ -1429,12 +1408,13 @@ public partial class RustProcessHelper
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error running corruption_manager");
+            // A keyed stop (the repair silence limit) keeps its key for the repair card.
             return new RustExecutionResult
             {
                 Success = false,
                 ExitCode = -1,
                 Data = null,
-                Error = ex.Message
+                Error = ex is ApiException { StageKey: { } stageKey } ? stageKey : ex.Message
             };
         }
         finally
@@ -1445,7 +1425,12 @@ public partial class RustProcessHelper
         }
     }
 
-    internal static string BuildCorruptionManagerArguments(
+    /// <summary>
+    /// One entry per argument, so the service reaches the child as given. The service
+    /// follows `--`, which clap reads as the end of the flags, so a service that begins with "-"
+    /// is never taken for one.
+    /// </summary>
+    internal static IReadOnlyList<string> BuildCorruptionManagerArguments(
         string command,
         string logsPath,
         string cachePath,
@@ -1464,21 +1449,37 @@ public partial class RustProcessHelper
                 && !string.IsNullOrEmpty(progressFile)
                 && !string.IsNullOrEmpty(keyScheme)
                 && operationId.HasValue =>
-                $"remove \"{logsPath}\" \"{cachePath}\" \"{service}\" \"{progressFile}\" --evidence-file \"{evidenceFile}\" --progress --key-scheme {keyScheme}{SliceSizeFlag(sliceSizeBytes)} --operation-id \"{operationId.Value}\"",
+                [
+                    "remove",
+                    "--evidence-file", evidenceFile, "--progress", "--key-scheme", keyScheme,
+                    .. SliceSizeArguments(sliceSizeBytes),
+                    "--operation-id", operationId.Value.ToString(),
+                    "--", logsPath, cachePath, service, progressFile
+                ],
             "remove-logs" when !string.IsNullOrEmpty(service)
                 && !string.IsNullOrEmpty(cachePath)
                 && !string.IsNullOrEmpty(evidenceFile)
                 && !string.IsNullOrEmpty(progressFile)
                 && !string.IsNullOrEmpty(keyScheme) =>
-                $"remove-logs \"{logsPath}\" \"{cachePath}\" \"{service}\" \"{progressFile}\" --evidence-file \"{evidenceFile}\" --progress --key-scheme {keyScheme}{SliceSizeFlag(sliceSizeBytes)}"
-                    + (string.IsNullOrEmpty(stemPositionsFile) ? "" : $" --stem-positions \"{stemPositionsFile}\"")
-                    + (string.IsNullOrEmpty(resumeFile) ? "" : $" --resume \"{resumeFile}\""),
+                [
+                    "remove-logs",
+                    "--evidence-file", evidenceFile, "--progress", "--key-scheme", keyScheme,
+                    .. SliceSizeArguments(sliceSizeBytes),
+                    .. string.IsNullOrEmpty(stemPositionsFile) ? [] : new[] { "--stem-positions", stemPositionsFile },
+                    .. string.IsNullOrEmpty(resumeFile) ? [] : new[] { "--resume", resumeFile },
+                    "--", logsPath, cachePath, service, progressFile
+                ],
             "remove-structural" when !string.IsNullOrEmpty(cachePath)
                 && !string.IsNullOrEmpty(evidenceFile)
                 && !string.IsNullOrEmpty(progressFile)
                 && !string.IsNullOrEmpty(keyScheme)
                 && operationId.HasValue =>
-                $"remove-structural \"{cachePath}\" \"{progressFile}\" --evidence-file \"{evidenceFile}\" --progress --key-scheme {keyScheme}{SliceSizeFlag(sliceSizeBytes)} --operation-id \"{operationId.Value}\"",
+                [
+                    "remove-structural", cachePath, progressFile,
+                    "--evidence-file", evidenceFile, "--progress", "--key-scheme", keyScheme,
+                    .. SliceSizeArguments(sliceSizeBytes),
+                    "--operation-id", operationId.Value.ToString()
+                ],
             _ => throw new ArgumentException($"Invalid command or missing parameters: {command}")
         };
 

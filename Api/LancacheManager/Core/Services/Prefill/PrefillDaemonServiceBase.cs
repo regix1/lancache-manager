@@ -36,9 +36,13 @@ public abstract partial class PrefillDaemonServiceBase : IHostedService, IDispos
     /// </summary>
     protected readonly IPrefillContainerGateway _containerGateway;
 
-    // The connect in flight, shared by every caller that finds Docker unconnected while it runs.
+    // The connect in flight, shared by every caller that finds Docker unconnected while it runs, or
+    // the old-run rewrite retry once Docker is connected.
     private readonly object _dockerConnectSync = new();
     private Task? _dockerConnect;
+    // Set once the old bridge-mode run rewrite succeeded in this process; until then the next
+    // connect-gated call starts a retry it does not wait for.
+    private volatile bool _bridgeRunsRewritten;
     private bool _disposed;
 
     // Set true at the top of StopAsync so a create completing after shutdown began is rejected at its
@@ -66,6 +70,11 @@ public abstract partial class PrefillDaemonServiceBase : IHostedService, IDispos
     // interactive login registers one operation here so its notification card carries a real id and
     // its X reaches CancelLoginAsync. A daemon built without a tracker simply raises no card.
     private readonly IUnifiedOperationTracker? _operationTracker;
+
+    // Optional for the same reason as _activityRegistry above: unit tests construct a derived daemon
+    // without a container, while at runtime DI always supplies it. It reaches the other services' runs,
+    // which share the Auto request budget; a daemon built without it counts only its own runs.
+    private readonly IServiceProvider? _services;
 
     /// <summary>
     /// The lancache server IP most recently injected into a daemon container via the
@@ -96,6 +105,12 @@ public abstract partial class PrefillDaemonServiceBase : IHostedService, IDispos
     /// expected). Idiom matches <c>CacheClearingService._startLock</c>.
     /// </summary>
     private readonly SemaphoreSlim _persistentStartLock = new(1, 1);
+
+    // Temporary creates for one user run one at a time, so a second Start (a hub that dropped mid-create, then a
+    // click) waits for the first and its reuse check returns that session instead of a second container. Each
+    // entry counts the creates running or waiting for its user and is removed when the last one leaves.
+    private readonly object _temporaryStartSync = new();
+    private readonly Dictionary<Guid, (SemaphoreSlim Gate, int Users)> _temporaryStartLocks = new();
     internal PersistentPrefillChangeGate PersistentChangeGate { get; } = new();
 
     // Configuration defaults
@@ -431,7 +446,8 @@ public abstract partial class PrefillDaemonServiceBase : IHostedService, IDispos
         IPrefillContainerGatewayFactory containerGatewayFactory,
         IActivityRegistry? activityRegistry = null,
         IUnifiedOperationTracker? operationTracker = null,
-        TimeProvider? cacheStatusClock = null)
+        TimeProvider? cacheStatusClock = null,
+        IServiceProvider? services = null)
     {
         _logger = logger;
         _notifications = notifications;
@@ -447,6 +463,7 @@ public abstract partial class PrefillDaemonServiceBase : IHostedService, IDispos
         _isRunningInContainer = bool.TryParse(Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER"), out var inContainer) && inContainer;
         _activityRegistry = activityRegistry;
         _operationTracker = operationTracker;
+        _services = services;
     }
 
     private string? _cachedHostDataPath;

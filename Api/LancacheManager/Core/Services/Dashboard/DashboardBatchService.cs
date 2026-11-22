@@ -371,27 +371,22 @@ public partial class DashboardBatchService : IDashboardBatchService
         string? service, string? client,
         CancellationToken ct)
     {
-        // Pre-fetch event download IDs once (shared by clients, services, dashboard, downloads)
-        HashSet<long>? eventDownloadIds = eventIdList.Count > 0
-            ? await GetEventDownloadIdsAsync(eventIdList, ct)
-            : null;
-
         // Cache must complete first because cached detection depends on its result.
         var cacheResult = await SafeExecuteAsync("cache", () => GetCacheInfoAsync(), ct);
         long usedCacheSize = cacheResult?.UsedCacheSize ?? 0;
 
         // Launch remaining queries fully in parallel. Each section creates its own context.
-        var clientsTask = SafeExecuteAsync("clients", () => GetClientStatsAsync(startTime, endTime, eventIdList, eventDownloadIds, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, includeClientHostnames, ct), ct);
-        var servicesTask = SafeExecuteAsync("services", () => GetServiceStatsAsync(startTime, endTime, eventIdList, eventDownloadIds, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, ct), ct);
-        var dashboardTask = SafeExecuteAsync("dashboard", () => GetDashboardStatsAsync(startTime, endTime, eventIdList, eventDownloadIds, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, ct), ct);
-        var downloadTotalsTask = SafeExecuteAsync("downloadTotals", () => GetDownloadTotalsAsync(startTime, endTime, eventIdList, eventDownloadIds, hiddenClientIps, evictedMode, hiddenPrefillRules, ct), ct);
-        var filteredDownloadTotalsTask = SafeExecuteAsync("filteredDownloadTotals", () => GetFilteredDownloadTotalsAsync(startTime, endTime, eventIdList, eventDownloadIds, hiddenClientIps, evictedMode, hiddenPrefillRules, service, client, ct), ct);
-        var serviceOptionsTask = SafeExecuteAsync("serviceOptions", () => GetServiceOptionsAsync(startTime, endTime, eventIdList, eventDownloadIds, hiddenClientIps, evictedMode, hiddenPrefillRules, ct), ct);
-        var clientOptionsTask = SafeExecuteAsync("clientOptions", () => GetClientOptionsAsync(startTime, endTime, eventIdList, eventDownloadIds, hiddenClientIps, evictedMode, hiddenPrefillRules, ct), ct);
-        var recentDownloadsTask = SafeExecuteAsync("recentDownloads", () => GetRecentDownloadsAsync(startTime, endTime, eventIdList, eventDownloadIds, hiddenClientIps, evictedMode, hiddenPrefillRules, service, client, ct), ct);
+        var clientsTask = SafeExecuteAsync("clients", () => GetClientStatsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, includeClientHostnames, ct), ct);
+        var servicesTask = SafeExecuteAsync("services", () => GetServiceStatsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, ct), ct);
+        var dashboardTask = SafeExecuteAsync("dashboard", () => GetDashboardStatsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, ct), ct);
+        var downloadTotalsTask = SafeExecuteAsync("downloadTotals", () => GetDownloadTotalsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules, ct), ct);
+        var filteredDownloadTotalsTask = SafeExecuteAsync("filteredDownloadTotals", () => GetFilteredDownloadTotalsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules, service, client, ct), ct);
+        var serviceOptionsTask = SafeExecuteAsync("serviceOptions", () => GetServiceOptionsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules, ct), ct);
+        var clientOptionsTask = SafeExecuteAsync("clientOptions", () => GetClientOptionsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules, ct), ct);
+        var recentDownloadsTask = SafeExecuteAsync("recentDownloads", () => GetRecentDownloadsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules, service, client, ct), ct);
         var detectionTask = SafeExecuteAsync("detection", () => GetCachedDetectionAsync(usedCacheSize, ct), ct);
-        var sparklinesTask = SafeExecuteAsync("sparklines", () => GetSparklineDataAsync(startTime, endTime, eventIdList, eventDownloadIds, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, ct), ct);
-        var hourlyTask = SafeExecuteAsync("hourlyActivity", () => GetHourlyActivityAsync(startTime, endTime, eventIdList, eventDownloadIds, readerTimeZoneId, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, ct), ct);
+        var sparklinesTask = SafeExecuteAsync("sparklines", () => GetSparklineDataAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, ct), ct);
+        var hourlyTask = SafeExecuteAsync("hourlyActivity", () => GetHourlyActivityAsync(startTime, endTime, eventIdList, readerTimeZoneId, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, ct), ct);
         var cacheSnapshotTask = SafeExecuteAsync("cacheSnapshot", () => GetCacheSnapshotAsync(startTime, endTime, ct), ct);
 
         await Task.WhenAll(clientsTask, servicesTask, dashboardTask, downloadTotalsTask, filteredDownloadTotalsTask, serviceOptionsTask, clientOptionsTask, recentDownloadsTask, detectionTask, sparklinesTask, hourlyTask, cacheSnapshotTask);
@@ -574,7 +569,7 @@ public partial class DashboardBatchService : IDashboardBatchService
 
     private async Task<object> GetClientStatsAsync(
         long? startTime, long? endTime,
-        List<long> eventIdList, HashSet<long>? eventDownloadIds,
+        List<long> eventIdList,
         List<string> hiddenClientIps, string evictedMode,
         List<string> statsExcludedOnlyIps, List<ClientExclusionRule> prefillRules, bool includeClientHostnames, CancellationToken ct)
     {
@@ -584,7 +579,7 @@ public partial class DashboardBatchService : IDashboardBatchService
         var effectiveLimit = Math.Min(defaultLimit, maxLimit);
 
         var query = context.Downloads.AsNoTracking();
-        query = query.ApplyEventFilter(eventIdList, eventDownloadIds);
+        query = query.ApplyEventFilter(eventIdList, context.Events);
         query = query.ApplyEvictedFilter(evictedMode);
         query = query.ApplyClientFilters(hiddenClientIps, statsExcludedOnlyIps, prefillRules);
         query = query.ApplyTimeRange(startTime, endTime);
@@ -621,7 +616,7 @@ public partial class DashboardBatchService : IDashboardBatchService
 
     private async Task<object> GetServiceStatsAsync(
         long? startTime, long? endTime,
-        List<long> eventIdList, HashSet<long>? eventDownloadIds,
+        List<long> eventIdList,
         List<string> hiddenClientIps, string evictedMode,
         List<string> statsExcludedOnlyIps, List<ClientExclusionRule> prefillRules, CancellationToken ct)
     {
@@ -630,7 +625,7 @@ public partial class DashboardBatchService : IDashboardBatchService
             .ApplyClientFilters(hiddenClientIps, statsExcludedOnlyIps, prefillRules)
             .ApplyEvictedFilter(evictedMode);
 
-        query = query.ApplyEventFilter(eventIdList, eventDownloadIds);
+        query = query.ApplyEventFilter(eventIdList, context.Events);
         query = query.ApplyTimeRange(startTime, endTime);
 
         var serviceStats = await ServiceStatsQuery(query).ToListAsync(ct);
@@ -641,7 +636,7 @@ public partial class DashboardBatchService : IDashboardBatchService
 
     private async Task<object> GetDashboardStatsAsync(
         long? startTime, long? endTime,
-        List<long> eventIdList, HashSet<long>? eventDownloadIds,
+        List<long> eventIdList,
         List<string> hiddenClientIps, string evictedMode,
         List<string> statsExcludedOnlyIps, List<ClientExclusionRule> prefillRules, CancellationToken ct)
     {
@@ -653,7 +648,7 @@ public partial class DashboardBatchService : IDashboardBatchService
             .ApplyClientFilters(hiddenClientIps, [], [])
             .ApplyEvictedFilter(evictedMode);
 
-        downloadsQuery = downloadsQuery.ApplyEventFilter(eventIdList, eventDownloadIds);
+        downloadsQuery = downloadsQuery.ApplyEventFilter(eventIdList, context.Events);
 
         downloadsQuery = downloadsQuery.ApplyTimeRange(startTime, endTime);
 
@@ -798,19 +793,19 @@ public partial class DashboardBatchService : IDashboardBatchService
     private static IQueryable<Download> BuildVisibleDownloadsQuery(
         AppDbContext context,
         long? startTime, long? endTime,
-        List<long> eventIdList, HashSet<long>? eventDownloadIds,
+        List<long> eventIdList,
         List<string> hiddenClientIps, string evictedMode, List<ClientExclusionRule> hiddenPrefillRules)
     {
         var query = context.Downloads.AsNoTracking()
             .ApplyClientFilters(hiddenClientIps, [], hiddenPrefillRules)
             .ApplyEmptySessionFilter()
-            .ApplyEventFilter(eventIdList, eventDownloadIds)
+            .ApplyEventFilter(eventIdList, context.Events)
             .ApplyTimeRange(startTime, endTime);
 
         var isLive = !startTime.HasValue && !endTime.HasValue && eventIdList.Count == 0;
         if (isLive)
         {
-            query = query.Where(d => !d.GameAppId.HasValue || d.GameAppId.Value != 0);
+            query = query.Where(d => !d.SteamAppId.HasValue || d.SteamAppId.Value != 0);
         }
 
         return query.ApplyEvictedFilter(evictedMode);
@@ -849,25 +844,25 @@ public partial class DashboardBatchService : IDashboardBatchService
 
     private async Task<object> GetDownloadTotalsAsync(
         long? startTime, long? endTime,
-        List<long> eventIdList, HashSet<long>? eventDownloadIds,
+        List<long> eventIdList,
         List<string> hiddenClientIps, string evictedMode, List<ClientExclusionRule> hiddenPrefillRules, CancellationToken ct)
     {
         await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
         return await QueryDownloadTotalsAsync(
-            BuildVisibleDownloadsQuery(context, startTime, endTime, eventIdList, eventDownloadIds, hiddenClientIps, evictedMode, hiddenPrefillRules),
+            BuildVisibleDownloadsQuery(context, startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules),
             ct);
     }
 
     private async Task<object> GetFilteredDownloadTotalsAsync(
         long? startTime, long? endTime,
-        List<long> eventIdList, HashSet<long>? eventDownloadIds,
+        List<long> eventIdList,
         List<string> hiddenClientIps, string evictedMode, List<ClientExclusionRule> hiddenPrefillRules,
         string? service, string? client, CancellationToken ct)
     {
         await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
         return await QueryDownloadTotalsAsync(
             ApplyDownloadFilters(
-                BuildVisibleDownloadsQuery(context, startTime, endTime, eventIdList, eventDownloadIds, hiddenClientIps, evictedMode, hiddenPrefillRules),
+                BuildVisibleDownloadsQuery(context, startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules),
                 service, client),
             ct);
     }
@@ -899,11 +894,11 @@ public partial class DashboardBatchService : IDashboardBatchService
 
     private async Task<object> GetServiceOptionsAsync(
         long? startTime, long? endTime,
-        List<long> eventIdList, HashSet<long>? eventDownloadIds,
+        List<long> eventIdList,
         List<string> hiddenClientIps, string evictedMode, List<ClientExclusionRule> hiddenPrefillRules, CancellationToken ct)
     {
         await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
-        var query = BuildVisibleDownloadsQuery(context, startTime, endTime, eventIdList, eventDownloadIds, hiddenClientIps, evictedMode, hiddenPrefillRules);
+        var query = BuildVisibleDownloadsQuery(context, startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules);
 
         // Unlike the service breakdown this keeps localhost and ip-address. Neither names a service
         // that files on disk can be attributed to, but both are still values a reader filters by,
@@ -920,11 +915,11 @@ public partial class DashboardBatchService : IDashboardBatchService
 
     private async Task<object> GetClientOptionsAsync(
         long? startTime, long? endTime,
-        List<long> eventIdList, HashSet<long>? eventDownloadIds,
+        List<long> eventIdList,
         List<string> hiddenClientIps, string evictedMode, List<ClientExclusionRule> hiddenPrefillRules, CancellationToken ct)
     {
         await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
-        var query = BuildVisibleDownloadsQuery(context, startTime, endTime, eventIdList, eventDownloadIds, hiddenClientIps, evictedMode, hiddenPrefillRules);
+        var query = BuildVisibleDownloadsQuery(context, startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules);
 
         return await query.Select(d => d.ClientIp).Distinct().ToListAsync(ct);
     }
@@ -938,13 +933,13 @@ public partial class DashboardBatchService : IDashboardBatchService
     /// </summary>
     private async Task<object> GetRecentDownloadsAsync(
         long? startTime, long? endTime,
-        List<long> eventIdList, HashSet<long>? eventDownloadIds,
+        List<long> eventIdList,
         List<string> hiddenClientIps, string evictedMode, List<ClientExclusionRule> hiddenPrefillRules,
         string? service, string? client, CancellationToken ct)
     {
         await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
         var query = ApplyDownloadFilters(
-            BuildVisibleDownloadsQuery(context, startTime, endTime, eventIdList, eventDownloadIds, hiddenClientIps, evictedMode, hiddenPrefillRules),
+            BuildVisibleDownloadsQuery(context, startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules),
             service, client);
 
         var showClean = evictedMode == EvictedDataMode.ShowClean.ToWireString();
@@ -992,8 +987,8 @@ public partial class DashboardBatchService : IDashboardBatchService
         // resolver runs, which is after the query. The depots each listed game's app owns are read
         // here so the filter below reaches both halves.
         var listedAppIds = listedGroups
-            .Where(g => g.GameAppId is > 0)
-            .Select(g => g.GameAppId!.Value)
+            .Where(g => g.SteamAppId is > 0)
+            .Select(g => g.SteamAppId!.Value)
             .Distinct()
             .ToList();
         List<SteamDepotMapping> ownedDepots = listedAppIds.Count == 0
@@ -1023,6 +1018,9 @@ public partial class DashboardBatchService : IDashboardBatchService
             : await BuildRecentGroupedQuery(ApplyIdentityFilter(query, listedIdentities)).ToListAsync(ct);
 
         var groupIdentities = groupRows.Select(GroupMemberKey.Of).ToList();
+        // The resolver writes a name into every row it fills, so which aggregate rows stored a
+        // title is read before it runs.
+        var storedTitleRows = groupRows.Where(r => !string.IsNullOrEmpty(r.GameName)).ToHashSet();
 
         // One resolve pass: the aggregate rows need names for the fold key and the raw rows carry
         // theirs to the browser.
@@ -1036,6 +1034,22 @@ public partial class DashboardBatchService : IDashboardBatchService
         foreach (var (row, identity) in groupRows.Zip(groupIdentities))
         {
             keyByIdentity[identity] = FoldIntoGameGroups(groupsByKey, identitiesByKey, row, identity, showClean);
+        }
+
+        // One game's rows can carry several titles (a catalog rename, or two depots of one app named
+        // differently), and the fold kept whichever row came first. The game shows the greatest stored
+        // title, and the greatest resolved one only when no row stored any, the same rule as the
+        // orphaned-download list.
+        foreach (var titleRows in groupRows.Zip(groupIdentities).GroupBy(pair => keyByIdentity[pair.Second]))
+        {
+            var group = groupsByKey[titleRows.Key];
+            if (!group.HasRealGameName) continue;
+            var stored = titleRows.Where(pair => storedTitleRows.Contains(pair.First)).ToList();
+            var title = (stored.Count > 0 ? stored : titleRows.ToList())
+                .Select(pair => pair.First.GameName!)
+                .Max(StringComparer.Ordinal)!;
+            group.Name = title;
+            group.GameName = title;
         }
 
         // The filter above admits rows of identities outside the listed games, because it matches
@@ -1086,8 +1100,8 @@ public partial class DashboardBatchService : IDashboardBatchService
 
         await FillGroupDownloadIdsAsync(query, groups, identitiesByKey, ct);
 
-        // Projected onto the narrower row here rather than serialized as entities: LastUrl and
-        // XboxProductId sit on every row and no client reads either.
+        // Projected onto the narrower row here rather than serialized as entities: LastUrl sits on
+        // every row and no client reads it.
         var wireRows = rows.Select(d => new DashboardDownloadRow
         {
             Id = d.Id,
@@ -1099,11 +1113,14 @@ public partial class DashboardBatchService : IDashboardBatchService
             CacheMissBytes = d.CacheMissBytes,
             IsActive = d.IsActive,
             IsEvicted = d.IsEvicted,
-            GameAppId = d.GameAppId,
+            SteamAppId = d.SteamAppId,
             GameName = d.GameName,
             GameImageUrl = d.GameImageUrl,
             DepotId = d.DepotId,
             EpicAppId = d.EpicAppId,
+            XboxAppId = d.XboxAppId,
+            BattleNetAppId = d.BattleNetAppId,
+            RiotAppId = d.RiotAppId,
             Datasource = d.Datasource,
             DurationSeconds = d.DurationSeconds
         }).ToList();
@@ -1129,21 +1146,24 @@ public partial class DashboardBatchService : IDashboardBatchService
             .Take(RecentGamePickRowLimit)
             .GroupBy(d => new
             {
-                d.GameAppId,
-                d.GameName,
+                d.SteamAppId,
                 d.DepotId,
                 d.EpicAppId,
-                d.XboxProductId,
+                d.XboxAppId,
+                d.BattleNetAppId,
+                d.RiotAppId,
                 d.Service,
                 d.ClientIp
             })
             .Select(g => new DashboardGroupRow
             {
-                GameAppId = g.Key.GameAppId,
-                GameName = g.Key.GameName,
+                SteamAppId = g.Key.SteamAppId,
+                GameName = g.Max(d => d.GameName),
                 DepotId = g.Key.DepotId,
                 EpicAppId = g.Key.EpicAppId,
-                XboxProductId = g.Key.XboxProductId,
+                XboxAppId = g.Key.XboxAppId,
+                BattleNetAppId = g.Key.BattleNetAppId,
+                RiotAppId = g.Key.RiotAppId,
                 Service = g.Key.Service,
                 ClientIp = g.Key.ClientIp,
                 LastStartTimeUtc = g.Max(d => d.StartTimeUtc),
@@ -1180,15 +1200,15 @@ public partial class DashboardBatchService : IDashboardBatchService
         var expanded = new List<GroupMemberKey>();
         foreach (var group in listedGroups)
         {
-            if (group.GameAppId is not > 0) continue;
+            if (group.SteamAppId is not > 0) continue;
             if (!identitiesByKey.TryGetValue(group.Id, out var identities)) continue;
 
             var identity = identities.First();
-            expanded.Add(identity with { GameAppId = group.GameAppId, DepotId = null });
+            expanded.Add(identity with { SteamAppId = group.SteamAppId, DepotId = null });
             foreach (var mapping in ownedDepots)
             {
-                if (mapping.AppId != group.GameAppId.Value) continue;
-                expanded.Add(identity with { GameAppId = null, DepotId = mapping.DepotId });
+                if (mapping.AppId != group.SteamAppId.Value) continue;
+                expanded.Add(identity with { SteamAppId = null, DepotId = mapping.DepotId });
             }
         }
 
@@ -1199,60 +1219,68 @@ public partial class DashboardBatchService : IDashboardBatchService
     /// Narrows a downloads query to the rows of a set of identities. The filter is one list per
     /// identity column rather than one term per identity, which keeps it to a single indexed pass;
     /// it is therefore over-broad, and both callers match the whole identity again afterwards. The
-    /// last arm is the rows the ingestion could name nothing about, told apart by their service
-    /// alone. Every row of an identity in the set matches at least one arm, so no group is computed
-    /// over a partial set.
+    /// last arm is the rows that carry no store key, told apart by their service alone. Every row
+    /// of an identity in the set matches at least one arm, so no group is computed over a partial
+    /// set.
     /// </summary>
     private static IQueryable<Download> ApplyIdentityFilter(
         IQueryable<Download> query,
         IReadOnlyCollection<GroupMemberKey> identities)
     {
-        var appIds = identities.Where(k => k.GameAppId.HasValue).Select(k => k.GameAppId!.Value).Distinct().ToList();
-        var names = identities.Where(k => k.GameName != null).Select(k => k.GameName!).Distinct().ToList();
+        var appIds = identities.Where(k => k.SteamAppId.HasValue).Select(k => k.SteamAppId!.Value).Distinct().ToList();
         var depotIds = identities.Where(k => k.DepotId.HasValue).Select(k => k.DepotId!.Value).Distinct().ToList();
         var epicAppIds = identities.Where(k => k.EpicAppId != null).Select(k => k.EpicAppId!).Distinct().ToList();
-        var xboxProductIds = identities.Where(k => k.XboxProductId != null).Select(k => k.XboxProductId!).Distinct().ToList();
+        var xboxProductIds = identities.Where(k => k.XboxAppId != null).Select(k => k.XboxAppId!).Distinct().ToList();
+        var battleNetCodes = identities.Where(k => k.BattleNetAppId != null).Select(k => k.BattleNetAppId!).Distinct().ToList();
+        var riotPatchlines = identities.Where(k => k.RiotAppId != null).Select(k => k.RiotAppId!).Distinct().ToList();
         var services = identities.Select(k => k.Service).Distinct().ToList();
 
-        return query.Where(d => (d.GameAppId != null && appIds.Contains(d.GameAppId.Value))
-                             || (d.GameName != null && names.Contains(d.GameName))
+        return query.Where(d => (d.SteamAppId != null && appIds.Contains(d.SteamAppId.Value))
                              || (d.DepotId != null && depotIds.Contains(d.DepotId.Value))
                              || (d.EpicAppId != null && epicAppIds.Contains(d.EpicAppId))
-                             || (d.XboxProductId != null && xboxProductIds.Contains(d.XboxProductId))
-                             || (d.GameAppId == null && d.GameName == null && d.DepotId == null
-                                 && d.EpicAppId == null && d.XboxProductId == null
+                             || (d.XboxAppId != null && xboxProductIds.Contains(d.XboxAppId))
+                             || (d.BattleNetAppId != null && battleNetCodes.Contains(d.BattleNetAppId))
+                             || (d.RiotAppId != null && riotPatchlines.Contains(d.RiotAppId))
+                             || (d.SteamAppId == null && d.DepotId == null
+                                 && d.EpicAppId == null && d.XboxAppId == null
+                                 && d.BattleNetAppId == null && d.RiotAppId == null
                                  && services.Contains(d.Service)));
     }
 
     /// <summary>
     /// Aggregates the visible downloads per identity and client, so only group-level scalars cross
-    /// the database boundary. The identity columns are the ones the ingestion writes at insert:
-    /// a Steam row whose depot was mapped carries GameAppId and GameName, one whose depot was not
-    /// carries DepotId, an Epic row carries EpicAppId, an Xbox row carries XboxProductId, and a
-    /// row with none of them is told by its service. Every row therefore lands in exactly one
-    /// group and every group folds into exactly one game, so one pass over the range yields the
-    /// game's real totals with no window to fall outside of.
+    /// the database boundary. The identity columns are the store keys the ingestion writes at
+    /// insert: a Steam row whose depot was mapped carries SteamAppId, one whose depot was not
+    /// carries DepotId, an Epic row carries EpicAppId, an Xbox row carries XboxAppId, a
+    /// Blizzard row BattleNetAppId, a Riot row RiotAppId, and a row with none of them is
+    /// told by its service. The title is not one of them: one key's rows can carry several
+    /// stored titles, so the group carries one of them for display. Every row therefore lands in
+    /// exactly one group and every group folds into exactly one game, so one pass over the range
+    /// yields the game's real totals with no window to fall outside of.
     /// </summary>
     private static IQueryable<DashboardGroupRow> BuildRecentGroupedQuery(IQueryable<Download> query)
     {
         return query
             .GroupBy(d => new
             {
-                d.GameAppId,
-                d.GameName,
+                d.SteamAppId,
                 d.DepotId,
                 d.EpicAppId,
-                d.XboxProductId,
+                d.XboxAppId,
+                d.BattleNetAppId,
+                d.RiotAppId,
                 d.Service,
                 d.ClientIp
             })
             .Select(g => new DashboardGroupRow
             {
-                GameAppId = g.Key.GameAppId,
-                GameName = g.Key.GameName,
+                SteamAppId = g.Key.SteamAppId,
+                GameName = g.Max(d => d.GameName),
                 DepotId = g.Key.DepotId,
                 EpicAppId = g.Key.EpicAppId,
-                XboxProductId = g.Key.XboxProductId,
+                XboxAppId = g.Key.XboxAppId,
+                BattleNetAppId = g.Key.BattleNetAppId,
+                RiotAppId = g.Key.RiotAppId,
                 Service = g.Key.Service,
                 ClientIp = g.Key.ClientIp,
                 CacheHitBytes = g.Sum(d => d.CacheHitBytes),
@@ -1284,16 +1312,23 @@ public partial class DashboardBatchService : IDashboardBatchService
         bool showClean)
     {
         var foldedService = ServiceBreakdownMerger.NormalizeXboxService(row.Service);
+        var gameKey = row.BattleNetAppId ?? row.RiotAppId ?? row.XboxAppId;
         var isGame = !string.IsNullOrWhiteSpace(row.GameName)
-            && DownloadsController.IsRealGameName(row.GameName!, row.Service);
+            && DownloadsController.IsRealGameName(row.GameName!, row.Service)
+            && (row.SteamAppId is > 0 || !string.IsNullOrEmpty(row.EpicAppId) || gameKey != null);
 
         string key;
         string name;
         if (isGame)
         {
-            // One game seen under two services stays one row, so the app id keys it whenever there
-            // is one and the title keys it otherwise.
-            key = row.GameAppId is > 0 ? $"game-appid-{row.GameAppId}" : $"game-{row.GameName}";
+            // A game is keyed on its own key, never its title: two editions, or two stores, that
+            // share a title are separate games with separate files. A named row with no key falls
+            // to its service bucket below.
+            key = row.SteamAppId is > 0
+                ? $"game-appid-{row.SteamAppId}"
+                : !string.IsNullOrEmpty(row.EpicAppId)
+                    ? $"game-epic-{row.EpicAppId}"
+                    : $"game-{foldedService.ToLowerInvariant()}-{gameKey}";
             name = row.GameName!;
         }
         else
@@ -1313,7 +1348,11 @@ public partial class DashboardBatchService : IDashboardBatchService
                 Name = name,
                 Service = foldedService,
                 HasRealGameName = isGame,
-                GameAppId = isGame ? row.GameAppId : null,
+                SteamAppId = isGame ? row.SteamAppId : null,
+                EpicAppId = isGame ? row.EpicAppId : null,
+                BattleNetAppId = isGame ? row.BattleNetAppId : null,
+                RiotAppId = isGame ? row.RiotAppId : null,
+                XboxAppId = isGame ? row.XboxAppId : null,
                 GameName = isGame ? row.GameName : null
             };
             groups[key] = group;
@@ -1381,8 +1420,9 @@ public partial class DashboardBatchService : IDashboardBatchService
         foreach (var row in identityRows)
         {
             var identity = new GroupMemberKey(
-                row.GameAppId, row.GameName, row.DepotId,
-                row.EpicAppId, row.XboxProductId, row.Service, row.ClientIp);
+                row.SteamAppId, row.DepotId,
+                row.EpicAppId, row.XboxAppId, row.BattleNetAppId, row.RiotAppId,
+                row.Service, row.ClientIp);
             foreach (var member in row.Members)
             {
                 members.Add((identity, member.Id, member.StartTimeUtc));
@@ -1424,21 +1464,23 @@ public partial class DashboardBatchService : IDashboardBatchService
             .Where(d => clientIps.Contains(d.ClientIp))
             .GroupBy(d => new
             {
-                d.GameAppId,
-                d.GameName,
+                d.SteamAppId,
                 d.DepotId,
                 d.EpicAppId,
-                d.XboxProductId,
+                d.XboxAppId,
+                d.BattleNetAppId,
+                d.RiotAppId,
                 d.Service,
                 d.ClientIp
             })
             .Select(g => new IdentityMembers
             {
-                GameAppId = g.Key.GameAppId,
-                GameName = g.Key.GameName,
+                SteamAppId = g.Key.SteamAppId,
                 DepotId = g.Key.DepotId,
                 EpicAppId = g.Key.EpicAppId,
-                XboxProductId = g.Key.XboxProductId,
+                XboxAppId = g.Key.XboxAppId,
+                BattleNetAppId = g.Key.BattleNetAppId,
+                RiotAppId = g.Key.RiotAppId,
                 Service = g.Key.Service,
                 ClientIp = g.Key.ClientIp,
                 Members = g.OrderByDescending(d => d.StartTimeUtc)
@@ -1454,11 +1496,12 @@ public partial class DashboardBatchService : IDashboardBatchService
     /// </summary>
     internal sealed class IdentityMembers
     {
-        public long? GameAppId { get; init; }
-        public string? GameName { get; init; }
+        public long? SteamAppId { get; init; }
         public long? DepotId { get; init; }
         public string? EpicAppId { get; init; }
-        public string? XboxProductId { get; init; }
+        public string? XboxAppId { get; init; }
+        public string? BattleNetAppId { get; init; }
+        public string? RiotAppId { get; init; }
         public string Service { get; init; } = string.Empty;
         public string ClientIp { get; init; } = string.Empty;
         public List<GroupMemberRow> Members { get; init; } = [];
@@ -1471,28 +1514,32 @@ public partial class DashboardBatchService : IDashboardBatchService
     internal sealed record GroupMemberRow(long Id, DateTime StartTimeUtc);
 
     /// <summary>
-    /// The stored identity of one aggregate row: the columns the ingestion wrote and the client
-    /// that pulled it. It is read before <see cref="GameNameResolver"/> runs, because the resolver
-    /// writes a name onto a row that has none and the member ids are fetched by what is stored.
-    /// Resolution and the fold that follows it read nothing but these columns, so one identity
-    /// always reaches exactly one group. That is what lets the member ids be looked up by it.
+    /// The stored identity of one aggregate row: the store keys the ingestion wrote and the client
+    /// that pulled it, never the title. It is read before <see cref="GameNameResolver"/> runs,
+    /// because the resolver writes an app id onto a row stored under its depot alone and the member
+    /// ids are fetched by what is stored. Resolution and the fold that follows it read nothing but
+    /// these columns and the group's title, so one identity always reaches exactly one group. That
+    /// is what lets the member ids be looked up by it.
     /// </summary>
     internal sealed record GroupMemberKey(
-        long? GameAppId,
-        string? GameName,
+        long? SteamAppId,
         long? DepotId,
         string? EpicAppId,
-        string? XboxProductId,
+        string? XboxAppId,
+        string? BattleNetAppId,
+        string? RiotAppId,
         string Service,
         string ClientIp)
     {
         public static GroupMemberKey Of(DashboardGroupRow row) => new(
-            row.GameAppId, row.GameName, row.DepotId,
-            row.EpicAppId, row.XboxProductId, row.Service, row.ClientIp);
+            row.SteamAppId, row.DepotId,
+            row.EpicAppId, row.XboxAppId, row.BattleNetAppId, row.RiotAppId,
+            row.Service, row.ClientIp);
 
         public static GroupMemberKey Of(Download row) => new(
-            row.GameAppId, row.GameName, row.DepotId,
-            row.EpicAppId, row.XboxProductId, row.Service, row.ClientIp);
+            row.SteamAppId, row.DepotId,
+            row.EpicAppId, row.XboxAppId, row.BattleNetAppId, row.RiotAppId,
+            row.Service, row.ClientIp);
     }
 
     /// <summary>
@@ -1503,7 +1550,7 @@ public partial class DashboardBatchService : IDashboardBatchService
     internal sealed class DashboardGameGroup
     {
         public string Id { get; init; } = string.Empty;
-        public string Name { get; init; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
         public string Type { get; set; } = string.Empty;
         public string Service { get; init; } = string.Empty;
         public long TotalBytes { get; set; }
@@ -1522,8 +1569,12 @@ public partial class DashboardBatchService : IDashboardBatchService
         public bool IsEvicted { get; set; }
         public bool IsPartiallyEvicted { get; set; }
         public bool HasRealGameName { get; init; }
-        public long? GameAppId { get; init; }
-        public string? GameName { get; init; }
+        public long? SteamAppId { get; init; }
+        public string? EpicAppId { get; init; }
+        public string? BattleNetAppId { get; init; }
+        public string? RiotAppId { get; init; }
+        public string? XboxAppId { get; init; }
+        public string? GameName { get; set; }
         public HashSet<string> ClientIps { get; } = new(StringComparer.Ordinal);
         public List<long> DownloadIds { get; } = [];
 
@@ -1537,8 +1588,7 @@ public partial class DashboardBatchService : IDashboardBatchService
 
     /// <summary>
     /// One row of the batch response's recent slice: <see cref="Download"/> minus the columns
-    /// nothing on the wire reads. The computed members mirror the entity's so the JSON the
-    /// frontend receives is unchanged apart from the two dropped fields.
+    /// nothing on the wire reads. The computed members mirror the entity's.
     /// </summary>
     internal sealed class DashboardDownloadRow
     {
@@ -1551,11 +1601,14 @@ public partial class DashboardBatchService : IDashboardBatchService
         public long CacheMissBytes { get; init; }
         public bool IsActive { get; init; }
         public bool IsEvicted { get; init; }
-        public long? GameAppId { get; init; }
+        public long? SteamAppId { get; init; }
         public string? GameName { get; init; }
         public string? GameImageUrl { get; init; }
         public long? DepotId { get; init; }
         public string? EpicAppId { get; init; }
+        public string? XboxAppId { get; init; }
+        public string? BattleNetAppId { get; init; }
+        public string? RiotAppId { get; init; }
         public string Datasource { get; init; } = string.Empty;
         public double? DurationSeconds { get; init; }
 
@@ -1605,13 +1658,13 @@ public partial class DashboardBatchService : IDashboardBatchService
 
     private async Task<object> GetSparklineDataAsync(
         long? startTime, long? endTime,
-        List<long> eventIdList, HashSet<long>? eventDownloadIds,
+        List<long> eventIdList,
         List<string> hiddenClientIps, string evictedMode,
         List<string> statsExcludedOnlyIps, List<ClientExclusionRule> prefillRules, CancellationToken ct)
     {
         await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
         var query = BuildBaseDownloadsQuery(context, hiddenClientIps, evictedMode);
-        query = query.ApplyEventFilter(eventIdList, eventDownloadIds);
+        query = query.ApplyEventFilter(eventIdList, context.Events);
 
         DateTime? cutoffTime = null;
         DateTime? endDateTime = null;
@@ -1743,13 +1796,13 @@ public partial class DashboardBatchService : IDashboardBatchService
 
     private async Task<object> GetHourlyActivityAsync(
         long? startTime, long? endTime,
-        List<long> eventIdList, HashSet<long>? eventDownloadIds, string readerTimeZoneId,
+        List<long> eventIdList, string readerTimeZoneId,
         List<string> hiddenClientIps, string evictedMode,
         List<string> statsExcludedOnlyIps, List<ClientExclusionRule> prefillRules, CancellationToken ct)
     {
         await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
         var query = BuildBaseDownloadsQuery(context, hiddenClientIps, evictedMode);
-        query = query.ApplyEventFilter(eventIdList, eventDownloadIds);
+        query = query.ApplyEventFilter(eventIdList, context.Events);
 
         DateTime? cutoffTime = null;
         DateTime? endDateTime = null;
@@ -2068,17 +2121,5 @@ public partial class DashboardBatchService : IDashboardBatchService
             _logger.LogWarning(ex, "sub-query '{Name}' failed", name);
             return null;
         }
-    }
-
-    private async Task<HashSet<long>> GetEventDownloadIdsAsync(List<long> eventIdList, CancellationToken ct)
-    {
-        await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
-        var ids = await context.EventDownloads
-            .AsNoTracking()
-            .Where(ed => eventIdList.Contains(ed.EventId))
-            .Select(ed => ed.DownloadId)
-            .Distinct()
-            .ToListAsync(ct);
-        return new HashSet<long>(ids);
     }
 }

@@ -25,7 +25,7 @@ namespace LancacheManager.Tests;
 /// </summary>
 public sealed class SteamGameRemovalCacheSweepTests : IDisposable
 {
-    private const long GameAppId = 570;
+    private const long SteamAppId = 570;
 
     private readonly string _root;
     private readonly CapturingLogger<CacheManagementService> _logger = new();
@@ -123,7 +123,7 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
                 ClientIp = "10.0.0.5",
                 StartTimeUtc = DateTime.UtcNow.AddHours(-1),
                 EndTimeUtc = DateTime.UtcNow,
-                GameAppId = GameAppId,
+                SteamAppId = SteamAppId,
                 CacheHitBytes = 4096,
                 IsActive = false,
                 IsEvicted = true
@@ -133,7 +133,7 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
 
         // The placeholder binary cannot run, so removal always throws. The arguments are built and
         // logged before the launch, which is the whole of what this test reads.
-        await Assert.ThrowsAnyAsync<Exception>(() => _service.RemoveGameFromCacheAsync(GameAppId));
+        await Assert.ThrowsAnyAsync<Exception>(() => _service.RemoveGameFromCacheAsync(SteamAppId));
 
         var launch = Assert.Single(
             _logger.Entries.Select(entry => entry.Message),
@@ -151,7 +151,7 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
             Path.Combine(_root, "game-counter-" + canceled));
         var metrics = new RemovalMetrics
         {
-            EntityKey = GameAppId.ToString(),
+            EntityKey = SteamAppId.ToString(),
             EntityName = "Dota 2",
             EntityKind = "steam"
         };
@@ -215,7 +215,7 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var config = harness.CreateConfig(
             OperationType.GameRemoval,
-            new RemovalMetrics { EntityKey = GameAppId.ToString(), EntityName = "Dota 2", EntityKind = "steam" },
+            new RemovalMetrics { EntityKey = SteamAppId.ToString(), EntityName = "Dota 2", EntityKind = "steam" },
             async (operationId, cancellationToken, _) =>
             {
                 await harness.Owner.StartWorkAsync(operationId, "alpha", cancellationToken);
@@ -257,7 +257,7 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
         var ownerRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var config = harness.CreateConfig(
             OperationType.GameRemoval,
-            new RemovalMetrics { EntityKey = GameAppId.ToString(), EntityName = "Dota 2", EntityKind = "steam" },
+            new RemovalMetrics { EntityKey = SteamAppId.ToString(), EntityName = "Dota 2", EntityKind = "steam" },
             async (operationId, cancellationToken, _) =>
             {
                 await harness.Owner.StartWorkAsync(operationId, "alpha", cancellationToken);
@@ -315,7 +315,7 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
         var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var config = harness.CreateConfig(
             OperationType.GameRemoval,
-            new RemovalMetrics { EntityKey = GameAppId.ToString(), EntityName = "Dota 2", EntityKind = "steam" },
+            new RemovalMetrics { EntityKey = SteamAppId.ToString(), EntityName = "Dota 2", EntityKind = "steam" },
             async (_, cancellationToken, _) =>
             {
                 // Still waiting for the cache lock, so no native work has started.
@@ -353,7 +353,7 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var metrics = new RemovalMetrics
         {
-            EntityKey = GameAppId.ToString(),
+            EntityKey = SteamAppId.ToString(),
             EntityName = "Dota 2",
             EntityKind = "steam"
         };
@@ -421,7 +421,7 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
             OperationType.GameRemoval);
         var metrics = new RemovalMetrics
         {
-            EntityKey = GameAppId.ToString(),
+            EntityKey = SteamAppId.ToString(),
             EntityName = "Dota 2",
             EntityKind = "steam"
         };
@@ -431,7 +431,7 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
             async (operationId, cancellationToken, report) =>
             {
                 var result = await harness.Manager.RemoveGameFromCacheAsync(
-                    GameAppId,
+                    SteamAppId,
                     cancellationToken,
                     (percent, stage, context, files, bytes) => report(new RemovalProgressUpdate(
                         percent,
@@ -542,7 +542,7 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
         string removalKindName,
         string service,
         string target,
-        long? gameAppId,
+        long? steamAppId,
         string? epicAppId,
         string? gameName)
     {
@@ -598,7 +598,7 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
                     ClientIp = "192.0.2.30",
                     StartTimeUtc = DateTime.UtcNow.AddMinutes(-1),
                     EndTimeUtc = DateTime.UtcNow,
-                    GameAppId = gameAppId,
+                    SteamAppId = steamAppId,
                     EpicAppId = epicAppId,
                     GameName = gameName,
                     CacheHitBytes = 12,
@@ -709,10 +709,10 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
                 new RemovalSelection(
                     Array.Empty<string>(),
                     removalKind,
-                    gameAppId,
+                    steamAppId,
                 gameName,
                 service),
-                new CacheManagementService.GameCacheRemovalReport { GameAppId = gameAppId ?? 0 }, CancellationToken.None,
+                new CacheManagementService.GameCacheRemovalReport { SteamAppId = steamAppId ?? 0 }, CancellationToken.None,
                 progress, null,
                 aggregate
             ])!;

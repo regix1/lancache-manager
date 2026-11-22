@@ -1,4 +1,5 @@
 import { createContext } from 'react';
+import type { FailureAttempt } from '@utils/failureAttempt';
 
 interface WizardStateUpdate {
   currentSetupStep?: string | null;
@@ -37,7 +38,7 @@ interface SetupStatusContextType {
    */
   isSetupStatusKnown: boolean;
   isLoading: boolean;
-  syncError: string | null;
+  syncError: FailureAttempt | null;
   /**
    * The sentence for the last failed setup-status read, `null` after a read that answered.
    * AppSetup shows it on the startup card while no read has ever answered.

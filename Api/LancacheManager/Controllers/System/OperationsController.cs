@@ -184,6 +184,15 @@ public class OperationsController : ControllerBase
                         AlreadyFinished = target.Id == operation.Id || target.Status.IsTerminal()
                     });
 
+                case OperationCancelResult.KeptForNextStep:
+                    // The step had ended, but the run's next step starts canceled, so the card stays and shows the stop.
+                    return Ok(new OperationCancelResponse
+                    {
+                        OperationId = id,
+                        Status = target.Status,
+                        AlreadyFinished = false
+                    });
+
                 default:
                     // The tracker's cleanup reaper evicted the operation between the lookup above and
                     // the cancel. The browser shows this reason in its cancel-failed toast.
@@ -194,9 +203,9 @@ public class OperationsController : ControllerBase
                     });
             }
         }
-        catch (Exception ex) when (ex is ObjectDisposedException or NullReferenceException)
+        catch (ObjectDisposedException)
         {
-            // The operation completed concurrently (its CTS was disposed / state nulled) between
+            // The operation completed concurrently (its CTS was disposed) between
             // the lookup above and the cancel. The op is already terminal, so the user's intent is
             // satisfied — report success instead of leaking an unhandled 500. The disposed-Process
             // race is answered where the wait happens, in ProcessManager, because reporting every
@@ -258,10 +267,10 @@ public class OperationsController : ControllerBase
 
             return Ok(new OperationForceKillResponse { OperationId = id });
         }
-        catch (Exception ex) when (ex is ObjectDisposedException or NullReferenceException)
+        catch (ObjectDisposedException)
         {
             // Same as the cancel endpoint: the operation completed concurrently (its CTS /
-            // Process was disposed or state nulled) during the force kill. The op is already terminal,
+            // Process was disposed) during the force kill. The op is already terminal,
             // so the user's intent is satisfied — report success instead of leaking an unhandled 500.
             // The disposed-Process race is answered in ProcessManager, where the wait happens.
             return Ok(new OperationForceKillResponse { OperationId = id });

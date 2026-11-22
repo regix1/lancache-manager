@@ -3,6 +3,7 @@ using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace LancacheManager.Core.Services;
 
@@ -38,9 +39,6 @@ public class PrefillCacheService
     /// </summary>
     internal async Task<bool> EnsureDepotMappingExistsAsync(AppDbContext context, long appId, long depotId, string? appName)
     {
-        // RecordSteamCacheAsync now drops the daemon's "App {appId}" before it stores anything, so
-        // only PrefillCachedDepots rows older versions stored still carry that exact form here.
-        var name = appName == $"App {appId}" ? null : appName;
         var execution = context.Database.CreateExecutionStrategy();
         return await execution.ExecuteAsync(async () =>
         {
@@ -55,8 +53,8 @@ public class PrefillCacheService
             {
                 // The PICS import takes this key too before it reads or writes any mapping row, so a
                 // prefill insert queues behind the import instead of deadlocking on its row locks.
-                await context.Database.ExecuteSqlInterpolatedAsync(
-                    $"SELECT pg_advisory_xact_lock({DepotOwnerLockKey})");
+                await context.Database.TakeAdvisoryLockAsync(
+                    $"SELECT pg_advisory_xact_lock({DepotOwnerLockKey})", CancellationToken.None);
             }
 
             var depotMappings = await context.SteamDepotMappings
@@ -69,15 +67,9 @@ public class PrefillCacheService
                 var changed = false;
                 var promoted = false;
 
-                // A stored "App N" or "Steam App N" is a row older versions wrote; this method and
-                // PicsDataService now store null for a missing name. Only those exact forms are
-                // replaced, so a real title that starts "App " is kept.
-                if (!string.IsNullOrEmpty(name) &&
-                    (string.IsNullOrEmpty(existingMapping.AppName) ||
-                     existingMapping.AppName == $"App {existingMapping.AppId}" ||
-                     existingMapping.AppName == $"Steam App {existingMapping.AppId}"))
+                if (!string.IsNullOrEmpty(appName) && string.IsNullOrEmpty(existingMapping.AppName))
                 {
-                    existingMapping.AppName = name;
+                    existingMapping.AppName = appName;
                     existingMapping.DiscoveredAt = DateTime.UtcNow;
                     changed = true;
                 }
@@ -117,7 +109,7 @@ public class PrefillCacheService
             {
                 DepotId = depotId,
                 AppId = appId,
-                AppName = name,
+                AppName = appName,
                 IsOwner = !depotMappings.Any(m => m.IsOwner),
                 Source = "Prefill",
                 DiscoveredAt = DateTime.UtcNow
@@ -201,8 +193,10 @@ public class PrefillCacheService
                     app => app.CacheRevision,
                     StringComparer.Ordinal,
                     attemptToken);
+            var evictedDepots = EvictedCachedDepots(context);
             var depots = await context.PrefillCachedDepots
                 .AsNoTracking()
+                .Where(depot => !evictedDepots.Any(evicted => evicted.Id == depot.Id))
                 .OrderBy(depot => depot.DepotId)
                 .ThenBy(depot => depot.ManifestId)
                 .Select(depot => new CachedDepotInput
@@ -278,7 +272,7 @@ public class PrefillCacheService
             if (relational)
             {
                 var cacheLock = unchecked((long)0x4C434D0000000000UL | (uint)appId);
-                await context.Database.ExecuteSqlInterpolatedAsync(
+                await context.Database.TakeAdvisoryLockAsync(
                     $"SELECT pg_advisory_xact_lock({cacheLock})",
                     attemptToken);
             }
@@ -387,6 +381,13 @@ public class PrefillCacheService
                 {
                     await EnsureDepotMappingExistsAsync(mappingContext, appId, depot.DepotId, appName);
                 }
+                catch (LockBusyException ex)
+                {
+                    // Every later depot would wait on the same held key; the next import's restore
+                    // writes these mappings back from the cached depots.
+                    _logger.LogWarning(ex, "Depot mappings for app {AppId} skipped: another write holds the mapping table", appId);
+                    break;
+                }
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "Failed to update depot mapping for depot {DepotId} app {AppId}", depot.DepotId, appId);
@@ -404,55 +405,9 @@ public class PrefillCacheService
     }
 
     /// <summary>
-    /// Gets the cache status for multiple apps.
-    /// </summary>
-    /// <param name="appManifests">Dictionary of app ID to (depot ID -> manifest ID) mappings</param>
-    /// <returns>Dictionary of app ID to (isCached, cachedAtUtc)</returns>
-    public async Task<Dictionary<long, (bool IsCached, DateTime? CachedAtUtc)>> GetAppsCacheStatusAsync(
-        Dictionary<long, Dictionary<long, ulong>> appManifests)
-    {
-        var result = new Dictionary<long, (bool IsCached, DateTime? CachedAtUtc)>();
-
-        await using var context = await _contextFactory.CreateDbContextAsync();
-
-        // Get all depot IDs we need to check
-        var allDepotIds = appManifests.Values.SelectMany(d => d.Keys).Distinct().ToList();
-
-        // Fetch all cached depots in one query
-        var cachedDepots = await context.PrefillCachedDepots
-            .AsNoTracking()
-            .Where(d => allDepotIds.Contains(d.DepotId))
-            .ToListAsync();
-
-        var cachedLookup = cachedDepots.ToDictionary(d => (d.DepotId, d.ManifestId));
-
-        foreach (var (appId, depotManifests) in appManifests)
-        {
-            var allCached = true;
-            DateTime? latestCache = null;
-
-            foreach (var (depotId, requiredManifestId) in depotManifests)
-            {
-                if (cachedLookup.TryGetValue((depotId, requiredManifestId), out var cached))
-                {
-                    latestCache = latestCache == null ? cached.CachedAtUtc
-                        : (cached.CachedAtUtc > latestCache ? cached.CachedAtUtc : latestCache);
-                }
-                else
-                {
-                    allCached = false;
-                    break;
-                }
-            }
-
-            result[appId] = (allCached, allCached ? latestCache : null);
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Gets all cached apps with their cache timestamps.
+    /// Records one app as cached now, creating or updating its row.
+    /// Returns true when the row is new or its cache revision changed; false when nothing changed
+    /// or another writer saved the row first.
     /// </summary>
     public async Task<bool> RecordCachedAppAsync(
         PrefillPlatform platform, string appId, string? appName, long totalBytes, string? cachedBy,
@@ -474,7 +429,7 @@ public class PrefillCacheService
         {
             await context.SaveChangesAsync();
         }
-        catch (DbUpdateException ex)
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
             _logger.LogDebug(ex, "App {AppId} for {Platform} was recorded by another writer", appId, platform);
             return false;
@@ -485,7 +440,7 @@ public class PrefillCacheService
     public async Task<List<CachedAppInfo>> GetCachedAppsAsync(PrefillPlatform platform, CancellationToken cancellationToken = default)
     {
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
-        var evicted = MatchingCachedApps(context, context.Downloads.Where(d => d.IsEvicted));
+        var evicted = EvictedCachedApps(context);
         var cachedApps = await context.PrefillCachedApps
             .AsNoTracking()
             .Where(a => a.Platform == platform && !evicted.Any(e => e.Id == a.Id))
@@ -506,7 +461,15 @@ public class PrefillCacheService
         return cachedApps;
     }
 
-    internal static IQueryable<PrefillCachedApp> MatchingCachedApps(AppDbContext context, IQueryable<Download> downloads)
+    /// <summary>
+    /// Cached apps that at least one of <paramref name="downloads"/> matches by platform key.
+    /// A keyless download matches no record.
+    /// </summary>
+    /// <param name="evictedAfterRecorded">
+    /// When true, a download matches only when its files were evicted after the app was recorded.
+    /// </param>
+    internal static IQueryable<PrefillCachedApp> MatchingCachedApps(
+        AppDbContext context, IQueryable<Download> downloads, bool evictedAfterRecorded = false)
     {
         var steam = PrefillPlatform.Steam.ToService();
         var epic = PrefillPlatform.Epic.ToService();
@@ -514,16 +477,45 @@ public class PrefillCacheService
         var battleNet = PrefillPlatform.BattleNet.ToService();
         var riot = PrefillPlatform.Riot.ToService();
         return context.PrefillCachedApps.Where(a => downloads.Any(d =>
-            (a.Platform == PrefillPlatform.Steam && d.Service == steam && d.GameAppId.ToString() == a.AppId)
+            (!evictedAfterRecorded || (d.IsEvicted && d.EvictedAtUtc > a.CachedAtUtc))
+            && ((a.Platform == PrefillPlatform.Steam && d.Service == steam && d.SteamAppId.ToString() == a.AppId)
             || (a.Platform == PrefillPlatform.Epic && d.Service == epic
-                && ((!string.IsNullOrWhiteSpace(d.EpicAppId) && d.EpicAppId == a.AppId)
-                    || (string.IsNullOrWhiteSpace(d.EpicAppId) && !string.IsNullOrWhiteSpace(a.AppName) && a.AppName == d.GameName)))
+                && !string.IsNullOrWhiteSpace(d.EpicAppId) && d.EpicAppId == a.AppId)
             || (a.Platform == PrefillPlatform.Xbox && d.Service == xbox
-                && ((!string.IsNullOrWhiteSpace(d.XboxProductId) && d.XboxProductId == a.AppId)
-                    || (string.IsNullOrWhiteSpace(d.XboxProductId) && !string.IsNullOrWhiteSpace(a.AppName) && a.AppName == d.GameName)))
-            || (((a.Platform == PrefillPlatform.BattleNet && d.Service == battleNet)
-                    || (a.Platform == PrefillPlatform.Riot && d.Service == riot))
-                && !string.IsNullOrWhiteSpace(a.AppName) && a.AppName == d.GameName)));
+                && !string.IsNullOrWhiteSpace(d.XboxAppId) && d.XboxAppId == a.AppId)
+            || (a.Platform == PrefillPlatform.BattleNet && d.Service == battleNet
+                && !string.IsNullOrWhiteSpace(d.BattleNetAppId) && d.BattleNetAppId == a.AppId)
+            || (a.Platform == PrefillPlatform.Riot && d.Service == riot
+                && !string.IsNullOrWhiteSpace(d.RiotAppId) && d.RiotAppId == a.AppId))));
+    }
+
+    /// <summary>
+    /// Cached apps whose files are gone: no matching download is live, and at least one was evicted
+    /// after the app was recorded. A game prefilled again after its old version was evicted has a
+    /// live download, so the old evicted one never hides it. An eviction proves a record gone only
+    /// when it happened after the record was written; the upgrade stamps rows evicted before this
+    /// version with the upgrade time, so they still prove gone every record written before it.
+    /// </summary>
+    internal static IQueryable<PrefillCachedApp> EvictedCachedApps(AppDbContext context)
+    {
+        var live = MatchingCachedApps(context, context.Downloads.Where(d => !d.IsEvicted));
+        return MatchingCachedApps(context, context.Downloads.Where(d => d.IsEvicted), evictedAfterRecorded: true)
+            .Where(a => !live.Any(l => l.Id == a.Id));
+    }
+
+    /// <summary>
+    /// Steam cached depots whose files are gone: no Steam download of the depot's app is live, and at
+    /// least one was evicted after the depot was recorded. An eviction proves a record gone only when
+    /// it happened after the record was written; the upgrade stamps rows evicted before this version
+    /// with the upgrade time, so they still prove gone every record written before it.
+    /// </summary>
+    internal static IQueryable<PrefillCachedDepot> EvictedCachedDepots(AppDbContext context)
+    {
+        var steam = PrefillPlatform.Steam.ToService();
+        return context.PrefillCachedDepots.Where(depot =>
+            !context.Downloads.Any(d => d.Service == steam && d.SteamAppId == depot.AppId && !d.IsEvicted)
+            && context.Downloads.Any(d => d.Service == steam && d.SteamAppId == depot.AppId
+                && d.IsEvicted && d.EvictedAtUtc > depot.CachedAtUtc));
     }
 
     /// <summary>
@@ -571,8 +563,10 @@ public class PrefillCacheService
     {
         await using var context = await _contextFactory.CreateDbContextAsync();
 
+        var evictedDepots = EvictedCachedDepots(context);
         var cachedDepots = await context.PrefillCachedDepots
             .AsNoTracking()
+            .Where(d => !evictedDepots.Any(evicted => evicted.Id == d.Id))
             .Select(d => new { d.AppId, d.DepotId, d.ManifestId })
             .ToListAsync();
 

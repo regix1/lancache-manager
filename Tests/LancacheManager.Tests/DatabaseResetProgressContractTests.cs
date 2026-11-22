@@ -76,7 +76,7 @@ public class DatabaseResetProgressContractTests
         var report = typeof(DatabaseService).GetMethod("ReportProgressAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         await (Task)report.Invoke(service,
             [operationId, true, 99d, OperationStatus.Running, "signalr.dbReset.clearedTable",
-                new Dictionary<string, object?> { ["tableName"] = "late" }, "late", null, null, null])!;
+                new Dictionary<string, object?> { ["tableName"] = "late" }, "late", null, null, null, null])!;
         Assert.Null(DatabaseService.CurrentResetProgress);
     }
 
@@ -393,7 +393,6 @@ public class DatabaseResetProgressContractTests
                 case nameof(IUnifiedOperationTracker.GetWaitingOperations):
                     return Array.Empty<OperationInfo>();
                 case nameof(IUnifiedOperationTracker.GetOperation):
-                case nameof(IUnifiedOperationTracker.GetOperationByScope):
                     return null;
                 case nameof(IUnifiedOperationTracker.CancelOperation):
                     return OperationCancelResult.NotFound;

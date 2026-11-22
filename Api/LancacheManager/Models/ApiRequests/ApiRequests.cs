@@ -1,5 +1,4 @@
 using System.ComponentModel.DataAnnotations;
-using LancacheManager.Core.Services.SteamPrefill;
 
 namespace LancacheManager.Models;
 
@@ -90,12 +89,6 @@ public class SetGameLimitRequest
 
 #region Prefill Daemon Requests
 
-public class ProvideCredentialRequest
-{
-    public CredentialChallenge? Challenge { get; set; }
-    public string? Credential { get; set; }
-}
-
 public class SetSelectedAppsRequest
 {
     public List<string>? AppIds { get; set; }
@@ -172,7 +165,6 @@ public class SetPrefillDefaultsRequest
 {
     public List<string>? OperatingSystems { get; set; }
     public string? MaxConcurrency { get; set; }
-    public string? EpicDefaultPrefillMaxConcurrency { get; set; }
 }
 
 #endregion

@@ -28,15 +28,24 @@ import {
   SCHEDULED_PREFILL_TOP_COUNT_MAX
 } from './constants';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
+import {
+  failedResetIncludes,
+  type DatabaseResetProgressEvent,
+  type DatabaseResetTableId
+} from '@contexts/SignalRContext/types';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useConnectionLost } from '@hooks/useConnectionLost';
 import { getErrorMessage, isAbortError } from '@utils/error';
+import { failedAttempt, failedWith, type FailureAttempt } from '@utils/failureAttempt';
 import type {
   ScheduledPrefillEditTarget,
   ScheduledPrefillSchedule,
   ScheduledPrefillServiceKey,
   ScheduledPrefillGameSelectionState
 } from './types';
+
+/** The reset tables the picker's cached marks come from; a failed reset of either reloads it. */
+const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['PrefillCachedDepots', 'PrefillCachedApps'];
 
 interface ScheduledPrefillConfigModalProps {
   target: ScheduledPrefillEditTarget | null;
@@ -120,8 +129,12 @@ export function ScheduledPrefillConfigModal({
   configRef.current = config;
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [loadError, setLoadError] = useState<{ key: string; message: string } | null>(null);
+  const [error, setError] = useState<FailureAttempt | null>(null);
+  const [loadError, setLoadError] = useState<{
+    key: string;
+    message: string;
+    attempt: number;
+  } | null>(null);
   const [missing, setMissing] = useState(false);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const baseline = useRef<string | null>(null);
@@ -216,10 +229,12 @@ export function ScheduledPrefillConfigModal({
           current.current?.opening === opening &&
           !isAbortError(failure)
         )
-          setLoadError({
-            key: requestKey,
-            message: t(`${baseKey}.summaryError`, { error: getErrorMessage(failure) })
-          });
+          setLoadError(
+            failedWith({
+              key: requestKey,
+              message: t(`${baseKey}.summaryError`, { error: getErrorMessage(failure) })
+            })
+          );
       })
       .finally(() => {
         if (!controller.signal.aborted && current.current?.opening === opening) setLoading(false);
@@ -246,7 +261,6 @@ export function ScheduledPrefillConfigModal({
     const write = {};
     writes.current.set(key, write);
     setSaving(true);
-    setError(null);
     try {
       const result =
         target.create && createdOpening.current !== opening
@@ -263,6 +277,7 @@ export function ScheduledPrefillConfigModal({
       if (writes.current.get(key) !== write) return;
       confirmed.current.onSaved(target.serviceKey, saved);
       if (current.current?.opening !== opening) return;
+      setError(null);
       baseline.current = JSON.stringify(saved);
       // The fields stay editable while the save runs; an edit made meanwhile stays on screen,
       // unsaved, and keeps the dialog open.
@@ -276,7 +291,7 @@ export function ScheduledPrefillConfigModal({
       onClose();
     } catch (failure: unknown) {
       if (current.current?.opening === opening)
-        setError(t(`${baseKey}.saveError`, { error: getErrorMessage(failure) }));
+        setError(failedAttempt(t(`${baseKey}.saveError`, { error: getErrorMessage(failure) })));
     } finally {
       if (current.current?.opening === opening) setSaving(false);
     }
@@ -292,7 +307,7 @@ export function ScheduledPrefillConfigModal({
           t
         );
     if (validation) {
-      setError(validation);
+      setError(failedAttempt(validation));
       return;
     }
     void commitSave();
@@ -482,9 +497,16 @@ export function ScheduledPrefillConfigModal({
       const selection = gameSelectionRef.current;
       if (selection) void loadGameSelection(selection.serviceKey, selection.sessionId);
     };
+    // A reset can fail after its delete was committed, and then PrefillCacheChanged never goes out.
+    const refreshAfterFailedReset = (event: DatabaseResetProgressEvent) => {
+      if (!failedResetIncludes(event, SHOWN_TABLES)) return;
+      refresh();
+    };
     onSignalR('PrefillCacheChanged', refresh);
+    onSignalR('DatabaseResetProgress', refreshAfterFailedReset);
     return () => {
       offSignalR('PrefillCacheChanged', refresh);
+      offSignalR('DatabaseResetProgress', refreshAfterFailedReset);
     };
   }, [onSignalR, offSignalR, loadGameSelection]);
   useReconnectRefetch(isConnected, () => {
@@ -540,9 +562,15 @@ export function ScheduledPrefillConfigModal({
             >
               <div className="scheduled-prefill-config-modal__scroll-content">
                 {!connectionLost && loadError?.key === loadKey && (
-                  <Alert color="red">{loadError.message}</Alert>
+                  <Alert color="red" key={loadError.attempt}>
+                    {loadError.message}
+                  </Alert>
                 )}
-                {error && <Alert color="red">{error}</Alert>}
+                {error && (
+                  <Alert color="red" key={error.attempt}>
+                    {error.text}
+                  </Alert>
+                )}
                 {missing ? (
                   <Alert color="red">{t(`${baseKey}.records.missing`)}</Alert>
                 ) : config && target ? (

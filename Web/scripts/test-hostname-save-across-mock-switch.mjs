@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
-import { bindLifted, liftHookCallback, make, parseSource } from './transpile-module.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
+import { failedWith } from './failure-attempt.mjs';
+import { bindLifted, liftHookCallback, make } from './transpile-module.mjs';
 
 /**
  * The Clients page saves client-name lookup in two writes: the lookup settings, then the lookup
@@ -13,7 +14,7 @@ import { bindLifted, liftHookCallback, make, parseSource } from './transpile-mod
  * hostname provider on a hook store, with every server call held until the test answers it.
  */
 
-const CLIENTS = 'src/components/features/management/sections/ClientsSection.tsx';
+const CLIENTS = 'src/components/features/management/sections/HostnameLookupPane.tsx';
 const HOSTNAMES = 'src/contexts/ClientHostnameContext.tsx';
 const SETTINGS = {
   resolver: '192.168.1.1',
@@ -21,29 +22,6 @@ const SETTINGS = {
   routerLookup: true,
   dockerLookup: true
 };
-
-/** Draws nothing; the provider's children are not under test. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-const importedNames = parseSource(HOSTNAMES, typescript.ScriptKind.TSX)
-  .statements.filter(typescript.isImportDeclaration)
-  .flatMap((declaration) => {
-    const clause = declaration.importClause;
-    if (!clause || clause.isTypeOnly) return [];
-    const names = clause.name ? [clause.name.text] : [];
-    const bindings = clause.namedBindings;
-    if (bindings && typescript.isNamedImports(bindings))
-      names.push(
-        ...bindings.elements
-          .filter((element) => !element.isTypeOnly)
-          .map((element) => element.name.text)
-      );
-    return names;
-  });
 
 /** A call the test answers by hand. */
 const heldCall = (list, name) => (argument) =>
@@ -56,7 +34,7 @@ const mountHostnames = () => {
   const mock = { mockMode: false };
   const { hooks, draw } = hookStore();
   const Hostnames = make(HOSTNAMES, 'ClientHostnameProvider', {
-    ...Object.fromEntries(importedNames.map((name) => [name, stub(name)])),
+    ...withStubs(HOSTNAMES, {}),
     React: { ...React, ...hooks },
     ...hooks,
     ApiService: {
@@ -124,7 +102,13 @@ test('a hostname save cut short by mock mode never says the whole form was saved
       hostnameForm: { ...SETTINGS, enabled: true },
       hostnamesEnabled: false,
       onSuccess: (message) => toasts.push({ kind: 'success', message }),
-      onError: (message) => toasts.push({ kind: 'error', message }),
+      // A failed save is reported in the pane's save bar.
+      setSaveFailure: (update) => {
+        const failure = typeof update === 'function' ? update(null) : update;
+        if (failure !== null) toasts.push({ kind: 'error', message: failure.key });
+      },
+      failedWith,
+      getErrorMessage: (error) => error.message,
       t: (key) => key
     });
 

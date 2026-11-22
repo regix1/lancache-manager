@@ -10,7 +10,7 @@ public sealed class CacheSliceSizeContractTests
     public void DetectionReportSliceSizesAreRead()
     {
         var game = JsonSerializer.Deserialize<GameCacheInfo>(
-            """{"game_app_id":10,"game_name":"Game","slice_sizes":"1048576,8388608"}""");
+            """{"steam_app_id":10,"game_name":"Game","slice_sizes":"1048576,8388608"}""");
 
         Assert.NotNull(game);
         Assert.Equal("1048576,8388608", game.SliceSizes);
@@ -33,7 +33,7 @@ public sealed class CacheSliceSizeContractTests
             "C:/ops/progress.json",
             "monolithic",
             sliceSizeBytes: 8_388_608);
-        Assert.EndsWith("--key-scheme monolithic --slice-size 8388608", arguments, StringComparison.Ordinal);
+        Assert.Equal(["--key-scheme", "monolithic", "--slice-size", "8388608", "--"], arguments.SkipLast(4).TakeLast(5));
     }
 
     [Fact]

@@ -1,4 +1,3 @@
-using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
@@ -54,19 +53,17 @@ public partial class DashboardBatchService
 
         var bucketMinutes = ResolveCompareBucketMinutes(windows);
         var elapsed = SparklineBuckets.SharedElapsedMinutes(windows, bucketMinutes);
-        var taggedByEvent = await LoadTaggedDownloadIdsAsync(context, requested, ct);
 
         var series = new List<EventCompareSeries>(events.Count);
         for (var index = 0; index < events.Count; index++)
         {
             var evt = events[index];
             var (start, end) = windows[index];
-            HashSet<long> taggedIds = taggedByEvent.GetValueOrDefault(evt.Id) ?? [];
             // Same overlap-and-spread treatment as the stat-card sparklines: a download still
             // running when the event began served part of its bytes inside the window, and its
             // bytes belong to every bucket it was active in, not to the one it started in.
             var query = BuildBaseDownloadsQuery(context, hiddenClientIps, evictedMode)
-                .ApplyEventFilter([evt.Id], taggedIds)
+                .ApplyEventFilter([evt.Id], context.Events)
                 .Where(d => (d.EndTimeUtc >= start || d.StartTimeUtc >= start) && d.StartTimeUtc <= end)
                 .ApplyClientFilters([], statsExcludedOnlyIps, []);
 
@@ -142,26 +139,5 @@ public partial class DashboardBatchService
         }
 
         return SparklineBuckets.ResolveMinutes(longestHours);
-    }
-
-    /// <summary>
-    /// The tagged download ids of every compared event, in one round trip. Asking per event cost a
-    /// query and a pooled context each, on an endpoint re-requested whenever the selection
-    /// changes.
-    /// </summary>
-    internal static async Task<Dictionary<long, HashSet<long>>> LoadTaggedDownloadIdsAsync(
-        AppDbContext context,
-        List<long> eventIds,
-        CancellationToken ct)
-    {
-        var tagged = await context.EventDownloads
-            .AsNoTracking()
-            .Where(ed => eventIds.Contains(ed.EventId))
-            .Select(ed => new { ed.EventId, ed.DownloadId })
-            .ToListAsync(ct);
-
-        return tagged
-            .GroupBy(row => row.EventId)
-            .ToDictionary(group => group.Key, group => group.Select(row => row.DownloadId).ToHashSet());
     }
 }

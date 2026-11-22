@@ -1,4 +1,5 @@
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
@@ -94,6 +95,17 @@ public partial class SteamKit2Service
                         ? "signalr.depotMapping.canceled"
                         : "signalr.depotMapping.failed",
                     context: CreateDepotContext(errorDetail: failure));
+            }
+            catch (LockBusyException ex)
+            {
+                _logger.LogError(ex, "Steam PICS depot crawl stopped: another depot mapping write holds the mapping table");
+                _currentStatus = DepotScanPhase.Error;
+                _lastErrorMessage = ex.Message;
+                await reporter.CompleteAsync(
+                    success: false,
+                    error: "signalr.depotMapping.mappingWriteBusy",
+                    stageKey: "signalr.depotMapping.mappingWriteBusy",
+                    context: CreateDepotContext());
             }
             catch (Exception ex)
             {

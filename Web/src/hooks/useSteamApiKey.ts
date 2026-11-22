@@ -162,7 +162,6 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
     busyRef.current = true;
     const request = ++requestRef.current;
     const current = () => identityRef.current === identity && requestRef.current === request;
-    setTestResult(null);
     upsertWebApiCard(t('signalr.steamWebApi.validating'));
 
     try {
@@ -222,7 +221,11 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
     }
   };
 
-  const resetTestResult = () => setTestResult(null);
+  // An edit while a Test runs ends that Test: its answer is for a key no longer in the field.
+  const resetTestResult = () => {
+    if (testing) cancelWebApiCard();
+    setTestResult(null);
+  };
 
   return {
     canManage,

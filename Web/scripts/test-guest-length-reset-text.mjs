@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
-import { compileTree, make, moduleUrl, parseSource } from './transpile-module.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
+import { compileTree, make, moduleUrl } from './transpile-module.mjs';
 
 /**
  * On an install where nobody set a guest session length in the config file or an environment
@@ -32,30 +32,6 @@ const translatorFor = (language) => {
   };
 };
 
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-/** Every name the pane imports, so a stub stands in for any the test does not bind itself. */
-const importedNames = parseSource(COMPONENT)
-  .statements.filter(typescript.isImportDeclaration)
-  .flatMap((declaration) => {
-    const clause = declaration.importClause;
-    if (!clause || clause.isTypeOnly) return [];
-    const names = clause.name ? [clause.name.text] : [];
-    const bindings = clause.namedBindings;
-    if (bindings && typescript.isNamedImports(bindings))
-      names.push(
-        ...bindings.elements
-          .filter((element) => !element.isTypeOnly)
-          .map((element) => element.name.text)
-      );
-    return names;
-  });
-
 /** The service icons are drawings; the pane only passes them on. */
 const serviceIcons = Object.fromEntries(
   ['SteamIcon', 'EpicIcon', 'BlizzardIcon', 'RiotIcon', 'XboxIcon'].map((name) => [
@@ -78,7 +54,7 @@ const [onOff, threads, timeFormats, userTypes, guestPrefill, prefillServices, ti
     ].map(async (path) => import(await compileTree(path, serviceIcons)))
   );
 
-const UserSettingRow = stub('UserSettingRow');
+const PaneSettingRow = stub('PaneSettingRow');
 
 /** The text drawn in the Session length row's help in `language` for `guestDuration`. */
 const sessionLengthHelpIn = (language, guestDuration) => {
@@ -118,7 +94,7 @@ const sessionLengthHelpIn = (language, guestDuration) => {
     }
   };
   const Pane = make(COMPONENT, 'GuestConfiguration', {
-    ...Object.fromEntries(importedNames.map((name) => [name, stub(name)])),
+    ...withStubs(COMPONENT, {}),
     React: { ...React, ...hooks },
     ...hooks,
     useTranslation: () => ({ t: translate }),
@@ -126,7 +102,7 @@ const sessionLengthHelpIn = (language, guestDuration) => {
     useReconnectRefetch: () => undefined,
     useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
     useAuth: () => ({ authMode: 'authenticated', isAdmin: true }),
-    UserSettingRow,
+    PaneSettingRow,
     ApiService: {
       getFetchOptions: (options) => ({ ...options }),
       getJsonFetchOptions: (body, options) => ({ ...options, body: JSON.stringify(body) })
@@ -177,7 +153,7 @@ const sessionLengthHelpIn = (language, guestDuration) => {
     }
     if (!React.isValidElement(node)) return;
     if (
-      node.type === UserSettingRow &&
+      node.type === PaneSettingRow &&
       node.props.label === translate('user.panes.prefs.sessionLength')
     )
       rows.push(node.props);

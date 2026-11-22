@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import { usePersistentPrefillAuth } from './usePersistentPrefillAuth';
 import {
   getPersistentLoginStartRequest,
+  resetPersistentLoginAttempt,
   setPersistentLoginStartRequest
 } from '@components/features/management/schedules/scheduled-prefill/persistentLoginStore';
 import type { CredentialChallenge } from './usePrefillSteamAuth';
@@ -29,7 +30,8 @@ export function usePersistentXboxAuth(options: UsePersistentXboxAuthOptions = {}
   // (usePersistentLoginChallengeSignalR), so nothing here asks the server for the result.
   const startLogin = useCallback(async (): Promise<CredentialChallenge | null> => {
     const requestedStart = getPersistentLoginStartRequest('Xbox');
-    coreActions.resetAuthForm();
+    // The last attempt's failure stays on screen until this start answers.
+    resetPersistentLoginAttempt('Xbox');
     if (requestedStart) {
       setPersistentLoginStartRequest('Xbox', requestedStart);
     }

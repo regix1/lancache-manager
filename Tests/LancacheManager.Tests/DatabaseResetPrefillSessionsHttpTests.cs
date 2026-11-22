@@ -125,7 +125,6 @@ public sealed class DatabaseResetPrefillSessionsHttpTests
         await using var verify = await contexts.CreateDbContextAsync();
         Assert.False(await verify.Downloads.AnyAsync());
         Assert.False(await verify.LogEntries.AnyAsync());
-        Assert.False(await verify.EventDownloads.AnyAsync());
         Assert.False(await verify.ClientGroupMembers.AnyAsync());
         Assert.False(await verify.PrefillHistoryEntries.AnyAsync());
         Assert.False(await verify.UserPreferences.AnyAsync());
@@ -234,7 +233,6 @@ public sealed class DatabaseResetPrefillSessionsHttpTests
             DownloadId = download.Id,
             CreatedAt = now
         });
-        seed.EventDownloads.Add(new EventDownload { EventId = linkedEvent.Id, DownloadId = download.Id, TaggedAtUtc = now });
         seed.UserPreferences.Add(new UserPreferences { SessionId = userSessionId, SelectedTheme = "dark", UpdatedAtUtc = now });
         seed.ClientGroups.Add(new ClientGroup
         {

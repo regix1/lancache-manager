@@ -19,6 +19,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
+[Collection(nameof(AutoShareCollection))]
 public sealed class PrefillRunTests
 {
     [Fact]
@@ -1591,6 +1592,1623 @@ public sealed class PrefillRunTests
         Assert.True(firstWithout < 0 || !updates.Skip(firstWithout).Any(Lists));
     }
 
+    [Fact]
+    public async Task APickedValueIsSentUnchangedAndNeverChangedAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var picked = await StartRunAsync(fixture.Daemon, fixture.Session, "10", maxConcurrency: 128);
+        var auto = await StartRunAsync(fixture.Daemon, fixture.Session, "20");
+        await SettleRebalanceAsync();
+
+        Assert.Equal(128, picked.Options.MaxConcurrency);
+        Assert.Null(picked.AutoConcurrencyCap);
+        Assert.Equal(AutoRequestTuner.StartingTotal, auto.Options.MaxConcurrency);
+        Assert.DoesNotContain(fixture.Client.ConcurrencyChanges, change => change.RunId == picked.PrefillRunId);
+    }
+
+    [Fact]
+    public async Task ALoneAutoRunGetsTheWholeBudgetAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var run = await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+
+        Assert.Equal(AutoRequestTuner.StartingTotal, run.Options.MaxConcurrency);
+        Assert.Equal(DaemonStatus.RequestCeiling, run.AutoConcurrencyCap);
+    }
+
+    [Fact]
+    public async Task ASecondAutoRunInTheSameContainerHalvesBothAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var first = await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+        var second = await StartRunAsync(fixture.Daemon, fixture.Session, "20");
+        await SettleRebalanceAsync();
+
+        var half = AutoRequestTuner.StartingTotal / 2;
+        Assert.Equal(half, second.Options.MaxConcurrency);
+        Assert.Contains((first.PrefillRunId, half), fixture.Client.ConcurrencyChanges);
+        Assert.Equal(half, first.CurrentMaxConcurrency);
+    }
+
+    [Fact]
+    public async Task ABlankStoredVersionIsNeverSentAsCachedAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        await AddCachedAppsAsync(fixture, PrefillPlatform.Steam, ("10", ""), ("20", "v1"));
+        var run = await StartRunAsync(fixture.Daemon, fixture.Session, "30");
+
+        var cached = Assert.Single(run.Options.CachedApps);
+        Assert.Equal(new CachedAppInput { AppId = "20", Revision = "v1" }, cached);
+    }
+
+    [Fact]
+    public async Task WhenOneAutoRunEndsTheOtherGetsTheWholeBudgetAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var remaining = await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+        var ending = await StartRunAsync(fixture.Daemon, fixture.Session, "20");
+        await SettleRebalanceAsync();
+        Assert.Equal(AutoRequestTuner.StartingTotal / 2, remaining.CurrentMaxConcurrency);
+
+        fixture.Client.Set(ending, "completed", 100, "success");
+        await fixture.RefreshAsync();
+        await SettleRebalanceAsync();
+
+        Assert.False(ending.IsActive);
+        Assert.Contains((remaining.PrefillRunId, AutoRequestTuner.StartingTotal), fixture.Client.ConcurrencyChanges);
+        Assert.Equal(AutoRequestTuner.StartingTotal, remaining.CurrentMaxConcurrency);
+    }
+
+    [Fact]
+    public async Task AFixedRunLeavesTheAutoShareAloneAndIsNeverChangedAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var auto = await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+        var picked = await StartRunAsync(fixture.Daemon, fixture.Session, "20", maxConcurrency: 64);
+        await SettleRebalanceAsync();
+
+        Assert.Equal(64, picked.Options.MaxConcurrency);
+        Assert.DoesNotContain(fixture.Client.ConcurrencyChanges, change => change.RunId == picked.PrefillRunId);
+        Assert.DoesNotContain(fixture.Client.ConcurrencyChanges, change => change.RunId == auto.PrefillRunId);
+        Assert.Equal(AutoRequestTuner.StartingTotal, auto.CurrentMaxConcurrency);
+    }
+
+    [Fact]
+    public async Task ADaemonWithoutTheChangeCommandGetsNoSendButItsRunsCountAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        Advertise(fixture.Session, fixture.Client);
+        var first = await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+        var second = await StartRunAsync(fixture.Daemon, fixture.Session, "20");
+        await SettleRebalanceAsync();
+
+        Assert.Equal(AutoRequestTuner.StartingTotal / 2, second.Options.MaxConcurrency);
+        Assert.Empty(fixture.Client.ConcurrencyChanges);
+        Assert.Equal(AutoRequestTuner.StartingTotal, first.CurrentMaxConcurrency);
+    }
+
+    [Fact]
+    public async Task AGuestAutoRunNeverGoesAboveTheGuestLimitAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        Assert.True(AutoRequestTuner.StartingTotal >= 16);
+        var response = await fixture.Daemon.PrefillAsync(fixture.Session.Id, appIds: ["10"], notificationMode: "silent",
+            autoConcurrencyCap: 8);
+        var guest = Assert.IsType<DaemonRun>(fixture.Daemon.GetRun(fixture.Session.Id, response.RunId!.Value));
+        var other = await StartRunAsync(fixture.Daemon, fixture.Session, "20");
+        await SettleRebalanceAsync();
+        fixture.Client.Set(other, "completed", 100, "success");
+        await fixture.RefreshAsync();
+        await SettleRebalanceAsync();
+
+        Assert.Equal(8, guest.Options.MaxConcurrency);
+        Assert.Equal(8, guest.AutoConcurrencyCap);
+        Assert.Equal(8, guest.CurrentMaxConcurrency);
+        Assert.DoesNotContain(fixture.Client.ConcurrencyChanges, change => change.RunId == guest.PrefillRunId && change.MaxConcurrency > 8);
+    }
+
+    [Fact]
+    public async Task TwoContainersOfOneServiceShareTheBudgetInHostAndBridgeModeAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        // The share reads runs, never an address; the two containers carry a host-mode alias and a bridge-mode
+        // container address only so both modes are in one count.
+        var (host, hostClient) = AddSession<RunClient>(fixture.Daemon, ["changeConcurrency"], "172.16.2.104");
+        var (bridge, bridgeClient) = AddSession<RunClient>(fixture.Daemon, ["changeConcurrency"], "172.21.0.2");
+        var hostRun = await StartRunAsync(fixture.Daemon, host, "10");
+        var bridgeRun = await StartRunAsync(fixture.Daemon, bridge, "20");
+        await SettleRebalanceAsync();
+
+        var half = AutoRequestTuner.StartingTotal / 2;
+        Assert.Equal(half, bridgeRun.Options.MaxConcurrency);
+        Assert.Contains((hostRun.PrefillRunId, half), hostClient.ConcurrencyChanges);
+
+        bridgeClient.Set(bridgeRun, "completed", 100, "success");
+        await RefreshAsync(fixture.Daemon, bridge);
+        await SettleRebalanceAsync();
+
+        Assert.Contains((hostRun.PrefillRunId, AutoRequestTuner.StartingTotal), hostClient.ConcurrencyChanges);
+    }
+
+    [Fact]
+    public async Task ARestartBringsBackAutoRunsTheirCapAndTheirSavedAddressesAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        var lookup = new DaemonLookup();
+        lookup.Daemons.Add(fixture.Daemon);
+        SetField(fixture.Daemon, "_services", lookup);
+        var epic = NewDaemon(fixture, PrefillPlatform.Epic, lookup);
+        lookup.Daemons.Add(epic);
+        var (epicSession, epicClient) = AddSession<RunClient>(epic, ["changeConcurrency"]);
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var other = await StartRunAsync(epic, epicSession, "40");
+        var auto = await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+        var picked = await StartRunAsync(fixture.Daemon, fixture.Session, "20", maxConcurrency: 5);
+        var unaddressed = await StartRunAsync(fixture.Daemon, fixture.Session, "30", maxConcurrency: 5);
+        await SettleRebalanceAsync();
+        await using (var context = new AppDbContext(fixture.Options))
+        {
+            // Bridge mode with the cache on another network logs the gateway; host mode logs the LANCACHE_IP alias.
+            (await context.PrefillRuns.SingleAsync(row => row.Id == auto.PrefillRunId)).ClientAddressesJson = "[\"172.22.0.1\"]";
+            (await context.PrefillRuns.SingleAsync(row => row.Id == picked.PrefillRunId)).ClientAddressesJson = "[\"172.16.2.104\"]";
+            (await context.PrefillRuns.SingleAsync(row => row.Id == unaddressed.PrefillRunId)).ClientAddressesJson = null;
+            await context.SaveChangesAsync();
+        }
+
+        // The manager restarts: a new session object under the same id reads the saved rows back.
+        var restartedClient = (RunClient)(object)DispatchProxy.Create<IDaemonClient, RunClient>();
+        restartedClient.InstanceId = fixture.Client.InstanceId;
+        foreach (var page in fixture.Client.Pages) restartedClient.Pages[page.Key] = page.Value;
+        foreach (var run in new[] { auto, picked, unaddressed }) restartedClient.Set(run, "downloading", 10, "downloading");
+        var restarted = new DaemonSession
+        {
+            Id = fixture.Session.Id,
+            UserId = fixture.Session.UserId,
+            Status = DaemonSessionStatus.Active,
+            AuthState = DaemonAuthState.Authenticated,
+            CreatedAt = fixture.Session.CreatedAt,
+            ExpiresAt = fixture.Session.ExpiresAt,
+            Client = (IDaemonClient)(object)restartedClient
+        };
+        Advertise(restarted, restartedClient, "changeConcurrency");
+        ((TestableSteamDaemonService)fixture.Daemon).InjectSession(restarted);
+        var gate = RebalanceGate();
+        Assert.True(await gate.WaitAsync(Bound));
+        try
+        {
+            await RefreshAsync(fixture.Daemon, restarted);
+            var restoredAuto = restarted.Runs[auto.PrefillRunId];
+            Assert.Equal(DaemonStatus.RequestCeiling, restoredAuto.AutoConcurrencyCap);
+            Assert.Equal(0, restoredAuto.CurrentMaxConcurrency);
+            Assert.Null(restarted.Runs[picked.PrefillRunId].AutoConcurrencyCap);
+            Assert.Equal(new[] { "172.22.0.1" }, restoredAuto.PrefillAddresses);
+            Assert.Equal(new[] { "172.16.2.104" }, restarted.Runs[picked.PrefillRunId].PrefillAddresses);
+            Assert.Empty(restarted.Runs[unaddressed.PrefillRunId].PrefillAddresses);
+        }
+        finally { gate.Release(); }
+        await SettleRebalanceAsync();
+
+        // Runs on a picked value take no share: the restored Auto run and the other service's run split the starting total.
+        var share = AutoRequestTuner.StartingTotal / 2;
+        Assert.Contains((auto.PrefillRunId, share), restartedClient.ConcurrencyChanges);
+        Assert.Equal(share, restarted.Runs[auto.PrefillRunId].CurrentMaxConcurrency);
+        Assert.Equal(share, other.CurrentMaxConcurrency);
+        Assert.DoesNotContain(restartedClient.ConcurrencyChanges, change => change.RunId != auto.PrefillRunId);
+    }
+
+    [Fact]
+    public async Task OneFailedSendLeavesTheOtherRunsOnTheNewShareAndIsResentAfterRecoveryAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var first = await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+        var second = await StartRunAsync(fixture.Daemon, fixture.Session, "20");
+        var ending = await StartRunAsync(fixture.Daemon, fixture.Session, "30");
+        await SettleRebalanceAsync();
+        fixture.Client.FailingConcurrencyChanges = 1;
+
+        await fixture.Daemon.CancelPrefillRunAsync(fixture.Session.Id, ending.PrefillRunId, true);
+        await SettleRebalanceAsync();
+
+        var half = AutoRequestTuner.StartingTotal / 2;
+        var failed = Assert.Single(new[] { first, second }, run => run.CurrentMaxConcurrency == 0);
+        var sent = Assert.Single(new[] { first, second }, run => run.CurrentMaxConcurrency == half);
+        Assert.Contains((sent.PrefillRunId, half), fixture.Client.ConcurrencyChanges);
+
+        await fixture.RefreshAsync();
+        await SettleRebalanceAsync();
+
+        Assert.Contains((failed.PrefillRunId, half), fixture.Client.ConcurrencyChanges);
+        Assert.Equal(half, failed.CurrentMaxConcurrency);
+    }
+
+    [Fact]
+    public async Task ARefusedStartGivesItsShareBackAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var (refusing, refusingClient) = AddSession<ScriptedRunClient>(fixture.Daemon, ["changeConcurrency"]);
+        refusingClient.PrefillHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var refused = fixture.Daemon.PrefillAsync(refusing.Id, appIds: ["20"], notificationMode: "silent");
+        await refusingClient.PrefillEntered.Task.WaitAsync(Bound);
+        var first = await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+        Assert.Equal(AutoRequestTuner.StartingTotal / 2, first.Options.MaxConcurrency);
+
+        refusingClient.StartRefusal = "prefill-failed";
+        refusingClient.PrefillHold.SetResult();
+        await Assert.ThrowsAsync<DaemonCommandException>(() => refused.WaitAsync(Bound));
+        await SettleRebalanceAsync();
+
+        Assert.Contains((first.PrefillRunId, AutoRequestTuner.StartingTotal), fixture.Client.ConcurrencyChanges);
+    }
+
+    [Fact]
+    public async Task APassNeverWaitsForAStartInAdmissionAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        var lookup = new DaemonLookup();
+        lookup.Daemons.Add(fixture.Daemon);
+        SetField(fixture.Daemon, "_services", lookup);
+        var epic = NewDaemon(fixture, PrefillPlatform.Epic, lookup);
+        lookup.Daemons.Add(epic);
+        var (epicSession, epicClient) = AddSession<ScriptedRunClient>(epic, ["changeConcurrency"]);
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var auto = await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+        epicClient.PrefillHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = epic.PrefillAsync(epicSession.Id, appIds: ["40"], notificationMode: "silent");
+        await epicClient.PrefillEntered.Task.WaitAsync(Bound);
+
+        await StartRunAsync(fixture.Daemon, fixture.Session, "20");
+        await SettleRebalanceAsync();
+
+        var third = AutoRequestTuner.StartingTotal / 3;
+        Assert.Contains((auto.PrefillRunId, third), fixture.Client.ConcurrencyChanges);
+        Assert.Empty(epicClient.ConcurrencyChanges);
+
+        epicClient.PrefillHold.SetResult();
+        var admitted = await held.WaitAsync(Bound);
+        await SettleRebalanceAsync();
+
+        Assert.Contains((admitted.RunId!.Value, third), epicClient.ConcurrencyChanges);
+    }
+
+    [Fact]
+    public async Task ASecondAutoRunSplitsTheTunedTotalAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(cacheStatusClock: clock);
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var first = await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+        Assert.Equal(AutoRequestTuner.StartingTotal, first.Options.MaxConcurrency);
+
+        // The Start's own read of the run (0 bytes) opens the window or arrives as an older reading; either way
+        // the two windows below give 34 then 38.
+        long bytes = 1;
+        fixture.Daemon.AutoTuner.Sample(clock.GetUtcNow(), [new AutoRunReading(first.PrefillRunId, bytes, 0, false, true)], 4, 128);
+        for (var window = 0; window < 2; window++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            bytes += Math.Min(fixture.Daemon.AutoTuner.Total, 40) * 10_000_000L;
+            fixture.Daemon.AutoTuner.Sample(clock.GetUtcNow(), [new AutoRunReading(first.PrefillRunId, bytes, 0, false, true)], 4, 128);
+        }
+        Assert.Equal(38, fixture.Daemon.AutoTuner.Total);
+
+        var second = await StartRunAsync(fixture.Daemon, fixture.Session, "20");
+
+        Assert.Equal(19, second.Options.MaxConcurrency);
+        // The Start's read of both runs is a new run set: the step to 38 was not judged yet, so the total goes back
+        // to 34 and each run gets 17.
+        Assert.True(SpinWait.SpinUntil(() => fixture.Client.ConcurrencyChanges.Count == 3, Bound));
+        var changes = fixture.Client.ConcurrencyChanges.ToArray();
+        Assert.Equal((first.PrefillRunId, 19), changes[0]);
+        Assert.Equal(new HashSet<(Guid, int)> { (first.PrefillRunId, 17), (second.PrefillRunId, 17) }, changes[1..].ToHashSet());
+        Assert.Equal(34, fixture.Daemon.AutoTuner.Total);
+
+        fixture.Client.Set(second, "completed", 100, "success");
+        await RaiseProgressAsync(fixture, second, fixture.Client.Pages[second.PrefillRunId].Operation.Sequence);
+        await SettleRebalanceAsync();
+
+        Assert.True(SpinWait.SpinUntil(() => fixture.Client.ConcurrencyChanges.Count == 4, Bound));
+        await SettleRebalanceAsync();
+        Assert.Equal(4, fixture.Client.ConcurrencyChanges.Count);
+        Assert.Equal((first.PrefillRunId, 34), fixture.Client.ConcurrencyChanges.Last());
+        Assert.False(second.IsActive);
+        Assert.Equal(34, first.CurrentMaxConcurrency);
+        Assert.Equal(34, fixture.Daemon.AutoTuner.Total);
+    }
+
+    [Fact]
+    public async Task APickedRunStartingIsANewRunSetAndIsNeverChangedAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(cacheStatusClock: clock);
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var auto = await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+        long bytes = 1;
+        fixture.Daemon.AutoTuner.Sample(clock.GetUtcNow(), [new AutoRunReading(auto.PrefillRunId, bytes, 0, false, true)], 4, 128);
+        for (var window = 0; window < 3; window++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            bytes += Math.Min(fixture.Daemon.AutoTuner.Total, 40) * 10_000_000L;
+            fixture.Daemon.AutoTuner.Sample(clock.GetUtcNow(), [new AutoRunReading(auto.PrefillRunId, bytes, 0, false, true)], 4, 128);
+        }
+        Assert.Equal(42, fixture.Daemon.AutoTuner.Total);
+
+        var picked = await StartRunAsync(fixture.Daemon, fixture.Session, "20", maxConcurrency: 64);
+        // A reading of both runs arrives whether or not the Start's own read already gave one.
+        clock.Advance(TimeSpan.FromSeconds(1));
+        fixture.Client.Set(auto, "downloading", bytes + 40_000_000, "downloading");
+        await RaiseProgressAsync(fixture, auto, fixture.Client.Pages[auto.PrefillRunId].Operation.Sequence);
+        await SettleRebalanceAsync();
+
+        // The picked run's start is a new run set: the step to 42 was not judged yet, so the total goes back to 38.
+        Assert.Equal(38, fixture.Daemon.AutoTuner.Total);
+        Assert.True(SpinWait.SpinUntil(() => auto.CurrentMaxConcurrency == 38, Bound));
+        Assert.Equal((auto.PrefillRunId, 38), fixture.Client.ConcurrencyChanges.Last());
+        Assert.DoesNotContain(fixture.Client.ConcurrencyChanges, change => change.RunId == picked.PrefillRunId);
+    }
+
+    [Fact]
+    public async Task AnAutoRunGivesWayToAPickedRunThatFillsTheLinkAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(cacheStatusClock: clock);
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var auto = await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+        var picked = await StartRunAsync(fixture.Daemon, fixture.Session, "20", maxConcurrency: 128);
+        await SettleRebalanceAsync();
+        await RefreshAsync(fixture.Daemon, fixture.Session);
+        long autoBytes = 1, pickedBytes = 1;
+        await ReportAsync(fixture, picked, pickedBytes);
+        await SettleRebalanceAsync();
+        await ReportAsync(fixture, auto, autoBytes);
+        await SettleRebalanceAsync();
+
+        // A 40 MB/s link split by connection count: the picked run is read halfway through each window.
+        var totals = new List<int>();
+        for (var window = 0; window < 12; window++)
+        {
+            var share = fixture.Daemon.AutoTuner.Total;
+            var autoPart = 400_000_000L * share / (share + 128);
+            clock.Advance(TimeSpan.FromSeconds(5));
+            pickedBytes += 400_000_000L - autoPart;
+            await ReportAsync(fixture, picked, pickedBytes);
+            await SettleRebalanceAsync();
+            clock.Advance(TimeSpan.FromSeconds(5));
+            autoBytes += autoPart;
+            await ReportAsync(fixture, auto, autoBytes);
+            await SettleRebalanceAsync();
+            totals.Add(fixture.Daemon.AutoTuner.Total);
+        }
+        Assert.Equal(new[] { 34, 34, 30, 26, 22, 18, 14, 10, 6, 4, 4, 4 }, totals);
+        Assert.True(SpinWait.SpinUntil(() => auto.CurrentMaxConcurrency == 4, Bound));
+
+        fixture.Client.Set(picked, "completed", pickedBytes, "success");
+        await RaiseProgressAsync(fixture, picked, fixture.Client.Pages[picked.PrefillRunId].Operation.Sequence);
+        await SettleRebalanceAsync();
+        await ReportAsync(fixture, auto, autoBytes);
+        await SettleRebalanceAsync();
+
+        totals.Clear();
+        for (var window = 0; window < 8; window++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            autoBytes += Math.Min(fixture.Daemon.AutoTuner.Total, 40) * 10_000_000L;
+            await ReportAsync(fixture, auto, autoBytes);
+            await SettleRebalanceAsync();
+            totals.Add(fixture.Daemon.AutoTuner.Total);
+        }
+        Assert.Equal(new[] { 4, 4, 8, 12, 16, 20, 24, 28 }, totals);
+        Assert.True(SpinWait.SpinUntil(() => auto.CurrentMaxConcurrency == 28, Bound));
+        Assert.DoesNotContain(fixture.Client.ConcurrencyChanges, change => change.RunId == picked.PrefillRunId);
+    }
+
+    [Fact]
+    public async Task ARunOnARecoveringSessionGivesNoReadingAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(cacheStatusClock: clock);
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var (down, downClient) = AddSession<RunClient>(fixture.Daemon, ["changeConcurrency"]);
+        var auto = await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+        var stuck = await StartRunAsync(fixture.Daemon, down, "20");
+        var picked = await StartRunAsync(fixture.Daemon, down, "30", maxConcurrency: 128);
+        await SettleRebalanceAsync();
+        await RefreshAsync(fixture.Daemon, fixture.Session);
+        await RefreshAsync(fixture.Daemon, down);
+        Assert.False(down.RecoveryRequested);
+
+        // The second container stops answering; its runs keep their last readings.
+        downClient.StatusRead = () => Task.FromException<DaemonStatus?>(new IOException("Disconnected"));
+        down.Recovering = true;
+        stuck.Recovering = true;
+        picked.Recovering = true;
+        long bytes = 1;
+        await ReportAsync(fixture, auto, bytes);
+        await SettleRebalanceAsync();
+
+        var totals = new List<int>();
+        for (var window = 0; window < 8; window++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            bytes += Math.Min(fixture.Daemon.AutoTuner.Total, 40) * 10_000_000L;
+            await ReportAsync(fixture, auto, bytes);
+            await SettleRebalanceAsync();
+            totals.Add(fixture.Daemon.AutoTuner.Total);
+        }
+        Assert.Equal(new[] { 34, 38, 42, 42, 38, 34, 34, 38 }, totals);
+
+        // The only tuned run left is the recovering one: a picked run beside it never moves the total.
+        fixture.Client.Set(auto, "completed", bytes, "success");
+        await RaiseProgressAsync(fixture, auto, fixture.Client.Pages[auto.PrefillRunId].Operation.Sequence);
+        await SettleRebalanceAsync();
+        Assert.False(auto.IsActive);
+        var live = await StartRunAsync(fixture.Daemon, fixture.Session, "40", maxConcurrency: 64);
+        await SettleRebalanceAsync();
+        await RefreshAsync(fixture.Daemon, fixture.Session);
+        long liveBytes = 1;
+        await ReportAsync(fixture, live, liveBytes);
+        await SettleRebalanceAsync();
+
+        totals.Clear();
+        for (var window = 0; window < 5; window++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            liveBytes += 300_000_000;
+            await ReportAsync(fixture, live, liveBytes);
+            await SettleRebalanceAsync();
+            totals.Add(fixture.Daemon.AutoTuner.Total);
+        }
+        Assert.Equal(new[] { 34, 34, 34, 34, 34 }, totals);
+        Assert.True(down.Recovering);
+
+        // The container answers again: its runs return as a new run set and tuning starts from a fresh window.
+        downClient.StatusRead = null;
+        await RefreshAsync(fixture.Daemon, down);
+        await SettleRebalanceAsync();
+        Assert.False(down.Recovering);
+        Assert.False(stuck.Recovering);
+        Assert.False(picked.Recovering);
+        Assert.Equal(34, fixture.Daemon.AutoTuner.Total);
+
+        var stuckBytes = downClient.Pages[stuck.PrefillRunId].Operation.BytesTransferred;
+        totals.Clear();
+        for (var window = 0; window < 3; window++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            stuckBytes += Math.Min(fixture.Daemon.AutoTuner.Total, 40) * 10_000_000L;
+            downClient.Set(stuck, "downloading", stuckBytes, "downloading");
+            await DaemonTestMethods.InvokePrivateHandlerAsync(fixture.Daemon, "OnProgressChangeAsync", down,
+                new SocketPrefillProgress
+                {
+                    OperationId = stuck.PrefillRunId.ToString(),
+                    DaemonInstanceId = stuck.DaemonInstanceId,
+                    Sequence = downClient.Pages[stuck.PrefillRunId].Operation.Sequence
+                });
+            await SettleRebalanceAsync();
+            totals.Add(fixture.Daemon.AutoTuner.Total);
+        }
+        Assert.Equal(new[] { 38, 42, 42 }, totals);
+        Assert.DoesNotContain(fixture.Client.ConcurrencyChanges,
+            change => change.RunId == picked.PrefillRunId || change.RunId == live.PrefillRunId);
+        Assert.DoesNotContain(downClient.ConcurrencyChanges,
+            change => change.RunId == picked.PrefillRunId || change.RunId == live.PrefillRunId);
+    }
+
+    [Fact]
+    public async Task AnAutoRunClimbsWhileAPickedRunMovesNothingAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(cacheStatusClock: clock);
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var auto = await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+        var picked = await StartRunAsync(fixture.Daemon, fixture.Session, "20", maxConcurrency: 128);
+        await SettleRebalanceAsync();
+        await RefreshAsync(fixture.Daemon, fixture.Session);
+        long autoBytes = 1, pickedBytes = 1;
+        await ReportAsync(fixture, picked, pickedBytes);
+        await SettleRebalanceAsync();
+        await ReportAsync(fixture, auto, autoBytes);
+        await SettleRebalanceAsync();
+
+        var totals = new List<int>();
+        for (var window = 0; window < 4; window++)
+        {
+            var share = fixture.Daemon.AutoTuner.Total;
+            var autoPart = 400_000_000L * share / (share + 128);
+            clock.Advance(TimeSpan.FromSeconds(5));
+            pickedBytes += 400_000_000L - autoPart;
+            await ReportAsync(fixture, picked, pickedBytes);
+            await SettleRebalanceAsync();
+            clock.Advance(TimeSpan.FromSeconds(5));
+            autoBytes += autoPart;
+            await ReportAsync(fixture, auto, autoBytes);
+            await SettleRebalanceAsync();
+            totals.Add(fixture.Daemon.AutoTuner.Total);
+        }
+        Assert.Equal(new[] { 34, 34, 30, 26 }, totals);
+
+        // The picked run moves nothing: its stored reading stays, so it is still read, and Auto takes the free link.
+        totals.Clear();
+        for (var window = 0; window < 4; window++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            autoBytes += Math.Min(fixture.Daemon.AutoTuner.Total, 40) * 10_000_000L;
+            await ReportAsync(fixture, auto, autoBytes);
+            await SettleRebalanceAsync();
+            totals.Add(fixture.Daemon.AutoTuner.Total);
+        }
+        Assert.Equal(new[] { 26, 30, 34, 38 }, totals);
+        Assert.True(picked.IsActive);
+
+        totals.Clear();
+        for (var window = 0; window < 6; window++)
+        {
+            var share = fixture.Daemon.AutoTuner.Total;
+            var autoPart = 400_000_000L * share / (share + 128);
+            clock.Advance(TimeSpan.FromSeconds(5));
+            pickedBytes += 400_000_000L - autoPart;
+            await ReportAsync(fixture, picked, pickedBytes);
+            await SettleRebalanceAsync();
+            clock.Advance(TimeSpan.FromSeconds(5));
+            autoBytes += autoPart;
+            await ReportAsync(fixture, auto, autoBytes);
+            await SettleRebalanceAsync();
+            totals.Add(fixture.Daemon.AutoTuner.Total);
+        }
+        Assert.Equal(new[] { 42, 42, 38, 34, 30, 26 }, totals);
+        Assert.DoesNotContain(fixture.Client.ConcurrencyChanges, change => change.RunId == picked.PrefillRunId);
+    }
+
+    [Fact]
+    public async Task AnAutoRunGivesWayToAPickedRunThatFinishesAnAppEveryWindowAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(cacheStatusClock: clock);
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var auto = await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+        var picked = await StartRunAsync(fixture.Daemon, fixture.Session, "20", maxConcurrency: 128);
+        await SettleRebalanceAsync();
+        await RefreshAsync(fixture.Daemon, fixture.Session);
+        long autoBytes = 1, pickedBytes = 1;
+        await ReportAsync(fixture, picked, pickedBytes);
+        await SettleRebalanceAsync();
+        await ReportAsync(fixture, auto, autoBytes);
+        await SettleRebalanceAsync();
+
+        var totals = new List<int>();
+        for (var window = 0; window < 10; window++)
+        {
+            var share = fixture.Daemon.AutoTuner.Total;
+            var autoPart = 400_000_000L * share / (share + 128);
+            clock.Advance(TimeSpan.FromSeconds(5));
+            pickedBytes += 400_000_000L - autoPart;
+            fixture.Client.Set(picked, "downloading", pickedBytes, "downloading");
+            var page = fixture.Client.Pages[picked.PrefillRunId];
+            fixture.Client.Pages[picked.PrefillRunId] = page with
+            {
+                Operation = page.Operation with { CompletedApps = window + 1 }
+            };
+            await RaiseProgressAsync(fixture, picked, page.Operation.Sequence);
+            await SettleRebalanceAsync();
+            Assert.Equal(window + 1, picked.Snapshot.CompletedApps);
+            clock.Advance(TimeSpan.FromSeconds(5));
+            autoBytes += autoPart;
+            await ReportAsync(fixture, auto, autoBytes);
+            await SettleRebalanceAsync();
+            totals.Add(fixture.Daemon.AutoTuner.Total);
+        }
+        Assert.Equal(new[] { 34, 34, 30, 26, 22, 18, 14, 10, 6, 4 }, totals);
+        Assert.True(SpinWait.SpinUntil(() => auto.CurrentMaxConcurrency == 4, Bound));
+        Assert.DoesNotContain(fixture.Client.ConcurrencyChanges, change => change.RunId == picked.PrefillRunId);
+    }
+
+    [Fact]
+    public async Task ALostCancelKeepsALivePickedRunInTheReadingsAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(cacheStatusClock: clock);
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var (other, otherClient) = AddSession<RunClient>(fixture.Daemon, ["changeConcurrency"]);
+        var auto = await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+        var picked = await StartRunAsync(fixture.Daemon, other, "20", maxConcurrency: 128);
+        var lost = await StartRunAsync(fixture.Daemon, other, "30", maxConcurrency: 64);
+        await SettleRebalanceAsync();
+        await RefreshAsync(fixture.Daemon, fixture.Session);
+        await RefreshAsync(fixture.Daemon, other);
+
+        // A cancel whose reply came after its 10 s wait marks only that run and its session, with the socket still up.
+        lost.Recovering = true;
+        other.Recovering = true;
+        long autoBytes = 1, pickedBytes = 1;
+        otherClient.Set(picked, "downloading", pickedBytes, "downloading");
+        await DaemonTestMethods.InvokePrivateHandlerAsync(fixture.Daemon, "OnProgressChangeAsync", other,
+            new SocketPrefillProgress
+            {
+                OperationId = picked.PrefillRunId.ToString(),
+                DaemonInstanceId = picked.DaemonInstanceId,
+                Sequence = otherClient.Pages[picked.PrefillRunId].Operation.Sequence
+            });
+        await SettleRebalanceAsync();
+        await ReportAsync(fixture, auto, autoBytes);
+        await SettleRebalanceAsync();
+
+        var totals = new List<int>();
+        for (var window = 0; window < 10; window++)
+        {
+            var share = fixture.Daemon.AutoTuner.Total;
+            var autoPart = 400_000_000L * share / (share + 128);
+            clock.Advance(TimeSpan.FromSeconds(5));
+            pickedBytes += 400_000_000L - autoPart;
+            otherClient.Set(picked, "downloading", pickedBytes, "downloading");
+            await DaemonTestMethods.InvokePrivateHandlerAsync(fixture.Daemon, "OnProgressChangeAsync", other,
+                new SocketPrefillProgress
+                {
+                    OperationId = picked.PrefillRunId.ToString(),
+                    DaemonInstanceId = picked.DaemonInstanceId,
+                    Sequence = otherClient.Pages[picked.PrefillRunId].Operation.Sequence
+                });
+            await SettleRebalanceAsync();
+            clock.Advance(TimeSpan.FromSeconds(5));
+            autoBytes += autoPart;
+            await ReportAsync(fixture, auto, autoBytes);
+            await SettleRebalanceAsync();
+            totals.Add(fixture.Daemon.AutoTuner.Total);
+        }
+        Assert.Equal(new[] { 34, 34, 30, 26, 22, 18, 14, 10, 6, 4 }, totals);
+        Assert.True(SpinWait.SpinUntil(() => auto.CurrentMaxConcurrency == 4, Bound));
+        Assert.True(other.Recovering);
+        Assert.DoesNotContain(fixture.Client.ConcurrencyChanges,
+            change => change.RunId == picked.PrefillRunId || change.RunId == lost.PrefillRunId);
+        Assert.DoesNotContain(otherClient.ConcurrencyChanges,
+            change => change.RunId == picked.PrefillRunId || change.RunId == lost.PrefillRunId);
+    }
+
+    [Fact]
+    public async Task AFailedStatusReadMarksEveryRunOfTheSessionRecoveringAsync()
+    {
+        // A temporary session whose container is gone is ended instead of left to recover.
+        await using var fixture = await RunFixture.CreateAsync(persistent: true);
+        var run = await fixture.StartAsync("10");
+        await RefreshAsync(fixture.Daemon, fixture.Session);
+
+        fixture.Client.StatusRead = () => Task.FromResult<DaemonStatus?>(null);
+        await RefreshAsync(fixture.Daemon, fixture.Session);
+        Assert.True(fixture.Session.Recovering);
+        Assert.True(run.Recovering);
+
+        fixture.Session.Recovering = false;
+        run.Recovering = false;
+        await fixture.Daemon.GetSessionStatusAsync(fixture.Session.Id);
+        Assert.True(fixture.Session.Recovering);
+        Assert.True(run.Recovering);
+
+        fixture.Session.Recovering = false;
+        run.Recovering = false;
+        fixture.Client.StatusRead = () => Task.FromException<DaemonStatus?>(new IOException("Disconnected"));
+        await RefreshAsync(fixture.Daemon, fixture.Session);
+        Assert.True(fixture.Session.Recovering);
+        Assert.True(run.Recovering);
+    }
+
+    [Fact]
+    public async Task AReconnectingRunEndsAfterSixFailedChecksInARowAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(persistent: true, cacheStatusClock: clock);
+        UseStallTimeout(fixture.Daemon, 3600);
+        var a = await fixture.StartAsync("10");
+        var b = await fixture.StartAsync("20");
+        var reads = 0;
+        fixture.Client.StatusRead = () =>
+        {
+            Interlocked.Increment(ref reads);
+            return Task.FromResult<DaemonStatus?>(null);
+        };
+        var timers = clock.ActiveTimerCount;
+
+        // The page's status read marks both runs reconnecting without counting a failed check.
+        await fixture.Daemon.GetSessionStatusAsync(fixture.Session.Id);
+        Assert.True(a.Recovering);
+        Assert.True(b.Recovering);
+        Assert.Equal(1, Volatile.Read(ref reads));
+        // Two reconnecting runs of one container share one check.
+        await clock.WaitForActiveTimersAsync(timers + 1);
+        Assert.Equal(timers + 1, clock.ActiveTimerCount);
+        // The minute sweep leaves a container whose check runs to that check.
+        await fixture.Daemon.ProcessSessionExpiryAsync(DateTime.UtcNow + TimeSpan.FromMinutes(5));
+        Assert.Equal(1, Volatile.Read(ref reads));
+        Assert.Equal(0, a.FailedRecoveryChecks);
+        Assert.Equal(0, b.FailedRecoveryChecks);
+
+        for (var check = 1; check <= 5; check++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref reads) == 1 + check && a.FailedRecoveryChecks == check
+                && clock.ActiveTimerCount == timers + 1, Bound));
+            Assert.False(a.Completion.Task.IsCompleted);
+            Assert.False(b.Completion.Task.IsCompleted);
+        }
+        clock.Advance(TimeSpan.FromSeconds(10));
+
+        var endedA = await a.Completion.Task.WaitAsync(Bound);
+        var endedB = await b.Completion.Task.WaitAsync(Bound);
+        Assert.Equal("failed", endedA.Snapshot.State);
+        Assert.Equal("stalled", endedA.Snapshot.Reason);
+        Assert.Equal("failed", endedB.Snapshot.State);
+        Assert.Equal("stalled", endedB.Snapshot.Reason);
+        // One marking read, six checks, and one read after each run's end.
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref reads) == 9, Bound));
+        Assert.True(SpinWait.SpinUntil(() => clock.ActiveTimerCount == timers, Bound));
+    }
+
+    [Fact]
+    public async Task AReconnectingRunEndsAtItsStallTimeoutFromWhenItStartedReconnectingAsync()
+    {
+        // The check's clock never moves, so only the sweep can end the run.
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(persistent: true, cacheStatusClock: clock);
+        UseStallTimeout(fixture.Daemon, 120);
+        var run = await fixture.StartAsync("10");
+        fixture.Client.StatusRead = () => Task.FromResult<DaemonStatus?>(null);
+        var start = DateTime.UtcNow;
+
+        // The Start's pass put the next sweep read 10 s out; that read marks the run and starts its check, and
+        // the later sweeps leave the reads to the check.
+        foreach (var seconds in new[] { 10, 60, 119 })
+        {
+            await fixture.Daemon.ProcessSessionExpiryAsync(start + TimeSpan.FromSeconds(seconds));
+            Assert.True(run.Recovering);
+            Assert.False(run.Completion.Task.IsCompleted);
+            Assert.Equal(0, run.FailedRecoveryChecks);
+        }
+        // The sweep's read counts no failed check and the check never ran one: the stall timeout ends it.
+        await fixture.Daemon.ProcessSessionExpiryAsync(start + TimeSpan.FromSeconds(121));
+
+        var ended = await run.Completion.Task.WaitAsync(Bound);
+        Assert.Equal("failed", ended.Snapshot.State);
+        Assert.Equal("stalled", ended.Snapshot.Reason);
+    }
+
+    [Fact]
+    public async Task AContainerTakesANewPrefillAfterItsReconnectingRunEndsAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        UseStallTimeout(fixture.Daemon, 3600);
+        var run = await fixture.StartAsync("10");
+        // The flags a dropped socket leaves; the daemon answers its status but cannot give the run.
+        fixture.Session.Recovering = true;
+        run.Recovering = true;
+        fixture.Client.ReadPage = (_, _) => throw new JsonException("Operation page has a different run identity.");
+        // Only the 10 s check counts failed checks, so the sweep ends the run at its reconnect deadline.
+        run.ReconnectDeadlineUtc = DateTime.UtcNow;
+
+        await fixture.Daemon.ProcessSessionExpiryAsync(DateTime.UtcNow + TimeSpan.FromMinutes(1));
+
+        var ended = await run.Completion.Task.WaitAsync(Bound);
+        Assert.Equal("failed", ended.Snapshot.State);
+        Assert.Equal("stalled", ended.Snapshot.Reason);
+        fixture.Client.ReadPage = null;
+        await RefreshAsync(fixture.Daemon, fixture.Session);
+        Assert.False(fixture.Session.Recovering);
+        // The daemon still lists the run as running, so it is told to stop it.
+        Assert.Contains(run.PrefillRunId, fixture.Client.Canceled);
+        var next = await fixture.StartAsync("20");
+        Assert.True(next.IsActive);
+    }
+
+    [Fact]
+    public async Task ARecoveredSessionGoesBackToTheOnceAMinuteSweepAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(persistent: true, cacheStatusClock: clock);
+        UseStallTimeout(fixture.Daemon, 3600);
+        var run = await fixture.StartAsync("10");
+        var reads = 0;
+        fixture.Client.StatusRead = () =>
+        {
+            Interlocked.Increment(ref reads);
+            return Task.FromResult<DaemonStatus?>(null);
+        };
+        var timers = clock.ActiveTimerCount;
+        await fixture.Daemon.GetSessionStatusAsync(fixture.Session.Id);
+        Assert.True(run.Recovering);
+        await clock.WaitForActiveTimersAsync(timers + 1);
+
+        // The daemon answers again, with the status the fixture's own read builds.
+        fixture.Client.StatusRead = () =>
+        {
+            Interlocked.Increment(ref reads);
+            var status = fixture.Client.Advertised();
+            status.ReadStamp = Stopwatch.GetTimestamp();
+            status.ActiveOperations = fixture.Client.Pages.Values.Select(page => page.Operation).ToList();
+            return Task.FromResult<DaemonStatus?>(status);
+        };
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.True(SpinWait.SpinUntil(() => !run.Recovering && clock.ActiveTimerCount == timers, Bound));
+        Assert.Equal(2, Volatile.Read(ref reads));
+
+        for (var step = 0; step < 6; step++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            Assert.Equal(2, Volatile.Read(ref reads));
+        }
+        Assert.True(run.IsActive);
+        await fixture.Daemon.ProcessSessionExpiryAsync(DateTime.UtcNow + TimeSpan.FromMinutes(1));
+        Assert.Equal(3, Volatile.Read(ref reads));
+    }
+
+    [Fact]
+    public async Task AReconnectingRunWhoseReadsNeverAnswerEndsAtTheSixthCheckAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(persistent: true, cacheStatusClock: clock);
+        UseStallTimeout(fixture.Daemon, 3600);
+        var run = await fixture.StartAsync("10");
+        var reads = 0;
+        fixture.Client.StatusRead = () =>
+        {
+            Interlocked.Increment(ref reads);
+            return Task.FromResult<DaemonStatus?>(null);
+        };
+        var timers = clock.ActiveTimerCount;
+        await fixture.Daemon.GetSessionStatusAsync(fixture.Session.Id);
+        await clock.WaitForActiveTimersAsync(timers + 1);
+        // From here the daemon never answers a read.
+        fixture.Client.StatusRead = () =>
+        {
+            Interlocked.Increment(ref reads);
+            return new TaskCompletionSource<DaemonStatus?>().Task;
+        };
+
+        // Each check's read waits until the next check is due and counts as failed then.
+        for (var check = 1; check <= 6; check++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref reads) == 1 + check
+                && run.FailedRecoveryChecks == check - 1 && clock.ActiveTimerCount == timers + 1, Bound));
+            Assert.False(run.Completion.Task.IsCompleted);
+        }
+        // The sixth check's read is cut 70 s after the run started reconnecting.
+        clock.Advance(TimeSpan.FromSeconds(10));
+
+        var ended = await run.Completion.Task.WaitAsync(Bound);
+        Assert.Equal("failed", ended.Snapshot.State);
+        Assert.Equal("stalled", ended.Snapshot.Reason);
+        Assert.True(SpinWait.SpinUntil(() => clock.ActiveTimerCount == timers, Bound));
+    }
+
+    [Fact]
+    public async Task ASessionThatEndsDuringACheckReadIsNotAFailedCheckAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(persistent: true, cacheStatusClock: clock);
+        UseStallTimeout(fixture.Daemon, 3600);
+        var run = await fixture.StartAsync("10");
+        var reads = 0;
+        fixture.Client.StatusRead = () =>
+        {
+            Interlocked.Increment(ref reads);
+            return Task.FromResult<DaemonStatus?>(null);
+        };
+        var timers = clock.ActiveTimerCount;
+        await fixture.Daemon.GetSessionStatusAsync(fixture.Session.Id);
+        await clock.WaitForActiveTimersAsync(timers + 1);
+        fixture.Client.StatusRead = () =>
+        {
+            Interlocked.Increment(ref reads);
+            return new TaskCompletionSource<DaemonStatus?>().Task;
+        };
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref reads) == 2 && clock.ActiveTimerCount == timers + 1, Bound));
+
+        fixture.Session.CancellationTokenSource.Cancel();
+
+        Assert.True(SpinWait.SpinUntil(() => clock.ActiveTimerCount == timers
+            && Volatile.Read(ref fixture.Session.RecoveryChecksRunning) == 0, Bound));
+        Assert.Equal(0, run.FailedRecoveryChecks);
+        Assert.False(run.Completion.Task.IsCompleted);
+    }
+
+    [Fact]
+    public async Task ARunRestoredReconnectingStartsItsCheckOnItsFirstFailedReadAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(persistent: true, cacheStatusClock: clock);
+        UseStallTimeout(fixture.Daemon, 3600);
+        var run = await fixture.StartAsync("10");
+        // A run restored at startup is flagged before its session is live, with no check started.
+        run.Recovering = true;
+        var reads = 0;
+        fixture.Client.StatusRead = () =>
+        {
+            Interlocked.Increment(ref reads);
+            return Task.FromResult<DaemonStatus?>(null);
+        };
+        var timers = clock.ActiveTimerCount;
+
+        await fixture.Daemon.GetSessionStatusAsync(fixture.Session.Id);
+        await clock.WaitForActiveTimersAsync(timers + 1);
+        for (var check = 1; check <= 5; check++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref reads) == 1 + check && run.FailedRecoveryChecks == check
+                && clock.ActiveTimerCount == timers + 1, Bound));
+            Assert.False(run.Completion.Task.IsCompleted);
+        }
+        clock.Advance(TimeSpan.FromSeconds(10));
+
+        var ended = await run.Completion.Task.WaitAsync(Bound);
+        Assert.Equal("failed", ended.Snapshot.State);
+        Assert.Equal("stalled", ended.Snapshot.Reason);
+    }
+
+    [Theory]
+    [InlineData(null, "canceled", null)]
+    [InlineData("stalled", "failed", "stalled")]
+    [InlineData("auth-lost", "failed", "auth-lost")]
+    [InlineData("runtime-exceeded", "failed", "runtime-exceeded")]
+    public async Task AReconnectingRunWithARecordedCancelEndsByThatCancelAtTheLimitAsync(string? cancelReason,
+        string state, string? reason)
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(persistent: true, cacheStatusClock: clock);
+        UseStallTimeout(fixture.Daemon, 3600);
+        var run = await fixture.StartAsync("10");
+        run.CancelRequested = true;
+        run.CancelReason = cancelReason;
+        var reads = 0;
+        fixture.Client.StatusRead = () =>
+        {
+            Interlocked.Increment(ref reads);
+            return Task.FromResult<DaemonStatus?>(null);
+        };
+        var timers = clock.ActiveTimerCount;
+
+        await fixture.Daemon.GetSessionStatusAsync(fixture.Session.Id);
+        await clock.WaitForActiveTimersAsync(timers + 1);
+        for (var check = 1; check <= 5; check++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref reads) == 1 + check && run.FailedRecoveryChecks == check
+                && clock.ActiveTimerCount == timers + 1, Bound));
+        }
+        clock.Advance(TimeSpan.FromSeconds(10));
+
+        var ended = await run.Completion.Task.WaitAsync(Bound);
+        Assert.Equal(state, ended.Snapshot.State);
+        Assert.Equal(reason, ended.Snapshot.Reason);
+    }
+
+    [Fact]
+    public async Task AReconnectedRunStartsItsNextReconnectWithNoFailedChecksAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(persistent: true, cacheStatusClock: clock);
+        UseStallTimeout(fixture.Daemon, 3600);
+        var run = await fixture.StartAsync("10");
+        var reads = 0;
+        fixture.Client.StatusRead = () =>
+        {
+            Interlocked.Increment(ref reads);
+            return Task.FromResult<DaemonStatus?>(null);
+        };
+        var timers = clock.ActiveTimerCount;
+        await fixture.Daemon.GetSessionStatusAsync(fixture.Session.Id);
+        await clock.WaitForActiveTimersAsync(timers + 1);
+        for (var check = 1; check <= 5; check++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref reads) == 1 + check && run.FailedRecoveryChecks == check
+                && clock.ActiveTimerCount == timers + 1, Bound));
+        }
+
+        // The daemon answers, with the status the fixture's own read builds.
+        fixture.Client.StatusRead = () =>
+        {
+            var status = fixture.Client.Advertised();
+            status.ReadStamp = Stopwatch.GetTimestamp();
+            status.ActiveOperations = fixture.Client.Pages.Values.Select(page => page.Operation).ToList();
+            return Task.FromResult<DaemonStatus?>(status);
+        };
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.True(SpinWait.SpinUntil(() => !run.Recovering && clock.ActiveTimerCount == timers, Bound));
+        Assert.Equal(0, run.FailedRecoveryChecks);
+
+        // It stops answering again: the next reconnect gets all six checks.
+        fixture.Client.StatusRead = () => Task.FromResult<DaemonStatus?>(null);
+        await fixture.Daemon.GetSessionStatusAsync(fixture.Session.Id);
+        await clock.WaitForActiveTimersAsync(timers + 1);
+        for (var check = 1; check <= 5; check++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            Assert.True(SpinWait.SpinUntil(() => run.FailedRecoveryChecks == check
+                && clock.ActiveTimerCount == timers + 1, Bound));
+            Assert.False(run.Completion.Task.IsCompleted);
+        }
+        clock.Advance(TimeSpan.FromSeconds(10));
+
+        var ended = await run.Completion.Task.WaitAsync(Bound);
+        Assert.Equal("failed", ended.Snapshot.State);
+        Assert.Equal("stalled", ended.Snapshot.Reason);
+    }
+
+    [Fact]
+    public async Task AReconnectingRunEndsByHandAndOtherRunsAreLeftAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        var a = await fixture.StartAsync("10");
+        var b = await fixture.StartAsync("20");
+        // The flags a dropped socket leaves, on one run only.
+        fixture.Session.Recovering = true;
+        a.Recovering = true;
+
+        Assert.True(await fixture.Daemon.EndReconnectingRunAsync(fixture.Session.Id, a.PrefillRunId));
+        Assert.Equal("canceled", (await a.Completion.Task.WaitAsync(Bound)).Snapshot.State);
+        // A run that is not reconnecting has nothing to end.
+        Assert.True(await fixture.Daemon.EndReconnectingRunAsync(fixture.Session.Id, b.PrefillRunId));
+        Assert.True(b.IsActive);
+    }
+
+    [Fact]
+    public async Task AReconnectingRunEndedByHandAfterAStallCancelKeepsTheStallReasonAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        var run = await fixture.StartAsync("10");
+        fixture.Session.Recovering = true;
+        run.Recovering = true;
+        run.CancelRequested = true;
+        run.CancelReason = "stalled";
+
+        await fixture.Daemon.EndReconnectingRunAsync(fixture.Session.Id, run.PrefillRunId);
+
+        var ended = await run.Completion.Task.WaitAsync(Bound);
+        Assert.Equal("failed", ended.Snapshot.State);
+        Assert.Equal("stalled", ended.Snapshot.Reason);
+    }
+
+    [Fact]
+    public async Task EndingAReconnectingRunOfASessionThatIsGoneSavesNothingAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        var run = await fixture.StartAsync("10");
+        fixture.Session.Recovering = true;
+        run.Recovering = true;
+        ((ConcurrentDictionary<string, DaemonSession>)typeof(PrefillDaemonServiceBase)
+            .GetField("_sessions", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(fixture.Daemon)!)
+            .TryRemove(fixture.Session.Id, out _);
+
+        Assert.False(await fixture.Daemon.EndReconnectingRunAsync(fixture.Session, run, "failed", "stalled"));
+        Assert.Equal(0, run.TerminalCompletedFlag);
+        Assert.False(run.Completion.Task.IsCompleted);
+    }
+
+    [Fact]
+    public async Task AHandEndWaitsOneCheckForAStartThatHoldsTheRunAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(persistent: true, cacheStatusClock: clock);
+        UseStallTimeout(fixture.Daemon, 3600);
+        var run = await fixture.StartAsync("10");
+        fixture.Session.Recovering = true;
+        run.Recovering = true;
+        // A Start holds the run.
+        await run.PrefillWork.WaitAsync();
+        var timers = clock.ActiveTimerCount;
+
+        var end = fixture.Daemon.EndReconnectingRunAsync(fixture.Session.Id, run.PrefillRunId);
+        await clock.WaitForActiveTimersAsync(timers + 1);
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.False(await end.WaitAsync(Bound));
+        Assert.False(run.Completion.Task.IsCompleted);
+
+        run.PrefillWork.Release();
+
+        Assert.True(await fixture.Daemon.EndReconnectingRunAsync(fixture.Session.Id, run.PrefillRunId));
+        Assert.Equal("canceled", (await run.Completion.Task.WaitAsync(Bound)).Snapshot.State);
+    }
+
+    [Fact]
+    public async Task TheReconnectLimitKeepsCheckingWhileAStartHoldsTheRunAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(persistent: true, cacheStatusClock: clock);
+        UseStallTimeout(fixture.Daemon, 3600);
+        var run = await fixture.StartAsync("10");
+        var reads = 0;
+        fixture.Client.StatusRead = () =>
+        {
+            Interlocked.Increment(ref reads);
+            return Task.FromResult<DaemonStatus?>(null);
+        };
+        var timers = clock.ActiveTimerCount;
+        await fixture.Daemon.GetSessionStatusAsync(fixture.Session.Id);
+        await clock.WaitForActiveTimersAsync(timers + 1);
+        // A Start holds the run.
+        await run.PrefillWork.WaitAsync();
+
+        // At the sixth check the end waits one check interval for the run, and that wait is the one timer.
+        for (var check = 1; check <= 6; check++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref reads) == 1 + check && run.FailedRecoveryChecks == check
+                && clock.ActiveTimerCount == timers + 1, Bound));
+        }
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref reads) == 8 && run.FailedRecoveryChecks == 7
+            && clock.ActiveTimerCount == timers + 1, Bound));
+        Assert.False(run.Completion.Task.IsCompleted);
+
+        run.PrefillWork.Release();
+
+        var ended = await run.Completion.Task.WaitAsync(Bound);
+        Assert.Equal("failed", ended.Snapshot.State);
+        Assert.Equal("stalled", ended.Snapshot.Reason);
+        Assert.True(SpinWait.SpinUntil(() => clock.ActiveTimerCount == timers, Bound));
+    }
+
+    [Fact]
+    public async Task AStartCutAtItsSendLimitEndsItsRunAtTheSixthCheckAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(persistent: true, cacheStatusClock: clock);
+        var client = Script(fixture);
+        UseStallTimeout(fixture.Daemon, 3600);
+        var admission = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.PrefillHold = admission;
+        var start = fixture.Daemon.PrefillAsync(fixture.Session.Id, appIds: ["10"]);
+        await client.PrefillEntered.Task.WaitAsync(Bound);
+        var run = Assert.Single(fixture.Session.Runs.Values);
+        // The stopped daemon answers no read.
+        var reads = 0;
+        client.StatusRead = () =>
+        {
+            Interlocked.Increment(ref reads);
+            return new TaskCompletionSource<DaemonStatus?>().Task;
+        };
+        var timers = clock.ActiveTimerCount;
+
+        // The client's send limit cuts the Start's send.
+        admission.SetException(new OperationCanceledException("send limit"));
+
+        Assert.Equal("recovering", (await start.WaitAsync(Bound)).State);
+        Assert.True(run.Recovering);
+        await clock.WaitForActiveTimersAsync(timers + 1);
+        // The Start's own pass reads once and never gets an answer; each check's read is cut at the next check.
+        var passReads = Volatile.Read(ref reads);
+        for (var check = 1; check <= 6; check++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref reads) == passReads + check
+                && run.FailedRecoveryChecks == check - 1 && clock.ActiveTimerCount == timers + 1, Bound));
+            Assert.False(run.Completion.Task.IsCompleted);
+        }
+        // The sixth check's read is cut 70 s after the Start was cut.
+        clock.Advance(TimeSpan.FromSeconds(10));
+
+        var ended = await run.Completion.Task.WaitAsync(Bound);
+        Assert.Equal("failed", ended.Snapshot.State);
+        Assert.Equal("stalled", ended.Snapshot.Reason);
+        Assert.True(SpinWait.SpinUntil(() => clock.ActiveTimerCount == timers, Bound));
+    }
+
+    [Fact]
+    public async Task AFasterReadingRaisesTheAutoRunThroughItsProgressAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(cacheStatusClock: clock);
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var run = await fixture.StartAsync("10");
+        Assert.Equal(AutoRequestTuner.StartingTotal, run.CurrentMaxConcurrency);
+
+        fixture.Client.Set(run, "downloading", 0, "downloading");
+        await RaiseProgressAsync(fixture, run, 2);
+        clock.Advance(TimeSpan.FromSeconds(10));
+        fixture.Client.Set(run, "downloading", 300_000_000, "downloading");
+        await RaiseProgressAsync(fixture, run, 3);
+        await SettleRebalanceAsync();
+
+        Assert.Contains((run.PrefillRunId, 34), fixture.Client.ConcurrencyChanges);
+        Assert.Equal(34, run.CurrentMaxConcurrency);
+        // The open page gets the new count once the pass is done.
+        Assert.True(SpinWait.SpinUntil(() => fixture.Recorder.Invocations.ToArray().Any(call =>
+            call.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
+            && Equals(call.Args.FirstOrDefault(), SignalREvents.DaemonSessionUpdated)
+            && ((DaemonSessionDto)call.Args[1]!).Runs.Any(listed => listed.RunId == run.PrefillRunId
+                && listed.CurrentMaxConcurrency == 34 && listed.AutoConcurrencyCap == DaemonStatus.RequestCeiling)), Bound));
+    }
+
+    [Fact]
+    public async Task AProgressThatArrivesDuringAShareChangeIsReadAfterItAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        var lookup = new DaemonLookup();
+        lookup.Daemons.Add(fixture.Daemon);
+        SetField(fixture.Daemon, "_services", lookup);
+        var epic = NewDaemon(fixture, PrefillPlatform.Epic, lookup);
+        lookup.Daemons.Add(epic);
+        var (epicSession, _) = AddSession<RunClient>(epic, ["changeConcurrency"]);
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var run = await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+        await fixture.RefreshAsync();
+        Assert.False(fixture.Session.RecoveryRequested);
+
+        // A progress arrived while the share change held the run's work: it left a request to read the run.
+        run.ReconcileRequested = true;
+        var page = fixture.Client.Pages[run.PrefillRunId];
+        fixture.Client.Pages[run.PrefillRunId] = page with
+        {
+            Operation = page.Operation with { Sequence = 5, BytesTransferred = 50_000_000 }
+        };
+        await StartRunAsync(epic, epicSession, "40");
+        await SettleRebalanceAsync();
+
+        Assert.True(SpinWait.SpinUntil(() => run.Snapshot.Sequence == 5, Bound));
+        Assert.Contains((run.PrefillRunId, AutoRequestTuner.StartingTotal / 2), fixture.Client.ConcurrencyChanges);
+    }
+
+    [Fact]
+    public async Task AnAutoRunOnADaemonThatCannotChangeItsCountLeavesTheTotalAloneAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(cacheStatusClock: clock);
+        Advertise(fixture.Session, fixture.Client);
+        var old = await fixture.StartAsync("10");
+        Assert.Equal(AutoRequestTuner.StartingTotal, old.Options.MaxConcurrency);
+
+        // The run keeps its start value, so its speed is the same at every total.
+        long bytes = 0;
+        for (var window = 0; window < 5; window++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            bytes += 300_000_000;
+            fixture.Client.Set(old, "downloading", bytes, "downloading");
+            await RaiseProgressAsync(fixture, old, fixture.Client.Pages[old.PrefillRunId].Operation.Sequence);
+        }
+        Assert.Equal(AutoRequestTuner.StartingTotal, fixture.Daemon.AutoTuner.Total);
+        Assert.Empty(fixture.Client.ConcurrencyChanges);
+
+        var second = await StartRunAsync(fixture.Daemon, fixture.Session, "20");
+
+        Assert.Equal(AutoRequestTuner.StartingTotal / 2, second.Options.MaxConcurrency);
+    }
+
+    [Fact]
+    public async Task AGuestLimitHoldsOnlyTheGuestRunAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var fixture = await RunFixture.CreateAsync(cacheStatusClock: clock);
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var response = await fixture.Daemon.PrefillAsync(fixture.Session.Id, appIds: ["10"], notificationMode: "silent",
+            autoConcurrencyCap: 8);
+        var guest = Assert.IsType<DaemonRun>(fixture.Daemon.GetRun(fixture.Session.Id, response.RunId!.Value));
+        await fixture.RefreshAsync();
+        fixture.Client.Set(guest, "downloading", 1_000_000, "downloading");
+        await RaiseProgressAsync(fixture, guest, 2);
+
+        Assert.Equal(8, guest.Options.MaxConcurrency);
+        Assert.Equal(AutoRequestTuner.StartingTotal, fixture.Daemon.AutoTuner.Total);
+
+        var admin = await StartRunAsync(fixture.Daemon, fixture.Session, "20");
+        await SettleRebalanceAsync();
+
+        Assert.Equal(AutoRequestTuner.StartingTotal / 2, admin.Options.MaxConcurrency);
+        Assert.Equal(AutoRequestTuner.StartingTotal, fixture.Daemon.AutoTuner.Total);
+
+        fixture.Client.Set(guest, "completed", 100, "success");
+        await RaiseProgressAsync(fixture, guest, fixture.Client.Pages[guest.PrefillRunId].Operation.Sequence);
+        await SettleRebalanceAsync();
+
+        Assert.True(SpinWait.SpinUntil(() => fixture.Client.ConcurrencyChanges.Count == 1, Bound));
+        Assert.Equal(new[] { (admin.PrefillRunId, AutoRequestTuner.StartingTotal) }, fixture.Client.ConcurrencyChanges.ToArray());
+        Assert.Equal(AutoRequestTuner.StartingTotal, admin.CurrentMaxConcurrency);
+        Assert.False(guest.IsActive);
+        Assert.Equal(AutoRequestTuner.StartingTotal, fixture.Daemon.AutoTuner.Total);
+    }
+
+    [Fact]
+    public async Task ARestoredAutoRunOnAnUnreadSessionCountsAsAutoAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        var lookup = new DaemonLookup();
+        lookup.Daemons.Add(fixture.Daemon);
+        SetField(fixture.Daemon, "_services", lookup);
+        var epic = NewDaemon(fixture, PrefillPlatform.Epic, lookup);
+        lookup.Daemons.Add(epic);
+        var (epicSession, _) = AddSession<RunClient>(epic, ["changeConcurrency"]);
+        Advertise(fixture.Session, fixture.Client, "changeConcurrency");
+        var auto = await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+        Assert.Equal(AutoRequestTuner.StartingTotal, auto.Options.MaxConcurrency);
+        await StartRunAsync(epic, epicSession, "40");
+        await SettleRebalanceAsync();
+
+        // The manager restarts: a new session object under the same id reads the saved rows back.
+        var restartedClient = (RunClient)(object)DispatchProxy.Create<IDaemonClient, RunClient>();
+        restartedClient.InstanceId = fixture.Client.InstanceId;
+        foreach (var page in fixture.Client.Pages) restartedClient.Pages[page.Key] = page.Value;
+        restartedClient.Set(auto, "downloading", 10, "downloading");
+        var restarted = new DaemonSession
+        {
+            Id = fixture.Session.Id,
+            UserId = fixture.Session.UserId,
+            Status = DaemonSessionStatus.Active,
+            AuthState = DaemonAuthState.Authenticated,
+            CreatedAt = fixture.Session.CreatedAt,
+            ExpiresAt = fixture.Session.ExpiresAt,
+            Client = (IDaemonClient)(object)restartedClient
+        };
+        Advertise(restarted, restartedClient, "changeConcurrency");
+        ((TestableSteamDaemonService)fixture.Daemon).InjectSession(restarted);
+        await RefreshAsync(fixture.Daemon, restarted);
+        Assert.True(restarted.Runs[auto.PrefillRunId].IsActive);
+        // Before its session's status is read again.
+        restarted.Capabilities = null;
+
+        Assert.Equal(AutoRequestTuner.StartingTotal / 2, PrefillDaemonServiceBase.ResolveAutoConcurrency(lookup.Daemons));
+    }
+
+    [Fact]
+    public async Task TheBattleNetEstimateGetsOnlyCachedAppsWithAStoredVersionAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        var battleNet = NewDaemon(fixture, PrefillPlatform.BattleNet, null);
+        var (session, client) = AddSession<RunClient>(battleNet, []);
+        await AddCachedAppsAsync(fixture, PrefillPlatform.BattleNet, ("wow", "v1"), ("d3", ""));
+
+        await battleNet.GetSelectedAppsStatusAsync(session.Id);
+
+        Assert.Equal(new CachedAppInput { AppId = "wow", Revision = "v1" }, Assert.Single(client.StatusCachedApps!));
+        Assert.Empty(client.StatusCachedDepots!);
+    }
+
+    [Fact]
+    public async Task TheSteamEstimateGetsTheCachedDepotsTheRunGetsAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        await using (var context = new AppDbContext(fixture.Options))
+        {
+            context.PrefillCachedDepots.Add(new PrefillCachedDepot
+            {
+                AppId = 10,
+                DepotId = 11,
+                ManifestId = 12,
+                AppName = "Game",
+                TotalBytes = 1,
+                CachedAtUtc = DateTime.UtcNow
+            });
+            await context.SaveChangesAsync();
+        }
+
+        await fixture.Daemon.GetSelectedAppsStatusAsync(fixture.Session.Id);
+
+        var depot = Assert.Single(fixture.Client.StatusCachedDepots!);
+        Assert.Equal((10L, 11L, 12UL), (depot.AppId, depot.DepotId, depot.ManifestId));
+    }
+
+    [Fact]
+    public async Task AnEstimateWithNothingCachedSendsEmptyListsAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+
+        await fixture.Daemon.GetSelectedAppsStatusAsync(fixture.Session.Id);
+
+        Assert.NotNull(fixture.Client.StatusCachedApps);
+        Assert.Empty(fixture.Client.StatusCachedApps);
+        Assert.NotNull(fixture.Client.StatusCachedDepots);
+        Assert.Empty(fixture.Client.StatusCachedDepots);
+    }
+
+    [Theory]
+    [InlineData(true, "172.16.2.104", null)]
+    [InlineData(false, "172.16.2.104", "172.16.2.104")]
+    [InlineData(false, "172.21.0.2", "172.21.0.2")]
+    public async Task ARunOnAProbingDaemonStartsWithNoAddressAsync(bool probing, string sessionAddress, string? expected)
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        // Host mode: the cache logs the LANCACHE_IP alias; bridge mode: the container's own address.
+        var (session, _) = AddSession<RunClient>(fixture.Daemon, probing ? new[] { "addressProbe" } : [], sessionAddress);
+        var run = await StartRunAsync(fixture.Daemon, session, "10");
+
+        string[] addresses = expected is null ? [] : [expected];
+        Assert.Equal(addresses, run.PrefillAddresses);
+        await using var context = new AppDbContext(fixture.Options);
+        Assert.Equal(JsonSerializer.Serialize(addresses),
+            (await context.PrefillRuns.SingleAsync(row => row.Id == run.PrefillRunId)).ClientAddressesJson);
+    }
+
+    [Fact]
+    public async Task AMeasuredAddressReplacesOnlyItsOwnRunsAddressesAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        var lookup = new DaemonLookup();
+        lookup.Daemons.Add(fixture.Daemon);
+        var (session, _) = AddSession<RunClient>(fixture.Daemon, [], "172.16.2.104");
+        var measured = await StartRunAsync(fixture.Daemon, session, "10");
+        var untouched = await StartRunAsync(fixture.Daemon, session, "20");
+
+        PrefillDaemonServiceBase.ApplyMeasuredAddresses(lookup, new Dictionary<Guid, string>());
+        Assert.Equal(new[] { "172.16.2.104" }, measured.PrefillAddresses);
+
+        PrefillDaemonServiceBase.ApplyMeasuredAddresses(lookup, new Dictionary<Guid, string> { [measured.PrefillRunId] = "172.22.0.1" });
+
+        Assert.Equal(new[] { "172.22.0.1" }, measured.PrefillAddresses);
+        Assert.Equal(new[] { "172.16.2.104" }, untouched.PrefillAddresses);
+    }
+
+    [Fact]
+    public async Task FiveServicesStartedTogetherEndOnEqualSharesWithinTheBudgetAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        var lookup = new DaemonLookup();
+        lookup.Daemons.Add(fixture.Daemon);
+        SetField(fixture.Daemon, "_services", lookup);
+        var steamClient = Script(fixture);
+        Advertise(fixture.Session, steamClient, "changeConcurrency");
+        var targets = new List<(PrefillDaemonServiceBase Daemon, DaemonSession Session, ScriptedRunClient Client)>
+        {
+            (fixture.Daemon, fixture.Session, steamClient)
+        };
+        foreach (var platform in new[] { PrefillPlatform.Epic, PrefillPlatform.Xbox, PrefillPlatform.BattleNet, PrefillPlatform.Riot })
+        {
+            var daemon = NewDaemon(fixture, platform, lookup);
+            lookup.Daemons.Add(daemon);
+            var (session, client) = AddSession<ScriptedRunClient>(daemon, ["changeConcurrency"]);
+            targets.Add((daemon, session, client));
+        }
+        foreach (var target in targets)
+            target.Client.PrefillHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var starts = targets.Select(target => target.Daemon.PrefillAsync(target.Session.Id, appIds: ["10"],
+            notificationMode: "silent")).ToArray();
+        await Task.WhenAll(targets.Select(target => target.Client.PrefillEntered.Task)).WaitAsync(Bound);
+        foreach (var target in targets) target.Client.PrefillHold!.SetResult();
+        var results = await Task.WhenAll(starts).WaitAsync(Bound);
+        var runs = targets.Zip(results, (target, result) => target.Session.Runs[result.RunId!.Value]).ToArray();
+
+        Assert.True(SpinWait.SpinUntil(() => runs.Select(run => run.CurrentMaxConcurrency).Distinct().Count() == 1, Bound));
+        await SettleRebalanceAsync();
+
+        Assert.Single(runs.Select(run => run.CurrentMaxConcurrency).Distinct());
+        // Each share has a floor of 4, so five runs may sum above a total below 20.
+        Assert.True(runs.Sum(run => run.CurrentMaxConcurrency) <= Math.Max(fixture.Daemon.AutoTuner.Total, runs.Length * 4));
+    }
+
+    [Fact]
+    public async Task AnUnansweredConcurrencyChangeDoesNotHoldAnotherServicesRunsAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        var lookup = new DaemonLookup();
+        lookup.Daemons.Add(fixture.Daemon);
+        SetField(fixture.Daemon, "_services", lookup);
+        var steamClient = Script(fixture);
+        Advertise(fixture.Session, steamClient, "changeConcurrency");
+        var epic = NewDaemon(fixture, PrefillPlatform.Epic, lookup);
+        lookup.Daemons.Add(epic);
+        var (epicSession, _) = AddSession<ScriptedRunClient>(epic, ["changeConcurrency"]);
+        await StartRunAsync(fixture.Daemon, fixture.Session, "10");
+        var epicRun = await StartRunAsync(epic, epicSession, "20");
+        await SettleRebalanceAsync();
+
+        // Steam is counted first; its daemon takes the change and does not answer while a third run changes the share.
+        var unanswered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        steamClient.ConcurrencyHold = unanswered;
+        bool reached;
+        // The held change keeps the process-wide rebalance gate, so every exit lets it go.
+        try
+        {
+            await StartRunAsync(epic, epicSession, "30");
+            var third = AutoRequestTuner.StartingTotal / 3;
+            reached = SpinWait.SpinUntil(() => epicRun.CurrentMaxConcurrency == third, Bound);
+        }
+        finally { unanswered.TrySetResult(); }
+        await SettleRebalanceAsync();
+
+        Assert.True(reached, "the Epic run stayed on its old share while the Steam daemon did not answer its change");
+    }
+
+    private static void Advertise(DaemonSession session, RunClient client, params string[] features)
+    {
+        client.MaxConcurrentRequests = DaemonStatus.RequestCeiling;
+        client.ExtraFeatures = features;
+        session.Capabilities = client.Advertised();
+    }
+
+    private static async Task<DaemonRun> StartRunAsync(PrefillDaemonServiceBase daemon, DaemonSession session, string appId,
+        int? maxConcurrency = null)
+    {
+        var response = await daemon.PrefillAsync(session.Id, appIds: [appId], maxConcurrency: maxConcurrency,
+            notificationMode: "silent");
+        return Assert.IsType<DaemonRun>(daemon.GetRun(session.Id, response.RunId!.Value));
+    }
+
+    private static async Task RefreshAsync(PrefillDaemonServiceBase daemon, DaemonSession session)
+    {
+        await session.RecoveryWork.WaitAsync();
+        session.RecoveryWork.Release();
+        await daemon.RefreshRunsAsync(session.Id);
+    }
+
+    private static SemaphoreSlim RebalanceGate() => (SemaphoreSlim)typeof(PrefillDaemonServiceBase)
+        .GetField("_autoRebalanceGate",BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+
+    // Passes run one at a time behind one gate, so taking it after the passes queued so far waits for them.
+    private static async Task SettleRebalanceAsync()
+    {
+        var gate = RebalanceGate();
+        for (var pass = 0; pass < 3; pass++)
+        {
+            Assert.True(await gate.WaitAsync(Bound));
+            gate.Release();
+            await Task.Yield();
+        }
+    }
+
+    private static async Task AddCachedAppsAsync(RunFixture fixture, PrefillPlatform platform,
+        params (string AppId, string Revision)[] apps)
+    {
+        await using var context = new AppDbContext(fixture.Options);
+        foreach (var (appId, revision) in apps)
+            context.PrefillCachedApps.Add(new PrefillCachedApp
+            {
+                Platform = platform,
+                AppId = appId,
+                CacheRevision = revision,
+                CachedAtUtc = DateTime.UtcNow
+            });
+        await context.SaveChangesAsync();
+    }
+
+    // Another container with its own client, on the given daemon, signed in and advertising the request ceiling.
+    private static (DaemonSession Session, TClient Client) AddSession<TClient>(PrefillDaemonServiceBase daemon,
+        string[] features, params string[] addresses) where TClient : RunClient
+    {
+        var client = (TClient)(object)DispatchProxy.Create<IDaemonClient, TClient>();
+        var session = new DaemonSession
+        {
+            Id = Guid.NewGuid().ToString("N")[..16],
+            UserId = Guid.NewGuid(),
+            Status = DaemonSessionStatus.Active,
+            AuthState = DaemonAuthState.Authenticated,
+            CreatedAt = DateTime.UtcNow,
+            ExpiresAt = DateTime.UtcNow.AddHours(1),
+            Client = (IDaemonClient)(object)client,
+            PrefillAddresses = addresses
+        };
+        Advertise(session, client, features);
+        ((ConcurrentDictionary<string, DaemonSession>)typeof(PrefillDaemonServiceBase)
+            .GetField("_sessions", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(daemon)!)[session.Id] = session;
+        return (session, client);
+    }
+
+    private static PrefillDaemonServiceBase NewDaemon(RunFixture fixture, PrefillPlatform platform, IServiceProvider? services)
+    {
+        var configuration = new ConfigurationBuilder().Build();
+        var notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
+        var state = DispatchProxy.Create<IStateService, ScheduleState>();
+        var cache = new PrefillCacheService(new TestDbContextFactory(fixture.Options), NullLogger<PrefillCacheService>.Instance);
+        return platform switch
+        {
+            PrefillPlatform.Epic => new EpicPrefillDaemonService(NullLogger<EpicPrefillDaemonService>.Instance,
+                notifications, configuration, null!, state, fixture.History, cache, null!, null!,
+                new TestLancacheServerLocator(), new UnavailableContainerGatewayFactory(), services: services),
+            PrefillPlatform.Xbox => new XboxPrefillDaemonService(NullLogger<XboxPrefillDaemonService>.Instance,
+                notifications, configuration, null!, state, fixture.History, cache, null!, null!,
+                new TestLancacheServerLocator(), new UnavailableContainerGatewayFactory(), services: services),
+            PrefillPlatform.BattleNet => new BattleNetDaemonService(NullLogger<BattleNetDaemonService>.Instance,
+                notifications, configuration, null!, state, fixture.History, cache, null!,
+                new TestLancacheServerLocator(), new UnavailableContainerGatewayFactory(), services: services),
+            _ => new RiotDaemonService(NullLogger<RiotDaemonService>.Instance,
+                notifications, configuration, null!, state, fixture.History, cache, null!,
+                new TestLancacheServerLocator(), new UnavailableContainerGatewayFactory(), services: services)
+        };
+    }
+
     private static Task RaiseProgressAsync(RunFixture fixture, DaemonRun run, long sequence) =>
         DaemonTestMethods.InvokePrivateHandlerAsync(fixture.Daemon, "OnProgressChangeAsync", fixture.Session,
             new SocketPrefillProgress
@@ -1599,6 +3217,12 @@ public sealed class PrefillRunTests
                 DaemonInstanceId = run.DaemonInstanceId,
                 Sequence = sequence
             });
+
+    private static Task ReportAsync(RunFixture fixture, DaemonRun run, long bytes)
+    {
+        fixture.Client.Set(run, "downloading", bytes, "downloading");
+        return RaiseProgressAsync(fixture, run, fixture.Client.Pages[run.PrefillRunId].Operation.Sequence);
+    }
 
     private static ScriptedRunClient Script(RunFixture fixture)
     {
@@ -1632,6 +3256,14 @@ internal class ScriptedRunClient : RunClient
     /// <summary>Completed once a held Start has reached the daemon.</summary>
     public TaskCompletionSource PrefillEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public Func<Guid, Task>? AfterCancel { get; set; }
+    /// <summary>When set, a request count change waits for the daemon's answer until the test completes it.</summary>
+    public TaskCompletionSource? ConcurrencyHold { get; set; }
+    /// <summary>Completed once a held request count change has reached the daemon.</summary>
+    public TaskCompletionSource ChangeReached { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    /// <summary>When set, a stop waits until the test completes or cancels the hold, or the stop's own token ends.</summary>
+    public TaskCompletionSource? CancelHold { get; set; }
+    /// <summary>Completed once a held stop has reached the daemon.</summary>
+    public TaskCompletionSource StopReached { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public int Logouts { get; private set; }
 
     protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
@@ -1644,8 +3276,15 @@ internal class ScriptedRunClient : RunClient
             PrefillEntered.TrySetResult();
             return HeldAsync<PrefillResult>(admission, CancellationToken.None, targetMethod, args);
         }
+        if (targetMethod?.Name == nameof(IDaemonClient.CancelPrefillAsync) && CancelHold is { } stop)
+        {
+            StopReached.TrySetResult();
+            return HeldAsync<DaemonRunSnapshot>(stop, (CancellationToken)args![2]!, targetMethod, args);
+        }
         if (targetMethod?.Name == nameof(IDaemonClient.CancelPrefillAsync) && AfterCancel is { } after)
             return CancelThenAsync(after, targetMethod, args);
+        if (targetMethod?.Name == nameof(IDaemonClient.ChangeConcurrencyAsync) && ConcurrencyHold is { } change)
+            return HeldChangeAsync(change, targetMethod, args);
         if (targetMethod?.Name == nameof(IDaemonClient.LogoutWithReasonAsync))
         {
             Logouts++;
@@ -1658,6 +3297,13 @@ internal class ScriptedRunClient : RunClient
     {
         await hold.Task.WaitAsync(cancellationToken);
         return await (Task<T>)base.Invoke(method, args)!;
+    }
+
+    private async Task HeldChangeAsync(TaskCompletionSource hold, MethodInfo method, object?[]? args)
+    {
+        ChangeReached.TrySetResult();
+        await hold.Task;
+        await (Task)base.Invoke(method, args)!;
     }
 
     private async Task<DaemonRunSnapshot> CancelThenAsync(Func<Guid, Task> after, MethodInfo method, object?[]? args)
@@ -1700,6 +3346,14 @@ internal sealed class HookedDaemonLookup(SteamDaemonService daemon, Action<int> 
         onLookup(++_lookups);
         return daemon;
     }
+}
+
+/// <summary>Answers each daemon lookup with the listed daemon of that type, as the app's container does.</summary>
+internal sealed class DaemonLookup : IServiceProvider
+{
+    public List<PrefillDaemonServiceBase> Daemons { get; } = [];
+
+    public object? GetService(Type serviceType) => Daemons.FirstOrDefault(serviceType.IsInstanceOfType);
 }
 
 internal sealed class RunFixture : IAsyncDisposable
@@ -1804,6 +3458,14 @@ internal class RunClient : NullReturningProxy
     public List<Guid> Canceled { get; } = [];
     public int StartCount { get; private set; }
     public int StartLoginCalls { get; private set; }
+    public int MaxConcurrentRequests { get; set; } = 8;
+    public string[] ExtraFeatures { get; set; } = [];
+    /// <summary>Each request count the daemon accepted, in order.</summary>
+    public ConcurrentQueue<(Guid RunId, int MaxConcurrency)> ConcurrencyChanges { get; } = new();
+    /// <summary>How many of the next request count changes throw, as a torn-down stream does.</summary>
+    public int FailingConcurrencyChanges { get; set; }
+    public List<CachedAppInput>? StatusCachedApps { get; private set; }
+    public List<CachedDepotInput>? StatusCachedDepots { get; private set; }
 
     /// <summary>When set, a status read runs this instead of answering.</summary>
     public Func<Task<DaemonStatus?>>? StatusRead { get; set; }
@@ -1831,6 +3493,15 @@ internal class RunClient : NullReturningProxy
         ActiveOperations = [],
         RecentOperations = []
     };
+
+    /// <summary>The capabilities this daemon reports, with the request ceiling and extra features the test set.</summary>
+    public DaemonStatus Advertised()
+    {
+        var status = Capabilities(InstanceId);
+        status.MaxConcurrentRequests = MaxConcurrentRequests;
+        status.Features!.AddRange(ExtraFeatures);
+        return status;
+    }
 
     public void Set(DaemonRun run, string state, long bytes, string itemResult)
     {
@@ -1869,7 +3540,7 @@ internal class RunClient : NullReturningProxy
             if (StatusRead is not null) return StatusRead();
             if (Status is not null) return Task.FromResult<DaemonStatus?>(Status);
             if (Offline) return Task.FromResult<DaemonStatus?>(null);
-            var status = Capabilities(InstanceId);
+            var status = Advertised();
             status.ReadStamp = System.Diagnostics.Stopwatch.GetTimestamp();
             if (!OmitInventory)
             {
@@ -1936,6 +3607,22 @@ internal class RunClient : NullReturningProxy
                 Pages[canceled] = page;
             }
             return Task.FromResult(page.Operation);
+        }
+        if (targetMethod?.Name == nameof(IDaemonClient.ChangeConcurrencyAsync))
+        {
+            if (FailingConcurrencyChanges > 0)
+            {
+                FailingConcurrencyChanges--;
+                return Task.FromException(new ObjectDisposedException("daemon stream"));
+            }
+            ConcurrencyChanges.Enqueue(((Guid)args![0]!, (int)args[2]!));
+            return Task.CompletedTask;
+        }
+        if (targetMethod?.Name == nameof(IDaemonClient.GetSelectedAppsStatusAsync))
+        {
+            StatusCachedApps = (List<CachedAppInput>)args![1]!;
+            StatusCachedDepots = (List<CachedDepotInput>)args[2]!;
+            return Task.FromResult(new SelectedAppsStatus());
         }
         return base.Invoke(targetMethod, args);
     }

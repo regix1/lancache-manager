@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
-import { featureTree, inert } from './component-tree.mjs';
+import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import { ordersOf, translator } from './transpile-module.mjs';
 
 /**
@@ -18,20 +18,6 @@ const CARD = 'src/components/features/management/grafana/GrafanaEndpoints.tsx';
 const translate = translator('en');
 const RESET_LABEL = translate('management.grafana.metricsToggle.resetToDefault');
 const passthrough = ({ children }) => React.createElement(React.Fragment, null, children);
-
-/** The elements in a drawn tree that `matches` accepts. */
-const elementsIn = (node, matches) => {
-  const found = [];
-  const walk = (value) => {
-    if (Array.isArray(value)) value.forEach(walk);
-    else if (React.isValidElement(value)) {
-      if (matches(value)) found.push(value);
-      Object.values(value.props).forEach(walk);
-    }
-  };
-  walk(node);
-  return found;
-};
 
 const SECURED_IN_APP = {
   requiresAuthentication: true,
@@ -122,16 +108,14 @@ const mountCard = async () => {
   };
   const controls = () => {
     const drawn = tree();
-    const switches = elementsIn(drawn, (element) => element.type === ToggleSwitch);
-    const resets = elementsIn(
-      drawn,
+    const switches = elementsIn(drawn).filter((element) => element.type === ToggleSwitch);
+    const resets = elementsIn(drawn).filter(
       (element) =>
         element.type === Button &&
         (element.props.className === 'metrics-reset-button' ||
           element.props.children === RESET_LABEL)
     );
-    const sources = elementsIn(
-      drawn,
+    const sources = elementsIn(drawn).filter(
       (element) => element.type === 'p' && element.props.className === 'metrics-source-label'
     );
     assert.equal(switches.length, 1, `the card drew ${switches.length} switches`);

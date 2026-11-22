@@ -9,7 +9,8 @@ const reasonTranslationKeys: Readonly<Record<ClientHostnamesReason, string | nul
   noResolver: 'management.sections.clients.hostnames.reasonNoResolver',
   noRecords: 'management.sections.clients.hostnames.reasonNoRecords',
   resolverTimeout: 'management.sections.clients.hostnames.reasonResolverTimeout',
-  someUnnamed: 'management.sections.clients.hostnames.reasonSomeUnnamed',
+  // The status line and its help already say some addresses have no name and why.
+  someUnnamed: null,
   stillLooking: 'management.sections.clients.hostnames.reasonStillLooking',
   tooManyClients: 'management.sections.clients.hostnames.reasonTooManyClients'
 };

@@ -175,7 +175,7 @@ public class XboxEmptyTitleIdentityTests
         // picked up once the daemon contributes a real title.
         Assert.Null(download.GameName);
         Assert.Equal("wsus", download.Service);
-        Assert.Null(download.XboxProductId);
+        Assert.Null(download.XboxAppId);
     }
 
     [Fact]
@@ -205,14 +205,14 @@ public class XboxEmptyTitleIdentityTests
         var download = Assert.Single(await db.Downloads.ToListAsync());
         Assert.Equal("Halo Infinite", download.GameName);
         Assert.Equal("xbox", download.Service);
-        Assert.Equal("9NBLGGH537DL", download.XboxProductId);
+        Assert.Equal("9NBLGGH537DL", download.XboxAppId);
     }
 
     // -----------------------------------------------------------------------------------------
     // Recovery of a name that was wiped after the row had already been canonicalized to
     // Service = "xbox". A full Steam PICS scan and the SteamDepotMappings arm of the database reset
     // both clear GameName on every Downloads row, Xbox rows included. Such a row keeps its
-    // XboxProductId but the Rust detection queries only count a Download as a named game when
+    // XboxAppId but the Rust detection queries only count a Download as a named game when
     // GameName IS NOT NULL, so it has to be offered to the resolver again.
     // -----------------------------------------------------------------------------------------
 
@@ -225,7 +225,7 @@ public class XboxEmptyTitleIdentityTests
         {
             Service = "xbox",
             GameName = null,
-            XboxProductId = "C19N0723PHFL",
+            XboxAppId = "C19N0723PHFL",
             ClientIp = "10.0.0.5",
             StartTimeUtc = DateTime.UtcNow.AddMinutes(-10),
             EndTimeUtc = DateTime.UtcNow.AddMinutes(-5),
@@ -274,7 +274,7 @@ public class XboxEmptyTitleIdentityTests
         var download = Assert.Single(await db.Downloads.ToListAsync());
         Assert.Equal("Call of Duty®: Black Ops 4", download.GameName);
         Assert.Equal("xbox", download.Service);
-        Assert.Equal("C19N0723PHFL", download.XboxProductId);
+        Assert.Equal("C19N0723PHFL", download.XboxAppId);
     }
 
     [Fact]
@@ -332,7 +332,7 @@ public class XboxEmptyTitleIdentityTests
 
     // -----------------------------------------------------------------------------------------
     // The detection cache: a game with no Steam id, no Epic id and no name fails the named test,
-    // takes the Steam arm, and claims the GameAppId 0 slot - overwriting an unrelated App-0 row.
+    // takes the Steam arm, and claims the SteamAppId 0 slot - overwriting an unrelated App-0 row.
     // -----------------------------------------------------------------------------------------
 
     [Fact]
@@ -340,11 +340,14 @@ public class XboxEmptyTitleIdentityTests
     {
         var options = NewInMemoryOptions();
         var service = NewDataService(options);
+        var appZero = NewGame(0, "steam", "Steam App 0");
+        // Steam has no store column of its own; the Xbox one gives this result the key it needs to be saved.
+        appZero.XboxAppId = "0";
 
         await service.SaveGamesAsync(
             new List<GameCacheInfo>
             {
-                NewGame(0, "steam", "Steam App 0"),
+                appZero,
                 NewGame(0, "xbox", string.Empty)
             },
             incremental: false);
@@ -352,7 +355,7 @@ public class XboxEmptyTitleIdentityTests
         await using var db = new AppDbContext(options);
         var row = Assert.Single(await db.CachedGameDetections.ToListAsync());
 
-        // The blank Xbox row is dropped. Kept, it would take the same GameAppId 0 slot and flip
+        // The blank Xbox row is dropped. Kept, it would take the same SteamAppId 0 slot and flip
         // this row's service and sizes to its own.
         Assert.Equal("Steam App 0", row.GameName);
         Assert.Equal("steam", row.Service);
@@ -363,9 +366,11 @@ public class XboxEmptyTitleIdentityTests
     {
         var options = NewInMemoryOptions();
         var service = NewDataService(options);
+        var halo = NewGame(0, "xbox", "Halo Infinite");
+        halo.XboxAppId = "9NP1P1WFS0LB";
 
         await service.SaveGamesAsync(
-            new List<GameCacheInfo> { NewGame(0, "xbox", "Halo Infinite") },
+            new List<GameCacheInfo> { halo },
             incremental: false);
 
         await using var db = new AppDbContext(options);
@@ -377,7 +382,7 @@ public class XboxEmptyTitleIdentityTests
     private static GameCacheInfo NewGame(long appId, string service, string gameName)
         => new()
         {
-            GameAppId = appId,
+            SteamAppId = appId,
             GameName = gameName,
             Service = service,
             CacheFilesFound = 1,

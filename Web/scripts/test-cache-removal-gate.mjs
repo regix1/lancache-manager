@@ -142,17 +142,17 @@ const steamRun = (status) => ({
   id: 'r',
   type: 'game_removal',
   status,
-  details: { gameAppId: 570, gameName: 'Dota 2' }
+  details: { steamAppId: 570, gameName: 'Dota 2' }
 });
 
 test('an entity stays busy while its removal runs or unwinds, and not while it waits', async () => {
-  const dota = { kind: 'steamGame', gameAppId: 570 };
+  const dota = { kind: 'steamGame', steamAppId: 570 };
   assert.equal(await entityBusyFor(dota, [steamRun('running')]), true);
   assert.equal(await entityBusyFor(dota, [steamRun('canceling')]), true);
   // A waiting removal's record holds only the queue's park state: it names no game yet.
   assert.equal(await entityBusyFor(dota, [steamRun('waiting')]), false);
   assert.equal(
-    await entityBusyFor({ kind: 'steamGame', gameAppId: 440 }, [steamRun('running')]),
+    await entityBusyFor({ kind: 'steamGame', steamAppId: 440 }, [steamRun('running')]),
     false
   );
 });
@@ -165,9 +165,23 @@ const removal = (details, type = 'game_removal') => ({
 });
 
 test('removing a game marks only that game busy, never a same-named game on another service', async () => {
-  const diabloBlizzard = { kind: 'namedGame', service: 'blizzard', gameName: 'Diablo IV' };
-  const diabloXbox = { kind: 'namedGame', service: 'xboxlive', gameName: 'Diablo IV' };
-  const blizzardRemoval = removal({ gameName: 'Diablo IV', service: 'blizzard' });
+  const diabloBlizzard = {
+    kind: 'namedGame',
+    service: 'blizzard',
+    gameName: 'Diablo IV',
+    gameKey: 'fenris'
+  };
+  const diabloXbox = {
+    kind: 'namedGame',
+    service: 'xboxlive',
+    gameName: 'Diablo IV',
+    gameKey: '9P1'
+  };
+  const blizzardRemoval = removal({
+    gameName: 'Diablo IV',
+    service: 'blizzard',
+    gameKey: 'fenris'
+  });
   assert.equal(await entityBusyFor(diabloBlizzard, [blizzardRemoval]), true);
   assert.equal(await entityBusyFor(diabloXbox, [blizzardRemoval]), false);
   assert.equal(
@@ -182,27 +196,51 @@ test('removing a game marks only that game busy, never a same-named game on anot
   );
 
   // A Steam removal names no service; a named game of the same name stays idle.
-  const steamRemoval = removal({ gameAppId: 2344520, gameName: 'Diablo IV' });
+  const steamRemoval = removal({ steamAppId: 2344520, gameName: 'Diablo IV' });
   assert.equal(await entityBusyFor(diabloBlizzard, [steamRemoval]), false);
   assert.equal(await entityBusyFor(diabloXbox, [steamRemoval]), false);
 
-  // An Epic game without an Epic id is matched by name only against an Epic run.
-  const fortnite = { kind: 'epicGame', gameName: 'Fortnite' };
-  const xboxFortnite = removal({ gameName: 'Fortnite', service: 'xboxlive' });
-  assert.equal(await entityBusyFor(fortnite, [xboxFortnite]), false);
+  // An Epic game matches only a run of its own Epic id.
+  const fortnite = { kind: 'epicGame', epicAppId: 'fn', gameName: 'Fortnite' };
+  const xboxFortnite = removal({ gameName: 'Fortnite', service: 'xboxlive', gameKey: '9P2' });
   assert.equal(
-    await entityBusyFor({ ...fortnite, epicAppId: 'abc' }, [xboxFortnite]),
+    await entityBusyFor(fortnite, [xboxFortnite]),
     false,
-    'a run with no Epic id falls back to the name, and it names another service'
+    'a run with no Epic id matches no Epic card'
   );
-  const epicFortnite = removal({ gameName: 'Fortnite', service: 'epicgames' });
+  const epicFortnite = removal({ gameName: 'Fortnite', service: 'epicgames', epicAppId: 'fn' });
   assert.equal(await entityBusyFor(fortnite, [epicFortnite]), true);
   assert.equal(
-    await entityBusyFor({ kind: 'namedGame', service: 'xboxlive', gameName: 'Fortnite' }, [
-      epicFortnite
+    await entityBusyFor(
+      { kind: 'namedGame', service: 'xboxlive', gameName: 'Fortnite', gameKey: '9P2' },
+      [epicFortnite]
+    ),
+    false
+  );
+  // An Epic card without an Epic id matches nothing, even an Epic run of the same title.
+  assert.equal(
+    await entityBusyFor({ kind: 'epicGame', gameName: 'Fortnite' }, [
+      removal({ gameName: 'Fortnite', service: 'epicgames' })
     ]),
     false
   );
+});
+
+const halo1 = { kind: 'namedGame', service: 'xboxlive', gameName: 'Halo', gameKey: '9N1' };
+const halo2 = { kind: 'namedGame', service: 'xboxlive', gameName: 'Halo', gameKey: '9N2' };
+
+test('removing one of two same-titled editions marks only that edition busy, by its key', async () => {
+  const keyed = removal({ gameName: 'Halo', service: 'xboxlive', gameKey: '9N1' });
+  assert.equal(await entityBusyFor(halo1, [keyed]), true);
+  assert.equal(await entityBusyFor(halo2, [keyed]), false);
+  assert.equal(
+    await entityBusyFor({ ...halo1, service: 'blizzard' }, [keyed]),
+    false,
+    'the same key on another service is another game'
+  );
+
+  // A card without a key matches no run, even one of its title and service.
+  assert.equal(await entityBusyFor({ ...halo1, gameKey: null }, [keyed]), false);
 });
 
 test('a service stays busy while its removal runs, from the service name the run carries', async () => {
@@ -225,7 +263,7 @@ test('a game removal event puts its service on the card only when it names one',
   const entry = entryFor('game_removal');
   const event = {
     operationId: 'op',
-    gameAppId: null,
+    steamAppId: null,
     epicAppId: null,
     gameName: 'Diablo IV',
     stageKey: 'signalr.namedRemove.starting',
@@ -236,7 +274,44 @@ test('a game removal event puts its service on the card only when it names one',
   assert.equal(entry.progress.getDetails({ ...event, service: 'blizzard' }).service, 'blizzard');
   // The Steam route sends a null service.
   for (const getDetails of [entry.started.getDetails, entry.progress.getDetails])
-    assert.equal('service' in getDetails({ ...event, gameAppId: 570, service: null }), false);
+    assert.equal('service' in getDetails({ ...event, steamAppId: 570, service: null }), false);
+});
+
+test('a game removal event puts the game key on the card only when it carries one', () => {
+  const entry = entryFor('game_removal');
+  const event = {
+    operationId: 'op',
+    steamAppId: null,
+    epicAppId: null,
+    gameName: 'Halo',
+    service: 'xboxlive',
+    stageKey: 'signalr.namedRemove.starting',
+    timestamp: '2026-11-17T10:00:00Z',
+    percentComplete: 10
+  };
+  for (const getDetails of [entry.started.getDetails, entry.progress.getDetails]) {
+    assert.equal(getDetails({ ...event, gameKey: '9N1' }).gameKey, '9N1');
+    // The live event sends a missing key as null; an older server omits the field.
+    assert.equal('gameKey' in getDetails({ ...event, gameKey: null }), false);
+    assert.equal('gameKey' in getDetails(event), false);
+  }
+});
+
+test('a removal first seen through a progress event marks only its own edition busy', async () => {
+  const run = removal(
+    entryFor('game_removal').progress.getDetails({
+      operationId: 'op',
+      steamAppId: null,
+      epicAppId: null,
+      gameName: 'Halo',
+      service: 'xboxlive',
+      gameKey: '9N1',
+      stageKey: 'signalr.namedRemove.starting',
+      percentComplete: 10
+    })
+  );
+  assert.equal(await entityBusyFor(halo1, [run]), true);
+  assert.equal(await entityBusyFor(halo2, [run]), false);
 });
 
 test('removing a game evicted data marks only that game busy; a whole service marks its card', async () => {
@@ -247,14 +322,28 @@ test('removing a game evicted data marks only that game busy; a whole service ma
     details: entryFor('eviction_removal').started.getDetails({ operationId: 'op', ...event })
   });
 
-  const named = started({ context: { scope: 'Named', key: 'blizzard' }, gameName: 'Diablo IV' });
+  const named = started({
+    context: { scope: 'Named', key: 'blizzard' },
+    gameName: 'Diablo IV',
+    gameKey: 'fenris'
+  });
   assert.equal(named.details.service, 'blizzard');
   for (const [identifier, busy] of [
-    [{ kind: 'namedGame', service: 'blizzard', gameName: 'Diablo IV' }, true],
-    [{ kind: 'namedGame', service: 'xboxlive', gameName: 'Diablo IV' }, false],
+    [{ kind: 'namedGame', service: 'blizzard', gameName: 'Diablo IV', gameKey: 'fenris' }, true],
+    [{ kind: 'namedGame', service: 'xboxlive', gameName: 'Diablo IV', gameKey: 'fenris' }, false],
     [{ kind: 'service', service: 'blizzard' }, false]
   ])
     assert.equal(await entityBusyFor(identifier, [named]), busy, JSON.stringify(identifier));
+
+  // Two Xbox editions share a title: the removal's key picks one.
+  const haloEvicted = started({
+    context: { scope: 'Named', key: 'xboxlive' },
+    gameName: 'Halo',
+    gameKey: '9N1'
+  });
+  assert.equal(haloEvicted.details.gameKey, '9N1');
+  assert.equal(await entityBusyFor(halo1, [haloEvicted]), true);
+  assert.equal(await entityBusyFor(halo2, [haloEvicted]), false);
 
   const epic = started({
     context: { scope: 'Epic', key: 'abc' },
@@ -264,8 +353,8 @@ test('removing a game evicted data marks only that game busy; a whole service ma
   assert.equal(epic.details.service, 'epicgames');
   for (const [identifier, busy] of [
     [{ kind: 'epicGame', epicAppId: 'abc' }, true],
-    [{ kind: 'epicGame', gameName: 'Fortnite' }, true],
-    [{ kind: 'namedGame', service: 'xboxlive', gameName: 'Fortnite' }, false],
+    [{ kind: 'epicGame', gameName: 'Fortnite' }, false],
+    [{ kind: 'namedGame', service: 'xboxlive', gameName: 'Fortnite', gameKey: '9P2' }, false],
     [{ kind: 'service', service: 'epicgames' }, false]
   ])
     assert.equal(await entityBusyFor(identifier, [epic]), busy, JSON.stringify(identifier));
@@ -274,9 +363,17 @@ test('removing a game evicted data marks only that game busy; a whole service ma
   const service = started({ context: { scope: 'Service', key: 'blizzard' }, gameName: null });
   for (const [identifier, busy] of [
     [{ kind: 'service', service: 'blizzard' }, true],
-    [{ kind: 'namedGame', service: 'blizzard', gameName: 'Diablo IV' }, false]
+    [{ kind: 'namedGame', service: 'blizzard', gameName: 'Diablo IV', gameKey: 'fenris' }, false]
   ])
     assert.equal(await entityBusyFor(identifier, [service]), busy, JSON.stringify(identifier));
+
+  // The eviction start event sends the Steam id as a string; the run row holds it as a number.
+  const steam = started({
+    context: { scope: 'steam', key: '570' },
+    steamAppId: '570',
+    gameName: 'Dota 2'
+  });
+  assert.equal(await entityBusyFor({ kind: 'steamGame', steamAppId: 570 }, [steam]), true);
 });
 
 test('the log row that shows a spinner is the service the running log removal names', () => {

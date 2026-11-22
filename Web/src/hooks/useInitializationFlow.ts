@@ -4,6 +4,7 @@ import ApiService from '@services/api.service';
 import { useSetupStatus } from '@contexts/useSetupStatus';
 import { useAuth } from '@contexts/useAuth';
 import { isAdminAccountRequired } from '@utils/adminAccountSetup';
+import type { FailureAttempt } from '@utils/failureAttempt';
 import { storage } from '@utils/storage';
 import { useErrorHandler } from './useErrorHandler';
 import type { SetupStatus } from '@contexts/SetupStatusContext.types';
@@ -46,7 +47,7 @@ interface UseInitializationFlowResult {
   dataSourceChoice: DataSourceChoice;
   completedPlatforms: CompletedPlatforms;
 
-  syncError: string | null;
+  syncError: FailureAttempt | null;
   isCheckingAuth: boolean;
 
   // Step-specific state

@@ -37,6 +37,7 @@ import { useConfig } from '@contexts/useConfig';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import ApiService from '@services/api.service';
 import { getErrorMessage, isAbortError } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useNotifications } from '@contexts/notifications';
 import { useErrorHandler } from '@/hooks/useErrorHandler';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
@@ -86,6 +87,7 @@ import type { GameCacheInfo, ServiceCacheInfo, OrphanedDownloadGroup } from '../
 import { FAILED_TO_REMOVE_GAME_I18N_KEY } from '@contexts/notifications/constants';
 import { getNginxReopenGate, getNginxReopenGateForEntities } from '@utils/nginxReopenAvailability';
 import { isCardDiskActionBlocked, resolveCardNotice } from '@utils/cardDirectoryNotice';
+import { detectionGameKey } from '@utils/gameDetection';
 import { useSectionExpanded } from '@hooks/useSectionExpanded';
 
 // Adapts the combined evicted selection set (prefixed keyspace) into the raw-keyed
@@ -326,7 +328,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
   // it fades.
   const shownEvicted = useHeldValue(evictedTarget);
   const [evictedConfirming, setEvictedConfirming] = useState(false);
-  const [evictedError, setEvictedError] = useState<string | null>(null);
+  const [evictedError, setEvictedError] = useState<FailureAttempt | null>(null);
   const shownEvictedCount = shownEvicted?.evicted_downloads_count ?? 0;
   const shownEvictedBytes = shownEvicted?.evicted_bytes ?? 0;
 
@@ -372,7 +374,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
   // re-runs the fetchEvictedItems effect above.
   const [showRemoveAllConfirm, setShowRemoveAllConfirm] = useState(false);
   const [removeAllRunning, setRemoveAllRunning] = useState(false);
-  const [removeAllEvictedError, setRemoveAllEvictedError] = useState<string | null>(null);
+  const [removeAllEvictedError, setRemoveAllEvictedError] = useState<FailureAttempt | null>(null);
   const handleRemoveAllEvicted = useCallback(async () => {
     if (removeAllRunning) return;
     if (
@@ -391,7 +393,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
       await ApiService.removeAllEvicted();
       setShowRemoveAllConfirm(false);
     } catch (err: unknown) {
-      setRemoveAllEvictedError(getErrorMessage(err));
+      setRemoveAllEvictedError(failedAttempt(getErrorMessage(err)));
     } finally {
       // The eviction_removal run owns busy-tracking from here
       // (isAnyEvictedRemovalRunning); the local flag only covers the kick-off.
@@ -419,24 +421,28 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
       } else {
         const classified = classifyGameFromCacheInfo(target);
         if (classified.kind === 'epicGame' && !target.epic_app_id) {
-          setEvictedError(t(FAILED_TO_REMOVE_GAME_I18N_KEY));
+          setEvictedError(failedAttempt(t(FAILED_TO_REMOVE_GAME_I18N_KEY)));
           return;
         }
         removalTargetRef.current =
           classified.kind === 'epicGame'
-            ? {
-                epicAppId: target.epic_app_id ?? undefined,
-                gameName: target.game_name
-              }
+            ? { epicAppId: target.epic_app_id ?? undefined }
             : classified.kind === 'namedGame'
-              ? { gameName: classified.gameName, serviceName: classified.service }
-              : { gameAppId: target.game_app_id };
+              ? {
+                  serviceName: classified.service,
+                  gameKey: classified.gameKey ?? undefined
+                }
+              : { steamAppId: target.steam_app_id };
         if (classified.kind === 'epicGame') {
           await ApiService.removeEvictedForEpicGame(target.epic_app_id!);
         } else if (classified.kind === 'namedGame') {
-          await ApiService.removeEvictedForNamedGame(target.service!, target.game_name);
+          await ApiService.removeEvictedForNamedGame(
+            target.service!,
+            target.game_name,
+            classified.gameKey
+          );
         } else {
-          await ApiService.removeEvictedForGame(target.game_app_id);
+          await ApiService.removeEvictedForGame(target.steam_app_id);
         }
       }
       setEvictedTarget((current) => (current === target ? null : current));
@@ -444,7 +450,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
     } catch (err: unknown) {
       // No removal started, so no completion will prune this target.
       removalTargetRef.current = null;
-      setEvictedError(getErrorMessage(err));
+      setEvictedError(failedAttempt(getErrorMessage(err)));
     } finally {
       setEvictedConfirming(false);
     }
@@ -515,7 +521,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
   const [orphanedRetrying, setOrphanedRetrying] = useState(false);
   const [removingOrphaned, setRemovingOrphaned] = useState(false);
   const [confirmRemoveOrphaned, setConfirmRemoveOrphaned] = useState(false);
-  const [removeOrphanedError, setRemoveOrphanedError] = useState<string | null>(null);
+  const [removeOrphanedError, setRemoveOrphanedError] = useState<FailureAttempt | null>(null);
   const orphanedSelection: SelectionSet<string> = useSelectionSet<string>();
 
   // Kick-off flag for the "Remove Selected" evicted batch, kept separate from the
@@ -695,7 +701,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
       onDataRefresh();
     } catch (err: unknown) {
       // The dialog stays open, so the failure shows beside the removal the person confirmed.
-      setRemoveOrphanedError(getErrorMessage(err));
+      setRemoveOrphanedError(failedAttempt(getErrorMessage(err)));
     } finally {
       setRemovingOrphaned(false);
     }
@@ -785,6 +791,19 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
     await performEvictionSave();
     setShowRemoveConfirm(false);
   };
+
+  // A mode saved in another browser becomes the saved mode here. An unsaved choice on the radio
+  // stays, so the Save bar now compares it against the mode in force.
+  useEffect(() => {
+    const handler = (detail: EvictionSettingsChangedDetail): void => {
+      setSavedEvictionMode(detail.evictedDataMode);
+      if (!isEvictionDirty) setEvictionMode(detail.evictedDataMode);
+    };
+    on('EvictionSettingsChanged', handler);
+    return () => {
+      off('EvictionSettingsChanged', handler);
+    };
+  }, [on, off, isEvictionDirty]);
 
   // A dropped socket can swallow a scan/clear completion event; refresh the data when the
   // connection returns.
@@ -1360,8 +1379,12 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
           </Alert>
         )}
         {removeOrphanedError !== null && (
-          <Alert color="error" title={t('management.sections.data.orphanedDownloadsRemoveFailed')}>
-            {removeOrphanedError}
+          <Alert
+            color="error"
+            title={t('management.sections.data.orphanedDownloadsRemoveFailed')}
+            key={removeOrphanedError.attempt}
+          >
+            {removeOrphanedError.text}
           </Alert>
         )}
       </ConfirmationModal>
@@ -1384,8 +1407,12 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
           <p className="text-sm">{t('management.sections.data.evictionRemoveAllConfirmWarning')}</p>
         </Alert>
         {removeAllEvictedError !== null && (
-          <Alert color="error" title={t('management.sections.data.removeAllEvictedFailed')}>
-            {removeAllEvictedError}
+          <Alert
+            color="error"
+            title={t('management.sections.data.removeAllEvictedFailed')}
+            key={removeAllEvictedError.attempt}
+          >
+            {removeAllEvictedError.text}
           </Alert>
         )}
       </ConfirmationModal>
@@ -1419,13 +1446,21 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
         descriptionOverride={
           shownEvicted === null
             ? undefined
-            : t('modals.cacheRemoval.confirmEvicted', {
-                name:
-                  'service_name' in shownEvicted
-                    ? shownEvicted.service_name
-                    : shownEvicted.game_name,
-                count: shownEvictedCount
-              })
+            : 'service_name' in shownEvicted
+              ? t('modals.cacheRemoval.confirmEvicted', {
+                  name: shownEvicted.service_name,
+                  count: shownEvictedCount
+                })
+              : detectionGameKey(shownEvicted)
+                ? t('modals.cacheRemoval.confirmEvictedKeyed', {
+                    name: shownEvicted.game_name,
+                    gameKey: detectionGameKey(shownEvicted),
+                    count: shownEvictedCount
+                  })
+                : t('modals.cacheRemoval.confirmEvicted', {
+                    name: shownEvicted.game_name,
+                    count: shownEvictedCount
+                  })
         }
         evictedCount={shownEvictedCount}
         evictedBytes={shownEvictedBytes}

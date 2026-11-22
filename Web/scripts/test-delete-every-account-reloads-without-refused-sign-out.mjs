@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import typescript from 'typescript';
-import React from 'react';
 import {
   mountAuthWindow,
   signOutNotice,
   signedInAnswer,
   unmountAuthWindow
 } from './auth-provider-window.mjs';
-import { make, parseSource } from './transpile-module.mjs';
+import { elementsIn, inert as stub } from './component-tree.mjs';
+import { mountSignInPane } from './sign-in-pane.mjs';
 
 /**
  * With authentication on, the owner deletes every account from the Sign-in pane. The delete ends
@@ -18,77 +17,27 @@ import { make, parseSource } from './transpile-module.mjs';
  * the toast is false: after the reload the window is signed out. A delete that succeeded must reload
  * the page with no refused sign-out and no sign-out toast.
  *
- * The shipped pane runs on a small hook store, following the one in
- * `test-sign-in-wizard-closes-with-fade.mjs`, over the shipped auth provider and auth service from
- * `auth-provider-window.mjs`, so the pane's sign-out reaches the real service and its toasts. The
- * server answers the delete 200 and a sign-out 400, as it does after the delete.
+ * The shipped pane runs on the shared hook store (`sign-in-pane.mjs`), over the shipped auth
+ * provider and auth service from `auth-provider-window.mjs`, so the pane's sign-out reaches the
+ * real service and its toasts. The server answers the delete 200 and a sign-out 400, as it does
+ * after the delete.
  */
 
-const COMPONENT = 'src/components/features/user/SignInPane.tsx';
 const WIPE_URL = '/api/accounts/wipe';
 const LOGOUT_URL = '/api/auth/logout';
-
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-/** Every name the pane imports, so a stub stands in for any the test does not bind itself. */
-const importedNames = parseSource(COMPONENT)
-  .statements.filter(typescript.isImportDeclaration)
-  .flatMap((declaration) => {
-    const clause = declaration.importClause;
-    if (!clause || clause.isTypeOnly) return [];
-    const names = clause.name ? [clause.name.text] : [];
-    const bindings = clause.namedBindings;
-    if (bindings && typescript.isNamedImports(bindings))
-      names.push(
-        ...bindings.elements
-          .filter((element) => !element.isTypeOnly)
-          .map((element) => element.name.text)
-      );
-    return names;
-  });
 
 const ConfirmationModal = stub('ConfirmationModal');
 
 /**
- * The shipped pane on its own hook store, reading the provider through `auth`.
+ * The shipped pane, reading the provider through `auth`.
  *
  * @param {() => Record<string, unknown>} auth What the provider hands the app now.
  * @returns {{ wipeDialog: () => Record<string, unknown> }} The props of the delete-every-account
  *   dialog as the pane draws it now.
  */
 const mountPane = (auth) => {
-  const slots = [];
-  let cursor = 0;
-  const hooks = {
-    useState: (initial) => {
-      const slot = (slots[cursor++] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    }
-  };
-  const Pane = make(COMPONENT, 'SignInPane', {
-    ...Object.fromEntries(importedNames.map((name) => [name, stub(name)])),
-    React: { ...React, ...hooks },
-    ...hooks,
+  const { drawOnce } = mountSignInPane(auth, {
     ConfirmationModal,
-    useTranslation: () => ({ t: (key) => key }),
-    useErrorHandler: () => ({ notifyError: () => undefined }),
-    useHeldValue: (value) => value,
-    useAuth: auth,
-    usesOidc: () => false,
-    getErrorMessage: (error) => String(error),
-    API_BASE: '/api',
     ApiService: {
       getJsonFetchOptions: (_body, init) => init,
       handleResponse: async (response) => {
@@ -99,19 +48,13 @@ const mountPane = (auth) => {
   });
 
   const wipeDialog = () => {
-    cursor = 0;
-    const found = [];
-    const walk = (node) => {
-      if (Array.isArray(node)) {
-        node.forEach(walk);
-        return;
-      }
-      if (!React.isValidElement(node)) return;
-      if (node.type === ConfirmationModal && node.props.title === 'user.accounts.confirm.wipeTitle')
-        found.push(node.props);
-      Object.values(node.props).forEach(walk);
-    };
-    walk(Pane({}));
+    const found = elementsIn(drawOnce())
+      .filter(
+        (element) =>
+          element.type === ConfirmationModal &&
+          element.props.title === 'user.accounts.confirm.wipeTitle'
+      )
+      .map((element) => element.props);
     assert.equal(found.length, 1, 'the Sign-in pane draws no delete-every-account dialog');
     return found[0];
   };

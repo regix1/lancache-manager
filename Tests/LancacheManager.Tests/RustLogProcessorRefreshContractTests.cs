@@ -6,9 +6,9 @@ namespace LancacheManager.Tests;
 
 /// <summary>
 /// Locks the committed-boundary DownloadsRefresh contract: the original run fires only when a
-/// valid terminal checkpoint proves committed rows, it precedes every post-pass, the auto-tag
-/// pass emits its own conditional refresh, and every emission awaits NotifyAllAsync so cache
-/// invalidation precedes the hub send. OperationStateService owns the abnormal recovery refresh.
+/// valid terminal checkpoint proves committed rows, it precedes every post-pass, and every
+/// emission awaits NotifyAllAsync so cache invalidation precedes the hub send.
+/// OperationStateService owns the abnormal recovery refresh.
 /// </summary>
 public sealed class RustLogProcessorRefreshContractTests
 {
@@ -119,14 +119,12 @@ public sealed class RustLogProcessorRefreshContractTests
         var source = ReadSource("Infrastructure", "Services", "Rust", "RustLogProcessorService.cs");
 
         var committedEmit = source.IndexOf("await NotifyCommittedDownloadsAsync(finalProgress);", StringComparison.Ordinal);
-        var autoTag = source.IndexOf("await AutoTagNewDownloadsAsync();", StringComparison.Ordinal);
         var epicResolve = source.IndexOf("epicMappingService.ResolveDownloadsAsync()", StringComparison.Ordinal);
         var blizzardResolve = source.IndexOf("battleNetMappingService.ResolveDownloadsAsync(", StringComparison.Ordinal);
         var xboxResolve = source.IndexOf("xboxMappingService.ResolveDownloadsAsync()", StringComparison.Ordinal);
 
         Assert.True(committedEmit >= 0, "committed-boundary emit call site is missing");
-        Assert.True(autoTag > committedEmit, "auto-tag must run after the committed-boundary refresh");
-        Assert.True(epicResolve > autoTag, "Epic resolve must run after auto-tag");
+        Assert.True(epicResolve > committedEmit, "Epic resolve must run after the committed-boundary refresh");
         Assert.True(blizzardResolve > epicResolve, "Blizzard resolve must run after Epic");
         Assert.True(xboxResolve > blizzardResolve, "Xbox resolve must run after Blizzard");
 
@@ -138,21 +136,6 @@ public sealed class RustLogProcessorRefreshContractTests
     }
 
     [Fact]
-    public void AutoTagReturnsCountAndEmitsConditionalRefresh()
-    {
-        var source = ReadSource("Infrastructure", "Services", "Rust", "RustLogProcessorService.cs");
-
-        var methodStart = source.IndexOf("private async Task<int> AutoTagNewDownloadsAsync()", StringComparison.Ordinal);
-        Assert.True(methodStart >= 0, "AutoTagNewDownloadsAsync must return the tagged count");
-
-        var body = source[methodStart..];
-        var conditional = body.IndexOf("taggedCount > 0", StringComparison.Ordinal);
-        var refresh = body.IndexOf("NotifyAllAsync(SignalREvents.DownloadsRefresh", StringComparison.Ordinal);
-        Assert.True(conditional >= 0, "auto-tag refresh must be gated on a positive tag count");
-        Assert.True(refresh > conditional, "auto-tag refresh must sit inside the positive-count branch");
-    }
-
-    [Fact]
     public void ProcessorEmitsDownloadsRefreshOnlyViaAwaitedNotifyAllAsync()
     {
         var source = ReadSource("Infrastructure", "Services", "Rust", "RustLogProcessorService.cs");
@@ -161,7 +144,7 @@ public sealed class RustLogProcessorRefreshContractTests
         // hub send, so it can serve a refetch a stale batch. It must never appear here.
         Assert.DoesNotContain("NotifyAllFireAndForget", source, StringComparison.Ordinal);
 
-        Assert.Equal(2, CountOccurrences(source, "NotifyAllAsync(SignalREvents.DownloadsRefresh"));
+        Assert.Equal(1, CountOccurrences(source, "NotifyAllAsync(SignalREvents.DownloadsRefresh"));
     }
 
     [Fact]

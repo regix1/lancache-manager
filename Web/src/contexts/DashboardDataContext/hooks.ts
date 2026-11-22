@@ -108,7 +108,7 @@ export const useDownloads = (): {
 
 export const useGameDetection = (): {
   detectionLookup: Map<number, GameDetectionSummary> | null;
-  detectionByName: Map<string, GameDetectionSummary> | null;
+  detectionByKey: Map<string, GameDetectionSummary> | null;
   detectionByService: Map<
     string,
     { service_name: string; cache_files_found: number; total_size_bytes: number }
@@ -120,7 +120,7 @@ export const useGameDetection = (): {
   const context = useDashboardDataContext();
   return {
     detectionLookup: context.gameDetectionLookup,
-    detectionByName: context.gameDetectionByName,
+    detectionByKey: context.gameDetectionByKey,
     detectionByService: context.gameDetectionByService,
     gameDetectionData: context.gameDetectionData,
     isLoading: context.loading,

@@ -12,14 +12,16 @@ import { compileToUrl, make, moduleUrl } from './transpile-module.mjs';
  * handling from firing when a control inside it has focus.
  */
 
-const UserListRow = make('src/components/features/user/UserListRow.tsx', 'UserListRow', {
+const ListRow = make('src/components/common/ListRow.tsx', 'ListRow', {
   React,
-  ChevronRight: () => null
+  ChevronRight: () => null,
+  useIsDesktop: () => true,
+  Tooltip: ({ children }) => children
 });
 
 const renderRow = (props) =>
   renderToStaticMarkup(
-    React.createElement(UserListRow, {
+    React.createElement(ListRow, {
       lead: React.createElement('span', null, 'lead'),
       title: 'alice',
       selected: false,
@@ -44,8 +46,8 @@ test('a Users list row is one button with no button inside it', () => {
 });
 
 test('a Users list row with no line renders no line element', () => {
-  assert.doesNotMatch(renderRow({ line: null }), /users-row__line/);
-  assert.match(renderRow({ line: 'Firefox on Windows' }), /users-row__line/);
+  assert.doesNotMatch(renderRow({ line: null }), /list-row__line/);
+  assert.match(renderRow({ line: 'Firefox on Windows' }), /list-row__line/);
 });
 
 // Answers `closest` for the selectors the row guard uses: a tag name, or one or more attribute

@@ -116,15 +116,16 @@ public class SessionService
             return null;
         }
 
-        var (rawToken, session) = await PersistAdminSessionAsync(httpContext, account);
+        var (rawToken, session) = await PersistAdminSessionAsync(
+            httpContext, account, account is null ? null : SignInMethod.Password);
 
         _logger.LogInformation("Created admin session {SessionId} for IP {IP}", session.Id, session.IpAddress);
         return (rawToken, session);
     }
 
     public Task<(string RawToken, UserSession Session)> CreateAccountSessionAsync(
-        HttpContext httpContext, UserAccount account)
-        => PersistAdminSessionAsync(httpContext, account);
+        HttpContext httpContext, UserAccount account, SignInMethod method = SignInMethod.Password)
+        => PersistAdminSessionAsync(httpContext, account, method);
 
     /// <summary>
     /// Writes one admin session row and reports its presence. The three callers differ only in what they
@@ -136,7 +137,7 @@ public class SessionService
     /// the key-only sign-in are.
     /// </summary>
     private async Task<(string RawToken, UserSession Session)> PersistAdminSessionAsync(
-        HttpContext httpContext, UserAccount? account = null)
+        HttpContext httpContext, UserAccount? account = null, SignInMethod? method = null)
     {
         var (rawToken, tokenHash) = GenerateSessionToken();
 
@@ -151,7 +152,8 @@ public class SessionService
             CreatedAtUtc = DateTime.UtcNow,
             ExpiresAtUtc = _adminNeverExpiresUtc,
             LastSeenAtUtc = DateTime.UtcNow,
-            IsRevoked = false
+            IsRevoked = false,
+            SignInMethod = method
         };
 
         using var context = _dbContextFactory.CreateDbContext();
@@ -769,10 +771,10 @@ public class SessionService
     }
 
     /// <summary>
-    /// Ends the session a browser held once a sign-in has set a new session cookie over it. No browser
-    /// holds the old cookie any more and an account holder's session never expires, so nothing else
-    /// would end it. Called only after the new cookie is set, so a sign-in that fails leaves the person
-    /// signed in. A guest is not ended here: every sign-in ends it through <see cref="EndGuestSessionAsync"/>
+    /// Ends the session a browser held, before a sign-in sets its new session cookie over it. No browser
+    /// will hold the old cookie any more and an account holder's session never expires, so nothing else
+    /// would end it. Called only after every other step of the sign-in that can fail, and before the cookie, so a
+    /// sign-in that fails leaves the person signed in on the session they held. A guest is not ended here: every sign-in ends it through <see cref="EndGuestSessionAsync"/>
     /// first, which also stops its prefill. The shared session used while authentication is off is every
     /// anonymous caller's, so it is never the one replaced. The ended session's prefill stops with it,
     /// since no page can reach it any more.
@@ -796,6 +798,23 @@ public class SessionService
         if (!stopped.Success)
             _logger.LogWarning("Session {SessionId} was replaced by a new sign-in in this browser, but prefill cleanup is incomplete: {FailedSessions} sessions and {PendingStarts} starts remain",
                 replaced.Id, stopped.FailedSessions, stopped.PendingStarts);
+    }
+
+    /// <summary>
+    /// Revokes a session a sign-in made but could not hand to the browser because a later step failed: without its
+    /// cookie no browser could ever use or end it. The sign-in's own failure is the one reported, so a failed revoke
+    /// is only logged.
+    /// </summary>
+    public async Task TakeBackSessionAsync(Guid sessionId)
+    {
+        try
+        {
+            await RevokeSessionAsync(sessionId);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not take back session {SessionId} after a failed sign-in step", sessionId);
+        }
     }
 
     /// <summary>
@@ -871,6 +890,52 @@ public class SessionService
             .Select(s => s.Id)
             .ToListAsync();
 
+        var revoked = await EndSessionsAsync(sessionIds, requestServices, "Account sessions revoked");
+
+        _logger.LogInformation("Revoked {Count} sessions for account {AccountId}", revoked, accountId);
+        return revoked;
+    }
+
+    /// <summary>
+    /// Ends every live account session the current sign-in mode refuses, after the mode changed: a
+    /// password session unless the mode uses passwords or the account is the primary administrator, who
+    /// may always sign in with a password, and a single sign-on session unless the mode uses single
+    /// sign-on or the account is the primary administrator while a login has an owner subject, the rule
+    /// that lets the owner start single sign-on in a password mode. A session with no recorded sign-in
+    /// method was created before the method was stored and is kept. <paramref name="keepSessionId"/>
+    /// names the session that saved the change, which stays signed in.
+    /// </summary>
+    public async Task<int> EndSessionsTheModeRefusesAsync(AccessService access, IServiceProvider requestServices, Guid? keepSessionId)
+    {
+        var now = DateTime.UtcNow;
+        using var context = _dbContextFactory.CreateDbContext();
+        var sessions = await context.UserSessions
+            .Where(s => s.AccountId != null
+                && s.SignInMethod != null
+                && !s.IsRevoked
+                && s.ExpiresAtUtc > now
+                && (keepSessionId == null || s.Id != keepSessionId))
+            .Join(context.UserAccounts, s => s.AccountId, a => (Guid?)a.Id, (s, a) => new { s.Id, s.SignInMethod, Account = a })
+            .ToListAsync();
+
+        var refused = sessions
+            .Where(row => row.SignInMethod == SignInMethod.Password
+                ? !access.UsesPassword() && !access.AllowsOwnerPassword(row.Account)
+                : !access.UsesOidc() && !(row.Account.IsMainAdmin && access.HasOidcOwner()))
+            .Select(row => row.Id)
+            .ToList();
+
+        var ended = await EndSessionsAsync(refused, requestServices, "Sign-in mode changed");
+        if (ended > 0)
+        {
+            _logger.LogInformation("Ended {Count} sessions the new sign-in mode refuses", ended);
+        }
+        return ended;
+    }
+
+    /// <summary>Revokes each session and stops the prefill it started. Returns how many were revoked.</summary>
+    private async Task<int> EndSessionsAsync(IReadOnlyList<Guid> sessionIds, IServiceProvider requestServices, string reason)
+    {
         // Each id goes through the single revoke path rather than a bulk update, so every one of these
         // sessions is logged and has its presence cleared exactly as a hand-revoked session is. A row
         // deleted between the two queries - ClearAllSessionsAsync empties the table when the API key is
@@ -887,15 +952,14 @@ public class SessionService
         // After the revokes, so a prefill start still finishing for one of these sessions finds it revoked and ends itself.
         var daemons = PrefillDaemonServiceBase.ResolveAllDaemons(requestServices).ToArray();
         var stops = await Task.WhenAll(sessionIds.Select(sessionId => PrefillDaemonServiceBase.TerminateGuestSessionsAsync(daemons,
-            sessionId, "Account sessions revoked", PrefillDaemonServiceBase.AccessEndedReasonKey, sessionId.ToString())));
+            sessionId, reason, PrefillDaemonServiceBase.AccessEndedReasonKey, sessionId.ToString())));
         foreach (var (sessionId, stopped) in sessionIds.Zip(stops))
         {
             if (!stopped.Success)
-                _logger.LogWarning("Session {SessionId} of account {AccountId} was revoked, but prefill cleanup is incomplete: {FailedSessions} sessions and {PendingStarts} starts remain",
-                    sessionId, accountId, stopped.FailedSessions, stopped.PendingStarts);
+                _logger.LogWarning("Session {SessionId} was revoked, but prefill cleanup is incomplete: {FailedSessions} sessions and {PendingStarts} starts remain",
+                    sessionId, stopped.FailedSessions, stopped.PendingStarts);
         }
 
-        _logger.LogInformation("Revoked {Count} sessions for account {AccountId}", revoked, accountId);
         return revoked;
     }
 

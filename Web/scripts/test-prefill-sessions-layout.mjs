@@ -283,8 +283,10 @@ test('persistent session activity and schedule counts have separate owners', () 
   const schedules = walk(tree, 'section').find(
     (node) => node.props.className === 'prefill-session-detail__schedules'
   );
-  const count = walk(schedules, badge).find((node) => node.props.className === 'badge-count');
-  assert.deepEqual(count.children, [2]);
+  assert.equal(
+    walk(schedules, badge).find((node) => node.props.className === 'badge-count'),
+    undefined
+  );
   assert.equal(walk(tree, region)[0].children[0].props.inert, false);
 });
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compileToUrl } from './transpile-module.mjs';
+import { createComponent, reactUrl } from './component-hooks.mjs';
+import { compileToUrl, moduleUrl } from './transpile-module.mjs';
 
 /**
  * These permissions decide whether a write is offered at all, and the only thing that moves them is
@@ -12,104 +13,28 @@ import { compileToUrl } from './transpile-module.mjs';
  */
 
 /**
- * The smallest React that can run this hook: ordered slots for `useState`, `useRef` and
- * `useCallback`, dependency comparison, and a post-render flush for `useEffect`. A data-URL import
- * resolves no bare specifier, so the hook is compiled against this module in place of the real one.
- */
-const reactStubSource = `
-let slots = null;
-let cursor = 0;
-let pendingEffects = [];
-
-export const useRef = (initial) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { current: initial };
-  }
-  return slots[cursor++];
-};
-
-export const useState = (initial) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { value: typeof initial === 'function' ? initial() : initial };
-  }
-  const slot = slots[cursor++];
-  const set = (next) => {
-    slot.value = typeof next === 'function' ? next(slot.value) : next;
-  };
-  return [slot.value, set];
-};
-
-export const useCallback = (fn, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { fn, deps };
-  }
-  const slot = slots[cursor++];
-  if (deps.some((value, index) => !Object.is(value, slot.deps[index]))) {
-    slot.fn = fn;
-    slot.deps = deps;
-  }
-  return slot.fn;
-};
-
-export const useEffect = (run, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { deps: null, ran: false };
-  }
-  const slot = slots[cursor++];
-  const changed = !slot.ran || deps.some((value, index) => !Object.is(value, slot.deps[index]));
-  slot.ran = true;
-  slot.deps = deps;
-  if (changed) {
-    pendingEffects.push(run);
-  }
-};
-
-export const createComponent = () => {
-  const componentSlots = [];
-  return {
-    render(body) {
-      slots = componentSlots;
-      cursor = 0;
-      pendingEffects = [];
-      const result = body();
-      const effects = pendingEffects;
-      pendingEffects = [];
-      slots = null;
-      effects.forEach((run) => run());
-      return result;
-    }
-  };
-};
-`;
-
-const toUrl = (source) => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
-
-const reactStubUrl = toUrl(reactStubSource);
-const { createComponent } = await import(reactStubUrl);
-
-/**
  * The connection flag the caller reads is swapped between renders, so the hook sees a transition.
  * A data-URL module cannot close over anything here, so the flag travels on the global.
  */
-const signalRStubUrl = toUrl(`
+const signalRStubUrl = moduleUrl(`
 const on = () => {};
 const off = () => {};
 export const useSignalR = () => ({ on, off, isConnected: globalThis.__socketLive });
 `);
 
-const apiStubUrl = toUrl(`
+const apiStubUrl = moduleUrl(`
 export default { getFetchOptions: (options) => options ?? {} };
 `);
-const apiErrorStubUrl = toUrl(`export const assertOk = async () => {};`);
-const i18nStubUrl = toUrl(`export default { t: (key) => key };`);
+const apiErrorStubUrl = moduleUrl(`export const assertOk = async () => {};`);
+const i18nStubUrl = moduleUrl(`export default { t: (key) => key };`);
 
 const reconnectUrl = await compileToUrl('../src/hooks/useReconnectRefetch.ts', {
-  react: reactStubUrl
+  react: reactUrl
 });
 
 const { useDirectoryPermissions } = await import(
   await compileToUrl('../src/hooks/useDirectoryPermissions.ts', {
-    react: reactStubUrl,
+    react: reactUrl,
     '@services/api.service': apiStubUrl,
     '@services/apiError': apiErrorStubUrl,
     '@contexts/SignalRContext/useSignalR': signalRStubUrl,

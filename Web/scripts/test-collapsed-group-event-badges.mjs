@@ -16,7 +16,7 @@ import {
  * The server sends one download per group and the rest are fetched only when the reader opens it,
  * so a collapsed group holds its newest session and nothing else. Counting the badges over the
  * downloads it carries therefore shows that one session's events and silently drops every event
- * tagged on the rest of the group. The row names its whole membership by id, and that is what both
+ * that covers the rest of the group. The row names its whole membership by id, and that is what both
  * the badge count and the fetch behind it read.
  */
 
@@ -37,8 +37,8 @@ const firstArgumentsOf = (calleeName) => {
   ).map((call) => call.arguments[0].getText(sourceFile));
 };
 
-const lanParty = { id: 1, name: 'LAN party', colorIndex: 2, autoTagged: false };
-const patchNight = { id: 2, name: 'Patch night', colorIndex: 5, autoTagged: true };
+const lanParty = { id: 1, name: 'LAN party', colorIndex: 2 };
+const patchNight = { id: 2, name: 'Patch night', colorIndex: 5 };
 
 test('a collapsed group is badged with the events of every session it names', () => {
   const events = collectGroupEvents(
@@ -52,7 +52,7 @@ test('a collapsed group is badged with the events of every session it names', ()
   );
 });
 
-test('an event tagged on several sessions of one group is badged once', () => {
+test('an event covering several sessions of one group is badged once', () => {
   const events = collectGroupEvents([7, 8], associationsFrom({ 7: [lanParty], 8: [lanParty] }));
 
   assert.equal(events.length, 1);

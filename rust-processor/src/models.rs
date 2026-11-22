@@ -31,3 +31,11 @@ pub struct LogEntry {
     /// to map a Riot download to a game name and to group/dedup sessions per game.
     pub cdn_host: Option<String>,
 }
+
+/// A heartbeat line carrying a prefill run token: the address the cache logged for that run's
+/// start request. Stored as the run's prefill address, never as a log entry.
+#[derive(Debug)]
+pub struct PrefillProbeHit {
+    pub token: uuid::Uuid,
+    pub client_ip: String,
+}

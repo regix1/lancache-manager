@@ -35,8 +35,8 @@ import { useClientGroups } from '@contexts/useClientGroups';
 import { useClientHostnames } from '@contexts/useClientHostnames';
 import { resolveClientLabel } from '@utils/clientLabel';
 import { getServiceDisplayName } from '@utils/serviceDisplayName';
-import { resolveGameDetection } from '@utils/gameDetection';
-import { nameKeyedImageKey } from '@utils/gameBannerSlug';
+import { downloadGameKey, resolveGameDetection } from '@utils/gameDetection';
+import { bannerImageKey } from '@utils/gameBannerKey';
 import { useThemeRevision } from '@components/features/dashboard/ServiceAnalyticsChart/chartTheme';
 import RetroRow from './RetroRow';
 import { useRetroDownloads } from './useRetroDownloads';
@@ -76,7 +76,7 @@ interface RetroViewProps {
   /** Server-side merge: collapses every row for the same service into one row, overriding groupByGame. Only used when serverMode is true. */
   groupByService?: boolean;
   detectionLookup?: Map<number, GameDetectionSummary> | null;
-  detectionByName?: Map<string, GameDetectionSummary> | null;
+  detectionByKey?: Map<string, GameDetectionSummary> | null;
   detectionByService?: Map<
     string,
     { service_name: string; cache_files_found: number; total_size_bytes: number }
@@ -252,7 +252,7 @@ const RetroView = memo(
         groupByGame = false,
         groupByService = false,
         detectionLookup = null,
-        detectionByName = null,
+        detectionByKey = null,
         detectionByService = null,
         serverMode = false,
         filterService = 'all',
@@ -401,10 +401,10 @@ const RetroView = memo(
             const missPercent = totalBytes > 0 ? (data.cacheMissBytes / totalBytes) * 100 : 0;
             const tier = efficiencyTier(hitPercent);
             const detection = resolveGameDetection(
-              data.gameAppId,
-              data.gameName,
+              data.steamAppId,
+              downloadGameKey(data),
               detectionLookup,
-              detectionByName,
+              detectionByKey,
               data.service,
               detectionByService
             );
@@ -415,8 +415,8 @@ const RetroView = memo(
               // Steam game is labeled by its app id in the reader's language, and unidentified
               // Steam content with no app id by the locale's Unknown/Other label.
               appName:
-                data.gameAppId && !data.hasRealGameName
-                  ? t('downloads.tab.groups.steamApp', { appId: data.gameAppId })
+                data.steamAppId && !data.hasRealGameName
+                  ? t('downloads.tab.groups.steamApp', { appId: data.steamAppId })
                   : data.service.toLowerCase() === 'steam' && !data.hasRealGameName
                     ? t('downloads.tab.groups.unknownOther')
                     : getGameDisplayName(
@@ -469,7 +469,7 @@ const RetroView = memo(
           t,
           clock,
           detectionLookup,
-          detectionByName,
+          detectionByKey,
           detectionByService,
           getGroupForIp,
           getHostnameForIp
@@ -707,7 +707,7 @@ const RetroView = memo(
       }, [serverMode, serverRetro.isFetching, serverRetro.isLoading, setPageFading]);
 
       // Fetch event associations for visible downloads
-      // refreshVersion triggers re-fetch when cache is invalidated (e.g., DownloadTagged event)
+      // refreshVersion triggers re-fetch when cache is invalidated (e.g., DownloadsRefresh or an event date edit)
       useEffect(() => {
         const allDownloadIds = groupedItems.flatMap((group) => group.downloadIds);
         if (allDownloadIds.length > 0) {
@@ -745,28 +745,28 @@ const RetroView = memo(
           const hasSteamImage =
             !aestheticMode &&
             isSteam &&
-            data.gameAppId &&
-            availableImages.has(String(data.gameAppId)) &&
-            !imageErrors.has(String(data.gameAppId));
+            data.steamAppId &&
+            availableImages.has('steam', String(data.steamAppId)) &&
+            !imageErrors.has(String(data.steamAppId));
           const hasEpicImage =
             !aestheticMode &&
             isEpicService &&
             data.epicAppId &&
-            availableImages.has(data.epicAppId) &&
+            availableImages.has('epicgames', data.epicAppId) &&
             !imageErrors.has(`epic-${data.epicAppId}`);
-          const nameKeyed = nameKeyedImageKey(data.service, data.gameName);
-          const hasNameKeyedImage =
+          const banner = bannerImageKey(data.service, downloadGameKey(data));
+          const hasKeyedImage =
             !aestheticMode &&
-            nameKeyed !== null &&
-            availableImages.has(nameKeyed.slug) &&
-            !imageErrors.has(`${nameKeyed.service}-${nameKeyed.slug}`);
-          const hasGameImage = Boolean(hasSteamImage || hasEpicImage || hasNameKeyedImage);
+            banner !== null &&
+            availableImages.has(banner.service, banner.key) &&
+            !imageErrors.has(`${banner.service}-${banner.key}`);
+          const hasGameImage = Boolean(hasSteamImage || hasEpicImage || hasKeyedImage);
 
           const detection = resolveGameDetection(
-            data.gameAppId,
-            data.gameName,
+            data.steamAppId,
+            downloadGameKey(data),
             detectionLookup,
-            detectionByName,
+            detectionByKey,
             data.service,
             detectionByService
           );
@@ -780,8 +780,8 @@ const RetroView = memo(
             hitPercent,
             timeLines,
             hasGameImage,
-            nameKeyedService: hasNameKeyedImage ? nameKeyed.service : null,
-            nameKeyedSlug: hasNameKeyedImage ? nameKeyed.slug : null,
+            bannerService: hasKeyedImage ? banner.service : null,
+            bannerKey: hasKeyedImage ? banner.key : null,
             onDiskSizeBytes: detection?.total_size_bytes ?? null
           };
         });
@@ -793,7 +793,7 @@ const RetroView = memo(
         imageErrors,
         availableImages,
         detectionLookup,
-        detectionByName,
+        detectionByKey,
         detectionByService
       ]);
 

@@ -46,10 +46,7 @@ const BattleNetDaemonStatus: React.FC = () => {
         ),
         sessionCount: (count) =>
           count > 0
-            ? t('management.sections.integrations.battlenetDaemonStatus.activeSessions', {
-                count,
-                defaultValue: '{{count}} active session'
-              })
+            ? t('management.sections.integrations.battlenetDaemonStatus.activeSessions', { count })
             : t('management.sections.integrations.battlenetDaemonStatus.noActiveSessions'),
         help: {
           title: t('management.sections.integrations.battlenetDaemonStatus.help.anonymous.title'),

@@ -1806,10 +1806,25 @@ fn run(
     }
 }
 
-fn main() -> anyhow::Result<()> {
-    cancel::install();
+/// The flags `main` takes out of argv, and the command arguments left in their order.
+struct LaunchArgs {
+    args: Vec<String>,
+    progress_enabled: bool,
+    stem_positions_path: Option<String>,
+    resume_path: Option<PathBuf>,
+}
 
-    let mut args: Vec<String> = env::args().collect();
+fn parse_launch_args(mut args: Vec<String>) -> LaunchArgs {
+    // Every entry after `--` is a value, so a service named like a flag (the service route
+    // accepts `--resume`) stays the service.
+    let values = match args.iter().position(|arg| arg == "--") {
+        Some(position) => {
+            let values = args.split_off(position + 1);
+            args.truncate(position);
+            values
+        }
+        None => Vec::new(),
+    };
     let progress_enabled = if let Some(position) = args
         .iter()
         .position(|arg| arg == "--progress" || arg == "-p")
@@ -1819,12 +1834,11 @@ fn main() -> anyhow::Result<()> {
     } else {
         false
     };
-    let stem_positions: Option<HashMap<String, u64>> =
+    let stem_positions_path: Option<String> =
         if let Some(position) = args.iter().position(|arg| arg == "--stem-positions") {
             args.remove(position);
             if position < args.len() {
-                let path = args.remove(position);
-                lancache_processor::log_purge::read_stem_positions(&path)
+                Some(args.remove(position))
             } else {
                 eprintln!("Warning: --stem-positions given without a path; ignoring");
                 None
@@ -1844,6 +1858,27 @@ fn main() -> anyhow::Result<()> {
         } else {
             None
         };
+    args.extend(values);
+    LaunchArgs {
+        args,
+        progress_enabled,
+        stem_positions_path,
+        resume_path,
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    cancel::install();
+
+    let LaunchArgs {
+        args,
+        progress_enabled,
+        stem_positions_path,
+        resume_path,
+    } = parse_launch_args(env::args().collect());
+    let stem_positions: Option<HashMap<String, u64>> = stem_positions_path
+        .as_deref()
+        .and_then(lancache_processor::log_purge::read_stem_positions);
     let reporter = ProgressReporter::new(progress_enabled);
     let failure_stage_key = match args.get(1).map(String::as_str) {
         Some("remove") => "signalr.logRemoval.error.fatal",
@@ -1934,6 +1969,39 @@ mod tests {
     fn read_progress(path: &Path) -> serde_json::Value {
         let contents = fs::read_to_string(path).expect("read progress JSON");
         serde_json::from_str(&contents).expect("parse progress JSON")
+    }
+
+    #[test]
+    fn a_service_named_like_a_flag_after_the_separator_stays_the_service() {
+        let argv = [
+            "log_manager",
+            "--progress",
+            "--resume",
+            "/state/resume.json",
+            "--",
+            "remove",
+            "/logs",
+            "--stem-positions",
+            "/tmp/progress.json",
+        ];
+        let launch = parse_launch_args(argv.iter().map(|entry| entry.to_string()).collect());
+
+        assert_eq!(
+            launch.args,
+            [
+                "log_manager",
+                "remove",
+                "/logs",
+                "--stem-positions",
+                "/tmp/progress.json"
+            ]
+        );
+        assert!(launch.progress_enabled);
+        assert_eq!(launch.stem_positions_path, None);
+        assert_eq!(
+            launch.resume_path,
+            Some(PathBuf::from("/state/resume.json"))
+        );
     }
 
     #[test]

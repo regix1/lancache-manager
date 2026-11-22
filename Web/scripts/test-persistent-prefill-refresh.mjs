@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bindLifted, liftConstArrow, liftHookCallback, compileToUrl } from './transpile-module.mjs';
+import { failedAttempt, shownText } from './failure-attempt.mjs';
 
 const { mergePrefillRuns, dropUnlistedFinishedRuns } = await import(
   await compileToUrl('../src/components/features/prefill/hooks/prefillTypes.ts')
 );
 const { SCHEDULED_PREFILL_PLATFORM_TO_SERVICE_KEY } = await import(
   await compileToUrl(
-    '../src/components/features/management/schedules/scheduled-prefill/constants.ts'
+    '../src/components/features/management/schedules/scheduled-prefill/constants.ts',
+    {
+      '@components/features/prefill/hooks/prefillConstants': await compileToUrl(
+        '../src/components/features/prefill/hooks/prefillConstants.ts'
+      )
+    }
   )
 );
 
@@ -44,8 +50,9 @@ const create = () => {
       containersRef.current = state.containers;
     },
     setPersistentError: (value) => {
-      state.error = value;
+      state.error = shownText(value);
     },
+    failedAttempt,
     isAbortError: (error) => error.name === 'AbortError',
     getErrorMessage: (error) => error.message
   });

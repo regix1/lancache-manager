@@ -84,12 +84,14 @@ function createSimpleRecoveryFunction<TData>(
 // runner issues this fetch exactly once for the whole group.
 
 interface CacheRemovalOperation {
-  gameAppId?: number | null;
+  steamAppId?: number | null;
   epicAppId?: string | null;
   entityKind?: 'steam' | 'epic' | 'named' | null;
   gameName?: string;
   serviceName?: string;
   service?: string;
+  // A named removal's game key; absent for other removals and one started without a key.
+  gameKey?: string;
   operationId?: string;
   message?: string;
   startedAt?: string;
@@ -104,9 +106,10 @@ interface CacheRemovalOperation {
 // JsonNamingPolicy.CamelCase (no [JsonPropertyName] overrides on EvictionRemovalInfo).
 interface EvictionRemovalOperation {
   operationId?: string;
-  scope?: string; // "steam" | "epic" | "service" | null (bulk)
-  key?: string; // steamAppId as string, epicAppId, service name, or null for bulk
+  scope?: string; // "steam" | "epic" | "service" | "named" | null (bulk)
+  key?: string; // steamAppId as string, epicAppId, service name (service and named), or null for bulk
   gameName?: string; // resolved display name for steam/epic scopes
+  gameKey?: string; // the named game's key; absent when its removal was started without one
   message?: string;
   startedAt?: string;
 }
@@ -132,13 +135,13 @@ function createCacheRemovalsRecoveryFunction(
 
     // Recover game removals.
     // Post-Phase-2 contract: game_removal rehydrates scope-aware identity. Steam entries
-    // emit details.gameAppId (number); Epic entries emit details.epicAppId (string); named
+    // emit details.steamAppId (number); Epic entries emit details.epicAppId (string); named
     // entries (blizzard/riot/xbox, entityKind==='named') emit neither - identity lives in
     // gameName/service, not an appId. Ops missing ALL THREE (no epicAppId, no positive
-    // gameAppId, no entityKind:'named') are legacy/pre-Phase-2 data only - logged and skipped.
+    // steamAppId, no entityKind:'named') are legacy/pre-Phase-2 data only - logged and skipped.
     const recoverableGameRemovals = (removals.gameRemovals ?? []).filter((op) => {
       if ((op.entityKind === 'epic' || op.epicAppId) && op.epicAppId) return true;
-      if (typeof op.gameAppId === 'number' && op.gameAppId > 0) return true;
+      if (typeof op.steamAppId === 'number' && op.steamAppId > 0) return true;
       if (op.entityKind === 'named') return true;
       console.warn('[recovery] Skipping game_removal op with no scope identity:', op.operationId);
       return false;
@@ -155,18 +158,19 @@ function createCacheRemovalsRecoveryFunction(
         const context = withRemovalIdentity(
           { gameName: op.gameName ?? '' },
           kind,
-          op.gameAppId,
+          op.steamAppId,
           op.epicAppId
         );
         const baseDetails = {
           operationId: op.operationId,
           gameName: op.gameName ?? '',
           ...(op.service && { service: op.service }),
+          ...(op.gameKey != null && { gameKey: op.gameKey }),
           stageKey,
           filesDeleted: op.filesDeleted,
           bytesFreed: op.bytesFreed
         };
-        const details = withRemovalIdentity(baseDetails, kind, op.gameAppId, op.epicAppId);
+        const details = withRemovalIdentity(baseDetails, kind, op.steamAppId, op.epicAppId);
         return {
           message: i18n.t(stageKey, context),
           details
@@ -215,9 +219,9 @@ function createCacheRemovalsRecoveryFunction(
 
     // Recover eviction removals.
     // Scope-to-identifier mapping (mirrors notificationRegistry.ts getDetails for EvictionRemovalStarted):
-    //   steam   → gameAppId: Number(key), steamAppId: key, gameName (optional)
+    //   steam   → steamAppId: Number(key), gameName (optional)
     //   epic    → epicAppId: key, service: 'epicgames', gameName (optional)
-    //   named   → service: key, gameName
+    //   named   → service: key, gameName, gameKey (when the removal carries one)
     //   service → service: key
     //   null    → bulk removal, no identifier fields needed beyond operationId
     // REST payload uses camelCase (global JsonNamingPolicy.CamelCase on AllActiveRemovalsResponse).
@@ -249,8 +253,8 @@ function recoverEvictionRemovals(
         details: {
           operationId: op.operationId,
           ...(op.gameName !== undefined && { gameName: op.gameName }),
-          ...(scope === 'steam' &&
-            key !== undefined && { gameAppId: Number(key), steamAppId: key }),
+          ...(op.gameKey != null && { gameKey: op.gameKey }),
+          ...(scope === 'steam' && key !== undefined && { steamAppId: Number(key) }),
           ...(scope === 'epic' && key !== undefined && { epicAppId: key }),
           ...((scope === 'service' || scope === 'named') && key !== undefined && { service: key }),
           ...(scope === 'epic' && { service: 'epicgames' })

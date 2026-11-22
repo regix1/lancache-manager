@@ -104,14 +104,37 @@ public partial class CacheManagementService
                     execution,
                     () =>
                     {
-                        var operationArgument = operationId.HasValue
-                            ? $" --operation-id {operationId.Value}"
-                            : string.Empty;
-                        var process = _rustProcessHelper.CreateProcessStartInfo(
-                            rustBinaryPath,
-                            $"\"{datasource.LogPath}\" \"{datasource.CachePath}\" \"{target}\" \"{execution.OutputJsonPath}\" \"{execution.ProgressJsonPath}\" --progress --key-scheme {_capabilityService.GetKeySchemeWireValue(datasource)}{RustProcessHelper.SliceSizeFlag(_stateService.GetCacheSliceSizeBytes())} --skip-db-delete --datasource \"{datasource.Name}\"{operationArgument}");
+                        // One entry per argument, so a game name reaches the remover exactly as stored.
+                        List<string> arguments =
+                        [
+                            "--progress",
+                            "--key-scheme",
+                            _capabilityService.GetKeySchemeWireValue(datasource),
+                            .. RustProcessHelper.SliceSizeArguments(_stateService.GetCacheSliceSizeBytes()),
+                            "--skip-db-delete",
+                            "--datasource",
+                            datasource.Name
+                        ];
+                        if (operationId.HasValue)
+                        {
+                            arguments.AddRange(["--operation-id", operationId.Value.ToString()]);
+                        }
+                        // The named remover takes a key and the Epic remover an app id; the Steam remover rejects both flags.
+                        // `--flag=value` keeps a key that begins with "-" the flag's value.
+                        if (removalSelection is { Kind: RemovalKind.Named, GameKey: { } gameKey })
+                        {
+                            arguments.Add("--game-key=" + gameKey);
+                        }
+                        if (removalSelection is { Kind: RemovalKind.Epic, GameKey: { } epicAppId })
+                        {
+                            arguments.Add("--epic-app-id=" + epicAppId);
+                        }
+                        // clap reads every entry after `--` as a value, so a game name that begins
+                        // with "-" is never taken for a flag.
+                        arguments.AddRange(["--", datasource.LogPath, datasource.CachePath, target, execution.OutputJsonPath, execution.ProgressJsonPath]);
+                        var process = _rustProcessHelper.CreateProcessStartInfo(rustBinaryPath, arguments);
                         _logger.LogInformation("{LogTag} Running removal for datasource '{DatasourceName}': {Binary} {Args}",
-                            logTag, datasource.Name, rustBinaryPath, process.Arguments);
+                            logTag, datasource.Name, rustBinaryPath, process.ArgumentList);
                         return process;
                     },
                     rustProcessName,

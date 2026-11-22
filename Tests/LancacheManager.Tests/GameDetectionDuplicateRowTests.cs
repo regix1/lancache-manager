@@ -45,9 +45,9 @@ public class GameDetectionDuplicateRowTests
         }
     }
 
-    private static CachedGameDetection NewRow(long gameAppId, string gameName, string service, string? epicAppId, bool isEvicted) => new()
+    private static CachedGameDetection NewRow(long steamAppId, string gameName, string service, string? epicAppId, bool isEvicted) => new()
     {
-        GameAppId = gameAppId,
+        SteamAppId = steamAppId,
         GameName = gameName,
         Service = service,
         EpicAppId = epicAppId,
@@ -56,9 +56,9 @@ public class GameDetectionDuplicateRowTests
         TotalSizeBytes = isEvicted ? 0UL : 100UL
     };
 
-    private static GameCacheInfo NewGame(long gameAppId, string gameName, string service, string? epicAppId) => new()
+    private static GameCacheInfo NewGame(long steamAppId, string gameName, string service, string? epicAppId) => new()
     {
-        GameAppId = gameAppId,
+        SteamAppId = steamAppId,
         GameName = gameName,
         Service = service,
         EpicAppId = epicAppId,
@@ -67,7 +67,7 @@ public class GameDetectionDuplicateRowTests
         Datasources = new List<string> { "default" }
     };
 
-    private static Download NewDownload(long gameAppId, string gameName, long? depotId, bool isEvicted) => new()
+    private static Download NewDownload(long steamAppId, string gameName, long? depotId, bool isEvicted) => new()
     {
         Service = "steam",
         ClientIp = "10.0.0.5",
@@ -77,7 +77,7 @@ public class GameDetectionDuplicateRowTests
         CacheMissBytes = 0,
         IsActive = false,
         IsEvicted = isEvicted,
-        GameAppId = gameAppId,
+        SteamAppId = steamAppId,
         GameName = gameName,
         DepotId = depotId,
         Datasource = "default"
@@ -87,18 +87,24 @@ public class GameDetectionDuplicateRowTests
     public async Task SaveGamesAsync_StoredDuplicateRows_KeepsOneRowPerGameAsync()
     {
         await using var database = await TestDatabase.CreateAsync();
-        const long epicGameAppId = 2_147_483_800;
         await using (var seed = database.Factory.CreateDbContext())
         {
+            var evictedNamed = NewRow(0, "Named Game", "blizzard", null, isEvicted: true);
+            var liveNamed = NewRow(0, "Named Game", "blizzard", null, isEvicted: false);
+            evictedNamed.BattleNetAppId = "pro";
+            liveNamed.BattleNetAppId = "pro";
+            // An Epic row's Steam id is 0, so the unique (SteamAppId, EpicAppId) index holds one row
+            // per Epic game and there is no stored Epic duplicate to seed.
             seed.CachedGameDetections.AddRange(
                 NewRow(600, "Steam Game", "steam", null, isEvicted: true),
                 NewRow(600, "Steam Game", "steam", null, isEvicted: false),
-                NewRow(0, "Epic Game", "epicgames", "epic-dup", isEvicted: true),
-                NewRow(epicGameAppId, "Epic Game", "epicgames", "epic-dup", isEvicted: false),
-                NewRow(0, "Named Game", "blizzard", null, isEvicted: true),
-                NewRow(0, "Named Game", "blizzard", null, isEvicted: false));
+                NewRow(0, "Epic Game", "epicgames", "epic-dup", isEvicted: false),
+                evictedNamed,
+                liveNamed);
             await seed.SaveChangesAsync();
         }
+        var namedResult = NewGame(0, "Named Game", "blizzard", null);
+        namedResult.BattleNetAppId = "pro";
 
         var service = new GameCacheDetectionDataService(
             database.Factory,
@@ -108,18 +114,18 @@ public class GameDetectionDuplicateRowTests
             new List<GameCacheInfo>
             {
                 NewGame(600, "Steam Game", "steam", null),
-                NewGame(epicGameAppId, "Epic Game", "epicgames", "epic-dup"),
-                NewGame(0, "Named Game", "blizzard", null)
+                NewGame(0, "Epic Game", "epicgames", "epic-dup"),
+                namedResult
             },
             incremental: true));
 
         Assert.Null(failure);
 
         await using var check = database.Factory.CreateDbContext();
-        var steamRows = await check.CachedGameDetections.Where(g => g.GameAppId == 600).ToListAsync();
+        var steamRows = await check.CachedGameDetections.Where(g => g.SteamAppId == 600).ToListAsync();
         var epicRows = await check.CachedGameDetections.Where(g => g.EpicAppId == "epic-dup").ToListAsync();
         var namedRows = await check.CachedGameDetections
-            .Where(g => g.GameAppId == 0 && g.EpicAppId == null && g.GameName == "Named Game")
+            .Where(g => g.SteamAppId == 0 && g.EpicAppId == null && g.GameName == "Named Game")
             .ToListAsync();
         Assert.All(new[] { steamRows, epicRows, namedRows }, rows =>
         {
@@ -157,7 +163,7 @@ public class GameDetectionDuplicateRowTests
         await interceptor.Recovery!.WaitAsync(TimeSpan.FromSeconds(30));
 
         await using var check = database.Factory.CreateDbContext();
-        var row = Assert.Single(await check.CachedGameDetections.Where(g => g.GameAppId == 500).ToListAsync());
+        var row = Assert.Single(await check.CachedGameDetections.Where(g => g.SteamAppId == 500).ToListAsync());
         Assert.False(row.IsEvicted);
     }
 
@@ -172,7 +178,7 @@ public class GameDetectionDuplicateRowTests
                 NewRow(700, "Resolved Game", "steam", null, isEvicted: true),
                 new CachedGameDetection
                 {
-                    GameAppId = 7_001_001,
+                    SteamAppId = 7_001_001,
                     GameName = "Unknown Game (Depot 7001001)",
                     Service = "steam",
                     IsUnresolvedDepot = true,
@@ -191,14 +197,14 @@ public class GameDetectionDuplicateRowTests
 
         Assert.Equal(1, resolved);
         await using var check = database.Factory.CreateDbContext();
-        var row = Assert.Single(await check.CachedGameDetections.Where(g => g.GameAppId == 700).ToListAsync());
+        var row = Assert.Single(await check.CachedGameDetections.Where(g => g.SteamAppId == 700).ToListAsync());
         Assert.Equal(300UL, row.TotalSizeBytes);
-        Assert.False(await check.CachedGameDetections.AnyAsync(g => g.GameAppId == 7_001_001));
+        Assert.False(await check.CachedGameDetections.AnyAsync(g => g.SteamAppId == 7_001_001));
     }
 
     private static CachedGameDetection NewUnknownDepotRow(long depotId, ulong totalSizeBytes) => new()
     {
-        GameAppId = depotId,
+        SteamAppId = depotId,
         GameName = $"Unknown Game (Depot {depotId})",
         Service = "steam",
         IsUnresolvedDepot = true,
@@ -227,7 +233,7 @@ public class GameDetectionDuplicateRowTests
         Assert.Equal(1, await service.ResolveUnknownGamesAsync());
 
         await using var check = database.Factory.CreateDbContext();
-        var row = Assert.Single(await check.CachedGameDetections.Where(g => g.GameAppId == 710).ToListAsync());
+        var row = Assert.Single(await check.CachedGameDetections.Where(g => g.SteamAppId == 710).ToListAsync());
         Assert.False(row.IsEvicted);
         Assert.Equal(400UL, row.TotalSizeBytes);
     }
@@ -253,7 +259,7 @@ public class GameDetectionDuplicateRowTests
         await service.ResolveUnknownGamesAsync();
 
         await using var check = database.Factory.CreateDbContext();
-        var rows = await check.CachedGameDetections.Where(g => g.GameAppId == 800).ToListAsync();
+        var rows = await check.CachedGameDetections.Where(g => g.SteamAppId == 800).ToListAsync();
         var app = Assert.Single(rows, g => g.IsUnresolvedDepot != true);
         Assert.Equal("App Eight Hundred", app.GameName);
         Assert.Equal(400UL, app.TotalSizeBytes);
@@ -285,7 +291,7 @@ public class GameDetectionDuplicateRowTests
             incremental: false);
 
         await using var check = database.Factory.CreateDbContext();
-        var rows = await check.CachedGameDetections.Where(g => g.GameAppId == 810).ToListAsync();
+        var rows = await check.CachedGameDetections.Where(g => g.SteamAppId == 810).ToListAsync();
         var app = Assert.Single(rows, g => g.IsUnresolvedDepot != true);
         Assert.Equal("App Eight Ten", app.GameName);
         Assert.Equal(5000UL, app.TotalSizeBytes);
@@ -321,8 +327,8 @@ public class GameDetectionDuplicateRowTests
 
         await using var check = database.Factory.CreateDbContext();
         var rows = await check.CachedGameDetections
-            .Where(g => g.GameAppId == 830 || g.GameAppId == 831)
-            .OrderBy(g => g.GameAppId)
+            .Where(g => g.SteamAppId == 830 || g.SteamAppId == 831)
+            .OrderBy(g => g.SteamAppId)
             .ToListAsync();
         Assert.Equal(
             new[] { "App Eight Thirty", "App Eight Thirty One" },

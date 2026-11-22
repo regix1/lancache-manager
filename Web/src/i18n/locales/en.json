@@ -214,7 +214,6 @@
     },
     "configError": {
       "failedTitle": "Failed to load configuration",
-      "failedMessage": "Failed to load configuration. Please check your connection and try again.",
       "recovery": {
         "toggle": "Still stuck after retrying?",
         "heading": "Set the PostgreSQL password again",
@@ -269,7 +268,6 @@
     "process": "Process",
     "processAll": "Process All",
     "clearing": "Clearing...",
-    "unsaved": "unsaved",
     "clearAll": "Clear All",
     "selectAll": "Select All",
     "unknownError": "Unknown error",
@@ -465,7 +463,6 @@
         "incremental": "Incremental",
         "scanLimits": "threshold {{threshold}}, last {{days}} days"
       },
-      "operationWaitingCanceled": "Canceled while waiting in queue",
       "willQueueBehindCurrent": "Will start after the current operation finishes",
       "corruptedChunksRemoved": "Corruption cleanup finished",
       "filesDeleted": "{{formattedCount}} file deleted",
@@ -668,11 +665,9 @@
   "tooltips": {
     "dragToReorder": "Drag to reorder",
     "hideThisCard": "Hide this card",
-    "liveDataOnly": "Current activity is independent of the selected history range",
     "rearrangeCards": "Rearrange cards",
     "resetCardLayout": "Reset card layout to default order",
-    "refreshRateControlled": "Refresh rate is controlled by administrator",
-    "settings": "Settings"
+    "refreshRateControlled": "Refresh rate is controlled by administrator"
   },
   "cacheInfo": {
     "cacheHits": "Cache Hits:",
@@ -744,10 +739,8 @@
     "dragHint": "Use the <strong>Edit</strong> button to rearrange your dashboard cards",
     "hideThisHint": "Hide this hint",
     "timeRanges": {
-      "live": "Live data",
       "liveShort": "Live",
-      "customShort": "Custom",
-      "custom": "Custom range"
+      "customShort": "Custom"
     },
     "cards": {
       "totalCache": "Total Cache",
@@ -762,7 +755,6 @@
       "cacheFiles": "Cache Files",
       "cacheFilesSize": "Cache Size",
       "driveCapacityValue": "Drive: {{size}}",
-      "disabled": "Disabled",
       "startedAt": "started at {{size}}",
       "snapshots": "{{count}} snapshot",
       "snapshots_other": "{{count}} snapshots",
@@ -861,15 +853,15 @@
       "req": "req",
       "game": "download",
       "game_other": "downloads",
-      "client": "client",
       "onDisk": "{{size}} on disk",
       "hitLabel": "hit",
+      "downloadCount_one": "{{count}} download",
+      "downloadCount_other": "{{count}} downloads",
       "hitTooltip": "{{percent}} hit rate",
       "hitTooltipSaved": "{{percent}} hit rate · {{saved}} served from cache",
       "hitTooltipDetailed": "{{percent}} hit rate · {{saved}} served from cache ({{disk}} on disk)",
       "showDetails": "Detailed stats",
       "showingLabel": "Showing",
-      "activeDownloadsOnly": "Active now is independent of the selected history range",
       "emptyStates": {
         "noActive": "No Active Downloads",
         "noActiveDesc": "Downloads will appear here in real-time",
@@ -953,8 +945,6 @@
       },
       "hideList": "Hide breakdown",
       "showList": "Show breakdown",
-      "itemCount_one": "{{count}} item",
-      "itemCount_other": "{{count}} items",
       "help": {
         "aboutTitle": "About This Panel",
         "about": "Each button switches the chart to a different view of the same cache traffic.",
@@ -1118,7 +1108,7 @@
       "noEventsTitle": "No events to compare",
       "noEventsDesc": "Create LAN parties on the Events page, then pick them here.",
       "noDataTitle": "No overlap yet",
-      "noDataDesc": "Pick at least one event that has tagged downloads.",
+      "noDataDesc": "Pick at least one event with downloads inside its dates.",
       "rangeTooShortTitle": "Range is too short to compare",
       "rangeTooShortDesc": "These events are plotted in steps wider than the selected range. Pick a longer range in the header.",
       "errors": {
@@ -1133,8 +1123,7 @@
   },
   "auth": {
     "header": {
-      "title": "Upgrade to Full Access",
-      "subtitle": "Sign in to leave guest mode."
+      "title": "Upgrade to Full Access"
     },
     "form": {
       "placeholder": "lm_xxxxxxxxxxxxxxxxxxxxx",
@@ -1195,30 +1184,11 @@
     }
   },
   "user": {
-    "tabs": {
-      "sessions": "Sessions",
-      "accounts": "Accounts"
-    },
     "accounts": {
       "title": "User Accounts",
-      "loading": "Loading accounts...",
-      "paginationLabel": "accounts",
       "mainAdmin": "Primary admin",
-      "neverSignedIn": "Never",
-      "columns": {
-        "username": "Username",
-        "role": "Account Type",
-        "status": "Status",
-        "created": "Created",
-        "lastSignIn": "Last Sign-In",
-        "actions": "Actions"
-      },
       "roles": {
         "user": "User"
-      },
-      "status": {
-        "active": "Active",
-        "disabled": "Disabled"
       },
       "actions": {
         "create": "Create account",
@@ -1227,8 +1197,7 @@
         "wipe": "Wipe all accounts"
       },
       "empty": {
-        "title": "No accounts yet",
-        "subtitle": "Accounts you create will appear here"
+        "title": "No accounts yet"
       },
       "form": {
         "createTitle": "Create account",
@@ -1261,30 +1230,10 @@
     },
     "guest": {
       "sections": {
-        "help": {
-          "appearanceDisplayTitle": "About"
-        },
-        "accessSecurity": "Access & Security",
-        "accessSecuritySubtitle": "Critical settings that control guest session access",
-        "appearanceDisplay": "Appearance & Display",
-        "appearanceDisplayShort": "Appearance",
-        "appearanceDisplaySubtitle": "Default visual settings for new guest sessions",
-        "sessionDuration": "Session Duration",
-        "defaultTheme": "Default theme",
-        "refreshRate": "Refresh Rate",
-        "dateTime": "Date & Time",
-        "display": "Display",
-        "appearance": "Appearance"
+        "defaultTheme": "Default theme"
       },
       "guestDurationToggle": {
-        "adminRequired": "Sign in as admin to change this setting",
-        "error": "Failed to update guest session duration",
-        "resetToDefault": "Reset to default",
-        "source": {
-          "ui": "Source: UI override",
-          "config": "Source: environment variable",
-          "default": "Source: default"
-        }
+        "adminRequired": "Sign in as admin to change this setting"
       },
       "durationOptions": {
         "1": "1 hour",
@@ -1346,11 +1295,6 @@
         "3": "3 hours"
       },
       "prefill": {
-        "help": {
-          "aboutTitle": "About"
-        },
-        "sectionTitle": "Prefill Services",
-        "sectionSubtitle": "Control guest prefill permissions per service",
         "existingGuestsNote": "Turning a service on also grants access to guests who are already logged in and have no unexpired grant for it; turning it off, or changing the duration or thread limit, affects new guest sessions only. To revoke or change access for a guest who is already logged in, pick that guest in the list.",
         "warning": "Security risk: every guest, including those already logged in, will be able to trigger prefills. Consider keeping this off and granting access per-session instead.",
         "services": {
@@ -1378,8 +1322,6 @@
         "maxThreads": {
           "label": "Max Download Threads",
           "noLimit": "No limit",
-          "usingDefault": "Using default",
-          "overridden": "Custom limit for this user",
           "threadsCount": "{{count}} thread",
           "threadsCount_other": "{{count}} threads"
         }
@@ -1389,8 +1331,7 @@
         "loadPreferences": "Failed to load default guest preferences",
         "updateDefault": "Failed to update default {{label}}",
         "updateAllowedTimeFormats": "Failed to update allowed time formats",
-        "updateDefaultTimeFormat": "Failed to update default time format",
-        "loadSessionDuration": "Failed to load guest session duration"
+        "updateDefaultTimeFormat": "Failed to update default time format"
       }
     },
     "bulkActions": {
@@ -1416,10 +1357,6 @@
         "summary": "Deletes every guest session and logs connected guests out immediately. Their preferences and session data are lost.",
         "confirm": "Clear all guests"
       }
-    },
-    "groups": {
-      "sessions": "Sessions",
-      "guestDefaults": "Guest defaults"
     },
     "panes": {
       "separator": ", ",
@@ -1456,8 +1393,7 @@
           "endedHint": "Sessions that end show here"
         },
         "noMatch": "Nothing matches this search",
-        "noMatchHint": "Try a name, device or IP",
-        "pickPrompt": "Pick a row to see its details"
+        "noMatchHint": "Try a name, device or IP"
       },
       "header": {
         "guestSession": "{{device}}, {{remaining}}",
@@ -1555,23 +1491,14 @@
   },
   "actions": {
     "cancel": "Cancel",
-    "useDefault": "Use default",
-    "usingDefault": "Using Default",
-    "edit": "Edit"
+    "useDefault": "Use default"
   },
   "activeSessions": {
-    "account": "Account",
     "deletedAccount": "Deleted account",
     "sharedAccess": "Shared access",
     "initialLoadFailed": "Failed to load sessions",
-    "noMatches": "No sessions match your search or filters.",
-    "showDetails": "Show session details for {{name}}",
-    "hideDetails": "Hide session details for {{name}}",
-    "sessionActions": "Session actions for {{name}}",
     "accountFilter": "Accounts",
     "title": "Active Sessions",
-    "loading": "Loading sessions...",
-    "paginationLabel": "sessions",
     "device": {
       "unknownDevice": "Unknown device",
       "unknownBrowser": "Unknown",
@@ -1584,47 +1511,19 @@
       "revoked": "Revoked"
     },
     "history": {
-      "summary": "Sessions that signed out or expired.",
-      "help": {
-        "aboutTitle": "About"
-      }
+      "summary": "Sessions that signed out or expired."
     },
     "labels": {
       "sessionId": "Session ID",
       "sessionIdWithValue": "Session ID: {{id}}",
-      "userBadge": "USER",
-      "guestBadge": "GUEST",
-      "timezone": "{{zone}} TZ",
-      "local": "Local",
-      "server": "Server",
-      "utc": "UTC",
-      "created": "Created:",
-      "lastSeen": "Last seen:",
-      "revokedAt": "Revoked:",
-      "createdShort": "Created",
       "lastSeenShort": "Last Seen",
-      "revokedShort": "Revoked",
-      "publicIp": "Public IP",
-      "location": "Location",
-      "isp": "ISP",
-      "timezoneHeading": "Timezone",
-      "language": "Language",
-      "screen": "Screen",
-      "preferences": "Preferences",
-      "theme": "Theme",
-      "never": "Never",
-      "expires": "Expires"
+      "theme": "Theme"
     },
     "currentSessionShort": "you",
     "empty": {
-      "title": "No active sessions",
-      "subtitle": "Sessions will appear here when users connect",
-      "filteredTitle": "No matching sessions",
-      "filtered": "No sessions match the selected filter."
+      "title": "No active sessions"
     },
     "filters": {
-      "all": "All",
-      "admin": "Admin",
       "guest": "Guest"
     },
     "relative": {
@@ -1635,7 +1534,6 @@
       "guestSession": "guest session"
     },
     "help": {
-      "aboutTitle": "About",
       "sessionTypes": {
         "title": "Session Types",
         "authenticated": {
@@ -1660,19 +1558,9 @@
       }
     },
     "access": {
-      "title": "Guest access",
-      "unlockedHint": "New guests can sign in",
-      "lockedHint": "New guests cannot sign in"
-    },
-    "toggle": {
-      "unlocked": "Unlocked",
-      "locked": "Locked",
-      "lockedTitle": "Guest mode is locked - new guests cannot log in",
-      "unlockedTitle": "Guest mode is unlocked - guests can log in"
+      "title": "Guest access"
     },
     "actions": {
-      "revoking": "Revoking...",
-      "deleting": "Deleting...",
       "revoke": "Revoke",
       "delete": "Delete",
       "logout": "Log out"
@@ -1691,17 +1579,7 @@
       "confirm": "Delete session"
     },
     "preferencesModal": {
-      "loading": "Loading preferences...",
-      "selectedTheme": "Selected Theme",
-      "customTheme": "Custom theme for this user",
-      "defaultTheme": "Default: {{theme}}",
-      "defaultThemeShort": "Default",
-      "refreshRate": "Refresh Rate",
-      "customRefreshRate": "Custom refresh rate for this user",
-      "defaultRefreshRate": "Default: {{rate}}",
-      "uiTitle": "UI Preferences",
       "tooltips": "Tooltips",
-      "datasourceLabels": "Show datasource indicators on downloads (multi-datasource mode)",
       "stickyNotifications": {
         "title": "Sticky notifications",
         "description": "Keep notification bar fixed at top when scrolling"
@@ -1710,36 +1588,15 @@
         "title": "Keep Notifications Visible",
         "description": "Disable auto-dismiss for all notifications until manually closed"
       },
-      "customFormats": "Custom formats for this user",
-      "defaultFormats": "Using default ({{formats}})",
-      "allFormats": "All formats",
-      "save": "Save Preferences",
-      "refreshLock": {
-        "allow": "Allow guest to change rate",
-        "usingDefault": "Using global default",
-        "locked": "Locked for this guest",
-        "unlocked": "Unlocked for this guest"
-      }
+      "save": "Save Preferences"
     },
     "prefill": {
       "title": "Prefill access",
-      "subtitle": "Grant this guest access to the Prefill tab. Access is time-limited and will expire automatically.",
       "status": {
-        "enabled": "Enabled",
-        "expired": "Expired",
-        "disabled": "Disabled"
-      },
-      "actions": {
-        "grant": "Grant Access",
-        "revoke": "Revoke Access"
+        "expired": "Expired"
       }
     },
-    "info": {
-      "revokedOwnSession": "You revoked your own session. Logging out...",
-      "deletedOwnSession": "You deleted your own session. Logging out..."
-    },
     "errors": {
-      "loadSessions": "Failed to load sessions",
       "revokeSession": "Failed to revoke session",
       "deleteSession": "Failed to delete session",
       "loadPreferences": "Failed to load user preferences",
@@ -1763,18 +1620,14 @@
     },
     "header": {
       "historical": {
-        "title": "Historical View",
-        "viewing": "Viewing past data",
-        "unavailable": "Live stats unavailable"
+        "title": "Historical View"
       },
       "transferSpeed": "Current transfer speed",
-      "idle": "Idle",
       "activeGames": "{{count}} download",
       "activeGames_other": "{{count}} downloads",
       "activeClients": "{{count}} client",
       "activeClients_other": "{{count}} clients",
       "noActive": "No active downloads",
-      "activeTooltip": "Active downloads ignore the selected history range",
       "activeTab": "Active",
       "recentTab": "Recent",
       "todayLabel": "Today:",
@@ -2129,7 +1982,6 @@
     "sections": {
       "statusCheck": {
         "title": "Status Check",
-        "subtitle": "See whether your DNS points game domains at the cache, whether the cache is responding, and whether recent downloads actually went through it",
         "loadFailed": "Failed to load the status check",
         "runCheck": "Run Check",
         "resolverMode": {
@@ -2301,7 +2153,6 @@
           "scanned": "checked"
         },
         "serverLane": "Services",
-        "serverLaneDesc": "Every cache domain, looked up by the server and checked against your cache's IP.",
         "serverLanePending": "Results appear here once the check has completed.",
         "showOnlyProblems": "Show only problems",
         "noProblems": "No DNS problems found, and nothing looks like it is bypassing the cache.",
@@ -2347,7 +2198,6 @@
         "unknownError": "unknown error",
         "testedAs": "Tested as {{domain}}.",
         "deviceLane": "This device",
-        "deviceLaneDesc": "A quick test from the browser you are using right now. It only speaks for this device.",
         "probeChecking": "Checking whether this device reaches the cache…",
         "probeIntercepted": "This device reaches the cache.",
         "probeInterceptedDetail": "The cache answered this browser (served by {{host}}).",
@@ -2369,7 +2219,6 @@
         "probeResolverMismatchTodo": "Turn off DNS over HTTPS in this browser.",
         "probeResolverMismatchLabel": "Why turn off DNS over HTTPS?",
         "testLane": "Test a domain",
-        "testLaneDesc": "Look up a single domain and see whether the cache answers.",
         "browseDomains": "Known domains",
         "domainPlaceholder": "e.g. lancache.steamcontent.com",
         "testButton": "Test",
@@ -2404,7 +2253,6 @@
       "guestModeDesc": "Management features are disabled in guest mode. Please authenticate to access full functionality.",
       "data": {
         "removeAllEvictedFailed": "Failed to remove the evicted items",
-        "removeEvictedFailed": "Failed to remove the evicted data",
         "orphanedDownloadsRemoveFailed": "Failed to remove the download records",
         "evictionScanStartFailed": "Failed to start the eviction scan",
         "resetEvictionsFailed": "Failed to reset evictions",
@@ -2466,11 +2314,9 @@
         "orphanedDownloadsRemoveConfirmMessage": "This deletes {{count}} download records from the database. No cache files and no log entries are touched.",
         "orphanedDownloadsRemoveConfirmWarning": "This cannot be undone. The statistics these records contribute will go away with them.",
         "orphanedDownloadsRemoveSuccess": "Removed {{count}} download records",
-        "orphanedDownloadsRemoveError": "Failed to remove the selected download records",
         "orphanedDownloadsLoadError": "Failed to load download records without log history",
         "resetEvictions": "Reset Evictions",
         "resetEvictionsSuccess": "Reset {{count}} evicted downloads back to normal",
-        "resetEvictionsError": "Failed to reset evictions",
         "databaseManagement": "Database Management",
         "selectedTables": "{{count}} table(s) selected",
         "noTablesSelected": "No tables selected",
@@ -2486,7 +2332,7 @@
           "depotMappings": "Games will show as \"Unknown\" until mappings are rebuilt.",
           "events": "All events and their download associations are deleted.",
           "userSessions": "All devices are logged out and cleared, and the Steam, Epic, Xbox and prefill sign-ins go with them, so everyone has to authenticate again.",
-          "clientGroups": "All client groups and their members are deleted.",
+          "clientGroups": "Every nickname is deleted. Rules on those addresses stay.",
           "prefillSessions": "Prefill sessions and their history are deleted. A container that is still running keeps its own entry and the run in progress, and each platform keeps the entry of its latest persistent container.",
           "bannedPrefillUsers": "Banned prefill users are unblocked and can prefill again.",
           "epicGameMappings": "Epic games will show as \"Unknown\" until mappings are rebuilt.",
@@ -2533,20 +2379,21 @@
             "description": "Saved corruption scan results and past scan history",
             "details": "Flagged files plus the record of previous scans. Flags come back on the next scan, but the history does not."
           },
+          "corruptionEvidence": {
+            "label": "Corruption evidence"
+          },
           "clientGroups": {
-            "label": "Client Groups",
-            "description": "Groups you named to combine several client IPs",
-            "details": "Group names, colors and their member IPs. You entered these by hand, so clients go back to showing raw IP addresses."
+            "label": "Client nicknames",
+            "description": "Nicknames you gave to client addresses",
+            "details": "Each nickname, its description and its addresses. Clients go back to showing their addresses. Stats only and Hidden rules stay, and their addresses stay listed on Management > Clients."
+          },
+          "clientGroupMembers": {
+            "label": "Client nickname addresses"
           },
           "events": {
             "label": "Events",
             "description": "Events you created for LAN parties and sessions",
-            "details": "Every event and the download links belonging to it. You entered these by hand."
-          },
-          "eventDownloads": {
-            "label": "Event Download Links",
-            "description": "The links tying downloads to an event",
-            "details": "Only the links; the events and the downloads both stay. Automatic links return when an event re-tags, links you added by hand do not."
+            "details": "Every event you created. You entered these by hand."
           },
           "prefillSessions": {
             "label": "Prefill Sessions",
@@ -2578,6 +2425,9 @@
             "description": "Security record of account and API key changes",
             "details": "Every sign-in, password change, role change, account created or deleted, and API key rotation. Nothing in the app reads this back, and it is the only copy."
           },
+          "scheduleExecutions": {
+            "label": "Schedule run history"
+          },
           "cachedServiceDetections": {
             "label": "Service Detection Cache",
             "description": "Which services the last cache scan found on disk",
@@ -2598,10 +2448,16 @@
             "description": "Which game depots are already in the cache",
             "details": "The already-cached marks that let prefill skip a game. Rebuilt on the next cache check; until then games may look uncached."
           },
+          "prefillAddressProbes": {
+            "label": "Prefill address probes"
+          },
           "cacheSnapshots": {
             "label": "Cache Size History",
             "description": "Cache size measured over time",
             "details": "The history behind the cache growth chart. New points start collecting immediately, but the past ones are gone."
+          },
+          "evictionScanCheckpoints": {
+            "label": "Eviction scan checkpoints"
           },
           "epicGameMappings": {
             "label": "Epic Game Mappings",
@@ -2842,100 +2698,154 @@
         }
       },
       "clients": {
-        "help": {
-          "aboutTitle": "About",
-          "exclusionsTitle": "About",
-          "prefillRulesTitle": "Prefill Rules"
-        },
-        "trafficLabel": "Traffic",
         "trafficAll": "All traffic",
-        "trafficPrefill": "Prefill traffic",
         "servicesLabel": "Services",
         "allServices": "All services",
-        "anyAddress": "Any address",
+        "prefillRuleTitle": "Prefill traffic: {{services}}",
+        "serviceCount_one": "{{count}} service",
+        "serviceCount_other": "{{count}} services",
         "addPrefillRule": "Add prefill rule",
-        "prefillNatLimit": "Prefill traffic that reaches the cache through a Docker gateway (NAT) shows the gateway's address and is not marked as prefill, so these rules cannot hide it.",
-        "title": "Client Nicknames",
-        "subtitle": "Assign friendly names to client IPs for easier identification",
-        "addNickname": "Add Nickname",
-        "loadingNicknames": "Loading nicknames...",
-        "noNicknamesYet": "No nicknames assigned yet",
-        "noNicknamesDesc": "Add a nickname to give a friendly name to client IPs",
-        "withoutNicknames": "Without Nicknames",
-        "expandIps": "Show IPs for {{nickname}}",
-        "collapseIps": "Hide IPs for {{nickname}}",
+        "title": "Clients",
+        "searchPlaceholder": "Search names and addresses",
+        "addNickname": "Add nickname",
+        "noClientsYet": "No clients yet",
         "unsavedChanges": "Unsaved changes",
-        "excludeFromStats": "Client Exclusions",
-        "exclusionsSummary": "Keep specific clients out of stats, or hide them entirely",
+        "modeCount": "Count",
         "modeExclude": "Stats only",
         "modeHide": "Hidden",
+        "modeCountTooltip": "Counted everywhere: downloads, live speeds, totals and leaderboards.",
         "modeExcludeTooltip": "Stays visible in downloads and live speeds, but is removed from dashboard totals, hit rate, and leaderboards.",
         "modeHideTooltip": "Removed from every view and from all stats.",
-        "authenticateToManage": "Authenticate to manage client exclusions.",
-        "addClientsHeading": "Add Clients",
-        "rulesHeading": "Rules",
-        "selectClients": "Select clients",
-        "addSelected": "Add Selected",
-        "addIpsPlaceholder": "Add IPs (comma or space separated)",
-        "add": "Add",
-        "supportsIpv4Ipv6": "Supports IPv4 and IPv6. Separate multiple IPs with commas or spaces.",
-        "invalidIps": "Invalid IPs: {{ips}}",
-        "loadingExcludedIps": "Loading client exclusions...",
-        "noExcludedIps": "No client exclusions configured.",
-        "removeIp": "Remove IP",
+        "authenticateToManage": "Sign in as an administrator to manage clients.",
+        "invalidIps": "Not a valid address: {{addresses}}",
         "saveChanges": "Save Changes",
         "deletedNickname": "Deleted nickname \"{{nickname}}\"",
-        "excludedIpsUpdated": "Client exclusions updated",
-        "deleteNickname": "Delete Nickname",
-        "deleteNicknameConfirm": "Delete nickname {{nickname}}? The associated IPs will no longer have a nickname.",
+        "deleteNickname": "Delete nickname",
+        "deleteNicknameConfirm": "Delete nickname {{nickname}}? Its addresses keep their rules and show without a nickname.",
         "deleteNicknameWarning": "This action cannot be undone.",
         "delete": "Delete",
         "loadingClients": "Loading clients...",
-        "ipsLabel": "IPs",
-        "separateRowsLabel": "Separate rows",
-        "separateRowsTooltip": "This nickname shows one row per IP in the client stats",
-        "nameSelected": "Name selected",
-        "selectedCount": "{{count}} selected",
-        "selectAllVisible": "Select all visible",
-        "unnamedHint": "These clients don't have a nickname yet. Add one to recognize them at a glance.",
-        "exclusionsHint": "Choose how each client is handled. \"Stats only\" keeps the client visible in downloads and live speeds but removes it from dashboard totals, hit rate, and leaderboards. \"Hidden\" removes the client from every view and from all stats.",
+        "nameSelected": "Name {{count}} selected",
         "noAddressesYet": "No addresses yet",
+        "placeholders": {
+          "description": "Optional note about this client"
+        },
+        "filters": {
+          "all": "All",
+          "named": "Named",
+          "unnamed": "Unnamed",
+          "notCounted": "Not counted"
+        },
+        "list": {
+          "prefillTraffic": "Prefill traffic",
+          "hostnameLookup": "Hostname lookup",
+          "hostnameSummary_one": "On, {{count}} name found",
+          "hostnameSummary_other": "On, {{count}} names found",
+          "noName": "No name",
+          "nameFromDns": "{{address}}, name from DNS",
+          "addressCount_one": "{{count}} address",
+          "addressCount_other": "{{count}} addresses",
+          "selectAddress": "Select {{address}}",
+          "mixed": "Mixed",
+          "prefillOnlyRule": "{{mode}}, prefill only",
+          "prefillNoRun": "Prefill rule, no runs yet",
+          "ruleCount_one": "{{count}} rule",
+          "ruleCount_other": "{{count}} rules"
+        },
+        "pane": {
+          "newNickname": "New nickname",
+          "pickAddresses": "Pick addresses below, or type one in.",
+          "pickedCount_one": "{{count}} address picked",
+          "pickedCount_other": "{{count}} addresses picked",
+          "mixedRule": "Mixed: {{summary}}",
+          "mixedPart_one": "{{mode}} on {{count}} address",
+          "mixedPart_other": "{{mode}} on {{count}} addresses",
+          "removedOnSave": "Removed on save",
+          "ruleChangedElsewhere": "Another session changed this rule to {{mode}}",
+          "ruleRemovedElsewhere": "Another session removed this rule",
+          "reviewChangedRules": "Review the rules another session changed",
+          "byAddress": "Per-address settings",
+          "hideByAddress": "Hide per-address settings",
+          "addAddresses": "Add addresses",
+          "unsavedPart": {
+            "nickname": "Nickname not saved",
+            "rule": "Nickname saved, rules not saved"
+          }
+        },
+        "sections": {
+          "name": "Name",
+          "stats": "Stats",
+          "addresses": "Addresses"
+        },
+        "fields": {
+          "nickname": "Nickname",
+          "description": "Description",
+          "rowPerAddress": "Show each address on its own row in stats tables"
+        },
+        "rowsMode": {
+          "help": "Changes only the client stats tables. Downloads and Dashboard filters keep one entry per client."
+        },
+        "effect": {
+          "count": "Counted in every view and every total.",
+          "exclude": "Shows in downloads, left out of totals.",
+          "hide": "Left out of every view and every total."
+        },
+        "prefill": {
+          "subtitle": "Downloads started by a prefill run, from any address.",
+          "everyClient": "Any address",
+          "appliesToPast": "Saving also applies this to earlier prefill runs as the log is read.",
+          "noRules": "No rule: prefill traffic is counted.",
+          "noRunAddress": "No prefill run has been recorded from {{addresses}}, so this rule matches nothing yet. Runs on the cache host or behind a Docker gateway are recorded under that address; Prefill traffic covers every address.",
+          "helpLabel": "How prefill runs are recognized",
+          "cannotRecognize": "Each prefill run, in host mode and in bridge mode, is recognized by the address the cache logged for its start request. When that address is shared with other devices (Docker Desktop, or a cache on another machine), only the run's time and service separate prefill traffic, so another device downloading the same service during a prefill is counted as prefill. These runs cannot be recognized and keep counting: runs started on or before {{date}} (before this install recorded run addresses), bridge runs from before this update whose Docker network is gone, a run whose start request failed, and a run whose start request was answered by a cache whose log this manager does not read.",
+          "cannotRecognizeNoEarlierRuns": "Each prefill run, in host mode and in bridge mode, is recognized by the address the cache logged for its start request. When that address is shared with other devices (Docker Desktop, or a cache on another machine), only the run's time and service separate prefill traffic, so another device downloading the same service during a prefill is counted as prefill. These runs cannot be recognized and keep counting: bridge runs from before this update whose Docker network is gone, a run whose start request failed, and a run whose start request was answered by a cache whose log this manager does not read.",
+          "olderImages": "Runs from prefill images older than this release are recognized only as before: in host mode, and in bridge mode where the cache logs the container's own address.",
+          "lastRunUnmeasured": "The last {{service}} prefill run recorded no address, so prefill rules do not apply to it. The help above lists why this happens.",
+          "everyServiceHasRule": "All services and each single service already have a rule. Change the services of a rule above instead.",
+          "duplicateServices": "Two rules cover {{services}}. Change or remove one to save.",
+          "servicesTaken": "{{services}} already has a rule here. Change that rule instead.",
+          "servicesTakenRemoved": "{{services}} has a rule marked for removal above. Undo the removal and pick its mode instead."
+        },
         "errors": {
           "deleteNicknameFailed": "Failed to delete nickname",
-          "failedToUpdateExcluded": "Failed to update excluded IPs",
-          "failedToLoadExcluded": "Failed to load excluded IPs",
-          "failedToLoadNicknames": "Failed to load nicknames",
-          "failedToLoadIps": "Failed to load client IPs",
-          "nicknameDeletedWhileEditing": "That nickname was deleted, so the editor closed without saving your changes."
+          "failedToUpdateExcluded": "Rules not saved",
+          "failedToLoadExcluded": "Rules could not be loaded",
+          "failedToLoadNicknames": "Nicknames could not be loaded",
+          "failedToLoadIps": "Client addresses could not be loaded",
+          "nicknameDeletedWhileEditing": "That nickname was deleted in another session, so its pane closed without saving your changes."
         },
         "groupManagement": "Client Management",
         "hostnames": {
           "loadFailed": "Failed to load hostnames",
           "saveFailed": "Failed to save hostname settings",
           "switchNotSaved": "The lookup settings were saved, but Show client hostnames was not changed. Save again to change it.",
-          "help": {
-            "aboutTitle": "About"
-          },
-          "title": "Client Hostnames",
-          "description": "Look up a name for each client address on your network's DNS server",
+          "subtitle": "Names from your DNS server, shown when a client has no nickname.",
+          "lookupTitle": "Lookup",
+          "status": "{{count}} of {{total}} unnamed addresses have a name.",
+          "statusHelpLabel": "Why some addresses have no name",
+          "statusHelp": "The rest have no reverse record on your DNS server, sometimes called a PTR record. Add one on the server, or give the machine a nickname.",
           "toggleLabel": "Show client hostnames",
-          "toggleDescription": "Ask your network's DNS servers for the name behind each client address and show that name in place of the address. This needs a reverse record for each address (sometimes labeled PTR) - pointing a name at an address is not enough on its own. Off by default. Nicknames always win over hostnames.",
+          "toggleDescription": "Show the name your DNS server has for each address.",
+          "toggleHelp": "Ask your network's DNS servers for the name behind each client address and show that name in place of the address. This needs a reverse record for each address (sometimes labeled PTR) - pointing a name at an address is not enough on its own. Off by default. Nicknames always win over hostnames.",
           "enabled": "On",
           "disabled": "Off",
           "guestAccessLabel": "Show client names to guests",
-          "guestAccessDescription": "Off by default. A guest sees a view of the cache, not a list of the machines on your network, so guest sessions are shown raw addresses until you turn this on.",
+          "guestAccessDescription": "Guests see host names; nicknames are visible to accounts only.",
+          "guestAccessHelp": "Off by default. A guest sees a view of the cache, not a list of the machines on your network, so guest sessions are shown raw addresses until you turn this on. Nicknames are never sent to a guest session.",
           "routerLookupLabel": "Ask the router on each client subnet",
-          "routerLookupDescription": "On by default. Asks the .1 and .254 of each subnet a client was seen in, which is where a home router publishes the names it hands out over DHCP. These are the only addresses the app works out for itself rather than reading from its own configuration. Turn it off to keep the app talking only to DNS servers someone configured.",
+          "routerLookupDescription": "Ask the .1 and .254 address of each subnet a client was seen in.",
+          "routerLookupHelp": "On by default. Asks the .1 and .254 of each subnet a client was seen in, which is where a home router publishes the names it hands out over DHCP. These are the only addresses the app works out for itself rather than reading from its own configuration. Turn it off to keep the app talking only to DNS servers someone configured.",
           "dockerLookupLabel": "Ask Docker for DNS servers",
-          "dockerLookupDescription": "On by default. Looks for running containers that publish DNS port 53, and asks the Docker host itself. Turn it off to keep client name lookups away from the Docker socket entirely.",
+          "dockerLookupDescription": "Ask containers that publish DNS port 53, and the Docker host.",
+          "dockerLookupHelp": "On by default. Looks for running containers that publish DNS port 53, and asks the Docker host itself. Turn it off to keep client name lookups away from the Docker socket entirely.",
           "settingsSaved": "Saved. Client names will be looked up again.",
           "resolverLabel": "DNS server to ask",
-          "resolverDescription": "Leave this empty and the app works out which servers to ask on its own: the DNS servers this host is configured to use, the gateways it routes through, the Docker host, containers publishing port 53, and the usual router addresses on each client's subnet. Fill it in when the server holding your reverse records is none of those. Only a private or loopback address is accepted, so names never leave your network.",
-          "resolverPlaceholder": "192.168.1.1 (leave empty to find one automatically)",
+          "resolverDescription": "Leave empty to find DNS servers automatically.",
+          "resolverHelp": "Leave this empty and the app works out which servers to ask on its own: the DNS servers this host is configured to use, the gateways it routes through, the Docker host, containers publishing port 53, and the usual router addresses on each client's subnet. Fill it in when the server holding your reverse records is none of those. Only a private or loopback address is accepted, so names never leave your network.",
+          "resolverPlaceholderShort": "Found automatically",
           "reasonNoResolver": "No DNS server could be found to ask for client names. Name one above and it will be asked directly.",
           "reasonNoRecords": "Your DNS server answered, but it has no reverse record for any of these addresses. A rewrite that points a name at an address is not enough - the server also needs a separate reverse record, sometimes called a PTR record, that points the address back to a name.",
           "reasonResolverTimeout": "Your DNS server did not give a usable answer, so client names could not be looked up right now.",
-          "reasonSomeUnnamed": "Some clients could not be named, so they still show as numbers. Their addresses have no reverse record on your DNS server, sometimes called a PTR record.",
           "reasonStillLooking": "Still looking up names for some clients. This will update on its own shortly.",
           "reasonTooManyClients": "There are more clients on your network than can be looked up at one time, so the rest still show as numbers. The most recently active clients are the ones that get names."
         }
@@ -2998,7 +2908,8 @@
       "errors": {
         "updateDeleteMode": "Failed to update delete mode",
         "startCacheClearing": "Failed to start cache clearing",
-        "calculateSizeFailed": "Failed to calculate cache size"
+        "calculateSizeFailed": "Failed to calculate cache size",
+        "checkRsync": "Failed to check whether rsync is available"
       }
     },
     "batchSelect": {
@@ -3280,7 +3191,6 @@
       "unmappedSection": "Unmapped",
       "removeGameCache": "Remove all cache files for this game",
       "removeServiceCache": "Remove all cache files for this service",
-      "removing": "Removing...",
       "files": "files",
       "depot": "depot",
       "depot_other": "depots",
@@ -3303,13 +3213,11 @@
       "gamesLabel": "games",
       "loadedPreviousResults": "Loaded previous results: {{results}}",
       "detectionDisabledMockMode": "Detection disabled in mock mode",
-      "failedToStartDetection": "Failed to start detection",
       "loadedFromPreviousScan": "Loaded {{results}} from previous scan",
       "noPreviousResults": "No previous detection results found",
       "failedToLoadPreviousResults": "Failed to load previous results",
       "removingGame": "Removing {{name}}...",
       "failedToRemoveGame": "Failed to remove game from cache",
-      "removingService": "Removing {{name}} service...",
       "failedToRemoveService": "Failed to remove service from cache",
       "filterPrefix": "Filter:",
       "scanningMultipleDatasources": "Scanning the database and {{count}} caches...",
@@ -3406,7 +3314,6 @@
         "currentFullDisk": "Currently using the full disk",
         "saved": "Cache size limit updated",
         "resetDone": "Cache size limit reset to auto-detect",
-        "invalid": "Enter a size like 2000g, or leave blank to auto-detect.",
         "source": {
           "manual": "Manual",
           "docker": "Docker auto-detect",
@@ -3469,8 +3376,7 @@
       "title": "Import Historical Data",
       "subtitle": "Import from another LANCache Manager database",
       "buttons": {
-        "importRecords": "Import {{formattedCount}} Records",
-        "import": "Import"
+        "importRecords": "Import {{formattedCount}} Records"
       },
       "help": {
         "aboutTitle": "About"
@@ -3486,8 +3392,7 @@
       "summary": "Remove access log entries for specific services to shrink the log.",
       "noEntriesForDatasource": "No services with log entries",
       "labels": {
-        "entries": "entries",
-        "removing": "Removing..."
+        "entries": "entries"
       },
       "removalRunning": "Unavailable while a log removal is running or waiting. Try again once it finishes.",
       "otherRemovalRunning": "Unavailable while {{operation}} is running. Try again once it finishes.",
@@ -3518,7 +3423,6 @@
       "errors": {
         "removeServiceFailed": "Failed to remove {{service}} logs",
         "unexpectedResponse": "Unexpected response when starting log removal for {{service}}",
-        "actionFailed": "Action failed",
         "deleteFailed": "Failed to delete log file",
         "loadFailed": "Failed to load log counts"
       },
@@ -3920,7 +3824,7 @@
           },
           "events": {
             "term": "Event Metrics",
-            "description": "Bytes served, cache hits, and download counts for each tagged LAN event"
+            "description": "Bytes served, cache hits, and download counts for each LAN event"
           }
         },
         "integration": {
@@ -3962,12 +3866,7 @@
       "fetchError": "Failed to load schedules",
       "resetToDefaults": "Reset to Defaults",
       "runAll": "Run All",
-      "runAllTriggered": "Triggered {{count}} services",
-      "runAllTriggeredWithFollowUps": "Started {{count}} services, {{followUps}} already running will run again next",
       "waitingUntilCacheFree": "This run is waiting and starts on its own as soon as the cache can be scanned.",
-      "waitingUntilCacheFreeNamed": "{{name}} is waiting and starts on its own as soon as the cache can be scanned.",
-      "runAllTriggeredWithSkipped": "Started {{count}} services, {{skipped}} waiting for the cache. {{reason}}",
-      "runAllTriggeredWithSkippedAndFollowUps": "Started {{count}} services, {{followUps}} already running will run again next, {{skipped}} waiting for the cache. {{reason}}",
       "runAllFailed": "Failed to run all schedules",
       "runAllConfirmTitle": "Run all schedules now?",
       "runAllConfirmBody": "Request all {{count}} scheduled services to run. Scheduled Prefill will not queue another run while active; other services may retain a follow-up. Runs can take a long time and put the cache and network under load.",
@@ -3975,7 +3874,6 @@
       "resetConfirmTitle": "Reset all schedules to defaults?",
       "resetConfirmBody": "Every schedule goes back to its default run interval, and any custom schedule, startup setting and notification setting you changed is cleared. This cannot be undone.",
       "resetConfirmButton": "Reset to Defaults",
-      "runNowTriggered": "{{service}} triggered manually",
       "runNowAlreadyRunning": "{{service}} is already running. No additional run was started.",
       "runAllAlreadyRunning_one": "{{count}} service is already running. No additional run was started for it.",
       "runAllAlreadyRunning_other": "{{count}} services are already running. No additional runs were started for them.",
@@ -4124,13 +4022,9 @@
           "title": "When this runs",
           "sentence": "{{repeat}}, at {{time}}.",
           "sentence_window": "{{repeat}}, at {{time}}, but only between {{windowStart}} and {{windowEnd}}.",
-          "sentence_hourly": "Every {{hours}}h, at minute {{minute}}.",
           "sentence_hourly_window": "Every {{hours}}h, at minute {{minute}}, but only between {{windowStart}} and {{windowEnd}}.",
-          "sentence_daily": "Every day at {{time}}.",
           "sentence_daily_window": "Every day at {{time}}, but only between {{windowStart}} and {{windowEnd}}.",
-          "sentence_weekly": "Every {{days}} at {{time}}.",
           "sentence_weekly_window": "Every {{days}} at {{time}}, but only between {{windowStart}} and {{windowEnd}}.",
-          "sentence_monthly": "On day {{dayOfMonth}} of each month, at {{time}}.",
           "sentence_monthly_window": "On day {{dayOfMonth}} of each month, at {{time}}, but only between {{windowStart}} and {{windowEnd}}.",
           "nextRuns": "Next runs",
           "nextRunHere": "In your own time ({{zone}}), the next one is {{time}}.",
@@ -4353,7 +4247,6 @@
               }
             },
             "selectedGames": {
-              "count": "{{count}} games selected",
               "overridePreset": "Specific game selection overrides the preset for this service.",
               "requiresPersistentContainer": "Start the container first. Use Start on its row under Services.",
               "signInToSelectGames": "Log in to {{service}} first. Use Log in on its row under Services.",
@@ -4685,9 +4578,7 @@
       "description": {
         "authenticated": "Management features enabled",
         "disabled": "Unauthenticated access is selected. Management features are available without signing in; changing sign-in settings still asks for the installation API key.",
-        "guest": "View-only access active",
-        "requiresKeyOrGuest": "Management features require API key or guest access",
-        "requiresKey": "Management features require API key"
+        "guest": "View-only access active"
       },
       "logout": "Logout",
       "regenerate": "Regenerate",
@@ -4700,9 +4591,6 @@
       "modal": {
         "fullAccessRequired": "Full Access Required",
         "authenticationRequired": "Sign in required",
-        "guestMessage": "For full management features, please authenticate with your API key.",
-        "unauthenticatedMessage": "Management operations require authentication. Please enter your API key or continue as guest.",
-        "apiKeyOnlyMessage": "Management operations require authentication. Please enter your API key.",
         "findApiKey": "To find your API key:",
         "step1": "SSH into your LANCache Manager server",
         "step2Before": "Check",
@@ -4731,8 +4619,7 @@
       },
       "errors": {
         "startGuestFailed": "Failed to start guest mode",
-        "logoutFailed": "Failed to sign out",
-        "steamSignOutFailed": "Signed out, but the Steam login and Web API key could not be cleared from the server."
+        "logoutFailed": "Failed to sign out"
       }
     },
     "prefillSessions": {
@@ -4808,7 +4695,6 @@
         "authenticatedAccount": "Authenticated {{service}} account",
         "notLoggedInSession": "Not logged in session",
         "anonymousAccount": "{{service}}, no login required",
-        "persistentContainer": "Persistent container",
         "persistentBadge": "Persistent",
         "loading": "Loading...",
         "prefillHistory": "Prefill History",
@@ -4840,9 +4726,7 @@
         "prefillingGeneric": "Prefilling",
         "summary": "Long-lived daemon containers managed from Schedules.",
         "schedules": "Schedules",
-        "noSchedules": "No saved schedules",
-        "scheduleCount": "{{count}} schedule",
-        "scheduleCount_other": "{{count}} schedules"
+        "noSchedules": "No saved schedules"
       },
       "tooltips": {
         "gamesPrefilled": "{{count}} game prefilled",
@@ -5051,8 +4935,6 @@
         "loadDownloadsFailed": "Failed to load downloads for this event"
       },
       "gamesDuringEvent": "Games downloaded during event",
-      "gameCount": "{{count}} game",
-      "gameCount_other": "{{count}} games",
       "moreGames": "+{{count}} more game",
       "moreGames_other": "+{{count}} more games",
       "duration": {
@@ -5090,6 +4972,8 @@
     "runs": {
       "name": "Run {{id}}",
       "cancel": "Cancel {{name}}",
+      "end": "End",
+      "endRun": "End {{name}}",
       "gameProgress": "Current game progress for {{name}}",
       "overallProgress": "Overall progress for {{name}}",
       "progressLine": "{{done}} of {{total}} · {{speed}} · {{percent}}",
@@ -5100,7 +4984,16 @@
       "processedLabel": "Processed",
       "skipped": "Skipped",
       "transferredLabel": "Transferred",
-      "outcomes": "{{completed}} successful, {{failed}} failed, {{skipped}} skipped, {{canceled}} canceled",
+      "connections": "Connections: {{connections}}",
+      "connectionsAuto": "Connections: {{connections}} (Auto)",
+      "completedCount_one": "{{count}} completed",
+      "completedCount_other": "{{count}} completed",
+      "failedCount_one": "{{count}} failed",
+      "failedCount_other": "{{count}} failed",
+      "skippedCount_one": "{{count}} skipped",
+      "skippedCount_other": "{{count}} skipped",
+      "canceledCount_one": "{{count}} canceled",
+      "canceledCount_other": "{{count}} canceled",
       "resultsLabel": "Results",
       "overlap": "Items already being downloaded by another run were skipped.",
       "historyIncomplete": "Some item history could not be recovered. The available totals are shown.",
@@ -5124,22 +5017,14 @@
       "capacity_other": "{{count}} of {{limit}} simultaneous downloads active",
       "capacityHelp": "Saved schedules use a slot only while downloading."
     },
-    "subtitle": "Pre-download games to your cache",
     "endSession": "End Session",
     "persistent": {
       "savedSchedule": {
         "title": "Use a saved schedule",
-        "help": "Run a saved schedule with its shared persistent session.",
-        "cancel": "Cancel run",
-        "manage": "Manage saved schedules",
-        "updateRequired": "Update the server before using saved schedule records.",
-        "busy": "A scheduled prefill is already using this persistent session.",
-        "unavailable": "Start and sign in to the persistent container before using this saved schedule."
+        "cancel": "Cancel run"
       },
       "logIn": "Log in",
       "logOut": "Log out",
-      "loginToSelectGames": "Log in to select games",
-      "authenticating": "Authenticating...",
       "finishingSavedSignIn": "Finishing the saved sign-in first. This can take a few minutes.",
       "sessionReplaced": "This login session was replaced by a newer one. Please try logging in again.",
       "credentialRejected": "The daemon rejected this credential. Please try logging in again.",
@@ -5228,7 +5113,6 @@
       "approvalTimedOut": "The sign-in ran out of time waiting for your approval.",
       "signInRefused": "That sign-in did not go through. Check your details and try again.",
       "deviceCodeExpired": "That sign-in code ran out before it was approved.",
-      "authorizationCodeRejected": "That authorization code was wrong or too old. Get a new one and paste it in.",
       "errors": {
         "noActiveSession": "No active session",
         "twoFactorRequired": "Please enter your 2FA code",
@@ -5379,14 +5263,11 @@
           "label": "128",
           "description": "128 concurrent connections"
         },
-        "256": {
-          "label": "256",
-          "description": "256 concurrent connections"
-        },
         "auto": {
-          "label": "Auto (30)",
-          "description": "Recommended for most setups"
-        }
+          "label": "Auto (up to {{value}})",
+          "description": "Adjusts to the measured download speed and is shared by the Auto prefills running at the same time"
+        },
+        "autoPlain": "Auto"
       }
     },
     "commands": {
@@ -5430,8 +5311,10 @@
       "selectGamesFirst": "Select games first",
       "calculatingSize": "Calculating download size...",
       "estimatedSizeValue": "Estimated size: {{size}}",
-      "gamesSelectedLabel": "game selected",
-      "gamesSelectedLabel_other": "games selected"
+      "gamesSelectedLabel": "{{count}} game selected",
+      "gamesSelectedLabel_other": "{{count}} games selected",
+      "cachedSelectedLabel_one": "{{count}} cached",
+      "cachedSelectedLabel_other": "{{count}} cached"
     },
     "confirm": {
       "downloadTitle": "Confirm Download",
@@ -5466,9 +5349,7 @@
       "unableEstimateSize": "Unable to estimate size",
       "saveSelectionFailed": "Failed to save game selection",
       "saveServiceSelectionFailed": "Could not save your service selection for next time.",
-      "removeFromCacheFailed": "Could not remove that game from the cache",
       "clearAllFromCacheFailed": "Could not clear the cached games",
-      "removeFromCacheSharedFiles": "That game's cache record belongs to another game that shares its files, so there was nothing to remove",
       "failedLoadSettings": "Failed to load prefill settings",
       "saveSettingsFailed": "Failed to save the prefill settings",
       "endSessionFailed": "Failed to end the session",
@@ -5507,11 +5388,9 @@
       "startingPrefillForce": "Starting force prefill (re-downloading)...",
       "clearingTempCache": "Clearing temporary cache...",
       "tempCacheCleared": "Temporary cache cleared",
-      "failedClearCache": "Failed to clear cache",
-      "commandFailed": "Command failed",
       "alreadyRunning": "A prefill is already running for this session",
-      "cancelingPrefill": "Canceling prefill operation...",
       "failedCancelPrefill": "Failed to cancel prefill",
+      "failedEndRun": "Failed to end prefill",
       "selectedGames": "Selected {{count}} game for prefill",
       "selectedGames_other": "Selected {{count}} games for prefill",
       "failedSaveSelection": "Failed to save game selection",
@@ -5520,10 +5399,7 @@
       "connectionsChanged": "Download connections set to {{value}}",
       "endingSession": "Ending session...",
       "loginCanceled": "Login canceled",
-      "removedFromCache": "Removed {{game}} from the cached list",
       "clearedAllFromCache": "Cleared this service's cached game records",
-      "removeFromCacheSharedFiles": "Nothing was removed for {{game}} because its files are shared with another game",
-      "removeFromCacheFailed": "Failed to remove {{game}} from the cached list",
       "sessionEnded": "Session ended: {{reason}}",
       "sessionEndedOnServer": "The session ended on the server.",
       "statusMessage": "Status: {{message}}",
@@ -5542,7 +5418,6 @@
       "loginBeforePrefill": "Please log in to {{service}} before starting prefill"
     },
     "gameSelection": {
-      "cacheStatusUnknown": "Some cached games could not be checked against the current service version.",
       "lastKnownCached": "Previously cached",
       "updateAvailable": "Update available",
       "statusUnknown": "Status unknown",
@@ -5593,14 +5468,12 @@
       "allCachedHiddenHelp": "Turn on Show Cached to see them",
       "games": "Games",
       "selected": "Selected",
-      "availableGames": "Available Games",
       "cachedGamesHidden": "Cached games hidden",
       "noCachedGames": "No cached games",
       "noGamesAvailable": "No games available",
       "noSelectedGames": "No games selected",
       "appId": "App ID: {{id}}",
       "cachedBadge": "Cached",
-      "removeFromCache": "Remove {{name}} from cache",
       "saveSelection": "Save selection",
       "saving": "Saving...",
       "discardChanges": {
@@ -5617,38 +5490,18 @@
   },
   "modals": {
     "clientGroup": {
-      "editTitle": "Edit Client Nickname",
-      "addTitle": "Add Client Nickname",
-      "labels": {
-        "nickname": "Nickname",
-        "description": "Description",
-        "optional": "optional",
-        "rowMode": "Stats rows",
-        "addresses": "Addresses",
-        "addressesHint": "Choose at least one address",
-        "rowModeHelp": "Combined totals every IP into one row. Separate keeps one row per machine, all sharing the nickname."
-      },
-      "mode": {
-        "combined": "Combined",
-        "separate": "Separate",
-        "combinedTooltip": "Add every IP together and show one row for this nickname",
-        "separateTooltip": "Show one row per IP, each labeled with this nickname"
-      },
       "placeholders": {
         "name": "e.g., Gaming PC, Living Room, Server",
-        "description": "Optional description for this group",
-        "searchAddresses": "Search, or type an address or machine name"
+        "searchAddresses": "Address or machine name"
       },
       "emptyStates": {
         "everyAddressNamed": "Every address already has a nickname",
         "everyAddressNamedHint": "New addresses appear here once they show up in downloads. You can also type one in.",
         "noAddressMatches": "No address matches that search",
         "allMatchingChosen": "Every matching address is already chosen",
-        "noAddressesYet": "No addresses yet"
+        "noAddressesYet": "No address has downloaded anything yet"
       },
       "actions": {
-        "saveChanges": "Save Changes",
-        "addNickname": "Add Nickname",
         "addAllMatching": "Add all {{count}} matching",
         "clearSearch": "Clear search",
         "undoRemove": "Undo removal",
@@ -5656,37 +5509,28 @@
       },
       "lookup": {
         "added": "{{hostname}} resolved to {{addresses}}",
-        "alreadyHeld": "{{hostname}} resolved to addresses this nickname already has.",
-        "ownedElsewhere": "Another nickname already holds {{addresses}}",
+        "alreadyHeld": "{{hostname}} resolved to addresses this client already has.",
+        "ownedElsewhere": "Another client already has {{addresses}}",
         "noRecords": "Your DNS server has no address for {{hostname}}. Check the spelling, or add the address itself.",
         "noResolver": "No lancache DNS server was found, so there is nowhere to look up {{hostname}}. Add the address itself instead.",
         "resolverTimeout": "Your DNS server did not answer in time. Try again.",
         "failed": "Could not look up {{hostname}}."
       },
       "messages": {
-        "andAddedIps": " and added {{count}} IP",
-        "andAddedIps_other": " and added {{count}} IPs",
-        "updatedNickname": "Updated nickname \"{{nickname}}\"{{ipsAdded}}",
-        "addedNickname": "Added nickname \"{{nickname}}\"",
-        "matchCount": "{{shown}} of {{total}} match",
-        "alreadyNamed": "Already named {{nickname}}",
+        "alreadyNamed": "{{address}} is part of {{nickname}}. Remove it there to add it here.",
         "notSeenYet": "not seen yet",
         "notSeenOnNetwork": "Not seen on the network yet"
       },
       "errors": {
         "nicknameRequired": "Nickname is required",
-        "failedToSave": "Failed to save nickname",
-        "failedToDelete": "Failed to delete nickname",
-        "needsOneAddress": "A nickname needs at least one address.",
-        "addressesRejected": "These addresses could not be added: {{addresses}}",
-        "loadAddressesFailed": "Failed to load addresses",
-        "changedElsewhere": "Someone else changed this nickname while you had it open, so your addresses were not saved. The name and description above have been refreshed. Check your changes, then save again.",
-        "noAddressesAccepted": "The nickname was not created. Other nicknames already hold every address you picked: {{addresses}}"
+        "needsOneAddress": "A client needs at least one address.",
+        "addressesRejected": "These addresses belong to another client and were not added: {{addresses}}",
+        "changedElsewhere": "Someone else changed this nickname while you had it open, so your changes were not saved. The name and description have been refreshed. Check your changes, then save again.",
+        "noAddressesAccepted": "Other clients already have every address you picked: {{addresses}}"
       }
     },
     "auth": {
       "defaultTitle": "Sign in required",
-      "defaultSubtitle": "Please sign in with your API key, username and password",
       "labels": {
         "apiKey": "API key",
         "or": "OR",
@@ -5735,7 +5579,6 @@
         "apiKeyRequired": "API key is required",
         "guestModeDisabled": "Guest mode is currently disabled by the administrator.",
         "guestModeNoData": "Guest mode is not available. No data has been loaded yet.",
-        "failedToStartGuest": "Failed to start guest mode",
         "guestModeUnavailable": "Guest mode is currently unavailable."
       }
     },
@@ -5775,20 +5618,19 @@
       },
       "actions": {
         "enterCodeManually": "Enter a 2FA Code",
-        "authenticating": "Authenticating...",
         "verify": "Verify",
         "confirm": "Confirm",
         "login": "Log in"
       },
       "errors": {
         "authenticationFailed": "Authentication failed",
-        "invalidServerResponse": "The server sent back something this page could not read.",
         "failedToSwitchToAnonymous": "Failed to switch to anonymous mode",
-        "networkError": "Network error - failed to remove API key",
         "credentialsRequired": "Please enter both username and password",
         "emailCodeRequired": "Please enter your email verification code",
         "twoFactorRequired": "Please enter your 2FA code",
-        "mobileConfirmationTimedOut": "Mobile confirmation timed out. Please enter your 2FA code instead."
+        "mobileConfirmationTimedOut": "Mobile confirmation timed out. Please enter your 2FA code instead.",
+        "codeRejected": "Steam did not accept that code. Codes expire quickly and each one works once, so enter the current code from your authenticator.",
+        "codeNotUsed": "The connection to Steam dropped before that code could finish signing you in. Enter the current code from your authenticator."
       },
       "success": {
         "authenticatedAs": "Successfully authenticated as {{username}}"
@@ -5820,9 +5662,7 @@
         "loginFailed": "The Epic sign-in did not go through."
       },
       "actions": {
-        "authenticating": "Authenticating...",
         "submitCode": "Submit code",
-        "connecting": "Connecting...",
         "continue": "Continue",
         "continueInBackground": "Continue in background"
       },
@@ -5851,7 +5691,6 @@
         "loginFailed": "The Xbox sign-in did not go through."
       },
       "actions": {
-        "connecting": "Connecting...",
         "continue": "Continue"
       },
       "steps": {
@@ -5879,6 +5718,7 @@
       "titleGame": "Remove Game from Cache",
       "titleService": "Remove Service from Cache",
       "confirmGame": "Are you sure you want to remove {{name}} from cache?",
+      "confirmGameKeyed": "Are you sure you want to remove {{name}} ({{gameKey}}) from cache?",
       "confirmService": "Are you sure you want to remove {{name}} service from cache?",
       "summaryGame": "Deletes ALL cached files for this game, not only the {{formattedCount}} files ({{size}}) the last scan counted. Anything cached since is deleted too. This cannot be undone.",
       "summaryService": "Deletes ALL cached files for this service, not only the {{formattedCount}} files ({{size}}) the last scan counted, along with every log entry and download record for it. Anything cached since is deleted too. This cannot be undone.",
@@ -5892,7 +5732,8 @@
       "removeButton": "Remove from Cache",
       "removeEvictedButton": "Remove Evicted Data",
       "titleEvicted": "Remove Evicted Data",
-      "confirmEvicted": "Remove {{count}} evicted download record(s) and their log entries for {{name}}. Active cache files will not be deleted."
+      "confirmEvicted": "Remove {{count}} evicted download record(s) and their log entries for {{name}}. Active cache files will not be deleted.",
+      "confirmEvictedKeyed": "Remove {{count}} evicted download record(s) and their log entries for {{name}} ({{gameKey}}). Active cache files will not be deleted."
     },
     "fullScan": {
       "summary": "Steam has {{formattedCount}} changes since your depot data was built, too many for an incremental scan.",
@@ -7149,8 +6990,7 @@
         "databaseRequired": "Database name is required",
         "usernameRequired": "Username is required",
         "passwordRequired": "Password is required",
-        "saveFailed": "Failed to save credentials.",
-        "network": "Network error. Please check your connection."
+        "saveFailed": "Failed to save credentials."
       }
     },
     "dbInfo": {
@@ -7241,7 +7081,11 @@
       "timeEstimate": "This typically takes 1-5 minutes depending on your connection.",
       "continue": "Continue",
       "canceling": "Canceling...",
-      "cancelUseGithub": "Cancel and Use GitHub Instead"
+      "cancelUseGithub": "Cancel and Use GitHub Instead",
+      "failed": "Steam Depot Mapping Build Failed",
+      "failedDesc": "The build stopped before it finished. Retry it, or use the GitHub data instead.",
+      "canceled": "Steam Depot Mapping Build Canceled",
+      "canceledDesc": "The build was canceled before it finished. Retry it, or use the GitHub data instead."
     },
     "depotInit": {
       "title": "Initialize Depot Data",
@@ -7278,7 +7122,6 @@
       "startingIncremental": "Starting incremental update...",
       "changeGapLarge": "Change gap too large. Starting full scan...",
       "unableToStartScan": "Unable to start scan. Please try downloading from GitHub instead.",
-      "failedIncremental": "Failed to run incremental update",
       "mappingsImportedSuccess": "Depot mappings imported successfully!",
       "operationInProgress": "Operation in progress..."
     },
@@ -7331,10 +7174,8 @@
       "validate": "Validate",
       "importing": "Importing...",
       "checkNotifications": "Check notification bar for progress",
-      "import": "Import",
       "skip": "Skip",
       "pleaseEnter": "Please enter a database path or connection details",
-      "failedToValidate": "Failed to validate connection",
       "foundRecords": "Found {{formattedCount}} records.",
       "total": "Total: {{formattedCount}}",
       "imported": "Imported: {{formattedCount}}",
@@ -7396,7 +7237,6 @@
       "success": "Epic Games account connected successfully!",
       "successSubtitle": "Your Epic game library will now be used to identify cached downloads",
       "skipNote": "You can also set this up later from the Management tab",
-      "skip": "Skip Epic Setup",
       "back": "Back",
       "connecting": "Connecting..."
     },
@@ -7455,8 +7295,7 @@
         "apiKeyRequired": "API key is required",
         "tooManyAttempts": "Too many attempts. Wait a minute and try again.",
         "createFailed": "Failed to create the account. Please try again.",
-        "recoverFailed": "The password could not be saved. Please try again.",
-        "network": "Network error. Please check your connection."
+        "recoverFailed": "The password could not be saved. Please try again."
       }
     },
     "databaseSetup": {
@@ -7485,8 +7324,7 @@
         "passwordSameAsUsername": "Password cannot be the same as the username",
         "confirmPasswordRequired": "Please confirm your password",
         "passwordsDoNotMatch": "Passwords do not match",
-        "saveFailed": "Failed to save credentials. Please try again.",
-        "network": "Network error. Please check your connection."
+        "saveFailed": "Failed to save credentials. Please try again."
       }
     },
     "modal": {
@@ -7551,7 +7389,6 @@
     "autoRefresh": "Auto-refreshing every 5 seconds | Last updated: {{timestamp}}"
   },
   "notifications": {
-    "noPreviousResults": "No previous detection results found",
     "epicGameMappingsUpdated": {
       "title": "Epic Game Mapping finished",
       "newGames_one": "{{count}} new game discovered",
@@ -7568,11 +7405,6 @@
       "newPatterns_one": "{{count}} new CDN pattern",
       "newPatterns_other": "{{count}} new CDN patterns"
     }
-  },
-  "pagination": {
-    "jumpTo": "Jump to...",
-    "goToPreviousPage": "Go to previous page",
-    "goToNextPage": "Go to next page"
   },
   "aria": {
     "managementSections": "Management sections",
@@ -7609,7 +7441,6 @@
       "noMatches": "No matches"
     },
     "multiSelect": {
-      "selectOptions": "Select options",
       "allSelected": "All selected",
       "minimumSelections": "Minimum {{count}} selection required",
       "minimumSelections_other": "Minimum {{count}} selections required",
@@ -7772,6 +7603,7 @@
       "completeWithActiveLogins": "Database reset completed, but some prefill sign-ins are still active",
       "canceled": "Database reset was canceled",
       "failed": "Database reset failed: {{errorDetail}}",
+      "writeBusy": "Another task is still writing the tables this reset clears, so the reset stopped. Try again once that task finishes.",
       "startingTables": "Starting reset of {{count}} table(s)...",
       "noTablesSelected": "No valid tables selected for reset",
       "clearingLogEntries": "Clearing log entries... {{deleted}}/{{total}} ({{percent}}%)",
@@ -7820,6 +7652,7 @@
       "finalized": "Steam game mapping complete",
       "completed": "Steam game mapping complete",
       "failed": "Steam game mapping failed",
+      "mappingWriteBusy": "Another Steam game mapping write is still running, so this one stopped. Try again once it finishes.",
       "skippedSetupIncomplete": "Steam game mapping did not run: setup is not finished yet",
       "skippedSteamUnreachable": "Steam game mapping did not run: could not reach Steam",
       "scan": {
@@ -7857,6 +7690,9 @@
     },
     "xboxMapping": {
       "starting": "Starting Xbox catalog resolve...",
+      "codeAccepted": "Sign-in accepted",
+      "readingLibrary": "Reading your Xbox library {{done}} / {{total}}",
+      "mappingDone": "Done. Games mapped: {{count}}",
       "collecting": "Collecting Xbox catalog data...",
       "resolving": "Resolving Xbox downloads to game names...",
       "backfilling": "Backfilling Xbox game mappings...",
@@ -8069,7 +7905,7 @@
       }
     },
     "gameRemove": {
-      "starting": "Starting removal for game '{{gameName}}' (AppID {{gameAppId}})",
+      "starting": "Starting removal for game '{{gameName}}' (AppID {{steamAppId}})",
       "counting": {
         "starting": "Counting the cache files for game '{{gameName}}'",
         "progress": "Checked {{n}} of {{total}} URLs",
@@ -8077,7 +7913,7 @@
       },
       "finalizing": "Finalizing removal...",
       "noUrls": "No URLs found for this game",
-      "complete": "Removed {{files}} cache files ({{gb}} GB), {{logEntries}} log entries for game '{{gameName}}' (AppID {{gameAppId}})",
+      "complete": "Removed {{files}} cache files ({{gb}} GB), {{logEntries}} log entries for game '{{gameName}}' (AppID {{steamAppId}})",
       "canceled": "Game removal for '{{gameName}}' was canceled.",
       "error": {
         "fatal": "Game removal failed: {{errorDetail}}"
@@ -8186,8 +8022,7 @@
         "generic": "Failed to remove {{name}} service. Check server logs for details."
       },
       "db": {
-        "querying": "Querying database for service URLs",
-        "deleting": "Deleting database records"
+        "querying": "Querying database for service URLs"
       },
       "cache": {
         "removing": "Checking {{count}} URLs for cache files to remove",
@@ -8225,6 +8060,7 @@
       "skippedNoContainer": "No running persistent container. Start the persistent container before scheduling.",
       "skippedContainerBusy": "The persistent container is busy",
       "skippedOverlap": "Another schedule is using this platform. This attempt was skipped and will not run later.",
+      "skippedCacheRemoval": "A cache removal or cache clear is running. This attempt was skipped and the schedule runs again at its next scheduled time.",
       "needsPersistentContainer": "No running persistent container. Start and log in the persistent container before scheduling.",
       "needsPersistentLogin": "The persistent container is running but not logged in. Log in, then run again, or wait for the next scheduled attempt.",
       "reusingContainer": "Reusing persistent container",
@@ -8267,6 +8103,7 @@
       "endedByUser": "Ended by the person who started it",
       "accessEnded": "Access ended",
       "imageUpdated": "Container image updated",
+      "settingsUpdated": "Container restarted to apply new settings",
       "loginCancelUnconfirmed": "Ended because the sign-in could not be canceled",
       "daemonDisconnected": "Ended because the connection to its container was lost"
     },
@@ -8348,9 +8185,9 @@
       "sliceSizeInvalid": "The slice size must be a positive whole number of megabytes."
     },
     "clientGroups": {
-      "nicknameTaken": "A client group with this nickname already exists",
+      "nicknameTaken": "Another client already has this nickname",
       "invalidAddresses": "One or more addresses are not valid. Please correct them and try again.",
-      "notFound": "Client group with ID {{id}} not found"
+      "notFound": "This client no longer exists"
     },
     "conflict": {
       "duplicate": "Operation already in progress for this item.",
@@ -8413,7 +8250,6 @@
       "authInProgress": "Epic auth is already in progress",
       "oauthFailed": "Epic OAuth failed: {{status}}. Check your authorization code.",
       "noActiveRefresh": "No active refresh to cancel",
-      "noSavedLogin": "No saved Epic login is available for this account.",
       "refreshRejected": "Epic rejected the saved login. Sign in again.",
       "exchangeCodeFailed": "Epic could not prepare the saved login."
     },
@@ -8517,6 +8353,7 @@
       "loginIdInvalid": "This sign-in request has no valid id. Reload the page and try again.",
       "loginIdentityRequired": "The cancel request does not name a sign-in. Reload the page and try again.",
       "sessionIdRequired": "The request does not name a prefill session. Reload the page and try again.",
+      "runIdRequired": "The request does not name a prefill run. Reload the page and try again.",
       "credentialRequired": "Enter the requested sign-in detail before sending it."
     },
     "rateLimit": {
@@ -8540,7 +8377,6 @@
       "signInLost": "Steam is no longer signed in. Log in again, then try again.",
       "gameDetailsUnavailable": "Steam did not return game details. Try again.",
       "signInCanceled": "Sign-in was canceled.",
-      "signInOwnerChanged": "This Steam sign-in was started by another account. Start a new sign-in from your account.",
       "serversBusy": "Steam's servers are busy right now. This is temporary, please wait a moment and try again.",
       "mobileConfirmationRequired": "Mobile confirmation required",
       "connectionFailed": "Connection failed: {{detail}}"
@@ -8554,7 +8390,8 @@
       "failed": "Validation failed"
     },
     "operations": {
-      "notCancelable": "This job can no longer be canceled."
+      "notCancelable": "This job can no longer be canceled.",
+      "repairFailed": "The server log has the reason. Press Retry."
     }
   }
 }

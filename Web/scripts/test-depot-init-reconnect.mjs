@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { failedAttempt } from './failure-attempt.mjs';
 import {
   bindLifted,
   compileToUrl,
@@ -48,13 +49,17 @@ const buildStep = (status, selectedMethod) => {
     setSelectedMethod: (value) => {
       state.selectedMethod = value;
     },
+    // The step keeps its failure with an attempt count; the cases read the text it shows.
     setError: (value) => {
-      state.error = value;
+      state.failure = typeof value === 'function' ? value(state.failure) : value;
+      state.error = state.failure === null ? null : state.failure.text;
     },
+    failedAttempt,
     completeTimeoutRef: { current: undefined },
     selectedMethodRef: { current: selectedMethod },
     // These cases cover a reload or a reconnect with no import request open in this tab.
     importRequestRef: { current: false },
+    importFailedRef: { current: false },
     setTimeout: (run) => {
       const timer = { run, cleared: false };
       timers.push(timer);
@@ -226,12 +231,15 @@ const buildLiveStep = () => {
       state.downloadStatus = value;
     },
     setError: (value) => {
-      state.error = typeof value === 'function' ? value(state.error) : value;
+      state.failure = typeof value === 'function' ? value(state.failure) : value;
+      state.error = state.failure === null ? null : state.failure.text;
     },
+    failedAttempt,
     finishImport: () => undefined,
     checkActiveOperation: () => undefined,
     selectedMethodRef: { current: 'cloud' },
     importRequestRef: { current: false },
+    importFailedRef: { current: false },
     ApiService: {
       downloadPrecreatedDepotData: () =>
         new Promise((_, reject) => {
@@ -319,6 +327,21 @@ test('a conflict with no event shows the conflict sentence', async () => {
   const request = step.click();
   request.reject(new ApiError({ message: 'conflict', status: 409, kind: 'conflict', body: null }));
   await request.done;
+
+  assert.equal(step.state.error, t('errors.conflict.duplicate'));
+});
+
+test('a second attempt that fails on its own cause shows that cause, not the first event sentence', async () => {
+  const step = buildLiveStep();
+  const first = step.click();
+  step.handlers.DepotMappingComplete(failedImportEvent);
+  first.reject(importFailedResponse());
+  await first.done;
+  assert.equal(step.state.error, t('signalr.depotMapping.github.invalidJson'));
+
+  const second = step.click();
+  second.reject(new ApiError({ message: 'conflict', status: 409, kind: 'conflict', body: null }));
+  await second.done;
 
   assert.equal(step.state.error, t('errors.conflict.duplicate'));
 });

@@ -4,7 +4,7 @@ namespace LancacheManager.Tests;
 
 /// <summary>
 /// Unit tests for <see cref="ConflictScope"/>, focused on the named (Blizzard/Riot) game scope
-/// added so name-keyed games can be individually tracked/removed alongside Steam and Epic.
+/// added so named games can be individually tracked/removed alongside Steam and Epic.
 /// </summary>
 public class ConflictScopeTests
 {

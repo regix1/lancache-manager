@@ -214,6 +214,11 @@ public partial class SteamKit2Service
                 context: CreateDepotContext());
             throw;
         }
+        catch (LockBusyException ex)
+        {
+            _logger.LogError(ex, "[GitHub Mode] Another depot mapping write still holds the mapping table");
+            return await FailAsync("signalr.depotMapping.mappingWriteBusy");
+        }
         catch (Exception ex)
         {
             if (committed)
@@ -307,6 +312,16 @@ public partial class SteamKit2Service
                 success: false,
                 canceled: true,
                 stageKey: "signalr.depotMapping.canceled",
+                context: CreateDepotContext());
+            throw;
+        }
+        catch (LockBusyException ex)
+        {
+            _logger.LogError(ex, "Another depot mapping write still holds the mapping table");
+            await reporter.CompleteAsync(
+                success: false,
+                error: "signalr.depotMapping.mappingWriteBusy",
+                stageKey: "signalr.depotMapping.mappingWriteBusy",
                 context: CreateDepotContext());
             throw;
         }

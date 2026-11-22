@@ -32,7 +32,7 @@ public sealed class DownloadActivityQueryTests
             "GetDashboardStatsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var task = (Task<object>)method.Invoke(
             service,
-            [start, end, new List<long>(), null, new List<string>(), "show", new List<string>(), new List<ClientExclusionRule>(), CancellationToken.None])!;
+            [start, end, new List<long>(), new List<string>(),"show", new List<string>(), new List<ClientExclusionRule>(), CancellationToken.None])!;
         var response = Assert.IsType<DashboardStatsResponse>(await task);
 
         Assert.Equal(1, reads);

@@ -19,6 +19,11 @@ public sealed class OperationRepair
     public string? Error { get; set; }
     public DateTime? RetryAtUtc { get; set; }
     public DateTime? CompletedAt { get; set; }
+    /// <summary>
+    /// When the job's outcome was saved, or the restart that cut its run off. The repair's end changes only a
+    /// cache-size scan saved before it; a later scan counted what the run left.
+    /// </summary>
+    public DateTime? RunEndedAt { get; set; }
     public List<OperationRepairSource> Sources { get; set; } = [];
     public CacheRepairTarget? Target { get; set; }
     public CorruptionRepair? Corruption { get; set; }
@@ -79,6 +84,10 @@ public sealed class OperationRepairSource
     public bool NativeLaunchAuthorized { get; set; }
     public bool NativeCompletionAccepted { get; set; }
     /// <summary>
+    /// The cache step saved what it deleted, even when its completion was not accepted (a clear that kept files).
+    /// </summary>
+    public bool NativeCompletionReported { get; set; }
+    /// <summary>
     /// The newest LogEntries id when this datasource's cache step began. Only a game or service
     /// removal sets it; null selects every download of the target.
     /// </summary>
@@ -103,6 +112,8 @@ public sealed class CacheRepairTarget
     public string? EpicGame { get; set; }
     public string? GameName { get; set; }
     public string? Service { get; set; }
+    /// <summary>The named game's key (product code, patchline or product id), or the Epic game's app id.</summary>
+    public string? GameKey { get; set; }
 }
 
 public sealed class CorruptionRepair

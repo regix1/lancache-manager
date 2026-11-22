@@ -21,7 +21,7 @@ public class RetroGroupingRuleTests
     private static readonly DateTime Day = new(2026, 8, 31, 0, 0, 0, DateTimeKind.Utc);
 
     /// <summary>
-    /// Group by game keys each bucket on the title within one service, so the two Portal 2
+    /// Group by game keys each bucket on the game's key within one service, so the two Portal 2
     /// downloads on different depots and clients collapse to one row while the same title logged
     /// under Steam and under Epic stays two rows.
     /// </summary>
@@ -34,9 +34,9 @@ public class RetroGroupingRuleTests
         Assert.Equal(
             [
                 "wsus-unknown",
-                "steam-name-unknown/other",
-                "epicgames-name-rocket league",
-                "steam-name-rocket league",
+                "steam-unknown",
+                "epicgames-epic-sugar",
+                "steam-app-252950",
                 "steam-app-620"
             ],
             page.Items.Select(i => i.Id));
@@ -63,11 +63,11 @@ public class RetroGroupingRuleTests
     }
 
     /// <summary>
-    /// Merging across services keys a game bucket on the title alone, so one title seen under two
-    /// services is a single row that adds up both services' bytes.
+    /// Merging across services keys a game bucket on the game's key, never its title, so one title
+    /// sold in two stores is two rows, each holding its own store's bytes.
     /// </summary>
     [Fact]
-    public async Task MergeAcrossServicesFoldsOneTitleAcrossServices()
+    public async Task MergeAcrossServicesKeepsOneTitleInTwoStoresApart()
     {
         var page = await GetPageAsync(new RetroDownloadQuery
         {
@@ -75,16 +75,18 @@ public class RetroGroupingRuleTests
             MergeAcrossServices = true
         });
 
-        Assert.Equal(4, page.TotalItems);
+        Assert.Equal(5, page.TotalItems);
 
-        var rocketLeague = Assert.Single(page.Items, i => i.Id == "game-Rocket League");
-        Assert.Equal(2, rocketLeague.RequestCount);
-        Assert.Equal(140, rocketLeague.TotalBytes);
+        var rocketLeague = Assert.Single(page.Items, i => i.Id == "game-appid-252950");
+        Assert.Equal(1, rocketLeague.RequestCount);
+        Assert.Equal(100, rocketLeague.TotalBytes);
         Assert.Equal("game", rocketLeague.GroupType);
 
-        var ids = page.Items.Select(i => i.Id).ToList();
-        Assert.DoesNotContain("steam-name-rocket league", ids);
-        Assert.DoesNotContain("epicgames-name-rocket league", ids);
+        var epicRocketLeague = Assert.Single(page.Items, i => i.Id == "game-epic-sugar");
+        Assert.Equal(1, epicRocketLeague.RequestCount);
+        Assert.Equal(40, epicRocketLeague.TotalBytes);
+        Assert.Equal("sugar", epicRocketLeague.EpicAppId);
+        Assert.Equal("game", epicRocketLeague.GroupType);
     }
 
     /// <summary>
@@ -101,7 +103,7 @@ public class RetroGroupingRuleTests
             GroupUnknownGames = true
         });
 
-        Assert.Equal(4, page.TotalItems);
+        Assert.Equal(5, page.TotalItems);
 
         var unknown = Assert.Single(page.Items, i => i.Id == "unknown-other");
         Assert.Equal("Unknown/Other", unknown.AppName);
@@ -138,7 +140,7 @@ public class RetroGroupingRuleTests
         var page = await GetPageAsync(new RetroDownloadQuery { MergeAcrossServices = true });
 
         Assert.Equal(6, page.TotalItems);
-        Assert.DoesNotContain("game-Rocket League", page.Items.Select(i => i.Id));
+        Assert.DoesNotContain("game-appid-252950", page.Items.Select(i => i.Id));
         Assert.All(page.Items, item => Assert.Equal(string.Empty, item.GroupType));
     }
 
@@ -158,7 +160,7 @@ public class RetroGroupingRuleTests
         Assert.Equal(5, page.TotalItems);
         var ids = page.Items.Select(i => i.Id).ToList();
         Assert.DoesNotContain("unknown-other", ids);
-        Assert.Contains("steam-name-unknown/other", ids);
+        Assert.Contains("steam-unknown", ids);
     }
 
     /// <summary>
@@ -258,7 +260,7 @@ public class RetroGroupingRuleTests
     /// <summary>
     /// Only unmapped Steam content is unknown. A service that is not Steam can log a title that
     /// reads "Unknown/Other", and that row is a title like any other: hiding unknown games keeps it
-    /// and the unknown bucket leaves it out.
+    /// and the unknown bucket leaves it out. It carries no game key, so it groups with its service.
     /// </summary>
     [Fact]
     public async Task ANonSteamTitleNamedLikeTheUnknownBucketIsNeitherHiddenNorMerged()
@@ -278,7 +280,7 @@ public class RetroGroupingRuleTests
             MergeAcrossServices = true,
             GroupUnknownGames = true
         }, downloads);
-        Assert.Equal(["game-Unknown/Other", "unknown-other"], merged.Items.Select(i => i.Id).Order(StringComparer.Ordinal));
+        Assert.Equal(["service-wsus", "unknown-other"], merged.Items.Select(i => i.Id).Order(StringComparer.Ordinal));
         Assert.Equal(1, Assert.Single(merged.Items, i => i.Id == "unknown-other").RequestCount);
     }
 
@@ -350,26 +352,32 @@ public class RetroGroupingRuleTests
     }
 
     /// <summary>
-    /// One title on two depots and two clients under one service, one title logged under two
-    /// services, one unmapped Steam download and one nameless service. Every row carries bytes,
-    /// because a completed zero-byte download never reaches this endpoint.
+    /// One title on two depots and two clients under one service, one title sold in two stores
+    /// (each row carrying its store's key, as the ingestion writes it), one unmapped Steam download
+    /// and one nameless service. Every row carries bytes, because a completed zero-byte download
+    /// never reaches this endpoint.
     /// </summary>
-    private static List<Download> Seed() =>
-    [
-        NewDownload(1, "steam", "10.0.0.1", 1001, 620, "Portal 2", Day.AddHours(10), 100, 0),
-        NewDownload(2, "steam", "10.0.0.5", 1005, 620, "Portal 2", Day.AddHours(11), 20, 0),
-        NewDownload(3, "steam", "10.0.0.2", 3003, null, "Rocket League", Day.AddHours(12), 50, 50),
-        NewDownload(4, "epicgames", "10.0.0.2", null, null, "Rocket League", Day.AddHours(13), 0, 40),
-        NewDownload(5, "steam", "10.0.0.3", 2002, null, null, Day.AddHours(14), 5, 5),
-        NewDownload(6, "wsus", "10.0.0.4", null, null, null, Day.AddHours(15), 5, 5)
-    ];
+    private static List<Download> Seed()
+    {
+        var epicRocketLeague = NewDownload(4, "epicgames", "10.0.0.2", null, null, "Rocket League", Day.AddHours(13), 0, 40);
+        epicRocketLeague.EpicAppId = "sugar";
+        return
+        [
+            NewDownload(1, "steam", "10.0.0.1", 1001, 620, "Portal 2", Day.AddHours(10), 100, 0),
+            NewDownload(2, "steam", "10.0.0.5", 1005, 620, "Portal 2", Day.AddHours(11), 20, 0),
+            NewDownload(3, "steam", "10.0.0.2", 3003, 252950, "Rocket League", Day.AddHours(12), 50, 50),
+            epicRocketLeague,
+            NewDownload(5, "steam", "10.0.0.3", 2002, null, null, Day.AddHours(14), 5, 5),
+            NewDownload(6, "wsus", "10.0.0.4", null, null, null, Day.AddHours(15), 5, 5)
+        ];
+    }
 
     private static Download NewDownload(
         long id,
         string service,
         string clientIp,
         long? depotId,
-        long? gameAppId,
+        long? steamAppId,
         string? gameName,
         DateTime startTimeUtc,
         long cacheHitBytes,
@@ -379,7 +387,7 @@ public class RetroGroupingRuleTests
             Service = service,
             ClientIp = clientIp,
             DepotId = depotId,
-            GameAppId = gameAppId,
+            SteamAppId = steamAppId,
             GameName = gameName,
             StartTimeUtc = startTimeUtc,
             EndTimeUtc = startTimeUtc.AddMinutes(5),

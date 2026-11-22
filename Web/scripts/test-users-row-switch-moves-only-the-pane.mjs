@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  builtAppOrigin,
-  fakeHub,
-  server,
-  settle,
-  translator,
-  withBrowser
-} from './transpile-module.mjs';
+import { openUsers } from './tab-page.mjs';
+import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, signed
 // in as the primary admin on the Users page with sign-in on, and every session's preferences
@@ -207,43 +201,21 @@ const answers = () => {
   };
 };
 
-/** Opens the Users page in English at `width` by 900 (390 by 844 on a phone). */
-const openUsers = async (browser, width) => {
-  const context = await browser.newContext({
-    viewport: { width, height: width < 640 ? 844 : 900 },
-    timezoneId: 'UTC',
-    colorScheme: 'dark'
-  });
-  await context.addInitScript(() => {
-    globalThis.localStorage.setItem('lancache_language', 'en');
-  });
-  const page = await context.newPage();
-  await page.route('**/*', server(answers()));
-  // Registered last, so it is the route a session's preferences read takes.
-  await page.route('**/api/user-preferences/session/*', async (route) => {
+/** The faked server, answering every session's preferences read 400 ms late. */
+const lateServer = () => {
+  const answer = server(answers());
+  return async (route) => {
+    if (!new URL(route.request().url()).pathname.startsWith('/api/user-preferences/session/')) {
+      return answer(route);
+    }
     await new Promise((resolve) => setTimeout(resolve, 400));
     await route.fulfill({ json: preferences });
-  });
-  await fakeHub(page);
-  await page.goto(`${builtAppOrigin}/`);
-  // The app listens for its tab links once it has mounted, so the link is sent until the page shows.
-  await page.waitForFunction(
-    () => {
-      globalThis.dispatchEvent(
-        new globalThis.CustomEvent('navigate-to-tab', { detail: { tab: 'users' } })
-      );
-      return globalThis.document.querySelector('.users-split ul.users-rows--people > li') !== null;
-    },
-    undefined,
-    { polling: 250 }
-  );
-  await page.evaluate(settle);
-  return { context, page };
+  };
 };
 
 /** Chooses the list filter labeled `label`. */
 const chooseFilter = async (page, label) => {
-  await page.locator('.users-split .segmented-control-button', { hasText: label }).first().click();
+  await page.locator('.split-view .segmented-control-button', { hasText: label }).first().click();
   await page.evaluate(settle);
 };
 
@@ -255,13 +227,16 @@ const chooseFilter = async (page, label) => {
 const clickAndWatch = async ({ title, index }) => {
   const document = globalThis.document;
   const watched = () => {
-    const pane = document.querySelector('.users-list-pane');
+    const pane = document.querySelector('.split-view-list');
     const named = [
-      ['search box', pane.querySelector('.users-tools input')],
-      ['filter track', pane.querySelector('.users-tools .segmented-control-button')?.parentElement],
-      ['Create account', pane.querySelector('.users-list-foot button')],
+      ['search box', pane.querySelector('.split-view-tools input')],
+      [
+        'filter track',
+        pane.querySelector('.split-view-tools .segmented-control-button')?.parentElement
+      ],
+      ['Create account', pane.querySelector('.split-view-list-foot button')],
       ...[...pane.querySelectorAll('li > button')].map((row, at) => [
-        `row ${at + 1} "${row.querySelector('.users-row__body span span')?.textContent ?? ''}"`,
+        `row ${at + 1} "${row.querySelector('.list-row__body span span')?.textContent ?? ''}"`,
         row
       ])
     ];
@@ -277,8 +252,8 @@ const clickAndWatch = async ({ title, index }) => {
         })
     );
   };
-  const target = [...document.querySelectorAll('.users-list-pane li > button')].filter(
-    (row) => row.querySelector('.users-row__body span span')?.textContent === title
+  const target = [...document.querySelectorAll('.split-view-list li > button')].filter(
+    (row) => row.querySelector('.list-row__body span span')?.textContent === title
   )[index];
   if (target === undefined) return [`no row titled "${title}"`];
   const before = watched();
@@ -323,7 +298,11 @@ test(
         { title: accessTitle, index: 0 },
         { title: memberName, index: 0 }
       ];
-      const { context, page } = await openUsers(browser, 1440);
+      const { context, page } = await openUsers(browser, {
+        width: 1440,
+        language: 'en',
+        route: lateServer()
+      });
       try {
         const moved = [];
         let previous = 'the first pane';
@@ -352,10 +331,14 @@ test(
   () =>
     withBrowser(async (browser) => {
       const translate = translator('en');
-      const { context, page } = await openUsers(browser, 390);
+      const { context, page } = await openUsers(browser, {
+        width: 390,
+        language: 'en',
+        route: lateServer()
+      });
       try {
         const guestTitle = translate('activeSessions.filters.guest');
-        const rows = page.locator('.users-list-pane li > button', {
+        const rows = page.locator('.split-view-list li > button', {
           has: page.getByText(guestTitle, { exact: true })
         });
         const low = rows.nth(9);

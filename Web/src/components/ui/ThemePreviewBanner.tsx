@@ -59,7 +59,7 @@ export default function ThemePreviewBanner({ iconOnly = false }: ThemePreviewBan
         disabled={exiting}
         aria-label={label}
         leftSection={<Eye className="w-4 h-4" />}
-        className={iconOnly ? undefined : 'min-h-10'}
+        className={iconOnly ? 'theme-preview-exit' : 'min-h-10'}
       >
         {!iconOnly && label}
       </Button>

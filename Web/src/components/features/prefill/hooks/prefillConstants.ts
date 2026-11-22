@@ -74,3 +74,7 @@ export function getEventName(base: string, serviceId: string): string {
   }
   return base;
 }
+
+// Static thread count values; 128 is the largest request count every daemon accepts
+export const STATIC_THREAD_VALUES = [1, 2, 4, 8, 16, 32, 64, 128];
+export const MAX_THREAD_VALUE = 128;

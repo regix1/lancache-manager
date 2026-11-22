@@ -10,6 +10,7 @@ import type { PostgresConnectionField } from '@components/ui/PostgresConnectionF
 import { StepHeader } from '@components/initialization/StepHeader';
 import ApiService from '@services/api.service';
 import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 
 interface ExternalDatabaseSetupStepProps {
   onSetupComplete: () => void;
@@ -54,7 +55,9 @@ export const ExternalDatabaseSetupStep: React.FC<ExternalDatabaseSetupStepProps>
     apiKey: null
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<FailureAttempt | null>(null);
+  // Moves on every check of the fields, so a check that fails the same way again is read out.
+  const [checkAttempt, setCheckAttempt] = useState(0);
   const [setupSuccess, setSetupSuccess] = useState(false);
 
   const handleFieldChange = useCallback(
@@ -95,13 +98,13 @@ export const ExternalDatabaseSetupStep: React.FC<ExternalDatabaseSetupStepProps>
     if (!form.apiKey.trim()) next.apiKey = t('initialization.apiKey.errors.required');
 
     setErrors(next);
+    setCheckAttempt((attempt) => attempt + 1);
     return Object.values(next).every((v) => v === null);
   }, [form, t]);
 
   const handleSubmit = useCallback(async () => {
     if (!validateForm()) return;
     setIsSubmitting(true);
-    setSubmitError(null);
 
     try {
       // A refusal throws and carries its i18n key to getErrorMessage below.
@@ -119,7 +122,7 @@ export const ExternalDatabaseSetupStep: React.FC<ExternalDatabaseSetupStepProps>
       setSetupSuccess(true);
       onSetupComplete();
     } catch (err) {
-      setSubmitError(getErrorMessage(err));
+      setSubmitError(failedAttempt(getErrorMessage(err)));
     } finally {
       setIsSubmitting(false);
     }
@@ -176,6 +179,7 @@ export const ExternalDatabaseSetupStep: React.FC<ExternalDatabaseSetupStepProps>
           username: errors.username,
           password: errors.password
         }}
+        attempt={checkAttempt}
         onFieldChange={handlePostgresFieldChange}
         inputClassName="themed-input setup-input"
         // Held while Submit sends them, so the connection saved is the one on screen.
@@ -187,6 +191,7 @@ export const ExternalDatabaseSetupStep: React.FC<ExternalDatabaseSetupStepProps>
         <FormField
           label={t('initialization.apiKey.label')}
           error={errors.apiKey}
+          attempt={checkAttempt}
           hint={t('initialization.externalDb.apiKeyHelp')}
         >
           {(field) => (
@@ -204,7 +209,11 @@ export const ExternalDatabaseSetupStep: React.FC<ExternalDatabaseSetupStepProps>
         </FormField>
       </div>
 
-      {submitError && <Alert color="error">{submitError}</Alert>}
+      {submitError && (
+        <Alert key={submitError.attempt} color="error">
+          {submitError.text}
+        </Alert>
+      )}
 
       <Button variant="default" onClick={handleSubmit} disabled={isSubmitting} className="w-full">
         {isSubmitting

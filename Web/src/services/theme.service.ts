@@ -172,26 +172,34 @@ class ThemeService {
     });
 
     // Listen for preferences reset event
-    window.addEventListener(APP_EVENTS.PREFERENCES_RESET, async () => {
+    window.addEventListener(APP_EVENTS.PREFERENCES_RESET, async (event: Event) => {
       // Prevent duplicate processing
       if (this.isProcessingReset) {
         return;
       }
 
       this.isProcessingReset = true;
+      // A failed reset sends this quietly: its own failure is the one notice, and it may have rolled
+      // back, so a failed read keeps the preferences and theme on screen instead of the defaults.
+      const quiet = (event as CustomEvent<{ quiet: boolean } | null>).detail?.quiet === true;
 
       try {
+        const prefs = quiet
+          ? await preferencesService.readPreferences()
+          : await preferencesService.loadPreferences();
+        if (prefs === null) return;
+
         // Clear localStorage theme cache
         storage.removeItem('lancache_selected_theme');
         storage.removeItem('lancache_theme_css');
         storage.removeItem('lancache_theme_dark');
 
-        // Reload preferences from API and reinitialize local state
-        const prefs = await preferencesService.loadPreferences();
+        // Reinitialize local state from the preferences read above
         this.initializePreferences(prefs);
 
         // Load and apply default theme
         await this.loadSavedTheme(prefs);
+        if (quiet) return;
 
         // Show notification with different message for guest vs authenticated users
         const isGuest = authService.authMode === 'guest';
@@ -358,7 +366,14 @@ class ThemeService {
           publicAccessText: '#62bc9e',
           publicAccessBg: 'rgba(74, 181, 145, 0.2)',
           publicAccessBorder: 'rgba(74, 181, 145, 0.3)',
-          chartCacheHitColor: '#4ab591'
+          chartCacheHitColor: '#4ab591',
+          // Badge labels: the derived -text tier keeps a dark theme's brand value, and four of them
+          // read under 3.3:1 on their own 15% tint on a Games card. Each is the brand hue lifted
+          // until it clears 4.5:1 on that tint; the brand value stays for charts and tiles.
+          epicText: '#a97ff9', // 4.58:1 on its badge tint
+          blizzardText: '#8c8de6', // 4.58:1
+          riotText: '#ef6961', // 4.72:1
+          xboxText: '#1caa1b' // 4.56:1
         })
       },
       // Modern, clean light theme (GitHub Primer / Radix pattern):
@@ -483,6 +498,15 @@ class ThemeService {
           wsusColor: '#1b6fb5', // Off the accent, which it used to match exactly; 27.6 dE from it and 19.1 from Steam
           riotColor: '#c23b3d', // Riot's own crimson, legal again now that Origin is a real orange: 25.3 dE from it (24.8 protan), 15.0 from Daybreak, and 5.27:1 on the card
           xboxColor: '#107C10', // Xbox Green
+          // A Games card service badge sets its label on the service's own 15% tint, which is darker
+          // than the ground the derived -text tier is measured on, so the tier is stated here for
+          // the five services that badge shows: each brand hue stepped down until it clears 4.5:1
+          // on its tint.
+          steamText: '#006a94', // 4.57:1 on its badge tint
+          epicText: '#702bec', // 4.67:1
+          blizzardText: '#3153db', // 4.64:1
+          riotText: '#ab3234', // 4.69:1
+          xboxText: '#0c6e0c', // 4.72:1
           ubisoftColor: '#4338ca', // Same violet-blue as the default, darkened for white-card legibility
           gogColor: '#8B3FA0', // Darkened for white-card legibility
           rockstarColor: '#c78600', // Rockstar gold instead of the brown it had become: 3.07:1 on the card, 26.6 dE from Frontier and 20.4 from Path of Exile; the -text tier carries the label at 4.84:1
@@ -794,6 +818,12 @@ class ThemeService {
           wsusColor: '#09a2be', // Same cyan a step down, so Steam's blue and Warframe's teal both clear it on lightness
           riotColor: '#d13639',
           xboxColor: '#1a8c1a', // Xbox's #107c10 lifted six points of lightness at the same hue; the brand value itself reads 2.83:1 here
+          // Badge labels, lifted at the same hue until each clears 4.5:1 on its own 15% tint on a
+          // Games card; the derived -text tier keeps the brand value on a dark theme.
+          epicText: '#a67cf8', // 4.60:1 on its badge tint
+          blizzardText: '#898ae5', // 4.61:1
+          riotText: '#ee645d', // 4.63:1
+          xboxText: '#23aa23', // 4.63:1
           gogColor: '#a05fb4', // GOG's true violet is far too dark to read on charcoal
           rockstarColor: '#fcaf17',
           arenanetColor: '#6fa754', // Same green lifted 14 L*, then one more step so Xbox's green clears it
@@ -952,8 +982,8 @@ class ThemeService {
       .join('\n');
 
     // Every service with a dedicated base color gets a -subtle and -muted alpha tier, plus a -text
-    // tier for the places the color is set on type rather than painted as a shape
-    // (steam/epic/blizzard/riot/xbox additionally keep their hand-tuned faint/on-border/strong below).
+    // tier for the places the color is set on type rather than painted as a shape; a theme may state
+    // any tier as `<svc>Subtle`, `<svc>Muted` or `<svc>Text` (steam/epic/blizzard/riot/xbox additionally keep their hand-tuned faint/on-border/strong below).
     // A service with no entry here has no --theme-<svc> color, so callers fall back to the
     // muted text color rather than emitting a variable that resolves to nothing.
     const platformColors: Record<string, string> = {
@@ -993,7 +1023,7 @@ class ThemeService {
         return `
       --theme-${key}-subtle: ${v(`${key}Subtle`, rgba(hex, 0.15))};
       --theme-${key}-muted: ${v(`${key}Muted`, rgba(hex, mutedOpacity))};
-      --theme-${key}-text: ${readableTextColor(hex, bgTertiary)};`;
+      --theme-${key}-text: ${v(`${key}Text`, readableTextColor(hex, bgTertiary))};`;
       })
       .join('\n');
 

@@ -214,7 +214,6 @@
     },
     "configError": {
       "failedTitle": "加载配置失败",
-      "failedMessage": "加载配置失败。请检查网络连接后重试。",
       "recovery": {
         "toggle": "重试后仍然无法进入？",
         "heading": "重新设置 PostgreSQL 密码",
@@ -269,7 +268,6 @@
     "process": "处理",
     "processAll": "全部处理",
     "clearing": "清除中...",
-    "unsaved": "未保存",
     "clearAll": "清除全部",
     "selectAll": "全选",
     "unknownError": "未知错误",
@@ -465,7 +463,6 @@
         "incremental": "增量",
         "scanLimits": "阈值 {{threshold}}，回溯 {{days}} 天"
       },
-      "operationWaitingCanceled": "已在等待队列中取消",
       "willQueueBehindCurrent": "将在当前操作完成后开始",
       "corruptedChunksRemoved": "缓存损坏清理已完成",
       "filesDeleted": "已删除 {{formattedCount}} 个文件",
@@ -668,11 +665,9 @@
   "tooltips": {
     "dragToReorder": "拖拽以重新排列",
     "hideThisCard": "隐藏此卡片",
-    "liveDataOnly": "当前活动与所选历史时间范围无关",
     "rearrangeCards": "重新排列卡片",
     "resetCardLayout": "将卡片布局重置为默认顺序",
-    "refreshRateControlled": "刷新率由管理员控制",
-    "settings": "设置"
+    "refreshRateControlled": "刷新率由管理员控制"
   },
   "cacheInfo": {
     "cacheHits": "缓存命中：",
@@ -744,10 +739,8 @@
     "dragHint": "使用 <strong>编辑</strong> 按钮重新排列仪表板卡片",
     "hideThisHint": "隐藏此提示",
     "timeRanges": {
-      "live": "实时数据",
       "liveShort": "实时",
-      "customShort": "自定义",
-      "custom": "自定义范围"
+      "customShort": "自定义"
     },
     "cards": {
       "totalCache": "总缓存",
@@ -762,7 +755,6 @@
       "cacheFiles": "缓存文件",
       "cacheFilesSize": "缓存大小",
       "driveCapacityValue": "驱动器：{{size}}",
-      "disabled": "已禁用",
       "startedAt": "开始于 {{size}}",
       "snapshots": "{{count}} 个快照",
       "snapshots_other": "{{count}} 个快照",
@@ -861,15 +853,15 @@
       "req": "请求",
       "game": "个下载",
       "game_other": "个下载",
-      "client": "个客户端",
       "onDisk": "磁盘 {{size}}",
       "hitLabel": "命中",
+      "downloadCount_one": "{{count}} 个下载",
+      "downloadCount_other": "{{count}} 个下载",
       "hitTooltip": "{{percent}} 命中率",
       "hitTooltipSaved": "{{percent}} 命中率 · {{saved}} 从缓存提供",
       "hitTooltipDetailed": "{{percent}} 命中率 · {{saved}} 从缓存提供（磁盘 {{disk}}）",
       "showDetails": "详细统计",
       "showingLabel": "显示",
-      "activeDownloadsOnly": "当前活跃状态与所选历史时间范围无关",
       "emptyStates": {
         "noActive": "没有活跃下载",
         "noActiveDesc": "下载将实时显示在此处",
@@ -953,8 +945,6 @@
       },
       "hideList": "隐藏详情",
       "showList": "显示详情",
-      "itemCount_one": "{{count}} 项",
-      "itemCount_other": "{{count}} 项",
       "help": {
         "aboutTitle": "关于此面板",
         "about": "每个按钮将图表切换为同一批缓存流量的不同视图。",
@@ -1118,7 +1108,7 @@
       "noEventsTitle": "没有可比较的活动",
       "noEventsDesc": "先在活动页面创建 LAN 聚会，再在这里选择。",
       "noDataTitle": "还没有可比较的数据",
-      "noDataDesc": "请选择至少一个已标记下载的活动。",
+      "noDataDesc": "请选择至少一个在其日期内有下载的活动。",
       "rangeTooShortTitle": "所选范围太短，无法比较",
       "rangeTooShortDesc": "这些活动的数据点间隔比所选范围更宽。请在顶部选择更长的时间范围。",
       "errors": {
@@ -1133,8 +1123,7 @@
   },
   "auth": {
     "header": {
-      "title": "升级到完全访问",
-      "subtitle": "登录以退出访客模式。"
+      "title": "升级到完全访问"
     },
     "form": {
       "placeholder": "lm_xxxxxxxxxxxxxxxxxxxxx",
@@ -1195,30 +1184,11 @@
     }
   },
   "user": {
-    "tabs": {
-      "sessions": "会话",
-      "accounts": "账户"
-    },
     "accounts": {
       "title": "用户账户",
-      "loading": "加载账户中...",
-      "paginationLabel": "个账户",
       "mainAdmin": "主管理员",
-      "neverSignedIn": "从未登录",
-      "columns": {
-        "username": "用户名",
-        "role": "账户类型",
-        "status": "状态",
-        "created": "创建时间",
-        "lastSignIn": "上次登录",
-        "actions": "操作"
-      },
       "roles": {
         "user": "用户"
-      },
-      "status": {
-        "active": "活跃",
-        "disabled": "已禁用"
       },
       "actions": {
         "create": "创建账户",
@@ -1227,8 +1197,7 @@
         "wipe": "清除全部账户"
       },
       "empty": {
-        "title": "暂无账户",
-        "subtitle": "您创建的账户将显示在此处"
+        "title": "暂无账户"
       },
       "form": {
         "createTitle": "创建账户",
@@ -1261,30 +1230,10 @@
     },
     "guest": {
       "sections": {
-        "help": {
-          "appearanceDisplayTitle": "关于"
-        },
-        "accessSecurity": "访问与安全",
-        "accessSecuritySubtitle": "控制访客会话访问的关键设置",
-        "appearanceDisplay": "外观与显示",
-        "appearanceDisplayShort": "外观与显示",
-        "appearanceDisplaySubtitle": "新访客会话的默认视觉设置",
-        "sessionDuration": "会话时长",
-        "defaultTheme": "默认主题",
-        "refreshRate": "刷新率",
-        "dateTime": "日期和时间",
-        "display": "显示",
-        "appearance": "外观"
+        "defaultTheme": "默认主题"
       },
       "guestDurationToggle": {
-        "adminRequired": "请以管理员身份登录以更改此设置",
-        "error": "更新访客会话时长失败",
-        "resetToDefault": "重置为默认值",
-        "source": {
-          "ui": "来源：界面覆盖",
-          "config": "来源：环境变量",
-          "default": "来源：默认值"
-        }
+        "adminRequired": "请以管理员身份登录以更改此设置"
       },
       "durationOptions": {
         "1": "1 小时",
@@ -1346,11 +1295,6 @@
         "3": "3 小时"
       },
       "prefill": {
-        "help": {
-          "aboutTitle": "关于"
-        },
-        "sectionTitle": "预填充服务",
-        "sectionSubtitle": "按服务控制访客预填充权限",
         "existingGuestsNote": "开启某个服务时，也会向已登录且该服务没有未过期授权的访客立即授予访问权限；关闭它或更改时长、线程数只影响新的访客会话。要撤销或修改已登录访客的权限，请在列表中选择该访客。",
         "warning": "安全风险：所有访客（包括已登录的）都将能够触发预填充。建议保持关闭，改为按会话授予访问权限。",
         "services": {
@@ -1378,8 +1322,6 @@
         "maxThreads": {
           "label": "最大下载线程数",
           "noLimit": "无限制",
-          "usingDefault": "使用默认值",
-          "overridden": "此用户的自定义限制",
           "threadsCount": "{{count}} 个线程",
           "threadsCount_other": "{{count}} 个线程"
         }
@@ -1389,8 +1331,7 @@
         "loadPreferences": "加载默认访客偏好设置失败",
         "updateDefault": "更新默认 {{label}} 失败",
         "updateAllowedTimeFormats": "更新允许的时间格式失败",
-        "updateDefaultTimeFormat": "更新默认时间格式失败",
-        "loadSessionDuration": "加载访客会话时长失败"
+        "updateDefaultTimeFormat": "更新默认时间格式失败"
       }
     },
     "bulkActions": {
@@ -1416,10 +1357,6 @@
         "summary": "将删除所有访客会话，并立即登出已连接的访客。他们的首选项和会话数据将丢失。",
         "confirm": "清除所有访客"
       }
-    },
-    "groups": {
-      "sessions": "会话",
-      "guestDefaults": "访客默认设置"
     },
     "panes": {
       "separator": "，",
@@ -1456,8 +1393,7 @@
           "endedHint": "已结束的会话将显示在此处"
         },
         "noMatch": "没有与此搜索匹配的内容",
-        "noMatchHint": "请尝试名称、设备或 IP",
-        "pickPrompt": "选择一行以查看详细信息"
+        "noMatchHint": "请尝试名称、设备或 IP"
       },
       "header": {
         "guestSession": "{{device}}，{{remaining}}",
@@ -1555,23 +1491,14 @@
   },
   "actions": {
     "cancel": "取消",
-    "useDefault": "使用默认",
-    "usingDefault": "使用默认",
-    "edit": "编辑"
+    "useDefault": "使用默认"
   },
   "activeSessions": {
-    "account": "账户",
     "deletedAccount": "已删除的账户",
     "sharedAccess": "共享访问",
     "initialLoadFailed": "加载会话失败",
-    "noMatches": "没有符合搜索或筛选条件的会话。",
-    "showDetails": "显示 {{name}} 的会话详情",
-    "hideDetails": "隐藏 {{name}} 的会话详情",
-    "sessionActions": "{{name}} 的会话操作",
     "accountFilter": "账户",
     "title": "活跃会话",
-    "loading": "加载会话中...",
-    "paginationLabel": "个会话",
     "device": {
       "unknownDevice": "未知设备",
       "unknownBrowser": "未知",
@@ -1584,47 +1511,19 @@
       "revoked": "已撤销"
     },
     "history": {
-      "summary": "已退出或过期的会话。",
-      "help": {
-        "aboutTitle": "关于"
-      }
+      "summary": "已退出或过期的会话。"
     },
     "labels": {
       "sessionId": "会话 ID",
       "sessionIdWithValue": "会话 ID：{{id}}",
-      "userBadge": "用户",
-      "guestBadge": "访客",
-      "timezone": "{{zone}} 时区",
-      "local": "本地",
-      "server": "服务器",
-      "utc": "UTC",
-      "created": "创建时间：",
-      "lastSeen": "最后活动：",
-      "revokedAt": "已撤销：",
-      "createdShort": "创建时间",
       "lastSeenShort": "最后出现",
-      "revokedShort": "已撤销",
-      "publicIp": "公网 IP",
-      "location": "位置",
-      "isp": "ISP",
-      "timezoneHeading": "时区",
-      "language": "语言",
-      "screen": "屏幕",
-      "preferences": "偏好设置",
-      "theme": "主题",
-      "never": "从不",
-      "expires": "过期时间"
+      "theme": "主题"
     },
     "currentSessionShort": "你",
     "empty": {
-      "title": "没有活跃会话",
-      "subtitle": "当用户连接时会话将显示在此处",
-      "filteredTitle": "没有匹配的会话",
-      "filtered": "没有符合所选筛选条件的会话。"
+      "title": "没有活跃会话"
     },
     "filters": {
-      "all": "全部",
-      "admin": "管理员",
       "guest": "访客"
     },
     "relative": {
@@ -1635,7 +1534,6 @@
       "guestSession": "访客会话"
     },
     "help": {
-      "aboutTitle": "关于",
       "sessionTypes": {
         "title": "会话类型",
         "authenticated": {
@@ -1660,19 +1558,9 @@
       }
     },
     "access": {
-      "title": "访客访问",
-      "unlockedHint": "新访客可以登录",
-      "lockedHint": "新访客无法登录"
-    },
-    "toggle": {
-      "unlocked": "已解锁",
-      "locked": "已锁定",
-      "lockedTitle": "访客模式已锁定 - 新访客无法登录",
-      "unlockedTitle": "访客模式已解锁 - 访客可以登录"
+      "title": "访客访问"
     },
     "actions": {
-      "revoking": "撤销中...",
-      "deleting": "删除中...",
       "revoke": "撤销",
       "delete": "删除",
       "logout": "登出"
@@ -1691,17 +1579,7 @@
       "confirm": "删除会话"
     },
     "preferencesModal": {
-      "loading": "加载首选项中...",
-      "selectedTheme": "所选主题",
-      "customTheme": "此用户的自定义主题",
-      "defaultTheme": "默认：{{theme}}",
-      "defaultThemeShort": "默认",
-      "refreshRate": "刷新率",
-      "customRefreshRate": "此用户的自定义刷新率",
-      "defaultRefreshRate": "默认：{{rate}}",
-      "uiTitle": "界面首选项",
       "tooltips": "工具提示",
-      "datasourceLabels": "在下载上显示数据源指示器（多数据源模式）",
       "stickyNotifications": {
         "title": "固定通知",
         "description": "滚动时保持通知栏固定在顶部"
@@ -1710,36 +1588,15 @@
         "title": "保持通知可见",
         "description": "禁用所有通知的自动关闭，直到手动关闭"
       },
-      "customFormats": "此用户的自定义格式",
-      "defaultFormats": "使用默认（{{formats}}）",
-      "allFormats": "所有格式",
-      "save": "保存首选项",
-      "refreshLock": {
-        "allow": "允许访客更改刷新频率",
-        "usingDefault": "使用全局默认值",
-        "locked": "已为此访客锁定",
-        "unlocked": "已为此访客解锁"
-      }
+      "save": "保存首选项"
     },
     "prefill": {
       "title": "预填充访问权限",
-      "subtitle": "授予此访客预填充标签的访问权限。访问有时间限制，将自动过期。",
       "status": {
-        "enabled": "已启用",
-        "expired": "已过期",
-        "disabled": "已禁用"
-      },
-      "actions": {
-        "grant": "授予权限",
-        "revoke": "撤销权限"
+        "expired": "已过期"
       }
     },
-    "info": {
-      "revokedOwnSession": "您撤销了自己的会话。正在登出...",
-      "deletedOwnSession": "您删除了自己的会话。正在登出..."
-    },
     "errors": {
-      "loadSessions": "加载会话失败",
       "revokeSession": "撤销会话失败",
       "deleteSession": "删除会话失败",
       "loadPreferences": "加载用户首选项失败",
@@ -1763,18 +1620,14 @@
     },
     "header": {
       "historical": {
-        "title": "历史视图",
-        "viewing": "查看过去的数据",
-        "unavailable": "实时统计不可用"
+        "title": "历史视图"
       },
       "transferSpeed": "当前传输速度",
-      "idle": "空闲",
       "activeGames": "{{count}} 个下载",
       "activeGames_other": "{{count}} 个下载",
       "activeClients": "{{count}} 个客户端",
       "activeClients_other": "{{count}} 个客户端",
       "noActive": "没有活跃下载",
-      "activeTooltip": "活跃下载不受所选历史时间范围影响",
       "activeTab": "活跃",
       "recentTab": "最近",
       "todayLabel": "今天：",
@@ -2129,7 +1982,6 @@
     "sections": {
       "statusCheck": {
         "title": "状态检查",
-        "subtitle": "检查 DNS 拦截、缓存心跳可达性以及近期精确路径的缓存证据",
         "loadFailed": "加载状态检查失败",
         "runCheck": "运行检查",
         "resolverMode": {
@@ -2301,7 +2153,6 @@
           "scanned": "已检查"
         },
         "serverLane": "服务",
-        "serverLaneDesc": "由服务器解析每个缓存域名并与缓存 IP 进行比对。",
         "serverLanePending": "检查完成后结果将显示在此处。",
         "showOnlyProblems": "仅显示问题",
         "noProblems": "未发现 DNS 问题，也没有看起来绕过缓存的内容。",
@@ -2347,7 +2198,6 @@
         "unknownError": "未知错误",
         "testedAs": "实际测试域名为 {{domain}}。",
         "deviceLane": "此设备",
-        "deviceLaneDesc": "由查看此页面的浏览器发起的快速探测,仅代表此设备。",
         "probeChecking": "正在检查此设备能否访问缓存…",
         "probeIntercepted": "此设备可以访问缓存。",
         "probeInterceptedDetail": "缓存响应了此浏览器的心跳(由 {{host}} 提供)。",
@@ -2369,7 +2219,6 @@
         "probeResolverMismatchTodo": "请在此浏览器中关闭 DNS over HTTPS。",
         "probeResolverMismatchLabel": "为什么要关闭 DNS over HTTPS？",
         "testLane": "测试域名",
-        "testLaneDesc": "解析单个域名并对响应方进行心跳检测。",
         "browseDomains": "已知域名",
         "domainPlaceholder": "例如 lancache.steamcontent.com",
         "testButton": "测试",
@@ -2404,7 +2253,6 @@
       "guestModeDesc": "管理功能在访客模式下已禁用。请先认证以访问完整功能。",
       "data": {
         "removeAllEvictedFailed": "移除已淘汰项目失败",
-        "removeEvictedFailed": "移除已淘汰数据失败",
         "orphanedDownloadsRemoveFailed": "移除下载记录失败",
         "evictionScanStartFailed": "启动淘汰扫描失败",
         "resetEvictionsFailed": "重置淘汰状态失败",
@@ -2466,11 +2314,9 @@
         "orphanedDownloadsRemoveConfirmMessage": "这将从数据库中删除 {{count}} 条下载记录。不会触及任何缓存文件或日志条目。",
         "orphanedDownloadsRemoveConfirmWarning": "此操作无法撤销。这些记录贡献的统计数据也会随之消失。",
         "orphanedDownloadsRemoveSuccess": "已移除 {{count}} 条下载记录",
-        "orphanedDownloadsRemoveError": "移除所选下载记录失败",
         "orphanedDownloadsLoadError": "加载缺少日志历史的下载记录失败",
         "resetEvictions": "重置淘汰",
         "resetEvictionsSuccess": "已将 {{count}} 个已淘汰下载重置为正常",
-        "resetEvictionsError": "重置淘汰失败",
         "databaseManagement": "数据库管理",
         "selectedTables": "已选择 {{count}} 个表",
         "noTablesSelected": "未选择表",
@@ -2486,7 +2332,7 @@
           "depotMappings": "游戏将显示为\"未知\"，直到重新建立映射。",
           "events": "所有事件及其下载关联都会被删除。",
           "userSessions": "所有设备都会被登出并清除，Steam、Epic、Xbox 和预填充登录也会一并清除，每个人都需要重新认证。",
-          "clientGroups": "所有客户端组及其成员都会被删除。",
+          "clientGroups": "所有昵称都会被删除。这些地址上的规则保留。",
           "prefillSessions": "预填充会话及其历史记录都会被删除。仍在运行的容器会保留自己的条目和正在进行的运行，每个平台也会保留其最新持久容器的条目。",
           "bannedPrefillUsers": "被封禁的预填充用户会被解封，可以再次预填充。",
           "epicGameMappings": "Epic 游戏将显示为\"未知\"，直到重新建立映射。",
@@ -2533,20 +2379,21 @@
             "description": "已保存的损坏扫描结果与历史记录",
             "details": "被标记的文件以及以往扫描的记录。标记会在下次扫描时重新出现，但历史记录不会。"
           },
+          "corruptionEvidence": {
+            "label": "损坏证据"
+          },
           "clientGroups": {
-            "label": "客户端组",
-            "description": "你为多个客户端 IP 命名的分组",
-            "details": "分组名称、颜色及其成员 IP。这些是你手动创建的，清除后客户端将重新显示原始 IP 地址。"
+            "label": "客户端昵称",
+            "description": "你为客户端地址设置的昵称",
+            "details": "每个昵称及其描述和地址。客户端将重新显示其地址。仅统计和隐藏规则保留，其地址仍列在 管理 > 客户端 中。"
+          },
+          "clientGroupMembers": {
+            "label": "客户端昵称地址"
           },
           "events": {
             "label": "事件",
             "description": "你为局域网聚会和游戏时段创建的事件",
-            "details": "每个事件及其关联的下载链接。这些是你手动创建的。"
-          },
-          "eventDownloads": {
-            "label": "事件下载链接",
-            "description": "把下载记录关联到事件的链接",
-            "details": "仅清除链接，事件和下载记录都会保留。自动关联会在事件重新标记时恢复，手动添加的不会。"
+            "details": "你创建的每个事件。这些是你手动创建的。"
           },
           "prefillSessions": {
             "label": "预填充会话",
@@ -2578,6 +2425,9 @@
             "description": "账号和 API 密钥变更的安全记录",
             "details": "每次登录、密码变更、角色变更、账号创建或删除以及 API 密钥轮换。应用中没有任何界面会读取它，而且这是唯一的副本。"
           },
+          "scheduleExecutions": {
+            "label": "计划运行记录"
+          },
           "cachedServiceDetections": {
             "label": "服务检测缓存",
             "description": "上次缓存扫描在磁盘上找到的服务",
@@ -2598,10 +2448,16 @@
             "description": "哪些游戏仓库已在缓存中",
             "details": "让预填充跳过游戏的“已缓存”标记。下次缓存检查时会重建，在此之前游戏可能显示为未缓存。"
           },
+          "prefillAddressProbes": {
+            "label": "预填充地址探测"
+          },
           "cacheSnapshots": {
             "label": "缓存大小历史",
             "description": "随时间记录的缓存大小",
             "details": "缓存增长图表背后的历史数据。新的数据点会立即重新开始收集，但过去的已经消失。"
+          },
+          "evictionScanCheckpoints": {
+            "label": "淘汰扫描检查点"
           },
           "epicGameMappings": {
             "label": "Epic 游戏映射",
@@ -2842,100 +2698,148 @@
         }
       },
       "clients": {
-        "help": {
-          "aboutTitle": "关于",
-          "exclusionsTitle": "关于",
-          "prefillRulesTitle": "预填充规则"
-        },
-        "trafficLabel": "流量",
         "trafficAll": "全部流量",
-        "trafficPrefill": "预填充流量",
         "servicesLabel": "服务",
         "allServices": "全部服务",
-        "anyAddress": "任意地址",
+        "prefillRuleTitle": "预填充流量：{{services}}",
+        "serviceCount_other": "{{count}} 个服务",
         "addPrefillRule": "添加预填充规则",
-        "prefillNatLimit": "通过 Docker 网关（NAT）到达缓存的预填充流量显示的是网关地址，不会被标记为预填充，因此这些规则无法隐藏它。",
-        "title": "客户端昵称",
-        "subtitle": "为客户端 IP 分配友好名称以便于识别",
+        "title": "客户端",
+        "searchPlaceholder": "搜索名称和地址",
         "addNickname": "添加昵称",
-        "loadingNicknames": "加载昵称中...",
-        "noNicknamesYet": "尚未分配昵称",
-        "noNicknamesDesc": "添加昵称以为客户端 IP 赋予友好名称",
-        "withoutNicknames": "无昵称",
-        "expandIps": "显示 {{nickname}} 的 IP",
-        "collapseIps": "隐藏 {{nickname}} 的 IP",
+        "noClientsYet": "尚无客户端",
         "unsavedChanges": "有未保存的更改",
-        "excludeFromStats": "客户端排除",
-        "exclusionsSummary": "将特定客户端排除在统计之外，或完全隐藏",
+        "modeCount": "计入",
         "modeExclude": "仅统计",
         "modeHide": "隐藏",
+        "modeCountTooltip": "在所有地方计入：下载、实时速度、总计和排行榜。",
         "modeExcludeTooltip": "仍显示在下载和实时速度中，但会从仪表盘总计、命中率和排行榜中移除。",
         "modeHideTooltip": "从所有视图和所有统计中移除。",
-        "authenticateToManage": "认证以管理客户端排除。",
-        "addClientsHeading": "添加客户端",
-        "rulesHeading": "规则",
-        "selectClients": "选择客户端",
-        "addSelected": "添加所选",
-        "addIpsPlaceholder": "添加 IP（逗号或空格分隔）",
-        "add": "添加",
-        "supportsIpv4Ipv6": "支持 IPv4 和 IPv6。多个 IP 用逗号或空格分隔。",
-        "invalidIps": "无效 IP：{{ips}}",
-        "loadingExcludedIps": "加载客户端排除中...",
-        "noExcludedIps": "未配置客户端排除。",
-        "removeIp": "移除 IP",
+        "authenticateToManage": "以管理员身份登录以管理客户端。",
+        "invalidIps": "不是有效地址：{{addresses}}",
         "saveChanges": "保存更改",
         "deletedNickname": "已删除昵称\"{{nickname}}\"",
-        "excludedIpsUpdated": "已更新客户端排除",
         "deleteNickname": "删除昵称",
-        "deleteNicknameConfirm": "删除昵称 {{nickname}}？关联的 IP 将不再有昵称。",
+        "deleteNicknameConfirm": "删除昵称 {{nickname}}？其地址保留各自的规则，并以无昵称的形式显示。",
         "deleteNicknameWarning": "此操作无法撤销。",
         "delete": "删除",
         "loadingClients": "加载客户端中...",
-        "ipsLabel": "IP",
-        "separateRowsLabel": "分行显示",
-        "separateRowsTooltip": "此昵称在客户端统计中每个 IP 显示一行",
-        "nameSelected": "命名所选",
-        "selectedCount": "已选择 {{count}} 个",
-        "selectAllVisible": "全选可见项",
-        "unnamedHint": "这些客户端还没有昵称。添加昵称以便一眼识别。",
-        "exclusionsHint": "选择每个客户端的处理方式。“仅统计”会让客户端仍显示在下载和实时速度中，但将其从仪表盘总计、命中率和排行榜中移除。“隐藏”会将客户端从所有视图和所有统计中移除。",
+        "nameSelected": "命名所选的 {{count}} 个",
         "noAddressesYet": "尚无地址",
+        "placeholders": {
+          "description": "关于此客户端的可选备注"
+        },
+        "filters": {
+          "all": "全部",
+          "named": "已命名",
+          "unnamed": "未命名",
+          "notCounted": "不计入"
+        },
+        "list": {
+          "prefillTraffic": "预填充流量",
+          "hostnameLookup": "主机名查询",
+          "hostnameSummary_other": "开启，找到 {{count}} 个名称",
+          "noName": "无名称",
+          "nameFromDns": "{{address}}，名称来自 DNS",
+          "addressCount_other": "{{count}} 个地址",
+          "selectAddress": "选择 {{address}}",
+          "mixed": "混合",
+          "prefillOnlyRule": "{{mode}}，仅预填充",
+          "prefillNoRun": "预填充规则，暂无运行记录",
+          "ruleCount_other": "{{count}} 条规则"
+        },
+        "pane": {
+          "newNickname": "新昵称",
+          "pickAddresses": "在下方选择地址，或输入一个地址。",
+          "pickedCount_other": "已选择 {{count}} 个地址",
+          "mixedRule": "混合：{{summary}}",
+          "mixedPart_other": "{{count}} 个地址为{{mode}}",
+          "removedOnSave": "保存时移除",
+          "ruleChangedElsewhere": "另一个会话已将此规则改为{{mode}}",
+          "ruleRemovedElsewhere": "另一个会话已移除此规则",
+          "reviewChangedRules": "请检查另一个会话更改的规则",
+          "byAddress": "各地址单独设置",
+          "hideByAddress": "收起各地址设置",
+          "addAddresses": "添加地址",
+          "unsavedPart": {
+            "nickname": "昵称未保存",
+            "rule": "昵称已保存，规则未保存"
+          }
+        },
+        "sections": {
+          "name": "名称",
+          "stats": "统计",
+          "addresses": "地址"
+        },
+        "fields": {
+          "nickname": "昵称",
+          "description": "描述",
+          "rowPerAddress": "在统计表中为每个地址单独显示一行"
+        },
+        "rowsMode": {
+          "help": "只更改客户端统计表。下载和仪表板的筛选器仍为每个客户端保留一个条目。"
+        },
+        "effect": {
+          "count": "计入每个视图和每项总计。",
+          "exclude": "显示在下载中，不计入总计。",
+          "hide": "不出现在任何视图中，也不计入任何总计。"
+        },
+        "prefill": {
+          "subtitle": "来自任意地址、由预填充运行发起的下载。",
+          "everyClient": "任意地址",
+          "appliesToPast": "保存后，读取日志时也会应用到更早的预填充运行。",
+          "noRules": "没有规则：预填充流量会被计入。",
+          "noRunAddress": "尚未记录过来自 {{addresses}} 的预填充运行，因此此规则暂不匹配任何内容。在缓存主机上或 Docker 网关后的运行记录在该地址下；预填充流量适用于所有地址。",
+          "helpLabel": "如何识别预填充运行",
+          "cannotRecognize": "每次预填充运行（主机模式和桥接模式均如此）都按缓存为其启动请求记录的地址来识别。当该地址与其他设备共用时（Docker Desktop，或另一台机器上的缓存），只有运行的时间和服务能区分预填充流量，因此预填充期间另一台设备下载同一服务的流量会被算作预填充。以下运行无法识别，仍会计入：在 {{date}} 或更早开始的运行（本安装尚未记录运行地址时）、本次更新之前且其 Docker 网络已不存在的桥接运行、启动请求失败的运行，以及启动请求由本管理器不读取其日志的缓存应答的运行。",
+          "cannotRecognizeNoEarlierRuns": "每次预填充运行（主机模式和桥接模式均如此）都按缓存为其启动请求记录的地址来识别。当该地址与其他设备共用时（Docker Desktop，或另一台机器上的缓存），只有运行的时间和服务能区分预填充流量，因此预填充期间另一台设备下载同一服务的流量会被算作预填充。以下运行无法识别，仍会计入：本次更新之前且其 Docker 网络已不存在的桥接运行、启动请求失败的运行，以及启动请求由本管理器不读取其日志的缓存应答的运行。",
+          "olderImages": "来自早于此版本的预填充镜像的运行只按以前的方式识别：主机模式，以及缓存记录容器自身地址的桥接模式。",
+          "lastRunUnmeasured": "最近一次 {{service}} 预填充运行没有记录地址，因此预填充规则不适用于它。上方的帮助列出了出现这种情况的原因。",
+          "everyServiceHasRule": "所有服务和每个单独的服务都已有规则。请改为更改上方某条规则的服务。",
+          "duplicateServices": "有两条规则覆盖 {{services}}。请更改或移除其中一条后再保存。",
+          "servicesTaken": "{{services}} 在这里已有规则。请改为更改那条规则。",
+          "servicesTakenRemoved": "{{services}} 有一条标记为移除的规则在上方。请撤销移除，然后选择它的模式。"
+        },
         "errors": {
           "deleteNicknameFailed": "删除昵称失败",
-          "failedToUpdateExcluded": "更新排除的 IP 失败",
-          "failedToLoadExcluded": "加载排除的 IP 失败",
-          "failedToLoadNicknames": "加载昵称失败",
-          "failedToLoadIps": "加载客户端 IP 失败",
-          "nicknameDeletedWhileEditing": "该昵称已被删除，编辑器已关闭，您的更改未保存。"
+          "failedToUpdateExcluded": "规则未保存",
+          "failedToLoadExcluded": "无法加载规则",
+          "failedToLoadNicknames": "无法加载昵称",
+          "failedToLoadIps": "无法加载客户端地址",
+          "nicknameDeletedWhileEditing": "该昵称已在另一个会话中被删除，其窗格已关闭，您的更改未保存。"
         },
         "groupManagement": "客户端管理",
         "hostnames": {
           "loadFailed": "加载主机名失败",
           "saveFailed": "保存主机名设置失败",
           "switchNotSaved": "查询设置已保存，但“显示客户端主机名”未更改。请再次保存以更改它。",
-          "help": {
-            "aboutTitle": "关于"
-          },
-          "title": "客户端主机名",
-          "description": "在网络 DNS 服务器上查询每个客户端地址对应的名称",
+          "subtitle": "来自您的 DNS 服务器的名称，在客户端没有昵称时显示。",
+          "lookupTitle": "查询",
+          "status": "{{total}} 个未命名地址中有 {{count}} 个已有名称。",
+          "statusHelpLabel": "为什么有些地址没有名称",
+          "statusHelp": "其余地址在您的 DNS 服务器上没有反向记录（有时称为 PTR 记录）。请在服务器上添加，或为该设备设置昵称。",
           "toggleLabel": "显示客户端主机名",
-          "toggleDescription": "向网络中的 DNS 服务器查询每个客户端地址对应的名称，并用该名称代替地址显示。这需要为每个地址配置反向记录（有时称为 PTR 记录），仅将名称指向地址是不够的。默认关闭。昵称始终优先于主机名。",
+          "toggleDescription": "显示您的 DNS 服务器为每个地址提供的名称。",
+          "toggleHelp": "向网络中的 DNS 服务器查询每个客户端地址对应的名称，并用该名称代替地址显示。这需要为每个地址配置反向记录（有时称为 PTR 记录），仅将名称指向地址是不够的。默认关闭。昵称始终优先于主机名。",
           "enabled": "开启",
           "disabled": "关闭",
           "guestAccessLabel": "向访客显示客户端名称",
-          "guestAccessDescription": "默认关闭。访客看到的是缓存概况，而不是网络中设备的清单，因此在开启之前，访客会话只会看到原始地址。",
+          "guestAccessDescription": "访客可看到主机名；昵称仅对账户可见。",
+          "guestAccessHelp": "默认关闭。访客看到的是缓存概况，而不是网络中设备的清单，因此在开启之前，访客会话只会看到原始地址。昵称从不发送给访客会话。",
           "routerLookupLabel": "查询各客户端子网上的路由器",
-          "routerLookupDescription": "默认开启。会查询出现过客户端的每个子网的 .1 与 .254，家用路由器通常在这里发布它通过 DHCP 分配的名称。这些是应用唯一自行推导而非从自身配置中读取的地址。关闭后，应用只会与有人明确配置的 DNS 服务器通信。",
+          "routerLookupDescription": "查询出现过客户端的每个子网的 .1 与 .254 地址。",
+          "routerLookupHelp": "默认开启。会查询出现过客户端的每个子网的 .1 与 .254，家用路由器通常在这里发布它通过 DHCP 分配的名称。这些是应用唯一自行推导而非从自身配置中读取的地址。关闭后，应用只会与有人明确配置的 DNS 服务器通信。",
           "dockerLookupLabel": "向 Docker 查询 DNS 服务器",
-          "dockerLookupDescription": "默认开启。查找正在运行且对外提供 DNS 53 端口的容器，并查询 Docker 宿主机本身。关闭后，客户端名称查询将完全不再接触 Docker 套接字。",
+          "dockerLookupDescription": "查询对外提供 DNS 53 端口的容器以及 Docker 宿主机。",
+          "dockerLookupHelp": "默认开启。查找正在运行且对外提供 DNS 53 端口的容器，并查询 Docker 宿主机本身。关闭后，客户端名称查询将完全不再接触 Docker 套接字。",
           "settingsSaved": "已保存。将重新查询客户端名称。",
           "resolverLabel": "要查询的 DNS 服务器",
-          "resolverDescription": "留空则由应用自行决定查询哪些服务器：本机已配置的 DNS 服务器、本机路由所经过的网关、Docker 宿主机、对外提供 53 端口的容器，以及各客户端所在子网上常见的路由器地址。若保存反向记录的服务器不在其中，请在此填写。仅接受私有地址或回环地址，因此名称不会离开您的网络。",
-          "resolverPlaceholder": "192.168.1.1（留空则自动查找）",
+          "resolverDescription": "留空则自动查找 DNS 服务器。",
+          "resolverHelp": "留空则由应用自行决定查询哪些服务器：本机已配置的 DNS 服务器、本机路由所经过的网关、Docker 宿主机、对外提供 53 端口的容器，以及各客户端所在子网上常见的路由器地址。若保存反向记录的服务器不在其中，请在此填写。仅接受私有地址或回环地址，因此名称不会离开您的网络。",
+          "resolverPlaceholderShort": "自动查找",
           "reasonNoResolver": "未找到可查询客户端名称的 DNS 服务器。在上方指定一个，应用将直接查询它。",
           "reasonNoRecords": "您的 DNS 服务器已响应，但没有为这些地址配置任何反向记录。仅将名称指向地址的重写规则是不够的，服务器还需要一条单独的反向记录（有时称为 PTR 记录），用于将地址指回名称。",
           "reasonResolverTimeout": "您的 DNS 服务器未能给出可用的答复，目前无法查询客户端名称。",
-          "reasonSomeUnnamed": "部分客户端无法获取名称，因此仍以数字地址显示。您的 DNS 服务器上没有为这些地址配置反向记录（有时称为 PTR 记录）。",
           "reasonStillLooking": "仍在查询部分客户端的名称，稍后会自动更新。",
           "reasonTooManyClients": "您网络中的客户端数量超过了一次可以查询的上限，因此其余客户端仍以数字地址显示。最近活跃的客户端会优先获得名称。"
         }
@@ -2998,7 +2902,8 @@
       "errors": {
         "updateDeleteMode": "更新删除模式失败",
         "startCacheClearing": "启动缓存清除失败",
-        "calculateSizeFailed": "计算缓存大小失败"
+        "calculateSizeFailed": "计算缓存大小失败",
+        "checkRsync": "检查 rsync 是否可用失败"
       }
     },
     "batchSelect": {
@@ -3280,7 +3185,6 @@
       "unmappedSection": "未映射",
       "removeGameCache": "移除此游戏的所有缓存文件",
       "removeServiceCache": "移除此服务的所有缓存文件",
-      "removing": "正在移除...",
       "files": "个文件",
       "depot": "个仓库",
       "depot_other": "个仓库",
@@ -3303,13 +3207,11 @@
       "gamesLabel": "个游戏",
       "loadedPreviousResults": "已加载之前的结果：{{results}}",
       "detectionDisabledMockMode": "模拟模式下检测已禁用",
-      "failedToStartDetection": "启动检测失败",
       "loadedFromPreviousScan": "从上次扫描中加载了 {{results}}",
       "noPreviousResults": "未找到之前的检测结果",
       "failedToLoadPreviousResults": "加载之前的结果失败",
       "removingGame": "正在移除 {{name}}...",
       "failedToRemoveGame": "从缓存中移除游戏失败",
-      "removingService": "正在移除 {{name}} 服务...",
       "failedToRemoveService": "从缓存中移除服务失败",
       "filterPrefix": "筛选：",
       "scanningMultipleDatasources": "正在扫描数据库和 {{count}} 个缓存...",
@@ -3406,7 +3308,6 @@
         "currentFullDisk": "当前使用整个磁盘",
         "saved": "缓存大小上限已更新",
         "resetDone": "缓存大小上限已重置为自动检测",
-        "invalid": "请输入如 2000g 的大小，或留空以自动检测。",
         "source": {
           "manual": "手动",
           "docker": "Docker 自动检测",
@@ -3469,8 +3370,7 @@
       "title": "导入历史数据",
       "subtitle": "从另一个 LANCache Manager 数据库导入",
       "buttons": {
-        "importRecords": "导入 {{formattedCount}} 条记录",
-        "import": "导入"
+        "importRecords": "导入 {{formattedCount}} 条记录"
       },
       "help": {
         "aboutTitle": "关于"
@@ -3486,8 +3386,7 @@
       "summary": "按服务删除访问日志记录以缩减日志。",
       "noEntriesForDatasource": "没有包含日志条目的服务",
       "labels": {
-        "entries": "条",
-        "removing": "正在移除..."
+        "entries": "条"
       },
       "removalRunning": "日志移除正在运行或等待中，暂时无法使用。请在其完成后重试。",
       "otherRemovalRunning": "{{operation}}正在运行，暂时无法使用。请在其完成后重试。",
@@ -3518,7 +3417,6 @@
       "errors": {
         "removeServiceFailed": "移除 {{service}} 日志失败",
         "unexpectedResponse": "启动 {{service}} 的日志移除时出现意外响应",
-        "actionFailed": "操作失败",
         "deleteFailed": "删除日志文件失败",
         "loadFailed": "加载日志计数失败"
       },
@@ -3920,7 +3818,7 @@
           },
           "events": {
             "term": "局域网活动指标",
-            "description": "每个已标记局域网活动的提供字节数、缓存命中和下载次数"
+            "description": "每个局域网活动的提供字节数、缓存命中和下载次数"
           }
         },
         "integration": {
@@ -3962,12 +3860,7 @@
       "fetchError": "加载计划失败",
       "resetToDefaults": "重置为默认值",
       "runAll": "全部运行",
-      "runAllTriggered": "已触发 {{count}} 个服务",
-      "runAllTriggeredWithFollowUps": "已启动 {{count}} 个服务，另有 {{followUps}} 个正在运行中，将在结束后再次运行",
       "waitingUntilCacheFree": "本次运行正在等待，缓存可以扫描后会自动开始。",
-      "waitingUntilCacheFreeNamed": "{{name}} 正在等待，缓存可以扫描后会自动开始。",
-      "runAllTriggeredWithSkipped": "已启动 {{count}} 个服务，{{skipped}} 个正在等待缓存。{{reason}}",
-      "runAllTriggeredWithSkippedAndFollowUps": "已启动 {{count}} 个服务，另有 {{followUps}} 个正在运行中，将在结束后再次运行，{{skipped}} 个正在等待缓存。{{reason}}",
       "runAllFailed": "运行所有计划失败",
       "runAllConfirmTitle": "立即运行所有计划？",
       "runAllConfirmBody": "请求运行全部 {{count}} 个计划服务。计划预填充正在运行时不会安排额外运行；其他服务可能保留一次后续运行。任务可能耗时较长，并占用缓存和网络资源。",
@@ -3975,7 +3868,6 @@
       "resetConfirmTitle": "将所有计划重置为默认值？",
       "resetConfirmBody": "每个计划都会恢复为默认运行间隔，您修改过的自定义计划、启动设置和通知设置都将被清除。此操作无法撤销。",
       "resetConfirmButton": "重置为默认值",
-      "runNowTriggered": "{{service}} 已手动触发",
       "runNowAlreadyRunning": "{{service}} 已在运行中。未启动额外运行。",
       "runAllAlreadyRunning_one": "{{count}} 个服务已在运行中。未为其安排额外运行。",
       "runAllAlreadyRunning_other": "{{count}} 个服务已在运行中。未为其安排额外运行。",
@@ -4124,13 +4016,9 @@
           "title": "运行时间",
           "sentence": "{{repeat}}，在 {{time}}。",
           "sentence_window": "{{repeat}}，在 {{time}}，但仅在 {{windowStart}} 到 {{windowEnd}} 之间。",
-          "sentence_hourly": "每 {{hours}} 小时一次，在每小时的第 {{minute}} 分钟。",
           "sentence_hourly_window": "每 {{hours}} 小时一次，在每小时的第 {{minute}} 分钟，但仅在 {{windowStart}} 到 {{windowEnd}} 之间。",
-          "sentence_daily": "每天 {{time}}。",
           "sentence_daily_window": "每天 {{time}}，但仅在 {{windowStart}} 到 {{windowEnd}} 之间。",
-          "sentence_weekly": "每周 {{days}}，{{time}}。",
           "sentence_weekly_window": "每周 {{days}}，{{time}}，但仅在 {{windowStart}} 到 {{windowEnd}} 之间。",
-          "sentence_monthly": "每月 {{dayOfMonth}} 日，{{time}}。",
           "sentence_monthly_window": "每月 {{dayOfMonth}} 日，{{time}}，但仅在 {{windowStart}} 到 {{windowEnd}} 之间。",
           "nextRuns": "接下来的运行",
           "nextRunHere": "按您所在时区（{{zone}}），下一次为 {{time}}。",
@@ -4353,7 +4241,6 @@
               }
             },
             "selectedGames": {
-              "count": "已选择 {{count}} 个游戏",
               "overridePreset": "选择特定游戏会覆盖此服务的预设。",
               "requiresPersistentContainer": "请先启动容器。在“服务”下该服务所在行点击“启动”。",
               "signInToSelectGames": "请先登录 {{service}}。在“服务”下该服务所在行点击“登录”。",
@@ -4685,9 +4572,7 @@
       "description": {
         "authenticated": "管理功能已启用",
         "disabled": "已选择无需身份验证的访问方式。无需登录即可使用管理功能；更改登录设置仍需提供实例 API 密钥。",
-        "guest": "仅查看权限已激活",
-        "requiresKeyOrGuest": "管理功能需要 API 密钥或访客访问权限",
-        "requiresKey": "管理功能需要 API 密钥"
+        "guest": "仅查看权限已激活"
       },
       "logout": "登出",
       "regenerate": "重新生成",
@@ -4700,9 +4585,6 @@
       "modal": {
         "fullAccessRequired": "需要完全访问",
         "authenticationRequired": "需要登录",
-        "guestMessage": "要使用完整管理功能，请使用您的 API 密钥进行身份验证。",
-        "unauthenticatedMessage": "管理操作需要身份验证。请输入您的 API 密钥或继续作为访客。",
-        "apiKeyOnlyMessage": "管理操作需要身份验证。请输入您的 API 密钥。",
         "findApiKey": "查找您的 API 密钥：",
         "step1": "SSH 进入您的 LANCache 管理器服务器",
         "step2Before": "检查",
@@ -4731,8 +4613,7 @@
       },
       "errors": {
         "startGuestFailed": "启动访客模式失败",
-        "logoutFailed": "登出失败",
-        "steamSignOutFailed": "已登出，但无法从服务器清除 Steam 登录信息和 Web API 密钥。"
+        "logoutFailed": "登出失败"
       }
     },
     "prefillSessions": {
@@ -4808,7 +4689,6 @@
         "authenticatedAccount": "已认证的 {{service}} 账户",
         "notLoggedInSession": "未登录的会话",
         "anonymousAccount": "{{service}}，无需登录",
-        "persistentContainer": "持久化容器",
         "persistentBadge": "持久化",
         "loading": "加载中...",
         "prefillHistory": "预填充历史",
@@ -4840,9 +4720,7 @@
         "prefillingGeneric": "正在预填充",
         "summary": "由计划任务页面管理的常驻守护容器。",
         "schedules": "计划任务",
-        "noSchedules": "没有已保存的计划任务",
-        "scheduleCount": "{{count}} 个计划任务",
-        "scheduleCount_other": "{{count}} 个计划任务"
+        "noSchedules": "没有已保存的计划任务"
       },
       "tooltips": {
         "gamesPrefilled": "已预填充 {{count}} 个游戏",
@@ -5051,8 +4929,6 @@
         "loadDownloadsFailed": "加载此事件的下载失败"
       },
       "gamesDuringEvent": "事件期间下载的游戏",
-      "gameCount": "{{count}} 个游戏",
-      "gameCount_other": "{{count}} 个游戏",
       "moreGames": "+{{count}} 个更多游戏",
       "moreGames_other": "+{{count}} 个更多游戏",
       "duration": {
@@ -5090,6 +4966,8 @@
     "runs": {
       "name": "运行 {{id}}",
       "cancel": "取消 {{name}}",
+      "end": "结束",
+      "endRun": "结束 {{name}}",
       "gameProgress": "{{name}} 的当前游戏进度",
       "overallProgress": "{{name}} 的总体进度",
       "progressLine": "{{done}} / {{total}} · {{speed}} · {{percent}}",
@@ -5100,7 +4978,16 @@
       "processedLabel": "处理进度",
       "skipped": "已跳过",
       "transferredLabel": "传输量",
-      "outcomes": "{{completed}} 项成功，{{failed}} 项失败，{{skipped}} 项跳过，{{canceled}} 项取消",
+      "connections": "连接数：{{connections}}",
+      "connectionsAuto": "连接数：{{connections}}（自动）",
+      "completedCount_one": "{{count}} 项已完成",
+      "completedCount_other": "{{count}} 项已完成",
+      "failedCount_one": "{{count}} 项失败",
+      "failedCount_other": "{{count}} 项失败",
+      "skippedCount_one": "{{count}} 项已跳过",
+      "skippedCount_other": "{{count}} 项已跳过",
+      "canceledCount_one": "{{count}} 项已取消",
+      "canceledCount_other": "{{count}} 项已取消",
       "resultsLabel": "结果",
       "overlap": "已跳过其他运行正在下载的项目。",
       "historyIncomplete": "部分项目历史无法恢复。此处显示可用的统计数据。",
@@ -5124,22 +5011,14 @@
       "capacity_other": "当前有 {{count}} 个同时下载任务（上限 {{limit}} 个）",
       "capacityHelp": "已保存的计划仅在下载时占用名额。"
     },
-    "subtitle": "预下载游戏到缓存",
     "endSession": "结束会话",
     "persistent": {
       "savedSchedule": {
         "title": "使用已保存的计划",
-        "help": "使用共享的持久会话运行已保存的计划。",
-        "cancel": "取消运行",
-        "manage": "管理已保存的计划",
-        "updateRequired": "请先更新服务器后再使用已保存的计划记录。",
-        "busy": "已有计划预填充正在使用此持久会话。",
-        "unavailable": "使用此已保存计划前，请先启动并登录持久容器。"
+        "cancel": "取消运行"
       },
       "logIn": "登录",
       "logOut": "退出登录",
-      "loginToSelectGames": "登录以选择游戏",
-      "authenticating": "认证中...",
       "finishingSavedSignIn": "正在先完成已保存的登录，可能需要几分钟。",
       "sessionReplaced": "此登录会话已被新的会话替换。请重新登录。",
       "credentialRejected": "守护进程拒绝了此凭据。请重新登录。",
@@ -5228,7 +5107,6 @@
       "approvalTimedOut": "等待您批准登录超时。",
       "signInRefused": "登录未通过，请检查您的信息后重试。",
       "deviceCodeExpired": "该登录代码在获得批准前已失效。",
-      "authorizationCodeRejected": "该授权码无效或已过期。请获取新的授权码并粘贴。",
       "errors": {
         "noActiveSession": "没有活动的会话",
         "twoFactorRequired": "请输入您的两步验证码",
@@ -5379,14 +5257,11 @@
           "label": "128",
           "description": "128 个并发连接"
         },
-        "256": {
-          "label": "256",
-          "description": "256 个并发连接"
-        },
         "auto": {
-          "label": "自动 (30)",
-          "description": "推荐用于大多数配置"
-        }
+          "label": "自动（最多 {{value}}）",
+          "description": "根据实测的下载速度调整，并由同时运行的自动预填充共享"
+        },
+        "autoPlain": "自动"
       }
     },
     "commands": {
@@ -5430,8 +5305,10 @@
       "selectGamesFirst": "请先选择游戏",
       "calculatingSize": "正在计算下载大小...",
       "estimatedSizeValue": "预计大小：{{size}}",
-      "gamesSelectedLabel": "个游戏已选择",
-      "gamesSelectedLabel_other": "个游戏已选择"
+      "gamesSelectedLabel": "已选择 {{count}} 个游戏",
+      "gamesSelectedLabel_other": "已选择 {{count}} 个游戏",
+      "cachedSelectedLabel_one": "已缓存 {{count}} 个",
+      "cachedSelectedLabel_other": "已缓存 {{count}} 个"
     },
     "confirm": {
       "downloadTitle": "确认下载",
@@ -5466,9 +5343,7 @@
       "unableEstimateSize": "无法估算大小",
       "saveSelectionFailed": "保存游戏选择失败",
       "saveServiceSelectionFailed": "无法保存您的服务选择以供下次使用。",
-      "removeFromCacheFailed": "无法从缓存中移除该游戏",
       "clearAllFromCacheFailed": "无法清除已缓存的游戏",
-      "removeFromCacheSharedFiles": "该游戏的缓存记录属于另一个共享其文件的游戏，因此没有可移除的内容",
       "failedLoadSettings": "加载预填充设置失败",
       "saveSettingsFailed": "保存预填充设置失败",
       "endSessionFailed": "结束会话失败",
@@ -5507,11 +5382,9 @@
       "startingPrefillForce": "正在开始强制预填充（重新下载）...",
       "clearingTempCache": "正在清除临时缓存...",
       "tempCacheCleared": "临时缓存已清除",
-      "failedClearCache": "清除缓存失败",
-      "commandFailed": "命令失败",
       "alreadyRunning": "此会话已有预填充正在运行",
-      "cancelingPrefill": "正在取消预填充操作...",
       "failedCancelPrefill": "取消预填充失败",
+      "failedEndRun": "结束预填充失败",
       "selectedGames": "已选择 {{count}} 个游戏进行预填充",
       "selectedGames_other": "已选择 {{count}} 个游戏进行预填充",
       "failedSaveSelection": "保存游戏选择失败",
@@ -5520,10 +5393,7 @@
       "connectionsChanged": "下载连接数已设为 {{value}}",
       "endingSession": "正在结束会话...",
       "loginCanceled": "登录已取消",
-      "removedFromCache": "已将 {{game}} 从已缓存列表中移除",
       "clearedAllFromCache": "已清除此服务的已缓存游戏记录",
-      "removeFromCacheSharedFiles": "未移除 {{game}} 的任何内容，因为它的文件与另一个游戏共享",
-      "removeFromCacheFailed": "无法将 {{game}} 从已缓存列表中移除",
       "sessionEnded": "会话已结束：{{reason}}",
       "sessionEndedOnServer": "会话已在服务器上结束。",
       "statusMessage": "状态：{{message}}",
@@ -5542,7 +5412,6 @@
       "loginBeforePrefill": "请在开始预填充前登录 {{service}}"
     },
     "gameSelection": {
-      "cacheStatusUnknown": "部分已缓存游戏无法与当前服务版本进行核对。",
       "lastKnownCached": "上次已缓存",
       "updateAvailable": "有可用更新",
       "statusUnknown": "状态未知",
@@ -5593,14 +5462,12 @@
       "allCachedHiddenHelp": "开启“显示已缓存”即可查看",
       "games": "游戏",
       "selected": "已选择",
-      "availableGames": "可用游戏",
       "cachedGamesHidden": "已隐藏已缓存游戏",
       "noCachedGames": "没有已缓存的游戏",
       "noGamesAvailable": "没有可用游戏",
       "noSelectedGames": "尚未选择游戏",
       "appId": "应用 ID：{{id}}",
       "cachedBadge": "已缓存",
-      "removeFromCache": "从缓存中移除 {{name}}",
       "saveSelection": "保存选择",
       "saving": "正在保存...",
       "discardChanges": {
@@ -5617,38 +5484,18 @@
   },
   "modals": {
     "clientGroup": {
-      "editTitle": "编辑客户端昵称",
-      "addTitle": "添加客户端昵称",
-      "labels": {
-        "nickname": "昵称",
-        "description": "描述",
-        "optional": "可选",
-        "rowMode": "统计行",
-        "addresses": "地址",
-        "addressesHint": "至少选择一个地址",
-        "rowModeHelp": "合并会将所有 IP 汇总为一行。分开则每台机器一行，共用同一昵称。"
-      },
-      "mode": {
-        "combined": "合并",
-        "separate": "分开",
-        "combinedTooltip": "将所有 IP 相加，为此昵称显示一行",
-        "separateTooltip": "每个 IP 显示一行，均标注此昵称"
-      },
       "placeholders": {
         "name": "例如：游戏电脑、客厅、服务器",
-        "description": "此组的可选描述",
-        "searchAddresses": "搜索，或输入地址或主机名"
+        "searchAddresses": "地址或主机名"
       },
       "emptyStates": {
         "everyAddressNamed": "每个地址都已有昵称",
         "everyAddressNamedHint": "新地址出现在下载记录中后会显示在这里。也可以直接输入。",
         "noAddressMatches": "没有符合该搜索的地址",
         "allMatchingChosen": "所有符合条件的地址都已选择",
-        "noAddressesYet": "尚无地址"
+        "noAddressesYet": "尚无任何地址下载过内容"
       },
       "actions": {
-        "saveChanges": "保存更改",
-        "addNickname": "添加昵称",
         "addAllMatching": "添加全部 {{count}} 个匹配项",
         "clearSearch": "清除搜索",
         "undoRemove": "撤销移除",
@@ -5656,37 +5503,28 @@
       },
       "lookup": {
         "added": "{{hostname}} 解析到 {{addresses}}",
-        "alreadyHeld": "{{hostname}} 解析到的地址此昵称已经拥有。",
-        "ownedElsewhere": "{{addresses}} 已属于其他昵称",
+        "alreadyHeld": "{{hostname}} 解析到的地址此客户端已经拥有。",
+        "ownedElsewhere": "{{addresses}} 已属于其他客户端",
         "noRecords": "DNS 服务器没有 {{hostname}} 的地址记录。请检查拼写，或直接添加地址。",
         "noResolver": "未找到 lancache DNS 服务器，无处查询 {{hostname}}。请改为直接添加地址。",
         "resolverTimeout": "DNS 服务器未及时响应。请重试。",
         "failed": "无法查询 {{hostname}}。"
       },
       "messages": {
-        "andAddedIps": " 并添加了 {{count}} 个 IP",
-        "andAddedIps_other": " 并添加了 {{count}} 个 IP",
-        "updatedNickname": "已更新昵称 \"{{nickname}}\"{{ipsAdded}}",
-        "addedNickname": "已添加昵称 \"{{nickname}}\"",
-        "matchCount": "{{total}} 个中有 {{shown}} 个匹配",
-        "alreadyNamed": "已命名为 {{nickname}}",
+        "alreadyNamed": "{{address}} 属于 {{nickname}}。先从那里移除，才能加到这里。",
         "notSeenYet": "尚未出现",
         "notSeenOnNetwork": "尚未在网络上出现"
       },
       "errors": {
         "nicknameRequired": "昵称为必填项",
-        "failedToSave": "保存昵称失败",
-        "failedToDelete": "删除昵称失败",
-        "needsOneAddress": "昵称至少需要一个地址。",
-        "addressesRejected": "以下地址无法添加：{{addresses}}",
-        "loadAddressesFailed": "加载地址失败",
-        "changedElsewhere": "在您打开此昵称期间，其他人对它做了更改，因此您的地址未能保存。上方的名称和描述已刷新。请检查您的更改，然后重新保存。",
-        "noAddressesAccepted": "昵称未创建。您选择的地址已全部属于其他昵称：{{addresses}}"
+        "needsOneAddress": "客户端至少需要一个地址。",
+        "addressesRejected": "以下地址属于其他客户端，未添加：{{addresses}}",
+        "changedElsewhere": "在您打开此昵称期间，其他人对它做了更改，因此您的更改未能保存。名称和描述已刷新。请检查您的更改，然后重新保存。",
+        "noAddressesAccepted": "您选择的地址已全部属于其他客户端：{{addresses}}"
       }
     },
     "auth": {
       "defaultTitle": "需要登录",
-      "defaultSubtitle": "请使用您的 API 密钥、用户名和密码登录",
       "labels": {
         "apiKey": "API 密钥",
         "or": "或",
@@ -5735,7 +5573,6 @@
         "apiKeyRequired": "API 密钥是必需的",
         "guestModeDisabled": "访客模式当前已被管理员禁用。",
         "guestModeNoData": "访客模式不可用。尚未加载数据。",
-        "failedToStartGuest": "启动访客模式失败",
         "guestModeUnavailable": "访客模式当前不可用。"
       }
     },
@@ -5775,20 +5612,19 @@
       },
       "actions": {
         "enterCodeManually": "输入 2FA 代码",
-        "authenticating": "认证中...",
         "verify": "验证",
         "confirm": "确认",
         "login": "登录"
       },
       "errors": {
         "authenticationFailed": "认证失败",
-        "invalidServerResponse": "服务器返回了此页面无法读取的内容。",
         "failedToSwitchToAnonymous": "切换到匿名模式失败",
-        "networkError": "网络错误 - 移除 API 密钥失败",
         "credentialsRequired": "请输入用户名和密码",
         "emailCodeRequired": "请输入您的邮箱验证码",
         "twoFactorRequired": "请输入您的两步验证码",
-        "mobileConfirmationTimedOut": "手机确认已超时。请改为输入两步验证码。"
+        "mobileConfirmationTimedOut": "手机确认已超时。请改为输入两步验证码。",
+        "codeRejected": "Steam 未接受该验证码。验证码很快过期且每个只能使用一次，请输入身份验证器中当前的验证码。",
+        "codeNotUsed": "与 Steam 的连接在该验证码完成登录前断开。请输入身份验证器中当前的验证码。"
       },
       "success": {
         "authenticatedAs": "已成功以 {{username}} 身份登录"
@@ -5820,9 +5656,7 @@
         "loginFailed": "Epic 登录未通过。"
       },
       "actions": {
-        "authenticating": "认证中...",
         "submitCode": "提交代码",
-        "connecting": "连接中...",
         "continue": "继续",
         "continueInBackground": "在后台继续"
       },
@@ -5851,7 +5685,6 @@
         "loginFailed": "Xbox 登录未通过。"
       },
       "actions": {
-        "connecting": "连接中...",
         "continue": "继续"
       },
       "steps": {
@@ -5879,6 +5712,7 @@
       "titleGame": "从缓存中移除游戏",
       "titleService": "从缓存中移除服务",
       "confirmGame": "您确定要从缓存中移除 {{name}} 吗？",
+      "confirmGameKeyed": "您确定要从缓存中移除 {{name}}（{{gameKey}}）吗？",
       "confirmService": "您确定要从缓存中移除 {{name}} 服务吗？",
       "summaryGame": "将删除此游戏的全部缓存文件，而不仅是上次扫描统计到的 {{formattedCount}} 个文件（{{size}}）。此后新缓存的文件也会一并删除。此操作无法撤销。",
       "summaryService": "将删除此服务的全部缓存文件，而不仅是上次扫描统计到的 {{formattedCount}} 个文件（{{size}}），同时删除此服务的所有日志条目和下载记录。此后新缓存的文件也会一并删除。此操作无法撤销。",
@@ -5892,7 +5726,8 @@
       "removeButton": "从缓存中移除",
       "removeEvictedButton": "移除已淘汰的数据",
       "titleEvicted": "移除已淘汰的数据",
-      "confirmEvicted": "移除 {{name}} 的 {{count}} 条已淘汰下载记录及其日志条目。活跃的缓存文件不会被删除。"
+      "confirmEvicted": "移除 {{name}} 的 {{count}} 条已淘汰下载记录及其日志条目。活跃的缓存文件不会被删除。",
+      "confirmEvictedKeyed": "移除 {{name}}（{{gameKey}}）的 {{count}} 条已淘汰下载记录及其日志条目。活跃的缓存文件不会被删除。"
     },
     "fullScan": {
       "summary": "自您的仓库数据生成以来，Steam 已有 {{formattedCount}} 项变更，过多而无法进行增量扫描。",
@@ -7115,8 +6950,7 @@
         "databaseRequired": "数据库名称是必需的",
         "usernameRequired": "用户名是必需的",
         "passwordRequired": "密码是必需的",
-        "saveFailed": "保存凭据失败。",
-        "network": "网络错误。请检查您的网络连接。"
+        "saveFailed": "保存凭据失败。"
       }
     },
     "dbInfo": {
@@ -7207,7 +7041,11 @@
       "timeEstimate": "通常需要 1-5 分钟，具体取决于您的网络连接。",
       "continue": "继续",
       "canceling": "取消中...",
-      "cancelUseGithub": "取消并改用 GitHub"
+      "cancelUseGithub": "取消并改用 GitHub",
+      "failed": "Steam 仓库映射构建失败",
+      "failedDesc": "构建在完成前停止了。请重试，或改用 GitHub 数据。",
+      "canceled": "Steam 仓库映射构建已取消",
+      "canceledDesc": "构建在完成前已被取消。请重试，或改用 GitHub 数据。"
     },
     "depotInit": {
       "title": "初始化仓库数据",
@@ -7244,7 +7082,6 @@
       "startingIncremental": "开始增量更新...",
       "changeGapLarge": "变更差距过大。正在启动完整扫描...",
       "unableToStartScan": "无法启动扫描。请尝试改为从 GitHub 下载。",
-      "failedIncremental": "运行增量更新失败",
       "mappingsImportedSuccess": "仓库映射导入成功！",
       "operationInProgress": "操作进行中..."
     },
@@ -7297,10 +7134,8 @@
       "validate": "验证",
       "importing": "导入中...",
       "checkNotifications": "查看通知栏了解进度",
-      "import": "导入",
       "skip": "跳过",
       "pleaseEnter": "请输入数据库路径或连接详情",
-      "failedToValidate": "验证连接失败",
       "foundRecords": "找到 {{formattedCount}} 条记录。",
       "total": "总计：{{formattedCount}}",
       "imported": "已导入：{{formattedCount}}",
@@ -7362,7 +7197,6 @@
       "success": "Epic Games 账户连接成功！",
       "successSubtitle": "您的 Epic 游戏库现在将用于识别缓存的下载",
       "skipNote": "您也可以稍后从管理标签页进行设置",
-      "skip": "跳过 Epic 设置",
       "back": "返回",
       "connecting": "连接中..."
     },
@@ -7421,8 +7255,7 @@
         "apiKeyRequired": "API 密钥是必需的",
         "tooManyAttempts": "尝试次数过多。请等待一分钟后重试。",
         "createFailed": "创建账户失败。请重试。",
-        "recoverFailed": "无法保存密码。请重试。",
-        "network": "网络错误。请检查您的网络连接。"
+        "recoverFailed": "无法保存密码。请重试。"
       }
     },
     "databaseSetup": {
@@ -7451,8 +7284,7 @@
         "passwordSameAsUsername": "密码不能与用户名相同",
         "confirmPasswordRequired": "请确认您的密码",
         "passwordsDoNotMatch": "两次输入的密码不一致",
-        "saveFailed": "保存凭据失败。请重试。",
-        "network": "网络错误。请检查您的网络连接。"
+        "saveFailed": "保存凭据失败。请重试。"
       }
     },
     "modal": {
@@ -7517,7 +7349,6 @@
     "autoRefresh": "每5秒自动刷新 | 最后更新：{{timestamp}}"
   },
   "notifications": {
-    "noPreviousResults": "未找到先前的检测结果",
     "epicGameMappingsUpdated": {
       "title": "Epic 游戏映射已完成",
       "newGames_one": "发现 {{count}} 个新游戏",
@@ -7534,11 +7365,6 @@
       "newPatterns_one": "发现 {{count}} 个新 CDN 模式",
       "newPatterns_other": "发现 {{count}} 个新 CDN 模式"
     }
-  },
-  "pagination": {
-    "jumpTo": "跳转到...",
-    "goToPreviousPage": "前往上一页",
-    "goToNextPage": "前往下一页"
   },
   "aria": {
     "managementSections": "管理区域",
@@ -7575,7 +7401,6 @@
       "noMatches": "没有匹配项"
     },
     "multiSelect": {
-      "selectOptions": "选择选项",
       "allSelected": "全选",
       "minimumSelections": "至少需要选择 {{count}} 项",
       "minimumSelections_other": "至少需要选择 {{count}} 项",
@@ -7738,6 +7563,7 @@
       "completeWithActiveLogins": "数据库重置已完成，但部分预填充登录仍然有效",
       "canceled": "数据库重置已被取消",
       "failed": "数据库重置失败: {{errorDetail}}",
+      "writeBusy": "另一个任务仍在写入本次重置要清除的表，因此重置已停止。请在该任务完成后重试。",
       "startingTables": "开始重置 {{count}} 个表...",
       "noTablesSelected": "未选择有效的表进行重置",
       "clearingLogEntries": "正在清除日志条目... {{deleted}}/{{total}} ({{percent}}%)",
@@ -7786,6 +7612,7 @@
       "finalized": "Steam 游戏映射完成",
       "completed": "Steam 游戏映射完成",
       "failed": "Steam 游戏映射失败",
+      "mappingWriteBusy": "另一个 Steam 游戏映射写入仍在运行，因此本次已停止。请在其完成后重试。",
       "skippedSetupIncomplete": "Steam 游戏映射未运行：初始设置尚未完成",
       "skippedSteamUnreachable": "Steam 游戏映射未运行：无法连接到 Steam",
       "scan": {
@@ -7823,6 +7650,9 @@
     },
     "xboxMapping": {
       "starting": "正在解析 Xbox 游戏目录...",
+      "codeAccepted": "登录已接受",
+      "readingLibrary": "正在读取您的 Xbox 游戏库 {{done}} / {{total}}",
+      "mappingDone": "完成。已映射游戏数：{{count}}",
       "collecting": "正在收集 Xbox 游戏目录数据...",
       "resolving": "正在将 Xbox 下载解析为游戏名称...",
       "backfilling": "正在回填 Xbox 游戏映射...",
@@ -8035,7 +7865,7 @@
       }
     },
     "gameRemove": {
-      "starting": "开始移除游戏 '{{gameName}}'（AppID {{gameAppId}}）",
+      "starting": "开始移除游戏 '{{gameName}}'（AppID {{steamAppId}}）",
       "counting": {
         "starting": "正在统计游戏 '{{gameName}}' 的缓存文件",
         "progress": "已检查 {{n}} / {{total}} 个 URL",
@@ -8043,7 +7873,7 @@
       },
       "finalizing": "正在完成移除...",
       "noUrls": "未找到此游戏的URL",
-      "complete": "已为游戏 '{{gameName}}'（AppID {{gameAppId}}）移除 {{files}} 个缓存文件 ({{gb}} GB)、{{logEntries}} 条日志条目",
+      "complete": "已为游戏 '{{gameName}}'（AppID {{steamAppId}}）移除 {{files}} 个缓存文件 ({{gb}} GB)、{{logEntries}} 条日志条目",
       "canceled": "游戏 '{{gameName}}' 的移除已被取消。",
       "error": {
         "fatal": "游戏移除失败: {{errorDetail}}"
@@ -8152,8 +7982,7 @@
         "generic": "移除服务 {{name}} 失败。请查看服务器日志了解详情。"
       },
       "db": {
-        "querying": "正在查询数据库获取服务URL",
-        "deleting": "正在删除数据库记录"
+        "querying": "正在查询数据库获取服务URL"
       },
       "cache": {
         "removing": "正在检查 {{count}} 个 URL 是否有可移除的缓存文件",
@@ -8191,6 +8020,7 @@
       "skippedNoContainer": "没有正在运行的持久容器。请先启动持久容器，再设置计划。",
       "skippedContainerBusy": "持久容器正忙",
       "skippedOverlap": "另一个计划正在使用此平台。本次尝试已跳过，不会稍后运行。",
+      "skippedCacheRemoval": "缓存移除或缓存清除正在运行。本次尝试已跳过，计划将在下一次计划时间再次运行。",
       "needsPersistentContainer": "没有正在运行的持久容器。请先启动持久容器并在其中登录，再设置计划。",
       "needsPersistentLogin": "持久容器正在运行，但尚未登录。请登录后再次运行，或等待下一次计划尝试。",
       "reusingContainer": "正在复用持久容器",
@@ -8233,6 +8063,7 @@
       "endedByUser": "已由启动者结束",
       "accessEnded": "访问已结束",
       "imageUpdated": "容器镜像已更新",
+      "settingsUpdated": "已重启容器以应用新设置",
       "loginCancelUnconfirmed": "因无法取消登录而结束",
       "daemonDisconnected": "因与容器的连接中断而结束"
     },
@@ -8314,9 +8145,9 @@
       "sliceSizeInvalid": "切片大小必须是正整数（单位为 MB）。"
     },
     "clientGroups": {
-      "nicknameTaken": "已存在使用此昵称的客户端组",
+      "nicknameTaken": "另一个客户端已在使用此昵称",
       "invalidAddresses": "一个或多个地址无效。请更正后重试。",
-      "notFound": "找不到 ID 为 {{id}} 的客户端组"
+      "notFound": "此客户端已不存在"
     },
     "conflict": {
       "duplicate": "此项目已有操作正在进行。",
@@ -8379,7 +8210,6 @@
       "authInProgress": "Epic 授权已在进行中",
       "oauthFailed": "Epic OAuth 失败：{{status}}。请检查您的授权码。",
       "noActiveRefresh": "没有正在进行的刷新可供取消",
-      "noSavedLogin": "此账户没有可用的已保存 Epic 登录信息。",
       "refreshRejected": "Epic 拒绝了已保存的登录信息。请重新登录。",
       "exchangeCodeFailed": "Epic 无法准备已保存的登录信息。"
     },
@@ -8483,6 +8313,7 @@
       "loginIdInvalid": "此登录请求没有有效的 ID。请刷新页面后重试。",
       "loginIdentityRequired": "取消请求未指明要取消的登录。请刷新页面后重试。",
       "sessionIdRequired": "请求未指明预填充会话。请刷新页面后重试。",
+      "runIdRequired": "请求未指明预填充运行。请刷新页面后重试。",
       "credentialRequired": "请先输入所需的登录信息再发送。"
     },
     "rateLimit": {
@@ -8506,7 +8337,6 @@
       "signInLost": "Steam 已退出登录。请重新登录，然后重试。",
       "gameDetailsUnavailable": "Steam 未返回游戏详情。请重试。",
       "signInCanceled": "登录已取消。",
-      "signInOwnerChanged": "此 Steam 登录由其他账户发起。请使用您的账户重新开始登录。",
       "serversBusy": "Steam 服务器当前繁忙。这是暂时的，请稍候片刻再试。",
       "mobileConfirmationRequired": "需要在手机上确认",
       "connectionFailed": "连接失败：{{detail}}"
@@ -8520,7 +8350,8 @@
       "failed": "验证失败"
     },
     "operations": {
-      "notCancelable": "此任务已无法取消。"
+      "notCancelable": "此任务已无法取消。",
+      "repairFailed": "原因见服务器日志。请点击重试。"
     }
   }
 }

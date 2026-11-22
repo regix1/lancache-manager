@@ -1,18 +1,17 @@
 namespace LancacheManager.Models;
 
 /// <summary>
-/// An event tag on a download, in the shape a batch/list endpoint needs (no timing fields).
+/// An event whose dates cover the download, in the shape a batch/list endpoint needs (no timing fields).
 /// </summary>
 public class DownloadEventTag
 {
     public long Id { get; set; }
     public string Name { get; set; } = string.Empty;
     public int ColorIndex { get; set; }
-    public bool AutoTagged { get; set; }
 }
 
 /// <summary>
-/// An event tag on a download, including when it started/ended and when the tag itself was applied.
+/// An event whose dates cover the download, including when the event started and ended.
 /// </summary>
 public class DownloadEventAssociation
 {
@@ -21,11 +20,10 @@ public class DownloadEventAssociation
     public int ColorIndex { get; set; }
     public DateTime StartTimeUtc { get; set; }
     public DateTime EndTimeUtc { get; set; }
-    public bool AutoTagged { get; set; }
 }
 
 /// <summary>
-/// Response for a single download looked up by ID, with its event tags.
+/// Response for a single download looked up by ID, with the events whose dates cover it.
 /// </summary>
 public class DownloadWithEventsResponse
 {
@@ -34,7 +32,7 @@ public class DownloadWithEventsResponse
 }
 
 /// <summary>
-/// The event tags for one download, keyed by download ID in a batch lookup.
+/// The events covering one download, keyed by download ID in a batch lookup.
 /// </summary>
 public class DownloadEventBatchEntry
 {
@@ -42,7 +40,7 @@ public class DownloadEventBatchEntry
 }
 
 /// <summary>
-/// One download and its event tags, as returned in a time-range listing.
+/// One download and the events covering it, as returned in a time-range listing.
 /// </summary>
 public class DownloadWithEventTags
 {

@@ -9,8 +9,8 @@ namespace LancacheManager.Models;
 /// Canonicalization rules (applied at both register-time and lookup-time):
 /// <list type="bullet">
 ///   <item><description><c>Kind="steam"</c>, <c>Key=appId.ToString(InvariantCulture)</c></description></item>
-///   <item><description><c>Kind="epic"</c>,  <c>Key=epicAppId ?? gameName</c> (case-sensitive - Epic slugs are lowercase)</description></item>
-///   <item><description><c>Kind="named"</c>, <c>Key="{service.ToLowerInvariant()}:{gameName}"</c> (Blizzard/Riot games keyed by Service+GameName)</description></item>
+///   <item><description><c>Kind="epic"</c>,  <c>Key=epicAppId</c> (case-sensitive - Epic slugs are lowercase)</description></item>
+///   <item><description><c>Kind="named"</c>, <c>Key="{service.ToLowerInvariant()}:{gameKey}"</c> (Blizzard/Riot/Xbox games: the service plus the game's typed key)</description></item>
 ///   <item><description><c>Kind="service"</c>, <c>Key=serviceName.ToLowerInvariant()</c></description></item>
 ///   <item><description><c>Kind="bulk"</c>,  <c>Key=""</c> (sentinel - bulk never <see cref="Matches"/> any entity)</description></item>
 /// </list>
@@ -18,16 +18,20 @@ namespace LancacheManager.Models;
 public readonly record struct ConflictScope(string Kind, string Key)
 {
     public static ConflictScope SteamGame(long appId) => new("steam", appId.ToString(CultureInfo.InvariantCulture));
-    public static ConflictScope EpicGame(string? epicAppId, string gameName) => new("epic", epicAppId ?? gameName);
-    public static ConflictScope NamedGame(string service, string gameName) => new("named", $"{service.ToLowerInvariant()}:{gameName}");
+    public static ConflictScope EpicGame(string epicAppId) => new("epic", epicAppId);
+    public static ConflictScope NamedGame(string service, string gameKey) => new("named", $"{service.ToLowerInvariant()}:{gameKey}");
     public static ConflictScope Service(string serviceName) => new("service", serviceName.ToLowerInvariant());
     public static ConflictScope Bulk() => new("bulk", string.Empty);
 
     /// <summary>
-    /// The scope of an eviction removal's selection: its scope and key when both are set, otherwise bulk.
+    /// The scope of an eviction removal's selection: a named selection with a game key is that game's
+    /// <see cref="NamedGame"/> scope, so it meets a removal or count of the same game and the removal
+    /// of its service; any other selection is its scope and key when both are set, otherwise bulk.
     /// </summary>
-    public static ConflictScope EvictionSelection(string? scope, string? key) =>
-        string.IsNullOrEmpty(scope) || string.IsNullOrEmpty(key) ? Bulk() : new(scope, key);
+    public static ConflictScope EvictionSelection(EvictionRemovalMetadata selection) =>
+        selection is { Scope: "named", Key: { } service, GameKey: { } gameKey }
+            ? NamedGame(service, gameKey)
+            : string.IsNullOrEmpty(selection.Scope) || string.IsNullOrEmpty(selection.Key) ? Bulk() : new(selection.Scope, selection.Key);
 
     /// <summary>
     /// True if the two scopes refer to the SAME entity (same kind + same key, case-sensitive).
@@ -46,9 +50,9 @@ public readonly record struct ConflictScope(string Kind, string Key)
         string.Equals(Key, otherGameService.ToLowerInvariant(), StringComparison.Ordinal);
 
     /// <summary>
-    /// Canonical "<c>kind:key</c>" string used as the secondary key in
-    /// <c>UnifiedOperationTracker._entityKeyIndex</c>. Prefixing with kind prevents
-    /// ambiguity between e.g. <c>ServiceRemoval svc="steam"</c> and <c>GameRemoval steam:?</c>.
+    /// Canonical "<c>kind:key</c>" string that names the scope in conflict verdicts and their log
+    /// lines. Prefixing with kind prevents ambiguity between e.g. <c>ServiceRemoval svc="steam"</c>
+    /// and <c>GameRemoval steam:?</c>.
     /// </summary>
     public string ToTrackerKey() => $"{Kind}:{Key}";
 }

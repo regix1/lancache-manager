@@ -110,16 +110,19 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
     }
     loginInProgressRef.current = false;
     setLoading(false);
-    setError(null);
+    // The last failure is left for the next answer to replace: a new start begins here, and its
+    // click must not take the failure off the screen. The paths that end the form clear it themselves.
     setNeedsDeviceCode(false);
     setDeviceUserCode('');
     setDeviceVerificationUri('');
+    setLoginDeadline(null);
     setAbortController(null);
   }, [abortController]);
 
   useEffect(() => {
     formIdentityRef.current = identity;
     resetAuthForm();
+    setError(null);
     canceledAttemptRef.current = null;
     setStatus(null);
     setStatusIdentity(null);
@@ -142,6 +145,7 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
     setAttemptId(null);
     loginInProgressRef.current = false;
     setNeedsDeviceCode(false);
+    setLoginDeadline(null);
     setLoading(false);
     onSuccess?.();
   }, [onSuccess]);
@@ -153,6 +157,8 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
       setAttemptId(null);
       loginInProgressRef.current = false;
       setNeedsDeviceCode(false);
+      // The attempt is over, so its countdown is too.
+      setLoginDeadline(null);
       setLoading(false);
       setError(message);
       onError?.(message);
@@ -223,16 +229,17 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
     void refreshStatus();
   });
 
-  const startLogin = useCallback(async () => {
+  // Resolves true once the start answered for this attempt; a failure reaches onError.
+  const startLogin = useCallback(async (): Promise<boolean> => {
     if (identityRef.current !== identity || !formCurrent || busyRef.current || attemptRef.current)
-      return;
+      return false;
     if (authStatus?.canSignIn !== true && authStatus?.canRecover !== true) {
       setError(
         accessUnavailable
           ? t('errors.integration.statusUnavailable')
           : t(getIntegrationReasonKey(authStatus?.ownershipReason))
       );
-      return;
+      return false;
     }
     resetAuthForm();
     const submittedAttempt = createUuid();
@@ -252,7 +259,7 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
         attemptId: submittedAttempt,
         recover: authStatus.canRecover === true
       });
-      if (!current()) return;
+      if (!current()) return false;
       attemptRef.current = response.attemptId;
       // A status read while the start request was out may predate the server's attempt.
       statusAttemptRef.current = null;
@@ -261,17 +268,20 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
       setDeviceUserCode(response.userCode);
       setDeviceVerificationUri(response.verificationUri);
       setNeedsDeviceCode(true);
+      setError(null);
       setLoading(false);
+      return true;
     } catch (error) {
-      if (!current()) return;
+      if (!current()) return false;
       attemptRef.current = null;
       setAttemptId(null);
       loginInProgressRef.current = false;
       setLoading(false);
-      if (error instanceof Error && error.name === 'AbortError') return;
+      if (error instanceof Error && error.name === 'AbortError') return false;
       const message = getErrorMessage(error);
       setError(message);
       onError?.(message);
+      return false;
     } finally {
       if (current()) {
         busyRef.current = false;
@@ -322,6 +332,7 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
 
   const cancelPendingRequest = useCallback(() => {
     resetAuthForm();
+    setError(null);
   }, [resetAuthForm]);
 
   const state: XboxAuthState = {
@@ -344,7 +355,9 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
   const actions: XboxAuthActions = {
     handleAuthenticate,
     resetAuthForm: () => {
-      if (identityRef.current === identity && attemptRef.current === attemptId) resetAuthForm();
+      if (identityRef.current !== identity || attemptRef.current !== attemptId) return;
+      resetAuthForm();
+      setError(null);
     },
     cancelPendingRequest: () => {
       if (identityRef.current === identity && attemptRef.current === attemptId)

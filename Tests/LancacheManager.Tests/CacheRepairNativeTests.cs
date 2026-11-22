@@ -110,7 +110,7 @@ public sealed class CacheRepairNativeTests
         var progressPath = Path.Combine(operationsRoot, "cache-clear.json");
         var operationId = Guid.NewGuid();
         var receiptPath = Path.Combine(cacheRoot, $".lancache-repair-{operationId:N}.json");
-        const long gameAppId = 570;
+        const long steamAppId = 570;
         const string datasourceName = "native";
         const string url = "/depot/570/chunk/native-repair";
         const long cacheBytes = 4;
@@ -137,7 +137,7 @@ public sealed class CacheRepairNativeTests
                     CacheHitBytes = cacheBytes,
                     IsActive = false,
                     IsEvicted = false,
-                    GameAppId = gameAppId,
+                    SteamAppId = steamAppId,
                     GameName = "Native Repair",
                     LastUrl = url,
                     Datasource = datasourceName.ToUpperInvariant()
@@ -151,7 +151,7 @@ public sealed class CacheRepairNativeTests
                     CacheHitBytes = cacheBytes,
                     IsActive = false,
                     IsEvicted = false,
-                    GameAppId = 730,
+                    SteamAppId = 730,
                     GameName = "Foreign Control",
                     LastUrl = "/depot/730/chunk/foreign-control",
                     Datasource = "foreign"
@@ -176,7 +176,7 @@ public sealed class CacheRepairNativeTests
                 });
                 seed.CachedGameDetections.Add(new CachedGameDetection
                 {
-                    GameAppId = gameAppId,
+                    SteamAppId = steamAppId,
                     GameName = "Native Repair",
                     CacheFilesFound = 1,
                     TotalSizeBytes = cacheBytes,
@@ -404,7 +404,7 @@ public sealed class CacheRepairNativeTests
                 Assert.NotNull(completedCheckpoint.FinalizedAtUtc);
                 var completedDetection = await repairedContext.CachedGameDetections
                     .AsNoTracking()
-                    .SingleAsync(detection => detection.GameAppId == gameAppId);
+                    .SingleAsync(detection => detection.SteamAppId == steamAppId);
                 Assert.True(completedDetection.IsEvicted);
                 Assert.Equal(0UL, completedDetection.TotalSizeBytes);
                 var completedSummary = await repairedContext.CachedDetectionSummaries

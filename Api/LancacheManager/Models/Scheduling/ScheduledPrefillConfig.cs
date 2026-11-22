@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Infrastructure.Services.Scheduling;
 
 namespace LancacheManager.Models;
@@ -280,9 +281,6 @@ public sealed class ScheduledPrefillConfigDto
             }))
             .ToList();
 
-    public IReadOnlyList<ScheduledPrefillServiceConfigDto> GetEnabledSchedulesInRunOrder()
-        => GetSchedulesInRunOrder().Where(schedule => schedule.Enabled).ToList();
-
     /// <summary>
     /// Returns the effective persistence mode for <paramref name="serviceId"/>: its own
     /// per-service override when set, otherwise the global <see cref="PersistenceMode"/>.
@@ -323,10 +321,11 @@ public static class ScheduledPrefillConfigFactory
     // Bumped 3 -> 4 when per-service ShowNotification (bool) was replaced by NotificationMode (see Migrate).
     // Bumped 4 -> 5 when the per-service CustomSchedule was added (see Migrate).
     // Bumped 5 -> 6 when each platform gained named child schedules (see Migrate).
-    public const int CurrentVersion = 6;
-    public const int DefaultTopCount = 50;
+    // Bumped 6 -> 7 when the Fixed request bound dropped to the daemon ceiling: Validate refuses a
+    // saved value above it, and a refused config is replaced by the defaults (see Migrate).
+    public const int CurrentVersion = 7;
     public const int MinFixedConcurrency = 1;
-    public const int MaxFixedConcurrency = 256;
+    public const int MaxFixedConcurrency = DaemonStatus.RequestCeiling;
 
     /// <summary>Default per-service schedule cadence (hours) when none is configured / migrated.</summary>
     public const double DefaultIntervalHours = 24d;
@@ -465,7 +464,7 @@ public static class ScheduledPrefillConfigFactory
         {
             config = new ScheduledPrefillConfigDto
             {
-                Version = CurrentVersion,
+                Version = 6,
                 MaxServiceRuntime = config.MaxServiceRuntime,
                 StallTimeout = config.StallTimeout,
                 PersistenceMode = config.PersistenceMode,
@@ -477,8 +476,55 @@ public static class ScheduledPrefillConfigFactory
             };
         }
 
+        if (config.Version < 7)
+        {
+            config = new ScheduledPrefillConfigDto
+            {
+                Version = 7,
+                MaxServiceRuntime = config.MaxServiceRuntime,
+                StallTimeout = config.StallTimeout,
+                PersistenceMode = config.PersistenceMode,
+                Steam = WithCappedConcurrency(config.Steam),
+                Epic = WithCappedConcurrency(config.Epic),
+                Xbox = WithCappedConcurrency(config.Xbox),
+                BattleNet = WithCappedConcurrency(config.BattleNet),
+                Riot = WithCappedConcurrency(config.Riot)
+            };
+        }
+
         return config;
     }
+
+    /// <summary>
+    /// v6->v7 step of <see cref="Migrate"/>: a schedule's Fixed request count saved above the daemon ceiling
+    /// becomes <see cref="MaxFixedConcurrency"/>, so the config validates instead of being replaced by the defaults.
+    /// Only schedules carry a run's request count from v6 on; the service's own v1-v5 field is copied as it is.
+    /// A null service, schedule list or schedule (a hand-edited state.json) passes through for Validate to refuse.
+    /// </summary>
+    private static ScheduledPrefillServiceConfigDto WithCappedConcurrency(ScheduledPrefillServiceConfigDto service)
+        => service is not { Schedules: not null } ? service : CopyServiceWithSchedules(service, service.Schedules.Select(schedule =>
+            schedule is { MaxConcurrency: { Mode: ScheduledPrefillMaxConcurrencyMode.Fixed, Value: > MaxFixedConcurrency } }
+                ? new ScheduledPrefillSchedule
+                {
+                    Id = schedule.Id,
+                    Name = schedule.Name,
+                    Enabled = schedule.Enabled,
+                    IntervalHours = schedule.IntervalHours,
+                    CustomSchedule = schedule.CustomSchedule,
+                    Preset = schedule.Preset,
+                    TopCount = schedule.TopCount,
+                    SelectedAppIds = schedule.SelectedAppIds,
+                    OperatingSystems = schedule.OperatingSystems,
+                    Force = schedule.Force,
+                    MaxConcurrency = new ScheduledPrefillMaxConcurrencyDto
+                    {
+                        Mode = ScheduledPrefillMaxConcurrencyMode.Fixed,
+                        Value = MaxFixedConcurrency
+                    },
+                    NotificationMode = schedule.NotificationMode,
+                    NotificationDisplayMode = schedule.NotificationDisplayMode
+                }
+                : schedule).ToList());
 
     private static ScheduledPrefillServiceConfigDto WithDefaultSchedule(ScheduledPrefillServiceConfigDto service)
     {

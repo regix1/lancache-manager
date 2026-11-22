@@ -84,19 +84,30 @@ test('the event list reloads, except with no server behind it and no session', (
   assert.equal(run({ hasAccess: false }), 0, 'the list endpoints need a session');
 });
 
-test('download tags drop their cache so the visible rows are asked for again', () => {
+test('download labels drop their cache so the visible rows are asked for again', () => {
   const { callback } = resyncCall('src/contexts/DownloadAssociationsContext.tsx');
   const fetchedIds = { current: new Set([11, 12]) };
+  const associationsRequestRef = { current: 0 };
   let version = 3;
 
   runRecovery(callback, {
     fetchedIds,
+    associationsRequestRef,
     setRefreshVersion: (next) => {
       version = next(version);
     }
   });
 
-  assert.equal(fetchedIds.current.size, 0, 'a tag missed while down is cached wrong until cleared');
+  assert.equal(
+    fetchedIds.current.size,
+    0,
+    'a label missed while down is cached wrong until cleared'
+  );
+  assert.equal(
+    associationsRequestRef.current,
+    1,
+    'an answer to a request sent before the drop is stale'
+  );
   assert.equal(version, 4, 'the bump is what makes the rows ask again');
 });
 

@@ -20,9 +20,6 @@ public class Event : IUtcMarkable
     public DateTime CreatedAtUtc { get; set; }
     public DateTime? UpdatedAtUtc { get; set; }
 
-    // Navigation property
-    public ICollection<EventDownload> EventDownloads { get; set; } = new List<EventDownload>();
-
     public void MarkDateTimesAsUtc()
     {
         StartTimeUtc = StartTimeUtc.AsUtc();

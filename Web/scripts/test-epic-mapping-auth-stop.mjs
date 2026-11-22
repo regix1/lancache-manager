@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { compileToUrl } from './transpile-module.mjs';
+import { createComponent, reactUrl } from './component-hooks.mjs';
+import { compileToUrl, moduleUrl } from './transpile-module.mjs';
 
 /**
  * The card's X, pressed in another tab, stops an Epic sign-in whose code the dialog is checking. The
@@ -10,84 +11,12 @@ import { compileToUrl } from './transpile-module.mjs';
  * by attempt id and shows it, instead of returning with a dead attempt and no message.
  */
 
-const toUrl = (source) => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
-
-/** The smallest React that can run this hook: ordered slots, dependency comparison and a post-render effect flush. */
-const reactStubSource = `
-let slots = null;
-let cursor = 0;
-let pendingEffects = [];
-
-export const useRef = (initial) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { current: initial };
-  }
-  return slots[cursor++];
-};
-
-export const useState = (initial) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { value: typeof initial === 'function' ? initial() : initial };
-  }
-  const slot = slots[cursor++];
-  const set = (next) => {
-    slot.value = typeof next === 'function' ? next(slot.value) : next;
-  };
-  return [slot.value, set];
-};
-
-export const useCallback = (fn, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { fn, deps };
-  }
-  const slot = slots[cursor++];
-  if (deps.some((value, index) => !Object.is(value, slot.deps[index]))) {
-    slot.fn = fn;
-    slot.deps = deps;
-  }
-  return slot.fn;
-};
-
-export const useEffect = (run, deps) => {
-  if (!slots[cursor]) {
-    slots[cursor] = { deps: null, ran: false };
-  }
-  const slot = slots[cursor++];
-  const changed = !slot.ran || deps.some((value, index) => !Object.is(value, slot.deps[index]));
-  slot.ran = true;
-  slot.deps = deps;
-  if (changed) {
-    pendingEffects.push(() => { slot.cleanup?.(); slot.cleanup = run(); });
-  }
-};
-
-export const createComponent = () => {
-  const componentSlots = [];
-  return {
-    render(body) {
-      slots = componentSlots;
-      cursor = 0;
-      pendingEffects = [];
-      const result = body();
-      const effects = pendingEffects;
-      pendingEffects = [];
-      slots = null;
-      effects.forEach((run) => run());
-      return result;
-    }
-  };
-};
-`;
-
-const reactStubUrl = toUrl(reactStubSource);
-const { createComponent } = await import(reactStubUrl);
-
 /**
  * Like the server, the status answer carries the ending of the attempt it is asked about, and the
  * REST answer leaves out every null field (Program.cs DefaultIgnoreCondition = WhenWritingNull).
  * The code check is rejected the way handleResponse rejects a 499 (api.service.ts).
  */
-const apiStubUrl = toUrl(`
+const apiStubUrl = moduleUrl(`
 export default {
   getEpicMappingAuthStatus: async (attemptId) => {
     globalThis.__server.statusReads.push(attemptId ?? null);
@@ -129,13 +58,13 @@ export default {
 };
 `);
 
-const i18nStubUrl = toUrl(`
+const i18nStubUrl = moduleUrl(`
 const translation = { t: (key) => key };
 export const useTranslation = () => translation;
 `);
 
 /** The shape handleResponse gives a refused request: an ApiError whose body names the reason. */
-const apiErrorUrl = toUrl(`
+const apiErrorUrl = moduleUrl(`
 export class ApiError extends Error {
   constructor(message, body) {
     super(message);
@@ -146,7 +75,7 @@ export class ApiError extends Error {
 const { ApiError } = await import(apiErrorUrl);
 
 /** One hub across renders; the test emits the server's events and flips the connection. */
-const hubUrl = toUrl(`
+const hubUrl = moduleUrl(`
 const handlers = new Map();
 const hub = {
   on: (event, handler) => {
@@ -169,15 +98,15 @@ export const useSignalR = () => {
 await import(hubUrl);
 
 const hookAliases = {
-  react: reactStubUrl,
+  react: reactUrl,
   'react-i18next': i18nStubUrl,
   '@contexts/SignalRContext/useSignalR': hubUrl,
   './useReconnectRefetch': await compileToUrl('../src/hooks/useReconnectRefetch.ts', {
-    react: reactStubUrl
+    react: reactUrl
   })
 };
 // The mapping progress hook has its own reads; these tests cover the sign-in itself.
-hookAliases['./useEpicMappingRun'] = toUrl(
+hookAliases['./useEpicMappingRun'] = moduleUrl(
   'const clear = () => {}; export const useEpicMappingRun = () => ({ run: { phase: "none", percent: 0, stageKey: null, context: null }, clear });'
 );
 hookAliases['./useSignInEndingWait'] = await compileToUrl(
@@ -215,14 +144,14 @@ const { useEpicMappingAuth } = await import(
     ...hookAliases,
     '@services/apiError': apiErrorUrl,
     '@services/api.service': apiStubUrl,
-    '@utils/error': toUrl('export const getErrorMessage = (error) => String(error);'),
-    '@contexts/useAuth': toUrl(
+    '@utils/error': moduleUrl('export const getErrorMessage = (error) => String(error);'),
+    '@contexts/useAuth': moduleUrl(
       "export const useAuth = () => ({authenticationEnabled:true,authMode:'authenticated',accountId:'a',sessionId:'a',isLoading:false});"
     ),
-    '@utils/uuid': toUrl(
+    '@utils/uuid': moduleUrl(
       "export const createUuid = () => globalThis.__server?.nextAttempt ?? 'attempt-a';"
     ),
-    '../types': toUrl(
+    '../types': moduleUrl(
       "export const getIntegrationReasonKey = (reason) => { throw new Error('Unrecognized integration reason: ' + reason); };"
     )
   })

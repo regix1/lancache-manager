@@ -671,7 +671,7 @@ public class DownloadCleanupServiceTests
                 "10.0.5.32",
                 now.AddSeconds(-10),
                 now.AddSeconds(-10));
-            app0.GameAppId = 0;
+            app0.SteamAppId = 0;
             seed.Downloads.AddRange(recent, neverUpdated, app0);
             await seed.SaveChangesAsync();
             eligibleIds.AddRange(eligibleRows.Select(row => row.Id));
@@ -1119,7 +1119,7 @@ public class DownloadCleanupServiceTests
         await using (var seed = new AppDbContext(options))
         {
             // The row being repaired lands on (0, null). A named row already sits on (0, null),
-            // which is only legal because IX_CachedGameDetection_GameAppId_EpicAppId is
+            // which is only legal because IX_CachedGameDetection_SteamAppId_EpicAppId is
             // nulls-distinct - so this pair is the collision case if that assumption is wrong.
             var emptyEpic = NewDetection(0, "Some Epic Game", "epicgames");
             emptyEpic.EpicAppId = "";
@@ -1262,7 +1262,7 @@ public class DownloadCleanupServiceTests
         await using (var seed = new AppDbContext(options))
         {
             var steam = NewDownload("steam");
-            steam.GameAppId = 730;
+            steam.SteamAppId = 730;
             steam.GameName = "Counter-Strike 2";
 
             var epic = NewDownload("epicgames");
@@ -1286,7 +1286,7 @@ public class DownloadCleanupServiceTests
             Assert.Equal(1, await assert.CachedGameDetections.CountAsync());
             Assert.Equal(1, await assert.EpicCdnPatterns.CountAsync());
             Assert.Equal("Counter-Strike 2",
-                (await assert.Downloads.SingleAsync(d => d.GameAppId == 730)).GameName);
+                (await assert.Downloads.SingleAsync(d => d.SteamAppId == 730)).GameName);
         }
     }
 
@@ -1403,7 +1403,7 @@ public class DownloadCleanupServiceTests
             CacheMissBytes = 20,
             IsActive = true,
             IsEvicted = false,
-            GameAppId = 1,
+            SteamAppId = 1,
             Datasource = "default",
             LastUrl = "/stale"
         };
@@ -1756,9 +1756,9 @@ public class DownloadCleanupServiceTests
         DownloadId = downloadId
     };
 
-    private static CachedGameDetection NewDetection(long gameAppId, string gameName, string service) => new CachedGameDetection
+    private static CachedGameDetection NewDetection(long steamAppId, string gameName, string service) => new CachedGameDetection
     {
-        GameAppId = gameAppId,
+        SteamAppId = steamAppId,
         GameName = gameName,
         Service = service,
         CacheFilesFound = 1,

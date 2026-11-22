@@ -4,7 +4,7 @@ namespace LancacheManager.Infrastructure.Data;
 
 /// <summary>
 /// Shared queries for Steam banner URLs on <see cref="Models.Download.GameImageUrl"/>
-/// (latest row per <see cref="Models.Download.GameAppId"/> by <see cref="Models.Download.StartTimeUtc"/>).
+/// (latest row per <see cref="Models.Download.SteamAppId"/> by <see cref="Models.Download.StartTimeUtc"/>).
 ///
 /// <b>Writers</b> that populate <c>Download.GameImageUrl</c> (source of truth for <see cref="Services.GameImageFetchService"/>):
 /// <list type="bullet">
@@ -51,14 +51,14 @@ public static class DownloadGameImageUrlQueries
 
         var rows = await db.Downloads
             .AsNoTracking()
-            .Where(d => d.GameAppId != null
-                        && steamAppIds.Contains(d.GameAppId.Value)
+            .Where(d => d.SteamAppId != null
+                        && steamAppIds.Contains(d.SteamAppId.Value)
                         && !string.IsNullOrEmpty(d.GameImageUrl))
-            .Select(d => new { d.GameAppId, d.GameImageUrl, d.StartTimeUtc })
+            .Select(d => new { d.SteamAppId, d.GameImageUrl, d.StartTimeUtc })
             .ToListAsync(cancellationToken);
 
         return rows
-            .GroupBy(x => x.GameAppId!.Value)
+            .GroupBy(x => x.SteamAppId!.Value)
             .ToDictionary(
                 g => g.Key,
                 g => g.OrderByDescending(x => x.StartTimeUtc).First().GameImageUrl!);

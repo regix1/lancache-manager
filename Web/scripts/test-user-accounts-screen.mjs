@@ -55,7 +55,7 @@ const renderedTags = (sourceFile) =>
 
 /** The shipped account pane, rendered for the viewer signed in as `viewerId`. */
 const renderAccountDetail = (account, viewerId) => {
-  const UserPaneHeader = make(`${USER_FOLDER}UserPaneHeader.tsx`, 'UserPaneHeader', { React });
+  const PaneHeader = make('src/components/common/PaneHeader.tsx', 'PaneHeader', { React });
   const AccountDetail = make(`${USER_FOLDER}AccountDetail.tsx`, 'AccountDetail', {
     React,
     useState: React.useState,
@@ -65,7 +65,7 @@ const renderAccountDetail = (account, viewerId) => {
     useReaderClock: () => ({}),
     formatTimestamp: () => 'created',
     formatLastSeen: () => 'last seen',
-    UserPaneHeader,
+    PaneHeader,
     Button: ({ children }) => React.createElement('button', { 'data-action': 'button' }, children),
     // The menu's items render in place, so the markup lists every item the menu would hold.
     RowActionsMenu: ({ children }) =>

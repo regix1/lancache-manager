@@ -1,21 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import i18next from 'i18next';
-import { compileToUrl } from './transpile-module.mjs';
-
-const translator = i18next.createInstance();
-await translator.init({
-  lng: 'en',
-  resources: {
-    en: {
-      translation: JSON.parse(
-        readFileSync(new URL('../src/i18n/locales/en.json', import.meta.url), 'utf8')
-      )
-    }
-  },
-  interpolation: { escapeValue: false }
-});
+import { createComponent, reactUrl } from './component-hooks.mjs';
+import { appTranslator as translator, compileToUrl, moduleUrl } from './transpile-module.mjs';
 
 /**
  * The Epic mapping run the sign-in dialog and the setup step show. The hook runs for real against a stub React, a
@@ -23,62 +9,7 @@ await translator.init({
  * run's state after a reconnect.
  */
 
-const toUrl = (source) => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
-
-/** The smallest React that can run this hook: ordered slots, dependency comparison and a post-render effect flush. */
-const reactStubUrl = toUrl(`
-let slots = null;
-let at = 0;
-let pendingEffects = [];
-export const useRef = (initial) => {
-  if (!slots[at]) slots[at] = { current: initial };
-  return slots[at++];
-};
-export const useState = (initial) => {
-  if (!slots[at]) slots[at] = { value: initial };
-  const slot = slots[at++];
-  const set = (next) => {
-    slot.value = typeof next === 'function' ? next(slot.value) : next;
-  };
-  return [slot.value, set];
-};
-export const useCallback = (fn, deps) => {
-  if (!slots[at]) slots[at] = { fn, deps };
-  const slot = slots[at++];
-  if (deps.some((value, index) => !Object.is(value, slot.deps[index]))) {
-    slot.fn = fn;
-    slot.deps = deps;
-  }
-  return slot.fn;
-};
-export const useEffect = (run, deps) => {
-  if (!slots[at]) slots[at] = { deps: null, ran: false };
-  const slot = slots[at++];
-  const changed = !slot.ran || deps.some((value, index) => !Object.is(value, slot.deps[index]));
-  slot.ran = true;
-  slot.deps = deps;
-  if (changed) pendingEffects.push(() => { slot.cleanup?.(); slot.cleanup = run(); });
-};
-export const createComponent = () => {
-  const componentSlots = [];
-  return {
-    render(body) {
-      slots = componentSlots;
-      at = 0;
-      pendingEffects = [];
-      const result = body();
-      const effects = pendingEffects;
-      pendingEffects = [];
-      slots = null;
-      effects.forEach((run) => run());
-      return result;
-    }
-  };
-};
-`);
-const { createComponent } = await import(reactStubUrl);
-
-const hubUrl = toUrl(`
+const hubUrl = moduleUrl(`
 const handlers = new Map();
 const hub = {
   on: (event, handler) => { handlers.set(event, [...(handlers.get(event) ?? []), handler]); },
@@ -90,7 +21,7 @@ export const useSignalR = () => { hub.isConnected = globalThis.__socketLive; ret
 `);
 await import(hubUrl);
 
-const apiStubUrl = toUrl(`
+const apiStubUrl = moduleUrl(`
 export default {
   getEpicScheduleStatus: async () => {
     const server = globalThis.__server;
@@ -118,11 +49,11 @@ export default {
 
 const { useEpicMappingRun, describeEpicMappingRun } = await import(
   await compileToUrl('../src/hooks/useEpicMappingRun.ts', {
-    react: reactStubUrl,
+    react: reactUrl,
     '@services/api.service': apiStubUrl,
     '@contexts/SignalRContext/useSignalR': hubUrl,
     './useReconnectRefetch': await compileToUrl('../src/hooks/useReconnectRefetch.ts', {
-      react: reactStubUrl
+      react: reactUrl
     })
   })
 );

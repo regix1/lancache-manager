@@ -67,6 +67,7 @@ const openDialog = (server, onFailed, { onError = () => undefined, serviceToRemo
     setCountFailed: (failed) => {
       if (failed) onFailed();
     },
+    setCountStarting: () => undefined,
     setCacheFileBytes: () => undefined,
     setCountedUnmappedServices: () => undefined,
     setUnmappedRemovalError: (error) => {

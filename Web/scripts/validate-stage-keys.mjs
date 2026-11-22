@@ -11,7 +11,7 @@
  *   node scripts/validate-stage-keys.mjs --strict # exit 1 on any missing OR unused key
  */
 
-import { readFileSync, readdirSync } from 'fs';
+import { existsSync, readFileSync, readdirSync } from 'fs';
 import { join, resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import ts from 'typescript';
@@ -52,12 +52,7 @@ const FILE_EXTENSIONS = new Set(['.rs', '.cs', '.ts', '.tsx']);
 
 /** Recursively walk a directory, yielding file paths. */
 function* walkDir(dir) {
-  let entries;
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return; // directory may not exist in all environments
-  }
+  const entries = readdirSync(dir, { withFileTypes: true });
   for (const entry of entries) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
@@ -185,14 +180,21 @@ const KEY_PATTERN = /['"`]signalr\.[a-zA-Z0-9._]+['"`]/g;
 /** @type {Map<string, string[]>} key -> files that reference it */
 const referencedKeys = new Map();
 
+// The Docker web stage copies Web/ alone, so the Rust and API folders are absent there by design.
+// A checkout with the solution file at its root has them, and one going missing is a failure.
+const FULL_CHECKOUT = existsSync(resolve(REPO_ROOT, 'lancache-manager.sln'));
+
 for (const searchDir of SEARCH_DIRS) {
-  for (const filePath of walkDir(searchDir)) {
-    let content;
-    try {
-      content = readFileSync(filePath, 'utf8');
-    } catch {
-      continue;
+  if (!existsSync(searchDir)) {
+    if (FULL_CHECKOUT || searchDir === SRC_PATH) {
+      console.error(`ERROR: search folder ${searchDir} is missing.`);
+      process.exit(1);
     }
+    console.log(`Skipping ${searchDir}: not part of this web-only copy.`);
+    continue;
+  }
+  for (const filePath of walkDir(searchDir)) {
+    const content = readFileSync(filePath, 'utf8');
 
     const matches = content.match(KEY_PATTERN);
     if (!matches) continue;

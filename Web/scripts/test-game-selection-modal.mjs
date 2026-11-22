@@ -307,7 +307,7 @@ test('the header splits the selection into what will download and what is alread
   );
 });
 
-test('all three pane headers carry their own count', () => {
+test('only the Selected pane header carries a count', () => {
   const countBadges = collectNodes(
     modalFile,
     (node) =>
@@ -329,11 +329,7 @@ test('all three pane headers carry their own count', () => {
       .join('')
   );
 
-  assert.deepEqual(badgeContents, [
-    '{cachedGames.length}',
-    '{availableGames.length}',
-    '{selectedInLibrary.length}'
-  ]);
+  assert.deepEqual(badgeContents, ['{selectedInLibrary.length}']);
 });
 
 test('phone layout puts selected first and cached last without changing desktop source order', () => {

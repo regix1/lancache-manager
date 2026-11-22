@@ -111,7 +111,14 @@ public sealed class CanceledDetectionUnmappedBucketTests
             operationTracker: null!,
             cacheScanGate: null!,
             stateService: null!,
-            conflictChecker: null!);
+            conflictChecker: null!,
+            battleNetStartupPass: new LancacheManager.Infrastructure.Services.BattleNetMappingStartupResolveService(
+                new LancacheManager.Core.Services.BattleNet.BattleNetMappingService(
+                    contexts,
+                    notifications: null!,
+                    operationTracker: null!,
+                    NullLogger<LancacheManager.Core.Services.BattleNet.BattleNetMappingService>.Instance),
+                NullLogger<LancacheManager.Infrastructure.Services.BattleNetMappingStartupResolveService>.Instance));
         var repair = new OperationRepair
         {
             Id = Guid.NewGuid(),
@@ -247,7 +254,14 @@ public sealed class CanceledDetectionUnmappedBucketTests
                 operationTracker: null!,
                 CacheScanGateHarness.GateOver(tracker),
                 new LancacheManager.Infrastructure.Services.StateService(NullLogger<LancacheManager.Infrastructure.Services.StateService>.Instance, paths, null!, null!),
-                conflictChecker: null!);
+                conflictChecker: null!,
+                battleNetStartupPass: new LancacheManager.Infrastructure.Services.BattleNetMappingStartupResolveService(
+                    new LancacheManager.Core.Services.BattleNet.BattleNetMappingService(
+                        Contexts,
+                        notifications: null!,
+                        operationTracker: null!,
+                        NullLogger<LancacheManager.Core.Services.BattleNet.BattleNetMappingService>.Instance),
+                    NullLogger<LancacheManager.Infrastructure.Services.BattleNetMappingStartupResolveService>.Instance));
         }
 
         public static Dictionary<string, object?> Report { get; } = new()
@@ -321,7 +335,7 @@ public sealed class CanceledDetectionUnmappedBucketTests
     }
 
     /// <summary>Fails the next <see cref="FailuresLeft"/> saves before they reach the database.</summary>
-    private sealed class FailingSaves : SaveChangesInterceptor
+    internal sealed class FailingSaves : SaveChangesInterceptor
     {
         public int FailuresLeft { get; set; }
 

@@ -24,5 +24,11 @@ public enum OperationCancelResult
     /// Cancellation was applied: the associated process tree was killed where present and the
     /// token was canceled (or a cancel already in flight was re-attempted).
     /// </summary>
-    Requested
+    Requested,
+
+    /// <summary>
+    /// The operation had ended, and the cancel was kept for its run's next step, which is canceled as it
+    /// registers. Nothing has stopped yet, but the run will.
+    /// </summary>
+    KeptForNextStep
 }

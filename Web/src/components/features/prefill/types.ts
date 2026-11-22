@@ -16,6 +16,7 @@ import type { MultiSelectOption } from '@components/ui/MultiSelectDropdown';
 import type { NetworkDiagnostics } from '@services/api.service';
 import type { DaemonSessionStatus, DaemonAuthState } from '@/types/operations';
 import type { PrefillRun } from './hooks/prefillTypes';
+import { MAX_THREAD_VALUE, STATIC_THREAD_VALUES } from './hooks/prefillConstants';
 
 export interface PrefillSessionDto {
   runs?: PrefillRun[];
@@ -155,12 +156,13 @@ export const OS_OPTIONS: MultiSelectOption[] = [
   { value: 'macos', label: '', description: '' }
 ];
 
-// Static thread count values
-const STATIC_THREAD_VALUES = [1, 2, 4, 8, 16, 32, 64, 128, 256];
-
-// Daemon default when no concurrency value is specified
-const DAEMON_DEFAULT_THREADS = 30;
-const MAX_THREAD_VALUE = 256;
+// Prefill panel defaults as the server returns them, resolved for the calling session
+export interface PrefillDefaults {
+  operatingSystems: string[];
+  maxConcurrency: string;
+  maxThreadLimit: number | null;
+  autoMaxConcurrency: number;
+}
 
 // Build dynamic thread options based on optional guest thread limit
 export function getThreadOptions(maxThreadLimit?: number | null): DropdownOption[] {
@@ -169,8 +171,7 @@ export function getThreadOptions(maxThreadLimit?: number | null): DropdownOption
     {
       value: 'auto',
       label: '',
-      description: '',
-      shortLabel: `Auto (${Math.min(DAEMON_DEFAULT_THREADS, effectiveCap)})`
+      description: ''
     },
     ...STATIC_THREAD_VALUES.map(
       (n: number): DropdownOption => ({

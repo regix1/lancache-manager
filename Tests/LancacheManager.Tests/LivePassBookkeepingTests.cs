@@ -138,7 +138,7 @@ public sealed class LivePassBookkeepingTests
                     ClientIp = "10.0.0.1",
                     StartTimeUtc = now.AddMinutes(-2),
                     EndTimeUtc = now.AddMinutes(-1),
-                    GameAppId = 730,
+                    SteamAppId = 730,
                     GameName = "Counter-Strike 2"
                 },
                 new Download
@@ -211,7 +211,7 @@ public sealed class LivePassBookkeepingTests
                 ClientIp = "10.0.0.3",
                 StartTimeUtc = now.AddMinutes(-1),
                 EndTimeUtc = now,
-                GameAppId = 730,
+                SteamAppId = 730,
                 GameName = "Counter-Strike 2"
             });
             await inserted.SaveChangesAsync();

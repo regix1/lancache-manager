@@ -44,30 +44,18 @@ public sealed class ExternalSignInDatabaseOutageTests : IDisposable
         var state = StateTestMethods.CreateStateService(_root);
         var notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
         var access = new AccessService(state, configuration, database.Factory);
-        var loginId = kind == LoginKind.GitHub ? "github" : "customOidc";
+        var loginId = AccessService.LoginId(kind);
         await using var app = new ServiceCollection().BuildServiceProvider();
 
         // The login service is set up and its first sign-in, the owner's, completes while the database works.
-        access.Apply(
-            new AccessSetupRequest
-            {
-                Mode = AccountMode.Oidc,
-                ApiKey = "checked-by-controller",
-                Login = new LoginSetupRequest
-                {
-                    Kind = kind,
-                    ClientId = $"{kind}-client",
-                    ClientSecret = "secret",
-                    Authority = kind == LoginKind.CustomOidc ? OidcIssuer : null
-                }
-            },
-            null);
+        access.Apply(SetupRequest(kind, clientId: $"{kind}-client"), null);
         var pending = Assert.IsType<OidcSettings>(access.GetLoginSettings(loginId, setup: true));
         var working = new ExternalSignInService(
             access,
             database.Factory,
             new SessionService(database.Factory, apiKeyService: null!, NullLogger<SessionService>.Instance, state, notifications, configuration),
-            notifications);
+            notifications,
+            NullLogger<ExternalSignInService>.Instance);
         var setup = await CallbackAsync(kind, access, working, Transaction(loginId, pending.Revision, setup: true), app, cookie: null);
         Assert.Contains("loginTest=success", setup.Response.Headers.Location.ToString(), StringComparison.Ordinal);
         var active = Assert.IsType<OidcSettings>(access.GetLoginSettings(loginId, setup: false));
@@ -83,7 +71,8 @@ public sealed class ExternalSignInDatabaseOutageTests : IDisposable
             access,
             down,
             new SessionService(down, apiKeyService: null!, NullLogger<SessionService>.Instance, state, notifications, configuration),
-            notifications);
+            notifications,
+            NullLogger<ExternalSignInService>.Instance);
         HttpContext? callback = null;
         Exception? thrown = null;
         try
@@ -107,7 +96,20 @@ public sealed class ExternalSignInDatabaseOutageTests : IDisposable
         Assert.Equal(OidcEvents.FailureLocation("unavailable", returnToSetup: false), callback!.Response.Headers.Location.ToString());
     }
 
-    private static AuthenticationProperties Transaction(string loginId, long revision, bool setup)
+    internal static AccessSetupRequest SetupRequest(LoginKind kind, string clientId) => new()
+    {
+        Mode = AccountMode.Oidc,
+        ApiKey = "checked-by-controller",
+        Login = new LoginSetupRequest
+        {
+            Kind = kind,
+            ClientId = clientId,
+            ClientSecret = "secret",
+            Authority = kind == LoginKind.CustomOidc ? OidcIssuer : null
+        }
+    };
+
+    internal static AuthenticationProperties Transaction(string loginId, long revision, bool setup)
     {
         var properties = new AuthenticationProperties();
         properties.Items["access_revision"] = revision.ToString(CultureInfo.InvariantCulture);
@@ -117,14 +119,19 @@ public sealed class ExternalSignInDatabaseOutageTests : IDisposable
         return properties;
     }
 
-    /// <summary>Delivers the provider's verified identity to the ticket event the handler calls.</summary>
-    private static async Task<HttpContext> CallbackAsync(
+    /// <summary>
+    /// Delivers the provider's verified identity to the ticket event the handler calls, with the handler option caches
+    /// the test holds when it passes them.
+    /// </summary>
+    internal static async Task<HttpContext> CallbackAsync(
         LoginKind kind,
         AccessService access,
         ExternalSignInService signIns,
         AuthenticationProperties properties,
         IServiceProvider app,
-        string? cookie)
+        string? cookie,
+        OptionsCache<OAuthOptions>? oauth = null,
+        OptionsCache<OpenIdConnectOptions>? oidc = null)
     {
         var callback = new DefaultHttpContext { RequestServices = app };
         callback.Request.Scheme = Uri.UriSchemeHttp;
@@ -138,7 +145,7 @@ public sealed class ExternalSignInDatabaseOutageTests : IDisposable
             var schemeName = setup ? AccessService.GitHubSetupScheme : AccessService.GetScheme(LoginKind.GitHub, setup: false);
             var scheme = new AuthenticationScheme(schemeName, schemeName, typeof(OAuthHandler<OAuthOptions>));
             var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, Subject)], scheme.Name));
-            await new GitHubEvents(access, signIns, new OptionsCache<OAuthOptions>(), TimeProvider.System, NullLogger<GitHubEvents>.Instance)
+            await new GitHubEvents(access, signIns, oauth ?? new OptionsCache<OAuthOptions>(), TimeProvider.System, NullLogger<GitHubEvents>.Instance)
                 .TicketReceived(new TicketReceivedContext(callback, scheme, new OAuthOptions(), new AuthenticationTicket(principal, properties, scheme.Name)));
         }
         else
@@ -148,11 +155,27 @@ public sealed class ExternalSignInDatabaseOutageTests : IDisposable
             var schemeName = AccessService.GetScheme(LoginKind.CustomOidc, setup);
             var scheme = new AuthenticationScheme(schemeName, schemeName, typeof(OpenIdConnectHandler));
             var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", Subject)], scheme.Name));
-            await new OidcEvents(access, signIns, new OptionsCache<OpenIdConnectOptions>(), TimeProvider.System, NullLogger<OidcEvents>.Instance)
+            await new OidcEvents(access, signIns, oidc ?? new OptionsCache<OpenIdConnectOptions>(), TimeProvider.System, NullLogger<OidcEvents>.Instance)
                 .TicketReceived(new TicketReceivedContext(callback, scheme, new OpenIdConnectOptions(), new AuthenticationTicket(principal, properties, scheme.Name)));
         }
 
         return callback;
+    }
+
+    /// <summary>Delivers the callback as <see cref="CallbackAsync"/> does, returning what it threw instead of throwing.</summary>
+    internal static async Task<(HttpContext? Callback, Exception? Thrown)> CallbackCatchingAsync(LoginKind kind,
+        AccessService access, ExternalSignInService signIns, AuthenticationProperties properties,
+        IServiceProvider app, string? cookie, OptionsCache<OAuthOptions>? oauth = null,
+        OptionsCache<OpenIdConnectOptions>? oidc = null)
+    {
+        try
+        {
+            return (await CallbackAsync(kind, access, signIns, properties, app, cookie, oauth, oidc), null);
+        }
+        catch (Exception ex)
+        {
+            return (null, ex);
+        }
     }
 
     public void Dispose()

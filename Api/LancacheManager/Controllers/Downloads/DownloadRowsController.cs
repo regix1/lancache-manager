@@ -65,15 +65,12 @@ public class DownloadRowsController : ControllerBase
         if (eventId.HasValue)
         {
             var taggedEventId = eventId.Value;
-            query = query.Where(d => _context.EventDownloads
-                .Where(ed => ed.EventId == taggedEventId)
-                .Select(ed => ed.DownloadId)
-                .Contains(d.Id));
+            query = query.ApplyEventFilter([taggedEventId], _context.Events);
         }
 
         var isLive = !startTime.HasValue && !endTime.HasValue && !eventId.HasValue;
         query = isLive
-            ? query.Where(d => !d.GameAppId.HasValue || d.GameAppId.Value != 0)
+            ? query.Where(d => !d.SteamAppId.HasValue || d.SteamAppId.Value != 0)
             : query.ApplyEvictedFilter(evictedMode);
 
         if (afterId.HasValue)

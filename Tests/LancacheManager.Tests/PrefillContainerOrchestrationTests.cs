@@ -3772,14 +3772,355 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         }
     }
 
+    // A run left open because its container was removed while the manager was down is closed at
+    // startup with instance-changed; the open run of the persistent session re-adopted as Active is
+    // left alone. Host mode and bridge mode persistent containers.
+    [Theory]
+    [InlineData("host")]
+    [InlineData("bridge")]
+    public async Task StartAsync_ClosesTheOpenRunOfASessionWhoseContainerIsGone(string networkMode)
+    {
+        var (options, contexts) = NewDatabase();
+        var sessionService = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
+        var goneSessionId = Guid.NewGuid().ToString("N")[..16];
+        await sessionService.CreateSessionAsync(goneSessionId, Guid.NewGuid(), "container-gone", $"steam-daemon-{goneSessionId}",
+            DateTime.UtcNow.AddHours(1), DateTime.UtcNow, PrefillPlatform.Steam.ToString());
+        var goneRunId = await SeedOpenRunAsync(sessionService, goneSessionId);
+        var adoptedSessionId = await SeedActivePersistentRowAsync(sessionService, expiresAt: DateTime.UtcNow.AddDays(30));
+        var adoptedRunId = await SeedOpenRunAsync(sessionService, adoptedSessionId);
+        var gateway = new RecordingContainerGateway();
+        gateway.AddContainer(PersistentContainerIn(networkMode, adoptedSessionId));
+        var daemon = new TestSteamDaemon(MakeDeps(contexts, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)), gateway);
+
+        await daemon.StartAsync(CancellationToken.None);
+
+        var gone = await GetRunRowAsync(options, goneRunId);
+        Assert.NotNull(gone.CompletedAtUtc);
+        Assert.Equal(("failed", "instance-changed"), (gone.State, gone.Reason));
+        Assert.Equal(PrefillSessionStatus.Active, (await GetRowAsync(options, adoptedSessionId))!.Status);
+        Assert.Null((await GetRunRowAsync(options, adoptedRunId)).CompletedAtUtc);
+
+        daemon.Dispose();
+    }
+
+    // A container list that fails proves nothing about which containers exist, so no run is closed.
+    [Theory]
+    [InlineData("host")]
+    [InlineData("bridge")]
+    public async Task StartAsync_AFailedContainerListClosesNoRun(string networkMode)
+    {
+        var (options, contexts) = NewDatabase();
+        var sessionService = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
+        var sessionId = await SeedActivePersistentRowAsync(sessionService, expiresAt: DateTime.UtcNow.AddDays(30));
+        var runId = await SeedOpenRunAsync(sessionService, sessionId);
+        var gateway = new RecordingContainerGateway { HoldListContainers = true };
+        gateway.AddContainer(PersistentContainerIn(networkMode, sessionId));
+        var daemon = new TestSteamDaemon(MakeDeps(contexts, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)), gateway);
+
+        await daemon.StartAsync(CancellationToken.None);
+
+        Assert.Null((await GetRunRowAsync(options, runId)).CompletedAtUtc);
+
+        daemon.Dispose();
+    }
+
+    // A persistent container the re-adopt itself removes does not count as listed, so its open run is
+    // closed in that start: the stopped container the cleanup failed to remove (Remove branch), the one
+    // whose re-adopt produced no session, the one whose re-adopt threw (the failed re-adopt removal), and
+    // one already gone when removed. Only a removal still in progress keeps the run open.
+    [Theory]
+    [InlineData("host", "stopped", true)]
+    [InlineData("bridge", "stopped", true)]
+    [InlineData("host", "no-session", true)]
+    [InlineData("bridge", "no-session", true)]
+    [InlineData("host", "readopt-throws", true)]
+    [InlineData("bridge", "readopt-throws", true)]
+    [InlineData("host", "already-absent", true)]
+    [InlineData("bridge", "already-absent", true)]
+    [InlineData("host", "removal-in-progress", false)]
+    [InlineData("bridge", "removal-in-progress", false)]
+    public async Task StartAsync_AContainerTheReadoptRemovesHasItsRunClosedUnlessTheRemovalIsInProgress(
+        string networkMode, string path, bool closed)
+    {
+        var (options, contexts) = NewDatabase();
+        var sessionService = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
+        var sessionId = await SeedActivePersistentRowAsync(sessionService, expiresAt: DateTime.UtcNow.AddDays(30));
+        var runId = await SeedOpenRunAsync(sessionService, sessionId);
+        var gateway = new RecordingContainerGateway();
+        var container = gateway.AddContainer(PersistentContainerIn(networkMode, sessionId));
+        Func<IDaemonClient>? createClient = null;
+        switch (path)
+        {
+            case "stopped":
+                // The cleanup's own removal of the stopped container fails, so the re-adopt removes it.
+                container.Running = false;
+                gateway.FailNextRemoveContainer(new IOException("simulated remove failure"));
+                break;
+            case "no-session":
+                container.Env.Remove("PREFILL_SOCKET_SECRET=deadbeefsecret");
+                break;
+            case "readopt-throws":
+                createClient = () => throw new InvalidOperationException("simulated connect failure");
+                break;
+            case "already-absent":
+                container.Env.Remove("PREFILL_SOCKET_SECRET=deadbeefsecret");
+                gateway.FailNextRemoveContainer(new DockerContainerNotFoundException(HttpStatusCode.NotFound, "container not found"));
+                break;
+            case "removal-in-progress":
+                container.Env.Remove("PREFILL_SOCKET_SECRET=deadbeefsecret");
+                gateway.FailNextRemoveContainer(new DockerApiException(HttpStatusCode.Conflict, "removal in progress"));
+                break;
+        }
+        var daemon = new TestSteamDaemon(
+            MakeDeps(contexts, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)), gateway, createClient);
+
+        await daemon.StartAsync(CancellationToken.None);
+
+        var run = await GetRunRowAsync(options, runId);
+        Assert.Equal(closed, run.CompletedAtUtc is not null);
+        if (closed)
+        {
+            Assert.Equal("instance-changed", run.Reason);
+        }
+
+        daemon.Dispose();
+    }
+
+    // A persistent container that is merely stopped at startup is removed with RemoveVolumes, which
+    // Docker applies to anonymous volumes only; the named login volume is never removed, and the next
+    // persistent Start binds it again.
+    [Theory]
+    [InlineData("host")]
+    [InlineData("bridge")]
+    public async Task StartAsync_AStoppedPersistentContainerKeepsTheNamedLoginVolume(string networkMode)
+    {
+        var (_, contexts) = NewDatabase();
+        var sessionService = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
+        var sessionId = await SeedActivePersistentRowAsync(sessionService, expiresAt: DateTime.UtcNow.AddDays(30));
+        var gateway = new RecordingContainerGateway();
+        var stopped = gateway.AddContainer(PersistentContainerIn(networkMode, sessionId));
+        stopped.Running = false;
+        var daemon = new TestSteamDaemon(DepsIn(networkMode, contexts, sessionService), gateway);
+
+        await daemon.StartAsync(CancellationToken.None);
+        await daemon.CreateSessionAsync(ScheduledPrefillConstants.DeriveSystemUserId(), isPersistent: true);
+
+        Assert.Contains(gateway.Removals, removal => removal.Id == stopped.Id && removal.Parameters.RemoveVolumes == true);
+        Assert.DoesNotContain("RemoveVolume:lancache-prefill-persistent-steam", gateway.Calls);
+        Assert.Contains("lancache-prefill-persistent-steam:/app/Config", gateway.CreatedParameters.Last().HostConfig.Binds);
+
+        daemon.Dispose();
+    }
+
+    // Every container the manager creates carries the request ceiling, and an adopted container's
+    // session reads the flag from its env, never from the daemon. Host and bridge mode.
+    [Theory]
+    [InlineData("host")]
+    [InlineData("bridge")]
+    public async Task CreateSession_TheSessionOfACreatedContainerHasTheRequestCeiling(string networkMode)
+    {
+        var (_, contexts) = NewDatabase();
+        var sessionService = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
+        var daemon = new TestSteamDaemon(DepsIn(networkMode, contexts, sessionService), new RecordingContainerGateway());
+
+        await daemon.CreateSessionAsync(ScheduledPrefillConstants.DeriveSystemUserId(), isPersistent: true);
+
+        Assert.True(SessionsOf(daemon).Values.Single(s => s.IsPersistent).EnvHasRequestCeiling);
+
+        daemon.Dispose();
+    }
+
+    [Theory]
+    [InlineData("host", true)]
+    [InlineData("host", false)]
+    [InlineData("bridge", true)]
+    [InlineData("bridge", false)]
+    public async Task StartAsync_AReadoptedContainerHasTheRequestCeilingFlagOnlyWhenItsEnvCarriesIt(string networkMode, bool withCeiling)
+    {
+        var (_, contexts) = NewDatabase();
+        var sessionService = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
+        var sessionId = await SeedActivePersistentRowAsync(sessionService, expiresAt: DateTime.UtcNow.AddDays(30));
+        var gateway = new RecordingContainerGateway();
+        var container = gateway.AddContainer(PersistentContainerIn(networkMode, sessionId));
+        if (withCeiling)
+        {
+            container.Env.Add($"PREFILL_MAX_REQUESTS={DaemonStatus.RequestCeiling}");
+        }
+        var daemon = new TestSteamDaemon(MakeDeps(contexts, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)), gateway);
+
+        await daemon.StartAsync(CancellationToken.None);
+
+        Assert.Equal(withCeiling, SessionsOf(daemon).Values.Single(s => s.IsPersistent).EnvHasRequestCeiling);
+
+        daemon.Dispose();
+    }
+
+    // An Auto run stores its cap so a restart keeps it on Auto; a run on a picked value stores none.
+    [Fact]
+    public async Task CreateRun_StoresTheCapOfAnAutoRunAndNoneForAPickedRun()
+    {
+        var (options, contexts) = NewDatabase();
+        var sessionService = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
+        var sessionId = await SeedActivePersistentRowAsync(sessionService, expiresAt: DateTime.UtcNow.AddDays(30));
+
+        var auto = await SeedOpenRunAsync(sessionService, sessionId, autoConcurrencyCap: 64);
+        var picked = await SeedOpenRunAsync(sessionService, sessionId);
+
+        Assert.Equal(64, (await GetRunRowAsync(options, auto)).AutoConcurrencyCap);
+        Assert.Null((await GetRunRowAsync(options, picked)).AutoConcurrencyCap);
+    }
+
+    // The cache networks come only from a running bridge-mode cache container: a host-mode cache adds
+    // nothing, and the manager and lancache-dns containers are never taken as the cache.
+    [Fact]
+    public async Task ListCacheNetworks_TakesOnlyARunningBridgeModeCacheContainer()
+    {
+        var (_, contexts) = NewDatabase();
+        var sessionService = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway();
+        gateway.AddContainer(CacheContainer("lancache-monolithic-1", "cache_net", "172.22.0.5", "172.22.0.1", 16));
+        gateway.AddContainer(CacheContainer("lancache-monolithic-host", "host", "", "", 0));
+        gateway.AddContainer(CacheContainer("lancache-manager", "manager_net", "172.30.0.2", "172.30.0.1", 16));
+        gateway.AddContainer(CacheContainer("lancache-dns", "dns_net", "172.31.0.2", "172.31.0.1", 16));
+        var daemon = new TestSteamDaemon(MakeDeps(contexts, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)), gateway);
+        var list = typeof(PrefillDaemonServiceBase).GetMethod("ListCacheNetworksAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        var networks = await (Task<IReadOnlyList<(IPNetwork Subnet, string Gateway)>>)list.Invoke(daemon, [CancellationToken.None])!;
+
+        var network = Assert.Single(networks);
+        Assert.Equal((IPNetwork.Parse("172.22.0.0/16"), "172.22.0.1"), (network.Subnet, network.Gateway));
+
+        daemon.Dispose();
+    }
+
+    // After the first successful connect the old bridge runs are checked against the cache networks,
+    // which lists the Docker networks; on Docker Desktop, or with no bridge-mode cache running, nothing
+    // is listed or rewritten.
+    [Theory]
+    [InlineData(false, true, 1)]
+    [InlineData(true, true, 0)]
+    [InlineData(false, false, 0)]
+    public async Task StartAsync_ConnectingChecksOldBridgeRunsOnlyOnANativeEngineWithABridgeCache(
+        bool dockerDesktop, bool bridgeCache, int networkLists)
+    {
+        var (_, contexts) = NewDatabase();
+        var sessionService = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway(available: false) { IsDockerDesktop = dockerDesktop };
+        if (bridgeCache)
+        {
+            gateway.AddContainer(CacheContainer("lancache-monolithic-1", "cache_net", "172.22.0.5", "172.22.0.1", 16));
+        }
+        gateway.AddNetwork("cache_net", "172.22.0.1");
+        var daemon = new TestSteamDaemon(MakeDeps(contexts, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)), gateway);
+
+        await daemon.StartAsync(CancellationToken.None);
+
+        Assert.True(gateway.IsAvailable);
+        Assert.Equal(networkLists, gateway.CountOf("ListNetworks"));
+
+        daemon.Dispose();
+    }
+
+    // Docker down at startup: the first Start that connects runs the old-run check, and only once per
+    // process.
+    [Fact]
+    public async Task CreateSession_TheFirstStartThatConnectsChecksOldBridgeRunsOnce()
+    {
+        var (_, contexts) = NewDatabase();
+        var sessionService = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway(available: false) { HoldGetVersion = true };
+        gateway.AddContainer(CacheContainer("lancache-monolithic-1", "cache_net", "172.22.0.5", "172.22.0.1", 16));
+        gateway.AddNetwork("cache_net", "172.22.0.1");
+        var daemon = new TestSteamDaemon(MakeDeps(contexts, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)), gateway);
+
+        await daemon.StartAsync(CancellationToken.None);
+        Assert.False(gateway.IsAvailable);
+        Assert.Equal(0, gateway.CountOf("ListNetworks"));
+
+        gateway.HoldGetVersion = false;
+        await daemon.CreateSessionAsync(ScheduledPrefillConstants.DeriveSystemUserId(), isPersistent: true);
+        await InvokePrivateAsync(daemon, "ConnectDockerAsync", CancellationToken.None);
+
+        Assert.Equal(1, gateway.CountOf("ListNetworks"));
+
+        daemon.Dispose();
+    }
+
+    private static async Task<Guid> SeedOpenRunAsync(PrefillSessionService sessionService, string sessionId, int? autoConcurrencyCap = null)
+    {
+        var runId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        await sessionService.CreateRunAsync(new DaemonRun
+        {
+            PrefillRunId = runId,
+            SessionId = sessionId,
+            DaemonInstanceId = "instance",
+            Options = new DaemonRunOptions(),
+            AutoConcurrencyCap = autoConcurrencyCap,
+            Snapshot = new DaemonRunSnapshot
+            {
+                OperationId = runId.ToString(),
+                DaemonInstanceId = "instance",
+                StartedAt = now,
+                UpdatedAt = now,
+                State = "running"
+            }
+        }, "manual", CancellationToken.None);
+        return runId;
+    }
+
+    private static async Task<PrefillRun> GetRunRowAsync(DbContextOptions<AppDbContext> options, Guid runId)
+    {
+        await using var context = new AppDbContext(options);
+        return await context.PrefillRuns.AsNoTracking().SingleAsync(run => run.Id == runId);
+    }
+
+    // Host mode: the container shares the host network and dials the LANCACHE_IP alias; bridge mode:
+    // the container sits on a Docker bridge network.
+    private static FakeContainer PersistentContainerIn(string networkMode, string sessionId)
+    {
+        if (networkMode == "host")
+        {
+            return RunningHostNetworkContainer(sessionId, "172.16.2.104");
+        }
+        var container = RunningPersistentContainer(sessionId);
+        container.HostConfig.NetworkMode = "bridge";
+        return container;
+    }
+
+    private DaemonDeps DepsIn(string networkMode, IDbContextFactory<AppDbContext> contexts, PrefillSessionService sessionService)
+    {
+        var deps = MakeDeps(contexts, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true));
+        return networkMode == "host"
+            ? deps with
+            {
+                NetworkOptions = new StaticOptionsMonitor(new PrefillNetworkOptions { NetworkMode = "host" }),
+                Locator = new TestLancacheServerLocator(location: new LancacheServerLocation { CacheIps = ["172.16.2.104"], Source = "dns" })
+            }
+            : deps;
+    }
+
+    private static FakeContainer CacheContainer(string name, string networkName, string address, string gateway, long prefixLength) => new()
+    {
+        Id = Guid.NewGuid().ToString("N"),
+        Name = name,
+        Running = true,
+        Networks = new Dictionary<string, Docker.DotNet.Models.EndpointSettings>
+        {
+            [networkName] = new() { IPAddress = address, Gateway = gateway, IPPrefixLen = prefixLength }
+        }
+    };
+
     // ==================================================================================================
     // Helpers
     // ==================================================================================================
 
     private static (DbContextOptions<AppDbContext> Options, IDbContextFactory<AppDbContext> Factory) NewDatabase(params IInterceptor[] interceptors)
     {
+        // Closing a run saves it inside a transaction, which the in-memory store only warns about.
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"prefill_orchestration_{Guid.NewGuid():N}")
+            .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning))
             .AddInterceptors(interceptors)
             .Options;
         return (options, new PooledDbFactory(options));

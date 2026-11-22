@@ -1,5 +1,14 @@
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
@@ -252,40 +261,379 @@ public sealed class CacheDashboardRefreshTests
         Assert.True(invalidationIndex >= 0 && invalidationIndex < broadcastIndex);
     }
 
+    internal const long RangeStart = 1_763_500_000;
+    internal const long RangeEnd = 1_763_586_400;
+
+    // The key a 24h dashboard's batch is cached under before any expiry (DashboardBatchService.GetBatchAsync).
+    private const string RangedBatchKey = "dashboard-batch:1763500000:1763586400::show::UTC:0:0:False:::|";
+
+    // An eviction removal commits its row deletes before a cancel or failure during its disk-summary refresh can end
+    // it, and a remove-mode eviction scan runs that removal, so every ending of either may have changed the downloads,
+    // clients and games of every range. The ranged batches therefore expire before the event goes out: the refetch the
+    // event starts must not be handed the entry cached before the deletes. A finished run is the control.
     [Fact]
-    public void SuccessfulEvictionScanAndRemoval_InvalidateAllDashboardVariantsBeforeBroadcast()
+    public async Task EveryEvictionEndingExpiresTheRangedDashboardBatchBeforeItsEventIsSentAsync()
     {
-        var notificationSource = ReadSource("Infrastructure", "Services", "SignalRNotificationService.cs");
-        var scanBranch = notificationSource.IndexOf(
-            "eventName == SignalREvents.EvictionScanComplete",
-            StringComparison.Ordinal);
-        var removalBranch = notificationSource.IndexOf(
-            "eventName == SignalREvents.EvictionRemovalComplete",
-            StringComparison.Ordinal);
-        var broadcastIndex = notificationSource.IndexOf(
-            "ClientsFor(eventName).SendAsync(eventName, data)",
-            StringComparison.Ordinal);
+        var run = Guid.NewGuid();
+        var endings = new (string Name, string EventName, object Event)[]
+        {
+            ("a finished eviction scan", SignalREvents.EvictionScanComplete,
+                new EvictionScanComplete(true, run, "signalr.evictionScan.complete", 4, 2, 0)),
+            ("a canceled eviction scan", SignalREvents.EvictionScanComplete,
+                new EvictionScanComplete(false, run, "signalr.evictionScan.canceled", 0, 0, 0, Canceled: true)),
+            ("a failed eviction scan", SignalREvents.EvictionScanComplete,
+                new EvictionScanComplete(false, run, "signalr.evictionScan.error.fatal", 0, 0, 0)),
+            ("a finished eviction removal", SignalREvents.EvictionRemovalComplete,
+                new EvictionRemovalComplete(true, run, "signalr.evictionRemove.complete", 3, 9)),
+            ("a canceled eviction removal", SignalREvents.EvictionRemovalComplete,
+                new EvictionRemovalComplete(false, run, "signalr.evictionRemove.canceled", 3, 9, Canceled: true)),
+            ("a failed eviction removal", SignalREvents.EvictionRemovalComplete,
+                new EvictionRemovalComplete(false, run, "signalr.evictionRemove.error.fatal", 3, 9))
+        };
 
-        Assert.Contains(
-            "data is EvictionScanComplete { Success: true }",
-            notificationSource,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "data is EvictionRemovalComplete { Success: true, Canceled: false }",
-            notificationSource,
-            StringComparison.Ordinal);
+        var wrong = new List<string>();
+        foreach (var (name, eventName, ended) in endings)
+        {
+            var options = new DbContextOptionsBuilder<AppDbContext>()
+                .UseInMemoryDatabase($"eviction-ending-batch-{Guid.NewGuid():N}")
+                .Options;
+            var contexts = new BlockingDbContexts(options);
+            using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 500 * 1024 * 1024 });
+            var batches = DashboardBatchCacheContractTests.BatchServiceWith(contexts, cache);
+            if (await CacheRangedBatchAsync(contexts, cache, batches) is { } notProving)
+            {
+                wrong.Add($"{name}: {notProving}");
+                continue;
+            }
 
-        // Each eviction branch must call InvalidateAllCache before the shared broadcast.
-        var scanInvalidate = notificationSource.IndexOf(
-            "InvalidateAllCache()",
-            scanBranch,
-            StringComparison.Ordinal);
-        var removalInvalidate = notificationSource.IndexOf(
-            "InvalidateAllCache()",
-            removalBranch,
-            StringComparison.Ordinal);
-        Assert.True(scanBranch >= 0 && scanInvalidate > scanBranch && scanInvalidate < broadcastIndex);
-        Assert.True(removalBranch >= 0 && removalInvalidate > removalBranch && removalInvalidate < broadcastIndex);
+            // The dashboard's refetch, asked for as the event goes out: it is either served the cached entry or
+            // starts a build, which shows as the first database context being opened.
+            using var refetch = new CancellationTokenSource();
+            Task<DashboardBatchResponse>? request = null;
+            bool? servedTheCachedEntry = null;
+            var hub = HubSending(async () =>
+            {
+                request = batches.GetBatchAsync(RangeStart, RangeEnd, null, "UTC", false, refetch.Token);
+                var first = await Task.WhenAny(request, contexts.FirstCreateStarted.Task)
+                    .WaitAsync(TimeSpan.FromSeconds(10));
+                servedTheCachedEntry = first == request;
+            });
+            using var services = new ServiceCollection()
+                .AddSingleton<IDashboardBatchService>(batches)
+                .BuildServiceProvider();
+            var notifications = new SignalRNotificationService(
+                hub, null!, null!, null!, null!, null!,
+                NullLogger<SignalRNotificationService>.Instance,
+                services);
+
+            await notifications.NotifyAllAsync(eventName, ended);
+
+            if (servedTheCachedEntry is null)
+            {
+                wrong.Add($"{name}: its event was never sent, so this case proves nothing");
+            }
+            else if (servedTheCachedEntry.Value)
+            {
+                wrong.Add($"{name}: as its event went out, a 24h dashboard was handed the batch cached before the run ended");
+            }
+            else
+            {
+                refetch.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request!);
+            }
+        }
+
+        Assert.True(wrong.Count == 0, string.Join("; ", wrong));
+    }
+
+    // A download hub whose every send runs onSend, so a test can act at the moment an event goes out.
+    internal static IHubContext<DownloadHub> HubSending(Func<Task> onSend)
+    {
+        var receivers = DashboardBatchCacheContractTests.CreateProxy<IClientProxy>((method, _) =>
+            method.Name == nameof(IClientProxy.SendCoreAsync)
+                ? onSend()
+                : throw new NotSupportedException(method.Name));
+        var clients = DashboardBatchCacheContractTests.CreateProxy<IHubClients>((_, _) => receivers);
+        return DashboardBatchCacheContractTests.CreateProxy<IHubContext<DownloadHub>>((method, _) =>
+            method.Name == "get_Clients"
+                ? clients
+                : throw new NotSupportedException(method.Name));
+    }
+
+    // Caches a batch under the 24h key and asks for it once. Returns why a case proves nothing when the request
+    // misses that entry: a miss starts a build, whose first database context waits until the test releases it, so
+    // the request is raced against that start instead of awaited.
+    internal static async Task<string?> CacheRangedBatchAsync(
+        BlockingDbContexts contexts,
+        MemoryCache cache,
+        DashboardBatchService batches)
+    {
+        cache.Set(RangedBatchKey, new DashboardBatchResponse(), new MemoryCacheEntryOptions().SetSize(1));
+        using var warmUp = new CancellationTokenSource();
+        var request = batches.GetBatchAsync(RangeStart, RangeEnd, null, "UTC", false, warmUp.Token);
+        var first = await Task.WhenAny(request, contexts.FirstCreateStarted.Task).WaitAsync(TimeSpan.FromSeconds(10));
+        if (first == request && request.IsCompletedSuccessfully && contexts.AsyncCreateCount == 0)
+        {
+            return null;
+        }
+
+        warmUp.Cancel();
+        return "the 24h request missed the entry cached under RangedBatchKey, so this case proves nothing";
+    }
+
+    // Asks for the 24h window again after a change. The request is either served the cached entry, which returns
+    // servedCachedEntry, or starts a build, which shows as the first database context being opened; that build is
+    // canceled and null is returned.
+    internal static async Task<string?> RangedRefetchProblemAsync(
+        BlockingDbContexts contexts,
+        DashboardBatchService batches,
+        string servedCachedEntry)
+    {
+        using var refetch = new CancellationTokenSource();
+        var request = batches.GetBatchAsync(RangeStart, RangeEnd, null, "UTC", false, refetch.Token);
+        var first = await Task.WhenAny(request, contexts.FirstCreateStarted.Task).WaitAsync(TimeSpan.FromSeconds(10));
+        if (first == request)
+        {
+            return servedCachedEntry;
+        }
+
+        refetch.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+        return null;
+    }
+
+    // A repair that runs after its operation's Complete event can change the rows every range shows: an eviction
+    // removal canceled or failed during its access.log purge deletes the evicted downloads in its repair, a
+    // Clear all's repair marks the cleared downloads evicted, and a structural corruption removal's repair runs
+    // the cache scan, which moves the eviction flags of games and services. The dashboard refetches every range
+    // when the repair ends, so the repair end must leave no 24h batch cached before the repair changed those rows,
+    // whether that batch was cached before the repair began or while it ran.
+    [Fact]
+    public async Task ARepairThatChangesWhatTheDashboardShowsLeavesNoRangedBatchCachedBeforeItAsync()
+    {
+        var endings = new (string Name, OperationType Type, OperationStatus Outcome)[]
+        {
+            ("an eviction removal canceled during its log purge", OperationType.EvictionRemoval, OperationStatus.Canceled),
+            ("an eviction removal that failed during its log purge", OperationType.EvictionRemoval, OperationStatus.Failed),
+            ("a finished Clear all", OperationType.CacheClearing, OperationStatus.Completed),
+            ("a canceled Clear all", OperationType.CacheClearing, OperationStatus.Canceled),
+            ("a failed Clear all", OperationType.CacheClearing, OperationStatus.Failed),
+            ("a finished structural corruption removal", OperationType.CorruptionRemoval, OperationStatus.Completed)
+        };
+
+        var wrong = new List<string>();
+        foreach (var (name, type, outcome) in endings)
+        {
+            foreach (var cachedWhileTheRepairRan in new[] { false, true })
+            {
+                if (await RepairEndProblemAsync(type, outcome, cachedWhileTheRepairRan) is { } problem)
+                {
+                    var cached = cachedWhileTheRepairRan ? "while its repair ran" : "before its repair began";
+                    wrong.Add($"{name}, with the 24h batch cached {cached}: {problem}");
+                }
+            }
+        }
+
+        Assert.True(wrong.Count == 0, string.Join("; ", wrong));
+    }
+
+    // Runs one operation whose repair changes download or detection rows, with a 24h batch cached before the repair began or
+    // while it ran (held at its start, before any of its steps), and returns what was wrong once the repair ended.
+    private static async Task<string?> RepairEndProblemAsync(
+        OperationType type,
+        OperationStatus outcome,
+        bool cachedWhileTheRepairRan)
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var options = new DbContextOptionsBuilder<AppDbContext>()
+                .UseInMemoryDatabase($"repair-end-batch-{Guid.NewGuid():N}")
+                .Options;
+            var contexts = new BlockingDbContexts(options);
+            using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 500 * 1024 * 1024 });
+            var batches = DashboardBatchCacheContractTests.BatchServiceWith(contexts, cache);
+            var hub = HubSending(() => Task.CompletedTask);
+            var repairBegan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var resume = new ManualResetEventSlim();
+            var hold = 0;
+            OperationRepairTests.DispatchHarness? created = null;
+            await using var harness = await OperationRepairTests.DispatchHarness.CreateAsync(
+                root,
+                unmappedDatasource: true,
+                registrations: services =>
+                {
+                    services.AddSingleton<IDashboardBatchService>(batches);
+                    services.AddSingleton<ISignalRNotificationService>(container => new SignalRNotificationService(
+                        hub, null!, null!, null!, null!, null!,
+                        NullLogger<SignalRNotificationService>.Instance,
+                        container));
+                    // The eviction removal's redo of its log step asks for the owner by its class.
+                    services.AddSingleton<OperationStateService>(_ => created!.Owner);
+                    // A repair asks for the datasources first, before any of its steps, so the hold sits there.
+                    services.AddScoped(_ =>
+                    {
+                        if (Interlocked.CompareExchange(ref hold, 2, 1) == 1)
+                        {
+                            repairBegan.TrySetResult();
+                            resume.Wait(TimeSpan.FromSeconds(10));
+                        }
+                        return created!.Datasources;
+                    });
+                });
+            created = harness;
+
+            var cleared = Path.Combine(harness.Root, "unmapped-cache");
+            var download = OperationRepairTests.ClearDownload(
+                type == OperationType.EvictionRemoval ? "alpha" : "unmapped",
+                harness.Now.AddHours(-1),
+                4096);
+            // An eviction removal deletes the rows an eviction scan marked; a clear marks the rows it cleared.
+            download.IsEvicted = type == OperationType.EvictionRemoval;
+            await using (var seed = harness.CreateContext())
+            {
+                seed.Downloads.Add(download);
+                await seed.SaveChangesAsync();
+            }
+
+            OperationRepair repair;
+            if (type == OperationType.EvictionRemoval)
+            {
+                var alpha = harness.Datasources.GetDatasource("alpha")!;
+                repair = new OperationRepair
+                {
+                    Id = Guid.NewGuid(),
+                    Type = OperationType.EvictionRemoval,
+                    Name = "Eviction removal",
+                    StartedAt = harness.Now,
+                    Sources =
+                    [
+                        new OperationRepairSource
+                        {
+                            Datasource = alpha.Name,
+                            LogRoot = alpha.LogPath,
+                            CacheRoot = alpha.CachePath,
+                            KeyScheme = harness.Capabilities.GetKeySchemeWireValue(alpha),
+                            ResetLogPositions = true,
+                            RefreshDownloads = true,
+                            RefreshDetection = true,
+                            InvalidateCorruption = true
+                        }
+                    ],
+                    EvictionRemoval = new EvictionRemovalRepair
+                    {
+                        Selection = new EvictionRemovalMetadata(),
+                        StageKey = "signalr.evictionRemove.starting.bulk"
+                    }
+                };
+            }
+            else if (type == OperationType.CorruptionRemoval)
+            {
+                // Saved as the removal route saves a structural one: it rewrites no log and asks for no downloads
+                // refresh, and its repair always runs the cache scan.
+                repair = OperationRepairTests.CleanRemoval(
+                    harness,
+                    OperationType.CorruptionRemoval,
+                    CorruptionDetectionMethod.Structural);
+                var source = repair.Sources.Single();
+                source.ResetLogPositions = false;
+                source.RefreshDownloads = false;
+            }
+            else
+            {
+                // A Clear all of a datasource with no key scheme, whose clear finished before the run ended.
+                repair = OperationRepairTests.NewCacheClearingRepair(cleared);
+                var source = repair.Sources.Single();
+                source.Datasource = "unmapped";
+                source.LogRoot = Path.Combine(harness.Root, "unmapped-logs");
+                source.KeyScheme = null;
+                source.ReceiptPath = null;
+                source.ReconcileCache = false;
+                source.RefreshDownloads = true;
+            }
+
+            string? notProving = null;
+            var run = harness.RunAsync(repair, outcome, async operationId =>
+            {
+                if (type == OperationType.EvictionRemoval)
+                {
+                    // The row and log deletes start, and the access.log purge saves its start before the cancel
+                    // or failure ends it, so the row deletes are left to the repair.
+                    await harness.Owner.StartWorkAsync(operationId, datasource: null, CancellationToken.None);
+                    await harness.Owner.MarkLogRewriteStartedAsync(operationId, "alpha");
+                }
+                else if (type == OperationType.CorruptionRemoval)
+                {
+                    await OperationRepairTests.AcceptSourceAsync(harness, operationId);
+                }
+                else
+                {
+                    await harness.Owner.SaveRepairAsync(
+                        operationId,
+                        saved => saved.Sources.Single().NativeCompletionAccepted = true,
+                        CancellationToken.None);
+                }
+
+                if (cachedWhileTheRepairRan)
+                {
+                    Interlocked.Exchange(ref hold, 1);
+                }
+                else
+                {
+                    // The dashboard's refetch on the run's Complete event, as the repair is handed over.
+                    notProving = await CacheRangedBatchAsync(contexts, cache, batches);
+                }
+            });
+            if (cachedWhileTheRepairRan)
+            {
+                await repairBegan.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                notProving = await CacheRangedBatchAsync(contexts, cache, batches);
+                resume.Set();
+            }
+            await run;
+            await harness.WaitForCompletedAsync(repair.Id);
+            await OperationRepairTests.WaitForRepairTasksAsync(harness.Owner);
+            if (notProving is not null)
+            {
+                return notProving;
+            }
+
+            if (type == OperationType.CorruptionRemoval)
+            {
+                // The harness counts the cache scan instead of running it.
+                if (harness.Scans == 0)
+                {
+                    return "its repair ran no cache scan, so this case proves nothing";
+                }
+            }
+            else
+            {
+                await using var check = harness.CreateContext();
+                var changed = type == OperationType.EvictionRemoval
+                    ? !await check.Downloads.AnyAsync()
+                    : await check.Downloads.AllAsync(row => row.IsEvicted);
+                if (!changed)
+                {
+                    return "its repair changed no download row, so this case proves nothing";
+                }
+            }
+
+            // The dashboard's refetch when the repair ends.
+            return await RangedRefetchProblemAsync(contexts, batches, type switch
+            {
+                OperationType.EvictionRemoval => "when its repair ended, a 24h dashboard was handed the batch cached "
+                    + "before the repair deleted the evicted downloads, so it kept showing them",
+                OperationType.CorruptionRemoval => "when its repair ended, a 24h dashboard was handed the batch "
+                    + "cached before the repair's cache scan moved the eviction flags, so it kept showing the games "
+                    + "on disk from before the scan",
+                _ => "when its repair ended, a 24h dashboard was handed the batch cached before the repair marked "
+                    + "the cleared downloads evicted, so it kept showing them as cached"
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [Fact]
@@ -352,7 +700,7 @@ public sealed class CacheDashboardRefreshTests
         var captureIndex = source.IndexOf(
             "var detectionCacheGeneration = Volatile.Read",
             StringComparison.Ordinal);
-        var computeIndex = source.IndexOf("GetEventDownloadIdsAsync", StringComparison.Ordinal);
+        var computeIndex = source.IndexOf("await SafeExecuteAsync(\"cache\"", StringComparison.Ordinal);
         var guardIndex = source.IndexOf("var generationsAreCurrent", StringComparison.Ordinal);
         var storeIndex = source.IndexOf("_memoryCache.Set(cacheKey, response", StringComparison.Ordinal);
 

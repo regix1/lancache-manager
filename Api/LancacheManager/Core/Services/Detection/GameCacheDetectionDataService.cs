@@ -33,7 +33,7 @@ public sealed partial class GameCacheDetectionDataService
     {
         var evictedSteamGameIds = await context.CachedGameDetections
             .Where(g => g.IsEvicted && g.EpicAppId == null)
-            .Select(g => g.GameAppId)
+            .Select(g => g.SteamAppId)
             .Distinct()
             .ToListAsync(cancellationToken);
 
@@ -49,12 +49,12 @@ public sealed partial class GameCacheDetectionDataService
         var steamGameIdsToUnevict = evictedSteamGameIds.Count == 0
             ? new List<long>()
             : await context.Downloads
-                .Where(d => d.GameAppId != null
-                         && d.GameAppId > 0
-                         && evictedSteamGameIds.Contains(d.GameAppId.Value)
+                .Where(d => d.SteamAppId != null
+                         && d.SteamAppId > 0
+                         && evictedSteamGameIds.Contains(d.SteamAppId.Value)
                          && !d.IsEvicted
                          && (d.CacheHitBytes > 0 || d.CacheMissBytes > 0))
-                .Select(d => d.GameAppId!.Value)
+                .Select(d => d.SteamAppId!.Value)
                 .Distinct()
                 .ToListAsync(cancellationToken);
 
@@ -75,41 +75,46 @@ public sealed partial class GameCacheDetectionDataService
                 .Distinct()
                 .ToListAsync(cancellationToken);
 
-        // Named (Blizzard/Riot) arm: evicted named detections keyed by (Service, GameName), matched
-        // to non-evicted named Downloads (GameAppId/EpicAppId both null, GameName set). Without this
-        // a re-cached Blizzard/Riot game would never self-heal (the Steam arm above only matches
-        // Downloads with a non-null GameAppId, which named games never have).
-        var evictedNamedKeys = await context.CachedGameDetections
-            .Where(g => g.IsEvicted && g.EpicAppId == null && g.GameAppId == 0 && g.Service != null
-                     && g.GameName != null && g.GameName != "")
-            .Select(g => new { Service = g.Service!.ToLower(), g.GameName })
-            .Distinct()
-            .ToListAsync(cancellationToken);
+        // Named (Blizzard/Riot/Xbox) arm: evicted named detections by identity (service and key),
+        // matched to non-evicted named Downloads (SteamAppId/EpicAppId both null, GameName set) of the
+        // same identity. Without this a re-cached named game would never self-heal (the Steam arm
+        // above only matches Downloads with a non-null SteamAppId, which named games never have).
+        // Matching by key keeps a live edition from un-evicting another edition that shares its
+        // title; a download without a key belongs to no game here.
+        var evictedNamedKeys = (await context.CachedGameDetections
+                .Where(g => g.IsEvicted && g.EpicAppId == null && g.SteamAppId == 0 && g.Service != null
+                         && g.GameName != null && g.GameName != "" && (g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId) != null)
+                .Select(g => new { g.Service, GameKey = g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId })
+                .Distinct()
+                .ToListAsync(cancellationToken))
+            .Select(g => NamedGameKey.For(g.Service!, g.GameKey!))
+            .ToHashSet();
 
         var namedKeysToUnevict = new List<NamedGameKey>();
         if (evictedNamedKeys.Count > 0)
         {
             var evictedNamedServices = evictedNamedKeys.Select(k => k.Service).Distinct().ToList();
             var liveNamedDownloads = await context.Downloads
-                .Where(d => d.GameAppId == null
+                .Where(d => d.SteamAppId == null
                          && d.EpicAppId == null
                          && d.Service != null
                          && d.GameName != null
                          && d.GameName != ""
+                         && (d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId) != null
                          && !d.IsEvicted
                          && (d.CacheHitBytes > 0 || d.CacheMissBytes > 0)
                          && evictedNamedServices.Contains(d.Service!.ToLower()))
-                .Select(d => new { Service = d.Service!.ToLower(), GameName = d.GameName! })
+                .Select(d => new
+                {
+                    Service = d.Service!.ToLower(),
+                    GameKey = d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId
+                })
                 .Distinct()
                 .ToListAsync(cancellationToken);
 
-            var liveNamedSet = liveNamedDownloads
-                .Select(d => (d.Service, d.GameName))
-                .ToHashSet();
-
-            namedKeysToUnevict = evictedNamedKeys
-                .Where(k => liveNamedSet.Contains((k.Service, k.GameName)))
-                .Select(k => new NamedGameKey(k.Service, k.GameName))
+            namedKeysToUnevict = liveNamedDownloads
+                .Select(d => NamedGameKey.For(d.Service, d.GameKey!))
+                .Where(evictedNamedKeys.Contains)
                 .Distinct()
                 .ToList();
         }
@@ -121,7 +126,7 @@ public sealed partial class GameCacheDetectionDataService
     /// Downloads-keyed service self-heal companion to <see cref="GetGamesToUnevictAsync"/>.
     /// Returns the lowercased names of services whose <see cref="CachedServiceDetection.IsEvicted"/>
     /// is currently true but which now have at least one non-evicted service-scoped Download
-    /// (Service==name case-insensitive, GameAppId==null &amp;&amp; EpicAppId==null) - i.e. the cache
+    /// (Service==name case-insensitive, SteamAppId==null &amp;&amp; EpicAppId==null) - i.e. the cache
     /// files reappeared on disk. Keying off Downloads.IsEvicted (the disk-probe signal) instead of
     /// the stale CachedServiceDetection.CacheFilesFound snapshot lets a re-cached service self-heal
     /// within the eviction scan, matching the games path.
@@ -146,7 +151,7 @@ public sealed partial class GameCacheDetectionDataService
         // service-scoped Downloads including named-game ones - do NOT filter GameName==null here.
         // Byte-backed rows only: a zero-byte Download is not re-cache evidence (see the alive test).
         return await context.Downloads
-            .Where(d => d.GameAppId == null
+            .Where(d => d.SteamAppId == null
                      && d.EpicAppId == null
                      && d.Service != null
                      && !d.IsEvicted
@@ -172,14 +177,14 @@ public sealed partial class GameCacheDetectionDataService
         var games = cachedGames.Select(ToGameCacheInfo).ToList();
         var services = cachedServices.Select(ToServiceCacheInfo).ToList();
 
-        // Every Steam-keyed map below excludes App 0. A Download carrying GameAppId 0 has no Steam
+        // Every Steam-keyed map below excludes App 0. A Download carrying SteamAppId 0 has no Steam
         // identity (0 is the named-game sentinel on the detection side), so pooling those rows under
         // key 0 would hand one detection row the evicted counts, byte sums, URLs and depot ids of
         // every unrelated App 0 download - and would let AppendMissingPartialEvictedProjectionsAsync
         // synthesize a whole game out of that pooled figure.
         var steamEvictedMap = await dbContext.Downloads
-            .Where(d => d.IsEvicted && d.GameAppId != null && d.GameAppId > 0 && d.EpicAppId == null)
-            .GroupBy(d => d.GameAppId!.Value)
+            .Where(d => d.IsEvicted && d.SteamAppId != null && d.SteamAppId > 0 && d.EpicAppId == null)
+            .GroupBy(d => d.SteamAppId!.Value)
             .Select(g => new
             {
                 Key = g.Key,
@@ -204,7 +209,7 @@ public sealed partial class GameCacheDetectionDataService
         // separately via namedEvictedMap below - otherwise they'd be double-claimed by both the
         // service and the game eviction accounting.
         var serviceEvictedMap = await dbContext.Downloads
-            .Where(d => d.IsEvicted && d.GameAppId == null && d.EpicAppId == null && d.Service != null && d.GameName == null)
+            .Where(d => d.IsEvicted && d.SteamAppId == null && d.EpicAppId == null && d.Service != null && d.GameName == null)
             .GroupBy(d => d.Service!.ToLower())
             .Select(g => new
             {
@@ -214,21 +219,28 @@ public sealed partial class GameCacheDetectionDataService
             })
             .ToDictionaryAsync(x => x.Key, x => (x.Count, x.Bytes), cancellationToken);
 
-        // Named (Blizzard/Riot) evicted accounting keyed by (Service, GameName).
+        // Named (Blizzard/Riot/Xbox) evicted accounting by identity: a download counts under its
+        // service and key, so a renamed game's card counts every name, and two editions sharing a
+        // title count apart. A download without a key belongs to no card.
         var namedEvictedFlat = await dbContext.Downloads
-            .Where(d => d.IsEvicted && d.GameAppId == null && d.EpicAppId == null && d.Service != null && d.GameName != null)
-            .GroupBy(d => new { Service = d.Service!.ToLower(), GameName = d.GameName! })
+            .Where(d => d.IsEvicted && d.SteamAppId == null && d.EpicAppId == null && d.Service != null && d.GameName != null
+                && (d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId) != null)
+            .GroupBy(d => new
+            {
+                Service = d.Service!.ToLower(),
+                GameKey = d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId
+            })
             .Select(g => new
             {
                 g.Key.Service,
-                g.Key.GameName,
+                g.Key.GameKey,
                 Count = g.Count(),
                 Bytes = (ulong)g.Sum(x => x.CacheHitBytes + x.CacheMissBytes)
             })
             .ToListAsync(cancellationToken);
 
         var namedEvictedMap = namedEvictedFlat
-            .ToDictionary(x => (x.Service, x.GameName), x => (x.Count, x.Bytes));
+            .ToDictionary(x => NamedGameKey.For(x.Service, x.GameKey!), x => (x.Count, x.Bytes));
 
         foreach (var game in games)
         {
@@ -240,15 +252,15 @@ public sealed partial class GameCacheDetectionDataService
                     game.EvictedBytes = epicEntry.Bytes;
                 }
             }
-            else if (game.GameAppId == 0 && game.Service != null)
+            else if (game.SteamAppId == 0 && game.Service != null)
             {
-                if (namedEvictedMap.TryGetValue((game.Service.ToLower(), game.GameName), out var namedEntry))
+                if (namedEvictedMap.TryGetValue(NamedGameKey.For(game.Service, (game.BattleNetAppId ?? game.RiotAppId ?? game.XboxAppId)!), out var namedEntry))
                 {
                     game.EvictedDownloadsCount = namedEntry.Count;
                     game.EvictedBytes = namedEntry.Bytes;
                 }
             }
-            else if (steamEvictedMap.TryGetValue(game.GameAppId, out var steamEntry))
+            else if (steamEvictedMap.TryGetValue(game.SteamAppId, out var steamEntry))
             {
                 game.EvictedDownloadsCount = steamEntry.Count;
                 game.EvictedBytes = steamEntry.Bytes;
@@ -270,15 +282,15 @@ public sealed partial class GameCacheDetectionDataService
             .Where(le => le.DownloadId != null
                 && le.Download != null
                 && le.Download.IsEvicted
-                && le.Download.GameAppId != null
-                && le.Download.GameAppId > 0
+                && le.Download.SteamAppId != null
+                && le.Download.SteamAppId > 0
                 && le.Download.EpicAppId == null)
-            .Select(le => new { GameAppId = le.Download!.GameAppId!.Value, le.Url })
+            .Select(le => new { SteamAppId = le.Download!.SteamAppId!.Value, le.Url })
             .Distinct()
             .ToListAsync(cancellationToken);
 
         var steamEvictedUrlMap = steamEvictedUrlFlat
-            .GroupBy(x => x.GameAppId)
+            .GroupBy(x => x.SteamAppId)
             .ToDictionary(g => g.Key, g => g.Select(x => x.Url).Take(20).ToList());
 
         var epicEvictedUrlFlat = await dbContext.LogEntries
@@ -300,7 +312,7 @@ public sealed partial class GameCacheDetectionDataService
             .Where(le => le.DownloadId != null
                 && le.Download != null
                 && le.Download.IsEvicted
-                && le.Download.GameAppId == null
+                && le.Download.SteamAppId == null
                 && le.Download.EpicAppId == null
                 && le.Download.Service != null
                 && le.Download.GameName == null)
@@ -317,27 +329,33 @@ public sealed partial class GameCacheDetectionDataService
             .Where(le => le.DownloadId != null
                 && le.Download != null
                 && le.Download.IsEvicted
-                && le.Download.GameAppId == null
+                && le.Download.SteamAppId == null
                 && le.Download.EpicAppId == null
                 && le.Download.Service != null
-                && le.Download.GameName != null)
-            .Select(le => new { le.Download!.Service, le.Download.GameName, le.Url })
+                && le.Download.GameName != null
+                && (le.Download.BattleNetAppId ?? le.Download.RiotAppId ?? le.Download.XboxAppId) != null)
+            .Select(le => new
+            {
+                le.Download!.Service,
+                GameKey = le.Download.BattleNetAppId ?? le.Download.RiotAppId ?? le.Download.XboxAppId,
+                le.Url
+            })
             .Distinct()
             .ToListAsync(cancellationToken);
 
         var namedEvictedUrlMap = namedEvictedUrlFlat
-            .GroupBy(x => (x.Service!.ToLowerInvariant(), x.GameName!))
-            .ToDictionary(g => g.Key, g => g.Select(x => x.Url).Take(20).ToList());
+            .GroupBy(x => NamedGameKey.For(x.Service, x.GameKey!))
+            .ToDictionary(g => g.Key, g => g.Select(x => x.Url).Distinct().Take(20).ToList());
 
         var steamEvictedDepotFlat = await dbContext.Downloads
             .AsNoTracking()
-            .Where(d => d.IsEvicted && d.GameAppId != null && d.GameAppId > 0 && d.EpicAppId == null && d.DepotId != null)
-            .Select(d => new { GameAppId = d.GameAppId!.Value, DepotId = (uint)d.DepotId!.Value })
+            .Where(d => d.IsEvicted && d.SteamAppId != null && d.SteamAppId > 0 && d.EpicAppId == null && d.DepotId != null)
+            .Select(d => new { SteamAppId = d.SteamAppId!.Value, DepotId = (uint)d.DepotId!.Value })
             .Distinct()
             .ToListAsync(cancellationToken);
 
         var steamEvictedDepotMap = steamEvictedDepotFlat
-            .GroupBy(x => x.GameAppId)
+            .GroupBy(x => x.SteamAppId)
             .ToDictionary(g => g.Key, g => g.Select(x => x.DepotId).ToList());
 
         foreach (var game in games)
@@ -349,22 +367,22 @@ public sealed partial class GameCacheDetectionDataService
                     game.EvictedSampleUrls = epicUrls;
                 }
             }
-            else if (game.GameAppId == 0 && game.Service != null)
+            else if (game.SteamAppId == 0 && game.Service != null)
             {
-                // Named (Blizzard/Riot) game: no depots; sample URLs keyed by (Service, GameName).
-                if (namedEvictedUrlMap.TryGetValue((game.Service.ToLowerInvariant(), game.GameName), out var namedUrls))
+                // Named (Blizzard/Riot/Xbox) game: no depots; sample URLs by the game's identity.
+                if (namedEvictedUrlMap.TryGetValue(NamedGameKey.For(game.Service, (game.BattleNetAppId ?? game.RiotAppId ?? game.XboxAppId)!), out var namedUrls))
                 {
                     game.EvictedSampleUrls = namedUrls;
                 }
             }
             else
             {
-                if (steamEvictedUrlMap.TryGetValue(game.GameAppId, out var steamUrls))
+                if (steamEvictedUrlMap.TryGetValue(game.SteamAppId, out var steamUrls))
                 {
                     game.EvictedSampleUrls = steamUrls;
                 }
 
-                if (steamEvictedDepotMap.TryGetValue(game.GameAppId, out var depotIds))
+                if (steamEvictedDepotMap.TryGetValue(game.SteamAppId, out var depotIds))
                 {
                     game.EvictedDepotIds = depotIds;
                 }
@@ -490,25 +508,25 @@ public sealed partial class GameCacheDetectionDataService
         Dictionary<long, (int Count, ulong Bytes)> steamEvictedMap,
         Dictionary<string, (int Count, ulong Bytes)> epicEvictedMap,
         Dictionary<string, (int Count, ulong Bytes)> serviceEvictedMap,
-        Dictionary<(string Service, string GameName), (int Count, ulong Bytes)> namedEvictedMap,
+        Dictionary<NamedGameKey, (int Count, ulong Bytes)> namedEvictedMap,
         Dictionary<long, List<string>> steamEvictedUrlMap,
         Dictionary<string, List<string>> epicEvictedUrlMap,
         Dictionary<string, List<string>> serviceEvictedUrlMap,
-        Dictionary<(string Service, string GameName), List<string>> namedEvictedUrlMap,
+        Dictionary<NamedGameKey, List<string>> namedEvictedUrlMap,
         Dictionary<long, List<uint>> steamEvictedDepotMap,
         CancellationToken cancellationToken)
     {
         var existingSteamIds = games
-            .Where(g => g.EpicAppId == null && g.GameAppId > 0)
-            .Select(g => g.GameAppId)
+            .Where(g => g.EpicAppId == null && g.SteamAppId > 0)
+            .Select(g => g.SteamAppId)
             .ToHashSet();
         var existingEpicIds = games
             .Where(g => g.EpicAppId != null)
             .Select(g => g.EpicAppId!)
             .ToHashSet(StringComparer.Ordinal);
         var existingNamedKeys = games
-            .Where(g => g.GameAppId == 0 && g.Service != null && g.EpicAppId == null)
-            .Select(g => (g.Service!.ToLower(), g.GameName))
+            .Where(g => g.SteamAppId == 0 && g.Service != null && g.EpicAppId == null)
+            .Select(g => NamedGameKey.For(g.Service!, (g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId)!))
             .ToHashSet();
         var existingServiceKeys = services
             .Select(s => s.ServiceName.ToLower())
@@ -537,13 +555,13 @@ public sealed partial class GameCacheDetectionDataService
             ? new List<long>()
             : await dbContext.Downloads
                 .AsNoTracking()
-                .Where(d => d.GameAppId != null
-                         && d.GameAppId > 0
+                .Where(d => d.SteamAppId != null
+                         && d.SteamAppId > 0
                          && d.EpicAppId == null
-                         && missingSteamIds.Contains(d.GameAppId.Value)
+                         && missingSteamIds.Contains(d.SteamAppId.Value)
                          && !d.IsEvicted
                          && (d.CacheHitBytes > 0 || d.CacheMissBytes > 0))
-                .Select(d => d.GameAppId!.Value)
+                .Select(d => d.SteamAppId!.Value)
                 .Distinct()
                 .ToListAsync(cancellationToken);
 
@@ -563,7 +581,7 @@ public sealed partial class GameCacheDetectionDataService
             ? new List<string>()
             : await dbContext.Downloads
                 .AsNoTracking()
-                .Where(d => d.GameAppId == null
+                .Where(d => d.SteamAppId == null
                          && d.EpicAppId == null
                          && d.Service != null
                          && d.GameName == null
@@ -575,41 +593,47 @@ public sealed partial class GameCacheDetectionDataService
                 .ToListAsync(cancellationToken);
 
         // Coarse SQL pre-filter on the missing named services (same pattern as the
-        // Steam/Epic/service arms). Exact (Service, GameName) membership stays in memory.
+        // Steam/Epic/service arms). Exact identity membership stays in memory.
         var missingNamedServices = missingNamedKeys
             .Select(k => k.Service)
             .Distinct(StringComparer.Ordinal)
             .ToList();
         var partialNamedFlat = missingNamedKeys.Count == 0
-            ? new List<(string Service, string GameName)>()
+            ? new List<NamedGameKey>()
             : (await dbContext.Downloads
                 .AsNoTracking()
-                .Where(d => d.GameAppId == null
+                .Where(d => d.SteamAppId == null
                          && d.EpicAppId == null
                          && d.Service != null
                          && d.GameName != null
+                         && (d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId) != null
                          && missingNamedServices.Contains(d.Service.ToLower())
                          && !d.IsEvicted
                          && (d.CacheHitBytes > 0 || d.CacheMissBytes > 0))
-                .Select(d => new { Service = d.Service!.ToLower(), GameName = d.GameName! })
+                .Select(d => new
+                {
+                    Service = d.Service!.ToLower(),
+                    GameKey = d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId
+                })
                 .Distinct()
                 .ToListAsync(cancellationToken))
-                .Select(x => (x.Service, x.GameName))
+                .Select(x => NamedGameKey.For(x.Service, x.GameKey!))
                 .Where(k => missingNamedKeys.Contains(k))
+                .Distinct()
                 .ToList();
 
         if (partialSteamIds.Count > 0)
         {
             var steamIdentity = await dbContext.Downloads
                 .AsNoTracking()
-                .Where(d => d.GameAppId != null
-                         && d.GameAppId > 0
+                .Where(d => d.SteamAppId != null
+                         && d.SteamAppId > 0
                          && d.EpicAppId == null
-                         && partialSteamIds.Contains(d.GameAppId.Value))
-                .GroupBy(d => d.GameAppId!.Value)
+                         && partialSteamIds.Contains(d.SteamAppId.Value))
+                .GroupBy(d => d.SteamAppId!.Value)
                 .Select(g => new
                 {
-                    GameAppId = g.Key,
+                    SteamAppId = g.Key,
                     GameName = g.Max(d => d.GameName),
                     Service = g.Min(d => d.Service),
                     Datasource = g.Min(d => d.Datasource)
@@ -618,14 +642,14 @@ public sealed partial class GameCacheDetectionDataService
 
             foreach (var row in steamIdentity)
             {
-                var (count, bytes) = steamEvictedMap[row.GameAppId];
-                steamEvictedUrlMap.TryGetValue(row.GameAppId, out var urls);
-                steamEvictedDepotMap.TryGetValue(row.GameAppId, out var depots);
+                var (count, bytes) = steamEvictedMap[row.SteamAppId];
+                steamEvictedUrlMap.TryGetValue(row.SteamAppId, out var urls);
+                steamEvictedDepotMap.TryGetValue(row.SteamAppId, out var depots);
                 games.Add(new GameCacheInfo
                 {
-                    GameAppId = row.GameAppId,
+                    SteamAppId = row.SteamAppId,
                     GameName = row.GameName ?? "Unknown",
-                    // Downloads.GameAppId is only ever an owning app from a depot mapping.
+                    // Downloads.SteamAppId is only ever an owning app from a depot mapping.
                     IsUnresolvedDepot = false,
                     Service = row.Service ?? "steam",
                     CacheFilesFound = 0,
@@ -663,7 +687,7 @@ public sealed partial class GameCacheDetectionDataService
                 epicEvictedUrlMap.TryGetValue(row.EpicAppId, out var urls);
                 games.Add(new GameCacheInfo
                 {
-                    GameAppId = 0,
+                    SteamAppId = 0,
                     EpicAppId = row.EpicAppId,
                     GameName = row.GameName ?? "Unknown",
                     IsUnresolvedDepot = false,
@@ -690,34 +714,52 @@ public sealed partial class GameCacheDetectionDataService
                 .ToList();
             var namedIdentity = await dbContext.Downloads
                 .AsNoTracking()
-                .Where(d => d.GameAppId == null
+                .Where(d => d.SteamAppId == null
                          && d.EpicAppId == null
                          && d.Service != null
                          && d.GameName != null
+                         && (d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId) != null
                          && partialNamedServices.Contains(d.Service.ToLower()))
-                .GroupBy(d => new { Service = d.Service!.ToLower(), GameName = d.GameName! })
+                .GroupBy(d => new
+                {
+                    Service = d.Service!.ToLower(),
+                    GameName = d.GameName!,
+                    d.BattleNetAppId,
+                    d.RiotAppId,
+                    d.XboxAppId
+                })
                 .Select(g => new
                 {
                     g.Key.Service,
                     g.Key.GameName,
+                    g.Key.BattleNetAppId,
+                    g.Key.RiotAppId,
+                    g.Key.XboxAppId,
                     DisplayService = g.Min(d => d.Service),
-                    Datasource = g.Min(d => d.Datasource)
+                    Datasource = g.Min(d => d.Datasource),
+                    LastStartTimeUtc = g.Max(d => d.StartTimeUtc)
                 })
                 .ToListAsync(cancellationToken);
 
-            foreach (var row in namedIdentity)
+            // One card per identity: a renamed game's names fold into one card under its newest name.
+            var namedIdentityGroups = namedIdentity.GroupBy(row => NamedGameKey.For(row.Service, (row.BattleNetAppId ?? row.RiotAppId ?? row.XboxAppId)!));
+            foreach (var group in namedIdentityGroups)
             {
-                var key = (row.Service, row.GameName);
+                var key = group.Key;
                 if (!namedKeySet.Contains(key) || !namedEvictedMap.TryGetValue(key, out var entry))
                 {
                     continue;
                 }
 
+                var row = group.MaxBy(name => name.LastStartTimeUtc)!;
                 namedEvictedUrlMap.TryGetValue(key, out var urls);
                 games.Add(new GameCacheInfo
                 {
-                    GameAppId = 0,
+                    SteamAppId = 0,
                     GameName = row.GameName,
+                    BattleNetAppId = row.BattleNetAppId,
+                    RiotAppId = row.RiotAppId,
+                    XboxAppId = row.XboxAppId,
                     IsUnresolvedDepot = false,
                     Service = row.DisplayService ?? row.Service,
                     CacheFilesFound = 0,
@@ -737,7 +779,7 @@ public sealed partial class GameCacheDetectionDataService
         {
             var serviceIdentity = await dbContext.Downloads
                 .AsNoTracking()
-                .Where(d => d.GameAppId == null
+                .Where(d => d.SteamAppId == null
                          && d.EpicAppId == null
                          && d.Service != null
                          && d.GameName == null
@@ -1108,8 +1150,8 @@ public sealed partial class GameCacheDetectionDataService
         // GamesOnDiskCalculator.GetGameKey that produced the incoming list treats an empty id as a
         // named game. Left as "", such a row takes the Epic arm here and two things break: the
         // GroupBy on EpicAppId collapses every empty-id game into a single surviving entry, and the
-        // row persists as (GameAppId 0, EpicAppId ""), which the unique
-        // IX_CachedGameDetection_GameAppId_EpicAppId index treats as one reusable slot instead of
+        // row persists as (SteamAppId 0, EpicAppId ""), which the unique
+        // IX_CachedGameDetection_SteamAppId_EpicAppId index treats as one reusable slot instead of
         // letting PostgreSQL's NULLS-DISTINCT semantics keep the rows apart. Normalizing once here
         // makes every null test below agree with the identity rule.
         foreach (var game in games)
@@ -1123,7 +1165,7 @@ public sealed partial class GameCacheDetectionDataService
         // Drop a service-scoped game that carries no Steam id, no Epic id and no name. GameName is a
         // non-nullable string on both GameCacheInfo and CachedGameDetection, so an empty name cannot
         // be collapsed to null the way an empty EpicAppId is; the row has to go instead. Left in, it
-        // fails the IsNamed test below, takes the Steam arm, and claims the GameAppId 0 slot in
+        // fails the IsNamed test below, takes the Steam arm, and claims the SteamAppId 0 slot in
         // existingSteamDict - overwriting an unrelated App-0 row's service, sizes and paths - even
         // though the detection queries that produced it selected it as a named game on a
         // "GameName IS NOT NULL" test. With no id and no title there is nothing to key on and
@@ -1131,7 +1173,7 @@ public sealed partial class GameCacheDetectionDataService
         var incomingCount = games.Count;
         games = games
             .Where(g => !(g.EpicAppId == null
-                          && g.GameAppId == 0
+                          && g.SteamAppId == 0
                           && g.Service != null
                           && string.IsNullOrWhiteSpace(g.GameName)))
             .ToList();
@@ -1143,46 +1185,51 @@ public sealed partial class GameCacheDetectionDataService
                 incomingCount - games.Count);
         }
 
-        // Discriminator for named (Blizzard/Riot) games: GameAppId==0 && EpicAppId==null && Service != null
-        // && GameName != "". These have no Steam AppId and no Epic AppId; identity is (Service, GameName).
+        // Discriminator for named (Blizzard/Riot/Xbox) games: SteamAppId==0 && EpicAppId==null && Service != null
+        // && GameName != "". These have no Steam AppId and no Epic AppId; identity is NamedGameKey.For.
         static bool IsNamed(GameCacheInfo g) =>
-            g.EpicAppId == null && g.GameAppId == 0 && g.Service != null && g.GameName != "";
+            g.EpicAppId == null && g.SteamAppId == 0 && g.Service != null && g.GameName != "";
 
-        // Composite (Service, GameName) key for named games. The separator () cannot appear in
-        // a service name or game name, matching Rust's '\u{1}' composite-key separator so the build
-        // side and lookup side can never collide ambiguously. Always use this helper on BOTH sides.
-        static string MakeNamedKey(string service, string gameName) =>
-            service.ToLower() + "" + gameName;
+        // A named game is identified by its service and key alone, so a named result without a key
+        // has no row to land in and is not stored.
+        foreach (var keyless in games.Where(g => IsNamed(g) && string.IsNullOrWhiteSpace(g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId)))
+        {
+            _logger.LogDebug("[GameDetection] Skipped a detected {Service} game that carried no game key", keyless.Service);
+        }
 
-        // An unknown depot carries its depot number in GameAppId, so a Steam row is keyed on
-        // (GameAppId, IsUnresolvedDepot) to keep it apart from an app with the same number.
+        games = games.Where(g => !IsNamed(g) || !string.IsNullOrWhiteSpace(g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId)).ToList();
+
+        // An unknown depot carries its depot number in SteamAppId, so a Steam row is keyed on
+        // (SteamAppId, IsUnresolvedDepot) to keep it apart from an app with the same number.
         if (!incremental)
         {
             var incomingSteamKeys = games
                 .Where(g => g.EpicAppId == null && !IsNamed(g))
-                .Select(g => (g.GameAppId, g.IsUnresolvedDepot))
+                .Select(g => (g.SteamAppId, g.IsUnresolvedDepot))
                 .ToHashSet();
             var incomingEpicIds = games.Where(g => g.EpicAppId != null).Select(g => g.EpicAppId!).ToList();
-            // Named keys present in this scan, so the non-incremental delete below preserves them.
+            // Named identities present in this scan, so the non-incremental delete below preserves
+            // them. A row of an edition that is gone is deleted even when another edition of the same
+            // title is still detected.
             var incomingNamedKeys = games
                 .Where(IsNamed)
-                .Select(g => MakeNamedKey(g.Service!, g.GameName))
+                .Select(g => NamedGameKey.For(g.Service!, (g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId)!))
                 .ToHashSet();
 
             // Materialize candidate-for-deletion rows, then filter named and Steam rows in memory (EF
-            // can't translate the composite (Service,GameName) or (GameAppId, unknown) HashSet
+            // can't translate the composite named identity or (SteamAppId, unknown) HashSet
             // membership) so incoming named and Steam games are preserved exactly like Epic.
             var deletionCandidates = await dbContext.CachedGameDetections
                 .Where(g => !g.IsEvicted
                     && (g.EpicAppId == null || !incomingEpicIds.Contains(g.EpicAppId!)))
-                .Select(g => new { g.Id, g.GameAppId, g.EpicAppId, g.Service, g.GameName, g.IsUnresolvedDepot })
+                .Select(g => new { g.Id, g.SteamAppId, g.EpicAppId, g.Service, GameKey = g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId, g.GameName, g.IsUnresolvedDepot })
                 .ToListAsync(cancellationToken);
 
             var idsToDelete = deletionCandidates
                 .Where(g => g.EpicAppId != null
-                    || (g.GameAppId == 0 && g.Service != null && g.GameName != ""
-                        ? !incomingNamedKeys.Contains(MakeNamedKey(g.Service!, g.GameName))
-                        : !incomingSteamKeys.Contains((g.GameAppId, g.IsUnresolvedDepot))))
+                    || (g.SteamAppId == 0 && g.Service != null && g.GameName != ""
+                        ? !incomingNamedKeys.Contains(NamedGameKey.For(g.Service!, g.GameKey!))
+                        : !incomingSteamKeys.Contains((g.SteamAppId, g.IsUnresolvedDepot))))
                 .Select(g => g.Id)
                 .ToList();
 
@@ -1199,7 +1246,7 @@ public sealed partial class GameCacheDetectionDataService
         var namedGames = games.Where(IsNamed).ToList();
 
         var uniqueSteamGames = steamGames
-            .GroupBy(g => (g.GameAppId, IsUnknown: g.IsUnresolvedDepot))
+            .GroupBy(g => (g.SteamAppId, IsUnknown: g.IsUnresolvedDepot))
             .Select(group => group.Last())
             .ToList();
 
@@ -1209,7 +1256,7 @@ public sealed partial class GameCacheDetectionDataService
             .ToList();
 
         var uniqueNamedGames = namedGames
-            .GroupBy(g => (g.Service!.ToLower(), g.GameName))
+            .GroupBy(g => NamedGameKey.For(g.Service!, (g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId)!))
             .Select(group => group.Last())
             .ToList();
 
@@ -1229,17 +1276,17 @@ public sealed partial class GameCacheDetectionDataService
         }
 
         var now = DateTime.UtcNow;
-        var incomingSteamAppIds = uniqueSteamGames.Select(g => g.GameAppId).ToList();
+        var incomingSteamAppIds = uniqueSteamGames.Select(g => g.SteamAppId).ToList();
         var existingSteamDict = incomingSteamAppIds.Count == 0
-            ? new Dictionary<(long GameAppId, bool IsUnknown), CachedGameDetection>()
+            ? new Dictionary<(long SteamAppId, bool IsUnknown), CachedGameDetection>()
             : KeepOneRowPerKey(
                 dbContext,
                 await dbContext.CachedGameDetections
                     .Where(g => g.EpicAppId == null
-                        && !(g.GameAppId == 0 && g.Service != null && g.GameName != "")
-                        && incomingSteamAppIds.Contains(g.GameAppId))
+                        && !(g.SteamAppId == 0 && g.Service != null && g.GameName != "")
+                        && incomingSteamAppIds.Contains(g.SteamAppId))
                     .ToListAsync(cancellationToken),
-                g => (g.GameAppId, IsUnknown: g.IsUnresolvedDepot));
+                g => (g.SteamAppId, IsUnknown: g.IsUnresolvedDepot));
 
         var incomingEpicAppIds = uniqueEpicGames.Select(g => g.EpicAppId!).ToList();
         var existingEpicDict = incomingEpicAppIds.Count == 0
@@ -1251,28 +1298,33 @@ public sealed partial class GameCacheDetectionDataService
                     .ToListAsync(cancellationToken),
                 g => g.EpicAppId!);
 
-        // Existing named rows keyed by (Service.ToLower(), GameName). EF can't key a dictionary on a
-        // tuple from SQL, so we pull the candidate rows (services in the incoming set) and build the
-        // dict in memory.
+        // Existing named rows by identity, so two editions sharing a title keep both rows. EF can't
+        // key a dictionary on a composite from SQL, so we pull the candidate rows (services in the
+        // incoming set) and build the dict in memory. A stored named row without a key matches no
+        // result, so the save removes it rather than leave it as a second card of its game.
         var incomingNamedServices = uniqueNamedGames.Select(g => g.Service!.ToLower()).Distinct().ToList();
-        var existingNamedDict = incomingNamedServices.Count == 0
-            ? new Dictionary<(string Service, string GameName), CachedGameDetection>()
-            : KeepOneRowPerKey(
+        var existingNamedDict = new Dictionary<NamedGameKey, CachedGameDetection>();
+        if (incomingNamedServices.Count > 0)
+        {
+            var storedNamedRows = await dbContext.CachedGameDetections
+                .Where(g => g.EpicAppId == null
+                    && g.SteamAppId == 0
+                    && g.Service != null
+                    && g.GameName != ""
+                    && incomingNamedServices.Contains(g.Service!.ToLower()))
+                .ToListAsync(cancellationToken);
+            dbContext.CachedGameDetections.RemoveRange(storedNamedRows.Where(g => (g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId) == null));
+            existingNamedDict = KeepOneRowPerKey(
                 dbContext,
-                await dbContext.CachedGameDetections
-                    .Where(g => g.EpicAppId == null
-                        && g.GameAppId == 0
-                        && g.Service != null
-                        && g.GameName != ""
-                        && incomingNamedServices.Contains(g.Service!.ToLower()))
-                    .ToListAsync(cancellationToken),
-                g => (Service: g.Service!.ToLower(), g.GameName));
+                storedNamedRows.Where(g => (g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId) != null).ToList(),
+                g => NamedGameKey.For(g.Service!, (g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId)!));
+        }
 
         foreach (var game in uniqueGames)
         {
             var cachedGame = new CachedGameDetection
             {
-                GameAppId = game.GameAppId,
+                SteamAppId = game.SteamAppId,
                 GameName = game.GameName,
                 IsUnresolvedDepot = game.IsUnresolvedDepot,
                 CacheFilesFound = game.CacheFilesFound,
@@ -1282,6 +1334,9 @@ public sealed partial class GameCacheDetectionDataService
                 DatasourcesJson = JsonSerializer.Serialize(game.Datasources),
                 Service = game.Service,
                 EpicAppId = game.EpicAppId,
+                BattleNetAppId = game.BattleNetAppId,
+                RiotAppId = game.RiotAppId,
+                XboxAppId = game.XboxAppId,
                 SliceSizes = game.SliceSizes,
                 LastDetectedUtc = now,
                 CreatedAtUtc = now
@@ -1292,15 +1347,19 @@ public sealed partial class GameCacheDetectionDataService
             {
                 existingEpicDict.TryGetValue(cachedGame.EpicAppId, out existing);
             }
-            else if (cachedGame.GameAppId == 0 && cachedGame.Service != null && cachedGame.GameName != "")
+            else if (cachedGame.SteamAppId == 0 && cachedGame.Service != null && cachedGame.GameName != "")
             {
-                // Named (Blizzard/Riot) game: key on (Service, GameName), not GameAppId (always 0).
-                existingNamedDict.TryGetValue((cachedGame.Service!.ToLower(), cachedGame.GameName), out existing);
+                // Named (Blizzard/Riot/Xbox) game: match on its service and key, not SteamAppId
+                // (always 0), so a renamed game keeps its row and a second edition of the same
+                // title gets its own.
+                existingNamedDict.TryGetValue(
+                    NamedGameKey.For(cachedGame.Service!, (cachedGame.BattleNetAppId ?? cachedGame.RiotAppId ?? cachedGame.XboxAppId)!),
+                    out existing);
             }
             else
             {
                 existingSteamDict.TryGetValue(
-                    (cachedGame.GameAppId, cachedGame.IsUnresolvedDepot),
+                    (cachedGame.SteamAppId, cachedGame.IsUnresolvedDepot),
                     out existing);
             }
 
@@ -1315,6 +1374,9 @@ public sealed partial class GameCacheDetectionDataService
                 existing.DatasourcesJson = cachedGame.DatasourcesJson;
                 existing.Service = cachedGame.Service;
                 existing.EpicAppId = cachedGame.EpicAppId;
+                existing.BattleNetAppId = cachedGame.BattleNetAppId;
+                existing.RiotAppId = cachedGame.RiotAppId;
+                existing.XboxAppId = cachedGame.XboxAppId;
                 existing.SliceSizes = cachedGame.SliceSizes;
                 existing.LastDetectedUtc = now;
 
@@ -1322,8 +1384,8 @@ public sealed partial class GameCacheDetectionDataService
                 {
                     existing.IsEvicted = false;
                     _logger.LogInformation(
-                        "[GameDetection] Self-healed: game {GameAppId} ({GameName}) un-evicted - Rust found {Files} cache files",
-                        existing.GameAppId,
+                        "[GameDetection] Self-healed: game {SteamAppId} ({GameName}) un-evicted - Rust found {Files} cache files",
+                        existing.SteamAppId,
                         existing.GameName,
                         cachedGame.CacheFilesFound);
                 }
@@ -1381,20 +1443,20 @@ public sealed partial class GameCacheDetectionDataService
         // are deliberately never flagged evicted, and so must not block an entity whose every
         // byte-backed Download IS evicted from surfacing in the Evicted Items UI.
         var evictedGames = await dbContext.Downloads
-            .Where(d => d.GameAppId != null
-                     && d.GameAppId > 0
+            .Where(d => d.SteamAppId != null
+                     && d.SteamAppId > 0
                      && d.EpicAppId == null
                      && d.IsEvicted
                      && !dbContext.Downloads.Any(other =>
-                         other.GameAppId == d.GameAppId
+                         other.SteamAppId == d.SteamAppId
                          && other.EpicAppId == null
                          && !other.IsEvicted
                          && (other.CacheHitBytes > 0 || other.CacheMissBytes > 0))
-                     && !dbContext.CachedGameDetections.Any(g => g.GameAppId == d.GameAppId!.Value))
-            .GroupBy(d => d.GameAppId!.Value)
+                     && !dbContext.CachedGameDetections.Any(g => g.SteamAppId == d.SteamAppId!.Value))
+            .GroupBy(d => d.SteamAppId!.Value)
             .Select(g => new
             {
-                GameAppId = g.Key,
+                SteamAppId = g.Key,
                 GameName = g.Max(d => d.GameName),
                 Service = g.Min(d => d.Service),
                 EpicAppId = g.Max(d => d.EpicAppId)
@@ -1410,9 +1472,9 @@ public sealed partial class GameCacheDetectionDataService
             {
                 dbContext.CachedGameDetections.Add(new CachedGameDetection
                 {
-                    GameAppId = game.GameAppId,
+                    SteamAppId = game.SteamAppId,
                     GameName = game.GameName ?? "Unknown",
-                    // Downloads.GameAppId is only ever an owning app from a depot mapping.
+                    // Downloads.SteamAppId is only ever an owning app from a depot mapping.
                     IsUnresolvedDepot = false,
                     CacheFilesFound = 0,
                     TotalSizeBytes = 0,
@@ -1452,7 +1514,7 @@ public sealed partial class GameCacheDetectionDataService
             {
                 dbContext.CachedGameDetections.Add(new CachedGameDetection
                 {
-                    GameAppId = 0,
+                    SteamAppId = 0,
                     GameName = game.GameName ?? "Unknown",
                     IsUnresolvedDepot = false,
                     CacheFilesFound = 0,
@@ -1473,25 +1535,77 @@ public sealed partial class GameCacheDetectionDataService
             totalRecovered += evictedEpicGames.Count;
         }
 
-        // FIX (Q2): recover evicted NAMED games (xbox/blizzard/riot) as (Service, GameName) detection rows.
-        var evictedNamedGames = await dbContext.Downloads
+        // FIX (Q2): recover evicted NAMED games (xbox/blizzard/riot) as detection rows, one per
+        // identity (service and key). The live-sibling veto and the existing-row test match by the
+        // same identity, so a renamed game whose other name is still cached is not recovered, and
+        // two editions sharing a title are recovered apart. A download without a key belongs to no
+        // game and recovers no row.
+        var evictedNamedNames = await dbContext.Downloads
             .Where(d => d.IsEvicted
-                     && d.GameAppId == null
+                     && d.SteamAppId == null
                      && d.EpicAppId == null
                      && d.Service != null
                      && d.GameName != null
-                     && !dbContext.Downloads.Any(other =>
-                         other.GameAppId == null
-                         && other.EpicAppId == null
-                         && other.Service == d.Service
-                         && other.GameName == d.GameName
-                         && !other.IsEvicted
-                         && (other.CacheHitBytes > 0 || other.CacheMissBytes > 0))
-                     && !dbContext.CachedGameDetections.Any(
-                         g => g.GameAppId == 0 && g.Service == d.Service && g.GameName == d.GameName))
-            .GroupBy(d => new { d.Service, d.GameName })
-            .Select(g => new { g.Key.Service, g.Key.GameName })
+                     && (d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId) != null)
+            .GroupBy(d => new
+            {
+                d.Service,
+                GameName = d.GameName!,
+                d.BattleNetAppId,
+                d.RiotAppId,
+                d.XboxAppId
+            })
+            .Select(g => new
+            {
+                g.Key.Service,
+                g.Key.GameName,
+                g.Key.BattleNetAppId,
+                g.Key.RiotAppId,
+                g.Key.XboxAppId,
+                LastStartTimeUtc = g.Max(d => d.StartTimeUtc)
+            })
             .ToListAsync(cancellationToken);
+
+        var evictedNamedGames = new List<(NamedGameKey Identity, string Service, string GameName, string? BattleNetAppId, string? RiotAppId, string? XboxAppId)>();
+        if (evictedNamedNames.Count > 0)
+        {
+            var liveNamedKeys = (await dbContext.Downloads
+                    .Where(d => d.SteamAppId == null
+                             && d.EpicAppId == null
+                             && d.Service != null
+                             && d.GameName != null
+                             && (d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId) != null
+                             && !d.IsEvicted
+                             && (d.CacheHitBytes > 0 || d.CacheMissBytes > 0))
+                    .Select(d => new
+                    {
+                        d.Service,
+                        GameKey = d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId
+                    })
+                    .Distinct()
+                    .ToListAsync(cancellationToken))
+                .Select(d => NamedGameKey.For(d.Service, d.GameKey!))
+                .ToHashSet();
+            var detectedNamedKeys = (await dbContext.CachedGameDetections
+                    .Where(g => g.SteamAppId == 0 && g.EpicAppId == null && g.Service != null
+                        && (g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId) != null)
+                    .Select(g => new { g.Service, GameKey = g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId })
+                    .ToListAsync(cancellationToken))
+                .Select(g => NamedGameKey.For(g.Service!, g.GameKey!))
+                .ToHashSet();
+
+            // The newest name of each identity is the one its card shows.
+            evictedNamedGames = evictedNamedNames
+                .GroupBy(d => NamedGameKey.For(d.Service, (d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId)!))
+                .Where(group => !liveNamedKeys.Contains(group.Key) && !detectedNamedKeys.Contains(group.Key))
+                .Select(group =>
+                {
+                    var newest = group.MaxBy(d => d.LastStartTimeUtc)!;
+                    return (Identity: group.Key, newest.Service, newest.GameName,
+                        newest.BattleNetAppId, newest.RiotAppId, newest.XboxAppId);
+                })
+                .ToList();
+        }
 
         if (evictedNamedGames.Count > 0)
         {
@@ -1499,13 +1613,16 @@ public sealed partial class GameCacheDetectionDataService
             {
                 dbContext.CachedGameDetections.Add(new CachedGameDetection
                 {
-                    GameAppId = 0,                     // detection-side named sentinel (Downloads col is NULL; detection row is 0)
-                    GameName = game.GameName ?? "Unknown",
+                    SteamAppId = 0,                     // detection-side named sentinel (Downloads col is NULL; detection row is 0)
+                    GameName = game.GameName,
                     IsUnresolvedDepot = false,
                     CacheFilesFound = 0,
                     TotalSizeBytes = 0,
-                    Service = game.Service!,          // 'xbox' | 'blizzard' | 'riot'
+                    Service = game.Service,           // 'xbox' | 'blizzard' | 'riot'
                     EpicAppId = null,
+                    BattleNetAppId = game.BattleNetAppId,
+                    RiotAppId = game.RiotAppId,
+                    XboxAppId = game.XboxAppId,
                     IsEvicted = true,
                     LastDetectedUtc = now,
                     CreatedAtUtc = now
@@ -1542,12 +1659,12 @@ public sealed partial class GameCacheDetectionDataService
 
         var evictedServices = await dbContext.Downloads
             .Where(d => d.IsEvicted
-                     && d.GameAppId == null
+                     && d.SteamAppId == null
                      && d.EpicAppId == null
                      && d.Service != null
                      && d.GameName == null            // FIX (Q2): named games recover as (Service,GameName), not a service row
                      && !dbContext.Downloads.Any(other =>
-                         other.GameAppId == null
+                         other.SteamAppId == null
                          && other.EpicAppId == null
                          && other.Service == d.Service
                          && other.GameName == null
@@ -1626,7 +1743,7 @@ public sealed partial class GameCacheDetectionDataService
 
         // Positive-evidence gate for the absence→evict loop below. Mirror games'
         // `g.All(d => d.IsEvicted)` rule: a service must only be badged Evicted when ALL of its
-        // service-scoped Downloads (Service==name, no GameAppId/EpicAppId) are already evicted by
+        // service-scoped Downloads (Service==name, no SteamAppId/EpicAppId) are already evicted by
         // the disk-probing Rust scan. Absence from this scan's results alone is NOT proof the files
         // were removed (a present-on-disk service whose URLs don't hash-match the cache keys - e.g.
         // wsus host/path/normalization drift - is silently omitted from the Rust report).
@@ -1649,7 +1766,7 @@ public sealed partial class GameCacheDetectionDataService
         // paths deliberately never flag them, so counting them here would keep a fully evicted
         // service out of the Evicted list forever.
         var servicesWithLiveDownloadsList = await dbContext.Downloads
-            .Where(d => d.GameAppId == null
+            .Where(d => d.SteamAppId == null
                      && d.EpicAppId == null
                      && d.Service != null
                      && !d.IsEvicted
@@ -1784,7 +1901,7 @@ public sealed partial class GameCacheDetectionDataService
             : cached.DatasourcesJson;
         return new GameCacheInfo
         {
-            GameAppId = cached.GameAppId,
+            SteamAppId = cached.SteamAppId,
             GameName = cached.GameName,
             IsUnresolvedDepot = cached.IsUnresolvedDepot,
             CacheFilesFound = cached.CacheFilesFound,
@@ -1794,6 +1911,9 @@ public sealed partial class GameCacheDetectionDataService
             Datasources = DeserializeStringList(datasourcesJson, _logger),
             Service = cached.Service,
             EpicAppId = cached.EpicAppId,
+            BattleNetAppId = cached.BattleNetAppId,
+            RiotAppId = cached.RiotAppId,
+            XboxAppId = cached.XboxAppId,
             IsEvicted = cached.IsEvicted,
             SliceSizes = cached.SliceSizes
         };
@@ -1830,8 +1950,8 @@ public sealed partial class GameCacheDetectionDataService
 
         var steamAppIds = games
             .Where(g => !string.Equals(g.Service, "epicgames", StringComparison.OrdinalIgnoreCase)
-                     && g.GameAppId > 0)
-            .Select(g => g.GameAppId)
+                     && g.SteamAppId > 0)
+            .Select(g => g.SteamAppId)
             .Distinct()
             .ToList();
 
@@ -1842,14 +1962,14 @@ public sealed partial class GameCacheDetectionDataService
 
             foreach (var game in games.Where(g =>
                          !string.Equals(g.Service, "epicgames", StringComparison.OrdinalIgnoreCase)
-                         && g.GameAppId > 0))
+                         && g.SteamAppId > 0))
             {
                 if (!string.IsNullOrEmpty(game.ImageUrl))
                 {
                     continue;
                 }
 
-                if (bestUrlBySteamApp.TryGetValue(game.GameAppId, out var url))
+                if (bestUrlBySteamApp.TryGetValue(game.SteamAppId, out var url))
                 {
                     game.ImageUrl = url;
                 }

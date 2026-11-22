@@ -17,6 +17,7 @@ import {
   sourceProgram,
   tokens
 } from './source-contracts.mjs';
+import { failedAttempt, shownText } from './failure-attempt.mjs';
 
 /**
  * The API names the reason for a failure as an i18n key beside the English sentence, and the browser
@@ -682,7 +683,7 @@ test('closed reason domains match their wire types, presentation maps and both l
   const apiSource = parseSource(api.file, api.text);
   for (const [name, suffix, mapName] of [
     ['ClientHostnamesReason', '/utils/clientHostnameReason.ts', 'reasonTranslationKeys'],
-    ['ClientAddressLookupReason', '/ClientGroupModal.tsx', 'lookupReasonKeys']
+    ['ClientAddressLookupReason', '/AddressPicker.tsx', 'lookupReasonKeys']
   ]) {
     const body = client.text.match(new RegExp(`enum ${name}\\s*\\{([^}]+)\\}`));
     assert.ok(body, `Missing ${name}`);
@@ -1045,7 +1046,9 @@ const evaluate = (expression, bindings) => {
 
 /** What the operator reads for one response body, in one language. */
 const shownFor = (data, bundle, recovering = false) =>
-  evaluate(submitErrorExpression, { data, t: translator(bundle), recovering });
+  shownText(
+    evaluate(submitErrorExpression, { data, t: translator(bundle), recovering, failedAttempt })
+  );
 
 test('a key both locales carry is read in the language the operator picked', () => {
   const refused = {

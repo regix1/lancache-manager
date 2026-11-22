@@ -7,7 +7,7 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// Guards the per-service dispatch in <see cref="PathResolverBase.GetRustNamedGameRemoverPath(string)"/>.
 ///
-/// The name-keyed removal bins were consolidated into five thin per-service binaries over a
+/// The named removal bins were consolidated into five thin per-service binaries over a
 /// shared core (cache_steam_remove / cache_epic_remove / cache_blizzard_remove /
 /// cache_riot_remove / cache_xbox_remove). C# no longer passes the owning service as a Rust
 /// positional arg; instead each named service (Blizzard/Riot/Xbox) is routed to its OWN binary

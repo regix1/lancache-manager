@@ -22,6 +22,7 @@ import LoadingSpinner from '@components/common/LoadingSpinner';
 import { formatTimestamp } from '@utils/dateTimeFormat';
 import { formatBytes } from '@utils/formatters';
 import { getServiceDisplayName, getServiceFilterKey } from '@utils/serviceDisplayName';
+import { downloadGameKey } from '@utils/gameDetection';
 import { getEventColorVar, themeColorVar, type ColorToken } from '@utils/eventColors';
 import ApiService from '@services/api.service';
 import MockDataService from '@/test/mockData.service';
@@ -37,8 +38,8 @@ import type { Event, Download } from '../../../types';
 import { APP_EVENTS } from '@utils/constants';
 import { getGameDisplayName } from '../downloads/liveDownloadPreviews';
 
-// A tag adds a download to an event, and a refresh moves the totals of the ones already tagged.
-const DOWNLOAD_LIST_EVENTS: readonly SignalREventName[] = ['DownloadTagged', 'DownloadsRefresh'];
+// A date edit changes which downloads the event covers, and a refresh brings new ones.
+const DOWNLOAD_LIST_EVENTS: readonly SignalREventName[] = ['EventUpdated', 'DownloadsRefresh'];
 
 type EventDownloadsCache = Record<
   number,
@@ -57,10 +58,11 @@ const groupDownloadsByGame = (downloads: Download[], unknownLabel: string) => {
   > = {};
 
   downloads.forEach((d) => {
-    const key = `${getServiceFilterKey(d.service)}-${d.gameAppId ?? d.epicAppId ?? d.gameName ?? ''}`;
+    const storeKey = String(d.steamAppId ?? downloadGameKey(d) ?? '');
+    const key = `${getServiceFilterKey(d.service)}-${storeKey}`;
     if (!grouped[key]) {
       grouped[key] = {
-        name: getGameDisplayName(d.gameName, d.service, unknownLabel),
+        name: getGameDisplayName(storeKey === '' ? null : d.gameName, d.service, unknownLabel),
         service: d.service,
         totalBytes: 0,
         count: 0
@@ -238,9 +240,6 @@ const EventCard = React.memo(
                 <span className="text-xs font-medium text-[var(--theme-text-secondary)]">
                   {t('events.list.gamesDuringEvent')}
                 </span>
-                <Badge variant="neutral" className="badge-count">
-                  {t('events.list.gameCount', { count: groupedDownloads.length })}
-                </Badge>
               </div>
               {groupedDownloads.slice(0, 10).map((game, idx) => (
                 <div
@@ -280,14 +279,13 @@ const EventCard = React.memo(
 
 EventCard.displayName = 'EventCard';
 
-/** Section header component. Its one color feeds the icon box, the heading and the count
- *  badge, so it rides in as custom properties and events.css does the painting. */
+/** Section header component. Its one color feeds the icon box and the heading, so it rides
+ *  in as custom properties and events.css does the painting. */
 const SectionHeader: React.FC<{
   icon: React.ReactNode;
   title: string;
-  count: number;
   color: ColorToken;
-}> = ({ icon, title, count, color }) => (
+}> = ({ icon, title, color }) => (
   <div
     className="flex items-center gap-2 mb-3"
     style={
@@ -300,10 +298,7 @@ const SectionHeader: React.FC<{
     <div className="event-section-icon w-6 h-6 rounded-md flex items-center justify-center">
       {icon}
     </div>
-    <h3 className="event-section-title text-sm font-semibold flex items-center gap-2">
-      {title}
-      <span className="themed-badge badge-count event-section-count">{count}</span>
-    </h3>
+    <h3 className="event-section-title text-sm font-semibold flex items-center gap-2">{title}</h3>
   </div>
 );
 
@@ -401,8 +396,7 @@ const EventList: React.FC<EventListProps> = ({ events, onEventClick }) => {
       }
 
       try {
-        // Use taggedOnly=true to show only downloads explicitly tagged to this event.
-        // A mock event exists only in the browser, so the server has nothing tagged to it and the
+        // A mock event exists only in the browser, so the server has no downloads for it and the
         // generated downloads inside its window are the answer.
         const downloads = mockMode
           ? MockDataService.generateMockEventDownloads(eventId)
@@ -470,7 +464,7 @@ const EventList: React.FC<EventListProps> = ({ events, onEventClick }) => {
 
   const handleViewStats = useCallback(
     (event: Event) => {
-      // Set the event filter to show only downloads tagged to this event
+      // Set the event filter to show only downloads inside this event's dates
       setSelectedEventIds([event.id]);
       setTimeRange('live');
 
@@ -506,7 +500,6 @@ const EventList: React.FC<EventListProps> = ({ events, onEventClick }) => {
           <SectionHeader
             icon={<Zap className="w-3.5 h-3.5" />}
             title={t('events.list.sections.active')}
-            count={groupedEvents.active.length}
             color="--theme-success"
           />
           <div className="well-surface divided-list">
@@ -534,7 +527,6 @@ const EventList: React.FC<EventListProps> = ({ events, onEventClick }) => {
           <SectionHeader
             icon={<CalendarClock className="w-3.5 h-3.5" />}
             title={t('events.list.sections.upcoming')}
-            count={groupedEvents.upcoming.length}
             color="--theme-primary"
           />
           <div className="well-surface divided-list">
@@ -562,7 +554,6 @@ const EventList: React.FC<EventListProps> = ({ events, onEventClick }) => {
           <SectionHeader
             icon={<History className="w-3.5 h-3.5" />}
             title={t('events.list.sections.past')}
-            count={groupedEvents.past.length}
             color="--theme-text-muted"
           />
           <div className="well-surface divided-list">

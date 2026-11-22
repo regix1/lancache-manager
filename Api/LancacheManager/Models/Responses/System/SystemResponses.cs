@@ -373,6 +373,11 @@ public class PrefillDefaultsResponse
     /// no thread limit.
     /// </summary>
     public int? MaxThreadLimit { get; set; }
+
+    /// <summary>
+    /// The most one Auto prefill may use: the guest thread cap for a guest, else the request ceiling.
+    /// </summary>
+    public int AutoMaxConcurrency { get; set; }
 }
 
 /// <summary>

@@ -153,6 +153,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var gateway = new RecordingContainerGateway { ResolvedImageId = "sha256:image-b" };
         var container = RunningPersistentContainer(sessionId);
         container.ImageId = "sha256:image-b";
+        container.Env.Add("PREFILL_MAX_REQUESTS=128");
         gateway.AddContainer(container);
         using var daemon = new TestSteamDaemon(
             MakeDeps(database, sessions, Config(PersistenceMode.KeepAcrossRestart, true)),
@@ -215,6 +216,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var session = InjectedPersistentSession(daemon, new FakeReconnectDaemonClient());
         session.ConfiguredImage = "ghcr.io/regix1/steam-prefill-daemon:latest";
         session.ImageId = gateway.ResolvedImageId;
+        session.EnvHasRequestCeiling = true;
 
         var returned = await daemon.StartPersistentSessionAsync(
             PrefillPlatform.Steam,
@@ -375,6 +377,136 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.Contains(
             $"lancache-prefill-persistent-steam:/app/Config",
             Assert.Single(gateway.CreatedParameters).HostConfig.Binds);
+    }
+
+    // Every container the manager creates passes the request ceiling, so the daemon's own default never caps a run.
+    [Theory]
+    [InlineData(PrefillPlatform.Steam)]
+    [InlineData(PrefillPlatform.Epic)]
+    [InlineData(PrefillPlatform.Xbox)]
+    [InlineData(PrefillPlatform.BattleNet)]
+    [InlineData(PrefillPlatform.Riot)]
+    public async Task CreatedContainersPassTheRequestCeilingAsync(PrefillPlatform platform)
+    {
+        var (_, database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway();
+        using var daemon = BuildDaemon(platform, MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, true)), gateway);
+
+        await daemon.CreateSessionAsync(await SeedGuestAsync(database), sessionType: SessionType.Guest);
+        await daemon.CreateSessionAsync(ScheduledPrefillConstants.DeriveSystemUserId(), isPersistent: true);
+
+        Assert.Equal(2, gateway.CreatedParameters.Count);
+        Assert.All(gateway.CreatedParameters, created => Assert.Contains("PREFILL_MAX_REQUESTS=128", created.Env));
+    }
+
+    // A container created before the manager passed the request ceiling is recreated on the same image once
+    // its run ends, the owner's tabs read the settings key, and the next pass leaves the new container alone.
+    [Fact]
+    public async Task ContainerWithoutTheRequestCeilingIsRecreatedOnceWhenIdleAsync()
+    {
+        var notifications = DispatchProxy.Create<ISignalRNotificationService, EventRecordingNotificationsProxy>();
+        var scenario = NewImageScenario(notifications: notifications);
+        using var daemon = scenario.Daemon;
+        scenario.Session.ImageId = scenario.Gateway.ResolvedImageId;
+        scenario.Gateway.FindByName(SteamPersistentContainerName)!.ImageId = scenario.Gateway.ResolvedImageId;
+        daemon.AddSubscriber(scenario.Session.Id, "connection-1");
+        var run = SettledRun(scenario.Session, admissionPending: false);
+        run.TerminalCompletedFlag = 0;
+        scenario.Session.Runs.TryAdd(run.PrefillRunId, run);
+
+        await daemon.ReconcilePersistentImageAsync(CancellationToken.None);
+
+        Assert.Equal(0, scenario.Gateway.DestructiveCallCount);
+        Assert.False(scenario.Session.AdmissionClosed);
+
+        run.TerminalCompletedFlag = 2;
+        await daemon.ReconcilePersistentImageAsync(CancellationToken.None);
+        await daemon.ReconcilePersistentImageAsync(CancellationToken.None);
+
+        Assert.Single(scenario.Gateway.Removals, removal => removal.Id == "container-a");
+        Assert.Equal(scenario.Gateway.ResolvedImageId, Assert.Single(scenario.Gateway.CreatedParameters).Image);
+        Assert.Equal(
+            "signalr.prefillSession.settingsUpdated",
+            SessionEndedReasonKey((EventRecordingNotificationsProxy)(object)notifications));
+    }
+
+    // A container that carries the ceiling is never replaced for it, whatever the daemon advertises: a pinned
+    // older image reports 0 requests and a session whose status was never read has no capabilities.
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    [InlineData(30)]
+    public async Task ContainerWithTheRequestCeilingKeepsAdmissionOpenAsync(int? advertisedRequests)
+    {
+        var client = new FakeReconnectDaemonClient();
+        var scenario = NewImageScenario(client);
+        using var daemon = scenario.Daemon;
+        var admissionClosedAtStatus = false;
+        client.StatusHandler = _ =>
+        {
+            admissionClosedAtStatus |= scenario.Session.AdmissionClosed;
+            return Task.FromResult<DaemonStatus?>(scenario.Status);
+        };
+        scenario.Session.ImageId = scenario.Gateway.ResolvedImageId;
+        scenario.Session.EnvHasRequestCeiling = true;
+        var container = scenario.Gateway.FindByName(SteamPersistentContainerName)!;
+        container.ImageId = scenario.Gateway.ResolvedImageId;
+        container.Env.Add("PREFILL_MAX_REQUESTS=128");
+        if (advertisedRequests is { } requests)
+        {
+            scenario.Status.MaxConcurrentRequests = requests;
+        }
+        else
+        {
+            scenario.Session.Capabilities = null;
+        }
+
+        await daemon.ReconcilePersistentImageAsync(CancellationToken.None);
+
+        Assert.False(admissionClosedAtStatus);
+        Assert.False(scenario.Session.AdmissionClosed);
+        Assert.Equal(0, scenario.Gateway.DestructiveCallCount);
+        Assert.Empty(scenario.Gateway.CreatedParameters);
+    }
+
+    // The recreate for the ceiling keeps the login volume, the network mode and the cache address, in host mode
+    // and in bridge mode.
+    [Theory]
+    [InlineData("host")]
+    [InlineData("bridge")]
+    public async Task RecreateForTheRequestCeilingKeepsLoginAndNetworkAsync(string networkMode)
+    {
+        var (_, database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var oldSessionId = await SeedActivePersistentRowAsync(sessions, DateTime.UtcNow.AddDays(17));
+        var status = IdleStatus(Guid.NewGuid().ToString());
+        var client = new FakeReconnectDaemonClient { StatusHandler = _ => Task.FromResult<DaemonStatus?>(status) };
+        var gateway = new RecordingContainerGateway();
+        var oldContainer = gateway.AddContainer(PersistentContainerIn(networkMode, oldSessionId));
+        if (networkMode == "bridge")
+        {
+            oldContainer.Env.Add("LANCACHE_IP=172.16.2.104");
+        }
+        var deps = DepsIn(networkMode, database, sessions) with
+        {
+            Locator = new TestLancacheServerLocator(location: new LancacheServerLocation { CacheIps = ["172.16.2.104"], Source = "dns" })
+        };
+        using var daemon = new TestSteamDaemon(deps, gateway, () => client);
+
+        await daemon.StartAsync(CancellationToken.None);
+
+        var successor = Assert.Single(SessionsOf(daemon).Values, session => session.IsPersistent);
+        Assert.NotEqual(oldSessionId, successor.Id);
+        Assert.False(Assert.Single(gateway.Removals, removal => removal.Id == oldContainer.Id).Parameters.RemoveVolumes);
+        Assert.DoesNotContain("RemoveVolume:lancache-prefill-persistent-steam", gateway.Calls);
+        var created = Assert.Single(gateway.CreatedParameters);
+        Assert.Contains("lancache-prefill-persistent-steam:/app/Config", created.HostConfig.Binds);
+        Assert.Contains("PREFILL_MAX_REQUESTS=128", created.Env);
+        Assert.Equal(oldContainer.HostConfig.NetworkMode, created.HostConfig.NetworkMode);
+        Assert.Equal(
+            oldContainer.Env.Where(entry => entry.StartsWith("LANCACHE_IP=", StringComparison.Ordinal)),
+            created.Env.Where(entry => entry.StartsWith("LANCACHE_IP=", StringComparison.Ordinal)));
     }
 
     // An image update ends the old session without a person, so an Orphaned row stays Orphaned and a

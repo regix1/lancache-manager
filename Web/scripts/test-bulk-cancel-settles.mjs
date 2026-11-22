@@ -228,13 +228,9 @@ const finalizeBulkRemovalNotification = bindLifted(
 );
 const FINALIZE_TEXT = {
   completeKey: 'complete',
-  completeDefaultValue: '',
   partialFailureKey: 'partial',
-  partialFailureDefaultValue: '',
   canceledKey: 'canceled',
-  canceledDefaultValue: '',
-  canceledWithFailuresKey: 'canceledWithFailures',
-  canceledWithFailuresDefaultValue: ''
+  canceledWithFailuresKey: 'canceledWithFailures'
 };
 
 const openBatchCard = (notifications) => () => {

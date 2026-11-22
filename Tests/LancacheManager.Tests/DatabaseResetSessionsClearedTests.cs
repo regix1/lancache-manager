@@ -7,6 +7,7 @@ using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -34,7 +35,7 @@ public sealed class DatabaseResetSessionsClearedTests
         await using var app = NewApp();
         var (service, tracker, operationId) = NewReset(database, serviceContext, app, notifications);
 
-        await RunResetAsync(service, operationId, cancel.Token);
+        await RunResetAsync(service, operationId, ["UserSessions"], cancel.Token);
 
         Assert.True(sent.Canceled, "the reset never reported the User sessions delete, so the cancel never ran after it");
         Assert.Equal(OperationStatus.Canceled, tracker.GetOperation(operationId)!.Status);
@@ -56,7 +57,7 @@ public sealed class DatabaseResetSessionsClearedTests
         await using var app = NewApp();
         var (service, tracker, operationId) = NewReset(database, serviceContext, app, notifications);
 
-        await RunResetAsync(service, operationId, CancellationToken.None);
+        await RunResetAsync(service, operationId, ["UserSessions"], CancellationToken.None);
 
         Assert.Equal(OperationStatus.Completed, tracker.GetOperation(operationId)!.Status);
         var completedReport = sent.Invocations.FindIndex(call =>
@@ -99,16 +100,21 @@ public sealed class DatabaseResetSessionsClearedTests
         return id;
     }
 
-    private static ServiceProvider NewApp() => new ServiceCollection()
+    internal static ServiceProvider NewApp() => new ServiceCollection()
         .AddSingleton(new ConnectionTrackingService(NullLogger<ConnectionTrackingService>.Instance))
         .BuildServiceProvider();
 
-    private static (DatabaseService Service, UnifiedOperationTracker Tracker, Guid OperationId) NewReset(
+    internal static (DatabaseService Service, UnifiedOperationTracker Tracker, Guid OperationId) NewReset(
         TestDatabase database,
         AppDbContext serviceContext,
         ServiceProvider app,
-        ISignalRNotificationService notifications)
+        ISignalRNotificationService notifications,
+        IInterceptor? interceptor = null)
     {
+        // An interceptor stops or fails the reset at one database step; the reset opens its own contexts from the factory.
+        var contexts = interceptor is null
+            ? database.Factory
+            : new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>(database.Options).AddInterceptors(interceptor).Options);
         var tracker = new UnifiedOperationTracker(
             new ProcessManager(NullLogger<ProcessManager>.Instance),
             NullLogger<UnifiedOperationTracker>.Instance);
@@ -119,7 +125,7 @@ public sealed class DatabaseResetSessionsClearedTests
             notifications,
             NullLogger<DatabaseService>.Instance,
             pathResolver: null!,
-            dbContextFactory: database.Factory,
+            dbContextFactory: contexts,
             steamKit2Service: null!,
             xboxCatalogMappingService: null!,
             epicMappingService: null!,
@@ -132,10 +138,10 @@ public sealed class DatabaseResetSessionsClearedTests
         return (service, tracker, operationId);
     }
 
-    private static Task RunResetAsync(DatabaseService service, Guid operationId, CancellationToken cancellationToken)
+    internal static Task RunResetAsync(DatabaseService service, Guid operationId, List<string> tables, CancellationToken cancellationToken)
     {
         var reset = typeof(DatabaseService).GetMethod("DoResetAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        return (Task)reset.Invoke(service, [operationId, new List<string> { "UserSessions" }, false, cancellationToken])!;
+        return (Task)reset.Invoke(service, [operationId, tables, false, cancellationToken])!;
     }
 
     /// <summary>

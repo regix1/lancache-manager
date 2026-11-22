@@ -10,7 +10,7 @@ public partial class CacheManagementService
     /// Remove all cache files for a specific game across all datasources
     /// </summary>
     public async Task<GameCacheRemovalReport> RemoveGameFromCacheAsync(
-        long gameAppId,
+        long steamAppId,
         CancellationToken cancellationToken = default,
         Func<double, string, Dictionary<string, object?>?, int, long, Task>? onProgress = null,
         Guid? operationId = null)
@@ -25,15 +25,15 @@ public partial class CacheManagementService
                 rustBinaryPath: _pathResolver.GetRustSteamRemoverPath(),
                 planDescription: "Game cache remover",
                 planName: "game_removal",
-                target: gameAppId.ToString(),
-                targetDescription: $"AppID {gameAppId}",
+                target: steamAppId.ToString(),
+                targetDescription: $"AppID {steamAppId}",
                 rustProcessName: "game_cache_remover",
                 outputReadLabel: "GameRemoval",
                 removalSelection: new RemovalSelection(
                     Array.Empty<string>(),
                     RemovalKind.Steam,
-                    GameAppId: gameAppId),
-                aggregatedReport: new GameCacheRemovalReport { GameAppId = gameAppId },
+                    SteamAppId: steamAppId),
+                aggregatedReport: new GameCacheRemovalReport { SteamAppId = steamAppId },
                 cancellationToken: cancellationToken,
                 onProgress: onProgress,
                 operationId: operationId,
@@ -65,9 +65,9 @@ public partial class CacheManagementService
                 // Remove this game from cached game detection results so page reload shows correct data
                 // Direct DbContext delete is deliberate: removal drops the detection row outright instead of the load/upsert flow GameCacheDetectionDataService owns.
                 await dbContext.CachedGameDetections
-                    .Where(CachedGameDetection => CachedGameDetection.GameAppId == gameAppId)
+                    .Where(CachedGameDetection => CachedGameDetection.SteamAppId == steamAppId)
                     .ExecuteDeleteAsync();
-                _logger.LogInformation("[GameRemoval] Removed cached game detection entry for AppID: {AppId}", gameAppId);
+                _logger.LogInformation("[GameRemoval] Removed cached game detection entry for AppID: {AppId}", steamAppId);
 
                 // The prefill "Cached" badges are a record of what prefill put on disk for this app, so
                 // the removal that just deleted those files falsifies them. Left behind, the prefill
@@ -75,14 +75,14 @@ public partial class CacheManagementService
                 // Same rule the cache clear follows in CacheClearingService, scoped to one app id.
                 // A kept detection row means a cache still holds the game's files, so the prefill record of them stays true.
                 var prefillDepotsDeleted = await dbContext.PrefillCachedDepots
-                    .Where(depot => depot.AppId == gameAppId)
+                    .Where(depot => depot.AppId == steamAppId)
                     .ExecuteDeleteAsync();
-                var appId = gameAppId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var appId = steamAppId.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 var prefillAppsDeleted = await dbContext.PrefillCachedApps
                     .Where(a => a.Platform == PrefillPlatform.Steam && a.AppId == appId).ExecuteDeleteAsync();
                 if (prefillDepotsDeleted + prefillAppsDeleted > 0)
                 {
-                    _logger.LogInformation("[GameRemoval] Removed {Count} prefill cached-depot rows for AppID: {AppId}", prefillDepotsDeleted, gameAppId);
+                    _logger.LogInformation("[GameRemoval] Removed {Count} prefill cached-depot rows for AppID: {AppId}", prefillDepotsDeleted, steamAppId);
                     await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
                 }
             }

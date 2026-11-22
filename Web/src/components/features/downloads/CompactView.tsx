@@ -9,7 +9,6 @@ import BadgesRow from './BadgesRow';
 import { ClientIpDisplay } from '@components/ui/ClientIpDisplay';
 import { Tooltip } from '@components/ui/Tooltip';
 import { CollapsibleRegion } from '@components/ui/CollapsibleRegion';
-import Badge from '@components/ui/Badge';
 import { SteamIcon } from '@components/ui/SteamIcon';
 import { EpicIcon } from '@components/ui/EpicIcon';
 import { BlizzardIcon } from '@components/ui/BlizzardIcon';
@@ -20,7 +19,7 @@ import LoadingSpinner from '@components/common/LoadingSpinner';
 import { useHoldTimer } from '@hooks/useHoldTimer';
 import { useAvailableGameImages } from '@hooks/useAvailableGameImages';
 import { useImageErrors } from '@hooks/useImageErrors';
-import { nameKeyedImageKey } from '@utils/gameBannerSlug';
+import { bannerImageKey } from '@utils/gameBannerKey';
 import { useGroupPagination } from '@hooks/useGroupPagination';
 import { useDownloadAssociations } from '@contexts/useDownloadAssociations';
 import DownloadBadges from './DownloadBadges';
@@ -28,7 +27,7 @@ import { Pagination } from '@components/ui/Pagination';
 import IpSessionList from './IpSessionList';
 import { useSessionFilters } from './useSessionFilters';
 import SessionFilterBar from './SessionFilterBar';
-import { resolveGameDetection } from '@utils/gameDetection';
+import { downloadGameKey, resolveGameDetection } from '@utils/gameDetection';
 import { useIpExpansion } from './useIpExpansion';
 import { cacheHitPercent, toGroup } from './downloadGrouping';
 import type { Download, DownloadGroup, GameDetectionSummary } from '../../../types';
@@ -67,7 +66,7 @@ interface CompactViewProps {
   showDatasourceLabels?: boolean;
   hasMultipleDatasources?: boolean;
   detectionLookup?: Map<number, GameDetectionSummary> | null;
-  detectionByName?: Map<string, GameDetectionSummary> | null;
+  detectionByKey?: Map<string, GameDetectionSummary> | null;
   detectionByService?: Map<
     string,
     { service_name: string; cache_files_found: number; total_size_bytes: number }
@@ -82,7 +81,7 @@ interface GroupRowProps {
   onItemExit: (id: string) => void;
   aestheticMode: boolean;
   imageErrors: Set<string>;
-  handleImageError: (gameAppId: string) => void;
+  handleImageError: (imageKey: string) => void;
   groupPages: Record<string, number>;
   setGroupPages: React.Dispatch<React.SetStateAction<Record<string, number>>>;
   startHoldTimer: (callback: () => void) => void;
@@ -91,7 +90,7 @@ interface GroupRowProps {
   showDatasourceLabels: boolean;
   hasMultipleDatasources: boolean;
   detectionLookup?: Map<number, GameDetectionSummary> | null;
-  detectionByName?: Map<string, GameDetectionSummary> | null;
+  detectionByKey?: Map<string, GameDetectionSummary> | null;
   detectionByService?: Map<
     string,
     { service_name: string; cache_files_found: number; total_size_bytes: number }
@@ -114,7 +113,7 @@ const GroupRow: React.FC<GroupRowProps> = ({
   showDatasourceLabels,
   hasMultipleDatasources,
   detectionLookup,
-  detectionByName,
+  detectionByKey,
   detectionByService
 }) => {
   const { t } = useTranslation();
@@ -152,7 +151,7 @@ const GroupRow: React.FC<GroupRowProps> = ({
   const { toggleIp, isIpExpanded } = useIpExpansion(group.downloads, membersReady);
 
   // Fetch associations when group is expanded
-  // refreshVersion triggers re-fetch when cache is invalidated (e.g., DownloadTagged event)
+  // refreshVersion triggers re-fetch when cache is invalidated (e.g., DownloadsRefresh or an event date edit)
   React.useEffect(() => {
     if (isExpanded) {
       const downloadIds = group.downloads.map((d) => d.id);
@@ -169,34 +168,39 @@ const GroupRow: React.FC<GroupRowProps> = ({
     serviceLower === 'blizzard' || serviceLower === 'battle.net' || serviceLower === 'battlenet';
   const isXboxService = serviceLower === 'xbox' || serviceLower === 'xboxlive';
   const showSteamImage =
-    serviceLower === 'steam' && availableImages.has(String(primaryDownload?.gameAppId ?? ''));
-  const showEpicImage = isEpicService && availableImages.has(primaryDownload?.epicAppId ?? '');
-  const nameKeyed = nameKeyedImageKey(group.service, primaryDownload?.gameName);
-  const showNameKeyedImage = nameKeyed !== null && availableImages.has(nameKeyed.slug);
-  const showGameImage = showSteamImage || showEpicImage || showNameKeyedImage;
-  const gameImageAppId = showNameKeyedImage
-    ? nameKeyed.slug
+    serviceLower === 'steam' &&
+    availableImages.has('steam', String(primaryDownload?.steamAppId ?? ''));
+  const showEpicImage =
+    isEpicService && availableImages.has('epicgames', primaryDownload?.epicAppId ?? '');
+  const banner = bannerImageKey(
+    group.service,
+    primaryDownload ? downloadGameKey(primaryDownload) : null
+  );
+  const showKeyedImage = banner !== null && availableImages.has(banner.service, banner.key);
+  const showGameImage = showSteamImage || showEpicImage || showKeyedImage;
+  const gameImageAppId = showKeyedImage
+    ? banner.key
     : showEpicImage
       ? primaryDownload?.epicAppId
-      : primaryDownload?.gameAppId;
-  const gameImageErrorKey = showNameKeyedImage
-    ? `${nameKeyed.service}-${nameKeyed.slug}`
+      : primaryDownload?.steamAppId;
+  const gameImageErrorKey = showKeyedImage
+    ? `${banner.service}-${banner.key}`
     : showEpicImage
       ? `epic-${primaryDownload?.epicAppId}`
-      : String(primaryDownload?.gameAppId);
+      : String(primaryDownload?.steamAppId);
   const storeLink =
-    showSteamImage && primaryDownload?.gameAppId
-      ? `https://store.steampowered.com/app/${primaryDownload.gameAppId}`
+    showSteamImage && primaryDownload?.steamAppId
+      ? `https://store.steampowered.com/app/${primaryDownload.steamAppId}`
       : null;
   const { isEvicted, isPartiallyEvicted } = group;
   // Show the group name for resolved games and for the Unknown/Other bucket
   // (whose members have no real game name, so the sentinel service drives it).
   const showGroupName = serviceLower === 'unknown' || group.hasRealGameName;
   const detection = resolveGameDetection(
-    primaryDownload?.gameAppId,
-    primaryDownload?.gameName,
+    primaryDownload?.steamAppId,
+    primaryDownload ? downloadGameKey(primaryDownload) : null,
     detectionLookup,
-    detectionByName,
+    detectionByKey,
     group.service,
     detectionByService
   );
@@ -370,10 +374,10 @@ const GroupRow: React.FC<GroupRowProps> = ({
                   </div>
                 ) : (
                   <GameImage
-                    gameAppId={showNameKeyedImage ? undefined : gameImageAppId}
+                    steamAppId={showKeyedImage || showEpicImage ? undefined : gameImageAppId}
                     epicAppId={showEpicImage ? primaryDownload.epicAppId! : undefined}
-                    nameKeyedService={showNameKeyedImage ? nameKeyed.service : undefined}
-                    nameKeyedSlug={showNameKeyedImage ? nameKeyed.slug : undefined}
+                    bannerService={showKeyedImage ? banner.service : undefined}
+                    bannerKey={showKeyedImage ? banner.key : undefined}
                     alt={primaryDownload.gameName || group.name}
                     className="compact-expanded-banner sm:w-[100px] sm:h-[46px] rounded object-cover border border-[var(--theme-border-secondary)]"
                     sizes="(max-width: 639px) 100%, 100px"
@@ -514,15 +518,11 @@ const GroupRow: React.FC<GroupRowProps> = ({
                                     clientIp={ip}
                                     className="font-mono text-[var(--theme-text-primary)] text-[11px]"
                                   />
-                                  <Badge
-                                    variant="neutral"
-                                    className="badge-count"
-                                    ariaLabel={t('downloads.tab.compact.labels.sessions', {
+                                  <span className="text-[var(--theme-text-muted)] text-[11px]">
+                                    {t('downloads.tab.compact.labels.sessions', {
                                       count: ipDownloads.length
                                     })}
-                                  >
-                                    {ipDownloads.length}
-                                  </Badge>
+                                  </span>
                                 </div>
                                 <div className="flex items-center gap-3 text-[11px]">
                                   <span className="font-medium text-[var(--theme-text-primary)] font-mono">
@@ -667,7 +667,7 @@ const CompactView = React.memo(function CompactView({
   showDatasourceLabels = true,
   hasMultipleDatasources = false,
   detectionLookup = null,
-  detectionByName = null,
+  detectionByKey = null,
   detectionByService = null
 }: CompactViewProps) {
   const { t } = useTranslation();
@@ -694,7 +694,7 @@ const CompactView = React.memo(function CompactView({
       showDatasourceLabels={showDatasourceLabels}
       hasMultipleDatasources={hasMultipleDatasources}
       detectionLookup={detectionLookup}
-      detectionByName={detectionByName}
+      detectionByKey={detectionByKey}
       detectionByService={detectionByService}
     />
   );

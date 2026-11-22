@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test, { mock } from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
-import { make, parseSource } from './transpile-module.mjs';
+import { hookStore, turn } from './component-hooks.mjs';
+import { withStubs } from './component-tree.mjs';
+import { REBUILD_AFTER_MS } from './prefill-page.mjs';
+import { make } from './transpile-module.mjs';
 
 /**
  * The prefill page connects to its hub on mount. When that first connection fails, the connection
@@ -18,95 +20,6 @@ import { make, parseSource } from './transpile-module.mjs';
  */
 
 const PREFILL_HOOK = 'src/components/features/prefill/hooks/usePrefillSignalR.ts';
-const REBUILD_AFTER_MS = 10_000;
-
-/** Draws nothing; stands in for any import the test does not bind itself. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-/** Every name `path` imports, so a stub stands in for any the test does not bind itself. */
-const importedNames = (path) =>
-  parseSource(path, typescript.ScriptKind.TSX)
-    .statements.filter(typescript.isImportDeclaration)
-    .flatMap((declaration) => {
-      const clause = declaration.importClause;
-      if (!clause || clause.isTypeOnly) return [];
-      const names = clause.name ? [clause.name.text] : [];
-      const bindings = clause.namedBindings;
-      if (bindings && typescript.isNamedImports(bindings))
-        names.push(
-          ...bindings.elements
-            .filter((element) => !element.isTypeOnly)
-            .map((element) => element.name.text)
-        );
-      return names;
-    });
-
-const turn = () => new Promise((resolve) => setImmediate(resolve));
-
-/** Whether a dependency list changed since the last render. */
-const changed = (previous, next) =>
-  !previous || !next || next.some((value, index) => !Object.is(value, previous[index]));
-
-/** One mounted hook's state; `render` runs it and the effects whose dependencies moved. */
-const hookStore = () => {
-  const slots = [];
-  let cursor = 0;
-  let effects = [];
-  const hooks = {
-    useState: (initial) => {
-      const slot = (slots[cursor++] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => (slots[cursor++] ??= { current: initial }),
-    useMemo: (build, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!('value' in slot) || changed(slot.deps, deps)) {
-        slot.value = build();
-        slot.deps = deps;
-      }
-      return slot.value;
-    },
-    useCallback: (callback, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!slot.callback || changed(slot.deps, deps)) {
-        slot.callback = callback;
-        slot.deps = deps;
-      }
-      return slot.callback;
-    },
-    useEffect: (effect, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!slot.ran || changed(slot.deps, deps)) {
-        slot.ran = true;
-        slot.deps = deps;
-        effects.push({ slot, effect });
-      }
-    }
-  };
-  hooks.useLayoutEffect = hooks.useEffect;
-  const render = (run) => {
-    cursor = 0;
-    effects = [];
-    const value = run();
-    for (const { slot, effect } of effects) {
-      if (typeof slot.cleanup === 'function') slot.cleanup();
-      slot.cleanup = effect();
-    }
-    return value;
-  };
-  return { hooks, render };
-};
 
 const CREATED_SESSION = {
   id: 'created-session',
@@ -168,7 +81,7 @@ const mountPrefill = () => {
     }
   }
   const usePrefillSignalR = make(PREFILL_HOOK, 'usePrefillSignalR', {
-    ...Object.fromEntries(importedNames(PREFILL_HOOK).map((name) => [name, stub(name)])),
+    ...withStubs(PREFILL_HOOK, {}),
     React: { ...React, ...store.hooks },
     ...store.hooks,
     HubConnectionBuilder: HubSetup,
@@ -196,7 +109,7 @@ const mountPrefill = () => {
     onAuthStateChanged: () => undefined,
     clearAllPrefillStorage: () => undefined
   };
-  const page = () => store.render(() => usePrefillSignalR(options));
+  const page = () => store.draw(() => usePrefillSignalR(options));
   const settle = async () => {
     for (let step = 0; step < 8; step += 1) {
       await turn();

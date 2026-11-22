@@ -71,7 +71,7 @@ public sealed class SteamKit2AppListRefusalTests
         Assert.Empty(harness.HttpRequests);
     }
 
-    private sealed class Harness : IAsyncDisposable
+    internal sealed class Harness : IAsyncDisposable
     {
         private readonly string _root;
         private readonly ServiceProvider _container;
@@ -201,7 +201,7 @@ public sealed class SteamKit2AppListRefusalTests
     /// since the imported number are known but too many to list, and each known app's metadata carries
     /// its own change number. Only app 2 changed after the import.
     /// </summary>
-    private sealed class ScriptedSteam(SteamApps apps) : IDebugNetworkListener
+    internal sealed class ScriptedSteam(SteamApps apps) : IDebugNetworkListener
     {
         private static readonly Dictionary<uint, uint> AppChangeNumbers = new()
         {
@@ -302,7 +302,7 @@ public sealed class SteamKit2AppListRefusalTests
     }
 
     /// <summary>The scheduled tick of a service that talks to the scripted Steam above.</summary>
-    private sealed class ScheduledTickService(
+    internal sealed class ScheduledTickService(
         CapturingLogger<SteamKit2Service> log,
         IServiceScopeFactory scopes,
         SteamService steam,

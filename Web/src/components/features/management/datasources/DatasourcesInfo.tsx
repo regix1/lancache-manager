@@ -25,6 +25,7 @@ import { useDirectoryPermissionsContext } from '@contexts/useDirectoryPermission
 import { useSelectionSet } from '@hooks/useSelectionSet';
 import { useHeldValue } from '@hooks/useHeldValue';
 import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useOperationBusy } from '@/hooks/useOperationBusy';
 import { useReconnectRefetch } from '@/hooks/useReconnectRefetch';
 import { EmptyState, LoadingState } from '@components/ui/ManagerCard';
@@ -87,7 +88,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
   const isResetRunning = (target: string): boolean =>
     runningResets.isSelected(`${target}:top`) || runningResets.isSelected(`${target}:bottom`);
   const shownResetTarget = shownResetModal?.datasource || 'all';
-  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetError, setResetError] = useState<FailureAttempt | null>(null);
   // The server refuses a log action for the whole time an unmapped removal runs or is being stopped.
   const isUnmappedRemovalRunning = useOperationBusy({
     types: ['unmapped_file_removal'],
@@ -107,7 +108,9 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
   const [cacheSizeDraft, setCacheSizeDraft] = useState<Record<string, string>>({});
   // Keyed by datasource name: each row saves on its own, so one row's wait never blocks another.
   const [cacheSizeSaving, setCacheSizeSaving] = useState<Record<string, CacheSizeSaveState>>({});
-  const [cacheSizeError, setCacheSizeError] = useState<Record<string, string | undefined>>({});
+  const [cacheSizeError, setCacheSizeError] = useState<Record<string, FailureAttempt | undefined>>(
+    {}
+  );
   // The newest save per row; an answer whose token is no longer stored for its row writes nothing.
   const cacheSizeSaveRequestRef = useRef(new Map<string, object>());
   const cacheSizeSaveAllowedRef = useRef(isAdmin && !mockMode);
@@ -214,7 +217,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
       if (!saveCurrent()) return;
       setCacheSizeError((prev) => ({
         ...prev,
-        [name]: getErrorMessage(err)
+        [name]: failedAttempt(getErrorMessage(err))(prev[name] ?? null)
       }));
     } finally {
       if (saveCurrent()) {
@@ -325,8 +328,8 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
       if (request !== positionsRequestRef.current) return;
       setLoadError(getErrorMessage(err));
     } finally {
-      // Background refreshes never raise the skeleton, so a superseded load still lowers it.
-      setLoading(false);
+      // Only the newest read lowers the skeleton, so the rows never show before its answer.
+      if (request === positionsRequestRef.current) setLoading(false);
     }
   }, [refreshLogResetRunning]);
 
@@ -352,6 +355,9 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
     } catch (err) {
       if (request !== positionsRequestRef.current) return;
       setLoadError(getErrorMessage(err));
+    } finally {
+      // A refresh never raises the skeleton, but one that replaced the first load lowers it.
+      if (request === positionsRequestRef.current) setLoading(false);
     }
   }, [refreshLogResetRunning]);
 
@@ -458,7 +464,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
       // This reset's dialog, still open, shows the refusal beside the choice the person made; once
       // closed, or replaced by another target's dialog, it is reported the way the success is.
       if (resetModalRef.current?.datasource === datasourceName) {
-        setResetError(getErrorMessage(err));
+        setResetError(failedAttempt(getErrorMessage(err)));
       } else {
         onError?.(t('management.datasources.errors.resetFailed'), err);
       }
@@ -730,8 +736,12 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
                               })}
                         </p>
                         {cacheSizeError[ds.name] && (
-                          <p className="mgmt-row__meta text-themed-error">
-                            {cacheSizeError[ds.name]}
+                          <p
+                            key={cacheSizeError[ds.name]?.attempt}
+                            className="mgmt-row__meta text-themed-error"
+                            role="alert"
+                          >
+                            {cacheSizeError[ds.name]?.text}
                           </p>
                         )}
                       </div>
@@ -921,8 +931,12 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
           </div>
 
           {resetError !== null && (
-            <Alert color="error" title={t('management.datasources.errors.resetFailed')}>
-              {resetError}
+            <Alert
+              key={resetError.attempt}
+              color="error"
+              title={t('management.datasources.errors.resetFailed')}
+            >
+              {resetError.text}
             </Alert>
           )}
 

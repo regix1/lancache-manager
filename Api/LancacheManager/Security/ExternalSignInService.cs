@@ -17,17 +17,20 @@ public sealed class ExternalSignInService
     private readonly IDbContextFactory<AppDbContext> _dbContextFactory;
     private readonly SessionService _sessionService;
     private readonly ISignalRNotificationService _notifications;
+    private readonly ILogger<ExternalSignInService> _logger;
 
     public ExternalSignInService(
         AccessService accessService,
         IDbContextFactory<AppDbContext> dbContextFactory,
         SessionService sessionService,
-        ISignalRNotificationService notifications)
+        ISignalRNotificationService notifications,
+        ILogger<ExternalSignInService> logger)
     {
         _accessService = accessService;
         _dbContextFactory = dbContextFactory;
         _sessionService = sessionService;
         _notifications = notifications;
+        _logger = logger;
     }
 
     public async Task<ExternalSignInResult?> TryCreateSessionAsync(
@@ -171,7 +174,23 @@ public sealed class ExternalSignInService
             _accessService.SetOidcOwnerAccount(settings.Id, account.Id, settings.Revision);
         }
 
-        var session = await _sessionService.CreateAccountSessionAsync(httpContext, account);
+        var session = await _sessionService.CreateAccountSessionAsync(httpContext, account, SignInMethod.External);
+
+        // The switch to sign-in off deletes the accounts it finds once its mode is saved. A sign-in that
+        // reads sign-in still on here saved before that delete, which removes it; one that reads it off
+        // takes its own rows back out, an owner's account included, since none may exist with sign-in off.
+        if (!setupStartedWithSignInOff && !_accessService.IsAuthenticationEnabled())
+        {
+            await _sessionService.RevokeSessionAsync(session.Session.Id);
+            if (accountCreated)
+            {
+                context.UserAccounts.Remove(account);
+                await context.SaveChangesAsync();
+                _accessService.ForgetAccounts([account.Id]);
+            }
+            await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
+            return null;
+        }
 
         // An open Users page loads its accounts and sessions once, as the password sign-in's
         // broadcast assumes.
@@ -231,17 +250,27 @@ public sealed class ExternalSignInService
         catch
         {
             // The account session already exists; without its cookie no browser could ever use or end it.
-            await CancelAsync(signIn);
+            await CancelAfterFailureAsync(signIn);
             throw;
         }
     }
 
     /// <summary>
-    /// Ends the browser's held account or administrator session once the new cookie is set.
+    /// Ends the browser's held account or administrator session, the last step before the new cookie is set, so a
+    /// sign-in that fails here leaves the browser on the session it held.
     /// </summary>
-    public async Task EndReplacedSessionAsync(UserSession? held, HttpContext httpContext)
+    public async Task EndReplacedSessionAsync(UserSession? held, HttpContext httpContext, ExternalSignInResult signIn)
     {
-        await _sessionService.EndReplacedSessionAsync(held, httpContext.RequestServices);
+        try
+        {
+            await _sessionService.EndReplacedSessionAsync(held, httpContext.RequestServices);
+        }
+        catch
+        {
+            // The account session already exists; without its cookie no browser could ever use or end it.
+            await CancelAfterFailureAsync(signIn);
+            throw;
+        }
     }
 
     public async Task CancelAsync(ExternalSignInResult signIn)
@@ -270,6 +299,22 @@ public sealed class ExternalSignInService
         await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
     }
 
+    /// <summary>
+    /// Takes the sign-in back out after a later step failed or refused it. A failure here is logged, not thrown, so the
+    /// caller rethrows the step's own failure, which is what it answers the browser from.
+    /// </summary>
+    private async Task CancelAfterFailureAsync(ExternalSignInResult signIn)
+    {
+        try
+        {
+            await CancelAsync(signIn);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not take back external sign-in session {SessionId} after a failed step", signIn.SessionId);
+        }
+    }
+
     public async Task<IDisposable> EnterSetupAsync(CancellationToken cancellationToken)
     {
         await _setupLock.WaitAsync(cancellationToken);
@@ -287,7 +332,7 @@ public sealed class ExternalSignInService
         {
             if (signIn is not null)
             {
-                await CancelAsync(signIn);
+                await CancelAfterFailureAsync(signIn);
             }
             throw;
         }
@@ -296,7 +341,7 @@ public sealed class ExternalSignInService
         {
             if (signIn is not null)
             {
-                await CancelAsync(signIn);
+                await CancelAfterFailureAsync(signIn);
             }
             return false;
         }
@@ -316,6 +361,21 @@ public sealed class ExternalSignInService
         if (await _sessionService.RetireSharedAdminSessionAsync() is { } retired)
             await PrefillDaemonServiceBase.TerminateGuestSessionsAsync(PrefillDaemonServiceBase.ResolveAllDaemons(httpContext.RequestServices),
                 retired, "Shared session retired", PrefillDaemonServiceBase.AccessEndedReasonKey, retired.ToString());
+    }
+
+    /// <summary>Ends the sessions the mode a test sign-in just saved refuses.</summary>
+    public async Task<int> EndSessionsTheModeRefusesAsync(HttpContext httpContext, ExternalSignInResult signIn)
+    {
+        try
+        {
+            return await _sessionService.EndSessionsTheModeRefusesAsync(_accessService, httpContext.RequestServices, keepSessionId: null);
+        }
+        catch
+        {
+            // The account session already exists; without its cookie no browser could ever use or end it.
+            await CancelAfterFailureAsync(signIn);
+            throw;
+        }
     }
 
     private static string Username(string issuer, string subject)

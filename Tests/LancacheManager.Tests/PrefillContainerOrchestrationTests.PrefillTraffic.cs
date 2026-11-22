@@ -33,7 +33,6 @@ public sealed partial class PrefillContainerOrchestrationTests
         var daemon = new TestSteamDaemon(
             MakeDeps(database.Factory, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)), gateway);
         await daemon.StartAsync(CancellationToken.None);
-        var since = DateTime.UtcNow.AddMinutes(-1);
 
         var session = SessionsOf(daemon).Values.Single(s => s.IsPersistent);
         var client = (RunClient)(object)DispatchProxy.Create<IDaemonClient, RunClient>();
@@ -69,7 +68,7 @@ public sealed partial class PrefillContainerOrchestrationTests
                 new Download { Service = "steam", ClientIp = "10.0.0.1", StartTimeUtc = now, EndTimeUtc = now.AddMinutes(1), CacheMissBytes = 100 });
             await seed.SaveChangesAsync();
         }
-        await sessionService.MarkPrefillRowsAsync(since, "default", DateTime.UtcNow, CancellationToken.None);
+        await sessionService.MarkPrefillRowsAsync("default", DateTime.UtcNow, null, new Dictionary<Guid, string>(), CancellationToken.None);
 
         await using var read = new AppDbContext(database.Options);
         var runs = await read.PrefillRuns.AsNoTracking()

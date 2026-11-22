@@ -92,14 +92,17 @@ struct RepairTarget {
     game_name: Option<String>,
     #[serde(default)]
     service: Option<String>,
+    /// The named game's key (product code, patchline or product id), or the Epic game's app id.
+    #[serde(default)]
+    game_key: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum TargetSelector {
     Bulk,
     Steam { app_id: u32, depot_ids: Vec<u32> },
-    Epic { game: String },
-    Named { game: String, service: String },
+    Epic { app_id: String },
+    Named { key: String, service: String },
     Service { service: String },
 }
 
@@ -111,52 +114,63 @@ impl TargetSelector {
         let epic = nonempty(target.epic_game);
         let game = nonempty(target.game_name);
         let service = nonempty(target.service);
+        let key = nonempty(target.game_key);
 
-        match (target.steam_app_id, epic, game, service) {
-            (Some(app_id), None, None, None) => Ok(Self::Steam {
+        // The title only names the target's kind: the server's half of the repair selects Epic
+        // and named games by key, so a renamed game and a second edition sharing its title
+        // resolve the same way on both sides.
+        match (target.steam_app_id, epic, game, service, key) {
+            (Some(app_id), None, None, None, None) => Ok(Self::Steam {
                 app_id,
                 depot_ids: target.steam_depot_ids,
             }),
-            (None, Some(game), None, None) if target.steam_depot_ids.is_empty() => {
-                Ok(Self::Epic { game })
+            (None, Some(_), None, None, Some(app_id)) if target.steam_depot_ids.is_empty() => {
+                Ok(Self::Epic { app_id })
             }
-            (None, None, Some(game), Some(service)) if target.steam_depot_ids.is_empty() => {
-                Ok(Self::Named { game, service })
+            (None, None, Some(_), Some(service), Some(key))
+                if target.steam_depot_ids.is_empty() =>
+            {
+                Ok(Self::Named { key, service })
             }
-            (None, None, None, Some(service)) if target.steam_depot_ids.is_empty() => {
+            (None, None, None, Some(service), None) if target.steam_depot_ids.is_empty() => {
                 Ok(Self::Service { service })
             }
-            _ => anyhow::bail!("repair target has an empty, mixed, or depot-only selector"),
+            _ => {
+                anyhow::bail!("repair target has an empty, mixed, keyless, or depot-only selector")
+            }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
     fn matches(
         &self,
-        game_app_id: Option<i64>,
+        steam_app_id: Option<i64>,
         depot_id: Option<i64>,
         epic_app_id: Option<&str>,
-        game_name: Option<&str>,
+        named_key: Option<&str>,
         service: Option<&str>,
     ) -> bool {
         match self {
             Self::Bulk => true,
             Self::Steam { app_id, depot_ids } => {
-                game_app_id == Some(i64::from(*app_id))
+                steam_app_id == Some(i64::from(*app_id))
                     || depot_id.is_some_and(|value| {
                         u32::try_from(value)
                             .ok()
                             .is_some_and(|value| depot_ids.contains(&value))
                     })
             }
-            Self::Epic { game } => epic_app_id.is_some() && game_name == Some(game.as_str()),
+            Self::Epic { app_id } => {
+                epic_app_id == Some(app_id.as_str())
+                    && service.is_some_and(|value| value.eq_ignore_ascii_case("epicgames"))
+            }
             Self::Named {
-                game,
+                key,
                 service: target_service,
             } => {
-                game_app_id.is_none()
+                steam_app_id.is_none()
                     && epic_app_id.is_none()
-                    && game_name == Some(game.as_str())
+                    && named_key == Some(key.as_str())
                     && service.is_some_and(|value| value.eq_ignore_ascii_case(target_service))
             }
             Self::Service {
@@ -320,8 +334,8 @@ enum DownloadAction {
 struct DownloadIdentity {
     datasource: Option<String>,
     service: Option<String>,
-    game_name: Option<String>,
-    game_app_id: Option<i64>,
+    named_key: Option<String>,
+    steam_app_id: Option<i64>,
     depot_id: Option<i64>,
     epic_app_id: Option<String>,
 }
@@ -615,6 +629,32 @@ async fn run_scan(
         0,
     )?;
 
+    let repair = match repair_path {
+        Some(repair_path) => {
+            let operation_id = operation_id.context("--repair requires --operation-id")?;
+            let (original_id, sources, selected_target) = read_repair(Path::new(repair_path))?;
+            if original_id == operation_id {
+                anyhow::bail!(
+                    "repair document operation ID must differ from the scan checkpoint operation ID"
+                );
+            }
+            Some((original_id, sources, selected_target))
+        }
+        None => None,
+    };
+
+    // The scan's evidence is the file list built next. A row written after this point is judged
+    // by the next scan, and an eviction is dated when the list was taken, never later (the child
+    // runs on the API host, so the eviction time and CachedAtUtc come from one clock even with a
+    // remote database).
+    let pool = db::create_pool().await?;
+    let index_built_at = chrono::Utc::now();
+    let newest_download_id: i64 =
+        sqlx::query_scalar(r#"SELECT COALESCE(MAX("Id"), 0) FROM "Downloads""#)
+            .fetch_one(&pool)
+            .await
+            .context("Failed to read the newest download id")?;
+
     // Step 2: Build HashSet of all files on disk across all cache directories
     let file_scan_span = FILE_SCAN_PROGRESS_END - FILE_SCAN_PROGRESS_START;
     let mut report_file_count = |files_found| {
@@ -637,14 +677,7 @@ async fn run_scan(
     let normal_roots;
     let repair_index;
     let target;
-    if let Some(repair_path) = repair_path {
-        let operation_id = operation_id.context("--repair requires --operation-id")?;
-        let (original_id, sources, selected_target) = read_repair(Path::new(repair_path))?;
-        if original_id == operation_id {
-            anyhow::bail!(
-                "repair document operation ID must differ from the scan checkpoint operation ID"
-            );
-        }
+    if let Some((original_id, sources, selected_target)) = repair {
         repair_index = Some(cache_eviction_paths::collect_files_for_repair(
             &datasources,
             &sources,
@@ -698,8 +731,7 @@ async fn run_scan(
         datasources.len()
     );
 
-    // Step 3: Connect to database
-    let pool = db::create_pool().await?;
+    // Step 3: Record the checkpoint
     if let Some(operation_id) = operation_id {
         ensure_checkpoint(&pool, operation_id).await?;
     }
@@ -750,17 +782,19 @@ async fn run_scan(
             r#"
             SELECT "Id" as download_id, "IsEvicted" as is_evicted,
                    "CacheHitBytes" as cache_hit_bytes, "CacheMissBytes" as cache_miss_bytes,
-                   "Datasource" as datasource, "Service" as service, "GameName" as game_name,
-                   "GameAppId" as game_app_id, "DepotId" as depot_id,
+                   "Datasource" as datasource, "Service" as service,
+                   COALESCE("BattleNetAppId", "RiotAppId", "XboxAppId") as named_key,
+                   "SteamAppId" as steam_app_id, "DepotId" as depot_id,
                    "EpicAppId" as epic_app_id
             FROM "Downloads"
-            WHERE "IsActive" = false AND "Id" > $1
+            WHERE "IsActive" = false AND "Id" > $1 AND "Id" <= $3
             ORDER BY "Id"
             LIMIT $2
             "#,
         )
         .bind(last_processed_id)
         .bind(batch_size)
+        .bind(newest_download_id)
         .fetch_all(&pool)
         .await
         .with_context(|| "Failed to fetch downloads")?;
@@ -793,8 +827,8 @@ async fn run_scan(
                     DownloadIdentity {
                         datasource: row.get("datasource"),
                         service: row.get("service"),
-                        game_name: row.get("game_name"),
-                        game_app_id: row.get("game_app_id"),
+                        named_key: row.get("named_key"),
+                        steam_app_id: row.get("steam_app_id"),
                         depot_id: row.get("depot_id"),
                         epic_app_id: row.get("epic_app_id"),
                     },
@@ -929,10 +963,10 @@ async fn run_scan(
             let origins: &[Option<String>] = summary.map(|s| s.origins.as_slice()).unwrap_or(&[]);
             if let Some(repair) = repair_index.as_ref() {
                 if !target.matches(
-                    identity.game_app_id,
+                    identity.steam_app_id,
                     identity.depot_id,
                     identity.epic_app_id.as_deref(),
-                    identity.game_name.as_deref(),
+                    identity.named_key.as_deref(),
                     identity.service.as_deref(),
                 ) || !repair.intersects(identity.datasource.as_deref(), origins)
                 {
@@ -1034,7 +1068,8 @@ async fn run_scan(
                         })?;
                     rows.push((*download_id, hit_bytes, miss_bytes));
                 }
-                let changed = evict_unchanged_downloads_tx(&mut tx, &rows).await? as usize;
+                let changed =
+                    evict_unchanged_downloads_tx(&mut tx, &rows, index_built_at).await? as usize;
                 page_evicted = changed;
                 if changed < rows.len() {
                     eprintln!(
@@ -1167,10 +1202,12 @@ async fn run_scan(
 /// Marks rows evicted only when they are still the rows the scan judged: inactive, with the
 /// byte totals it read with the page. An ingest pass that continued one of them since the page
 /// read changed its totals or made it active, so it waits for the next scan instead of being
-/// hidden (or, in remove mode, deleted with its log entries) on old evidence.
+/// hidden (or, in remove mode, deleted with its log entries) on old evidence. `evicted_at` is
+/// when the scan took its file list: an eviction counts only against records made before it.
 async fn evict_unchanged_downloads_tx(
     tx: &mut Transaction<'_, Postgres>,
     rows: &[(i64, i64, i64)],
+    evicted_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<u64> {
     let ids: Vec<i64> = rows.iter().map(|(id, _, _)| *id).collect();
     let hits: Vec<i64> = rows.iter().map(|(_, hit, _)| *hit).collect();
@@ -1178,7 +1215,7 @@ async fn evict_unchanged_downloads_tx(
     let result = sqlx::query(
         r#"
         UPDATE "Downloads" d
-        SET "IsEvicted" = true
+        SET "IsEvicted" = true, "EvictedAtUtc" = $4::timestamptz
         FROM UNNEST($1::bigint[], $2::bigint[], $3::bigint[]) AS u(id, hit, miss)
         WHERE d."Id" = u.id
           AND d."CacheHitBytes" = u.hit
@@ -1190,6 +1227,7 @@ async fn evict_unchanged_downloads_tx(
     .bind(ids)
     .bind(hits)
     .bind(misses)
+    .bind(evicted_at)
     .execute(&mut **tx)
     .await
     .context("Failed to mark unchanged downloads evicted")?;
@@ -1373,10 +1411,11 @@ mod tests {
     use super::{
         cache_eviction_paths, classify_download, classify_unverifiable, classify_verifiable,
         datasource_slice_sizes, evict_unchanged_downloads_tx, read_repair, run_scan,
-        update_checkpoint_tx, Args,
+        update_checkpoint_tx, update_download_eviction_state_tx, Args,
         DatasourceConfig, DownloadAction, RepairTarget, ScanResult, TargetSelector,
         UnverifiableAction, VerifiableAction,
     };
+    use chrono::TimeZone;
     use clap::Parser;
     use lancache_processor::cache_repair;
     use lancache_processor::cache_utils;
@@ -1591,6 +1630,7 @@ mod tests {
                 epic_game: None,
                 game_name: None,
                 service: None,
+                game_key: None,
             }))
             .unwrap(),
             TargetSelector::Steam {
@@ -1605,10 +1645,11 @@ mod tests {
                 epic_game: Some("Fortnite".to_string()),
                 game_name: None,
                 service: None,
+                game_key: Some("catalog-id".to_string()),
             }))
             .unwrap(),
             TargetSelector::Epic {
-                game: "Fortnite".to_string()
+                app_id: "catalog-id".to_string()
             }
         );
         assert_eq!(
@@ -1617,12 +1658,13 @@ mod tests {
                 steam_depot_ids: vec![],
                 epic_game: None,
                 game_name: Some("Diablo IV".to_string()),
-                service: Some("battlenet".to_string()),
+                service: Some("blizzard".to_string()),
+                game_key: Some("fen".to_string()),
             }))
             .unwrap(),
             TargetSelector::Named {
-                game: "Diablo IV".to_string(),
-                service: "battlenet".to_string()
+                key: "fen".to_string(),
+                service: "blizzard".to_string()
             }
         );
         assert_eq!(
@@ -1632,6 +1674,7 @@ mod tests {
                 epic_game: None,
                 game_name: None,
                 service: Some("steam".to_string()),
+                game_key: None,
             }))
             .unwrap(),
             TargetSelector::Service {
@@ -1646,6 +1689,7 @@ mod tests {
                 epic_game: None,
                 game_name: None,
                 service: None,
+                game_key: None,
             },
             RepairTarget {
                 steam_app_id: None,
@@ -1653,6 +1697,7 @@ mod tests {
                 epic_game: None,
                 game_name: None,
                 service: None,
+                game_key: None,
             },
             RepairTarget {
                 steam_app_id: Some(440),
@@ -1660,6 +1705,7 @@ mod tests {
                 epic_game: Some("Fortnite".to_string()),
                 game_name: None,
                 service: None,
+                game_key: None,
             },
             RepairTarget {
                 steam_app_id: None,
@@ -1667,6 +1713,23 @@ mod tests {
                 epic_game: None,
                 game_name: Some("Diablo IV".to_string()),
                 service: None,
+                game_key: Some("fen".to_string()),
+            },
+            RepairTarget {
+                steam_app_id: None,
+                steam_depot_ids: vec![],
+                epic_game: Some("Fortnite".to_string()),
+                game_name: None,
+                service: None,
+                game_key: None,
+            },
+            RepairTarget {
+                steam_app_id: None,
+                steam_depot_ids: vec![],
+                epic_game: None,
+                game_name: Some("Diablo IV".to_string()),
+                service: Some("blizzard".to_string()),
+                game_key: Some(" ".to_string()),
             },
         ] {
             assert!(TargetSelector::from_target(Some(invalid)).is_err());
@@ -1674,26 +1737,43 @@ mod tests {
     }
 
     #[test]
-    fn epic_target_uses_game_name_and_nonnull_epic_identity() {
+    fn repair_documents_the_server_writes_parse_for_every_target_kind() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/repair-documents");
+        let (_, _, steam) = read_repair(&fixtures.join("steam.json")).unwrap();
+        let (_, _, epic) = read_repair(&fixtures.join("epic.json")).unwrap();
+        let (_, _, named) = read_repair(&fixtures.join("named.json")).unwrap();
+        let (_, _, service) = read_repair(&fixtures.join("service.json")).unwrap();
+
+        assert!(matches!(steam, TargetSelector::Steam { .. }));
+        assert!(matches!(epic, TargetSelector::Epic { .. }));
+        assert!(matches!(named, TargetSelector::Named { .. }));
+        assert!(matches!(service, TargetSelector::Service { .. }));
+    }
+
+    #[test]
+    fn epic_target_uses_its_app_id_on_epic_rows() {
         let target = TargetSelector::Epic {
-            game: "Fortnite".to_string(),
+            app_id: "catalog-id".to_string(),
         };
 
-        assert!(target.matches(
-            None,
-            None,
-            Some("catalog-slug"),
-            Some("Fortnite"),
-            Some("epic")
-        ));
-        assert!(!target.matches(
-            None,
-            None,
-            Some("Fortnite"),
-            Some("Different Game"),
-            Some("epic")
-        ));
-        assert!(!target.matches(None, None, None, Some("Fortnite"), Some("epic")));
+        assert!(target.matches(None, None, Some("catalog-id"), None, Some("epicgames")));
+        assert!(!target.matches(None, None, Some("other-id"), None, Some("epicgames")));
+        assert!(!target.matches(None, None, None, None, Some("epicgames")));
+        assert!(!target.matches(None, None, Some("catalog-id"), None, Some("steam")));
+    }
+
+    #[test]
+    fn named_target_uses_its_key_and_service() {
+        let target = TargetSelector::Named {
+            key: "9N1".to_string(),
+            service: "xbox".to_string(),
+        };
+
+        assert!(target.matches(None, None, None, Some("9N1"), Some("Xbox")));
+        assert!(!target.matches(None, None, None, Some("9N2"), Some("xbox")));
+        assert!(!target.matches(None, None, None, Some("9N1"), Some("blizzard")));
+        assert!(!target.matches(Some(1), None, None, Some("9N1"), Some("xbox")));
     }
 
     #[test]
@@ -1703,19 +1783,13 @@ mod tests {
             depot_ids: vec![42],
         };
 
-        assert!(target.matches(
-            Some(i64::from(u32::MAX)),
-            None,
-            None,
-            Some("Steam Game"),
-            Some("steam")
-        ));
-        assert!(target.matches(None, Some(42), None, Some("Steam Game"), Some("steam")));
+        assert!(target.matches(Some(i64::from(u32::MAX)), None, None, None, Some("steam")));
+        assert!(target.matches(None, Some(42), None, None, Some("steam")));
         assert!(!target.matches(
             Some(i64::from(u32::MAX) + 1),
             Some(-1),
             None,
-            Some("Steam Game"),
+            None,
             Some("steam")
         ));
     }
@@ -1764,7 +1838,8 @@ mod tests {
                 "CacheHitBytes" bigint NOT NULL,
                 "CacheMissBytes" bigint NOT NULL,
                 "IsActive" boolean NOT NULL,
-                "IsEvicted" boolean NOT NULL
+                "IsEvicted" boolean NOT NULL,
+                "EvictedAtUtc" timestamptz NULL
             )
             "#
         ))
@@ -1822,7 +1897,7 @@ mod tests {
             .execute(&mut *tx)
             .await
             .expect("select isolated test schema");
-        let changed = evict_unchanged_downloads_tx(&mut tx, &judged)
+        let changed = evict_unchanged_downloads_tx(&mut tx, &judged, eviction_time())
             .await
             .expect("mark unchanged downloads");
         tx.commit()
@@ -1845,6 +1920,243 @@ mod tests {
 
         assert_eq!(changed, 1);
         assert_eq!(rows, vec![(1, true), (2, false), (3, false)]);
+    }
+
+    /// Fixed eviction time the transaction-level tests pass in.
+    fn eviction_time() -> chrono::DateTime<chrono::Utc> {
+        chrono::Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()
+    }
+
+    async fn create_eviction_time_fixture(pool: &PgPool, schema: &str) {
+        sqlx::query(&format!(
+            r#"
+            CREATE TABLE "{schema}"."Downloads" (
+                "Id" bigint PRIMARY KEY,
+                "CacheHitBytes" bigint NOT NULL,
+                "CacheMissBytes" bigint NOT NULL,
+                "IsActive" boolean NOT NULL,
+                "IsEvicted" boolean NOT NULL,
+                "EvictedAtUtc" timestamptz NULL
+            )
+            "#
+        ))
+        .execute(pool)
+        .await
+        .expect("create Downloads fixture");
+    }
+
+    async fn read_eviction_times(
+        pool: &PgPool,
+        schema: &str,
+    ) -> Vec<(i64, bool, Option<chrono::DateTime<chrono::Utc>>)> {
+        sqlx::query(&format!(
+            r#"SELECT "Id", "IsEvicted", "EvictedAtUtc" FROM "{schema}"."Downloads" ORDER BY "Id""#
+        ))
+        .fetch_all(pool)
+        .await
+        .expect("read eviction times")
+        .into_iter()
+        .map(|row| (row.get("Id"), row.get("IsEvicted"), row.get("EvictedAtUtc")))
+        .collect()
+    }
+
+    #[tokio::test]
+    async fn an_evicted_row_is_dated_with_the_time_passed_in() {
+        const TEST_NAME: &str = "an_evicted_row_is_dated_with_the_time_passed_in";
+        let Some((pool, schema)) = isolated_pool(TEST_NAME).await else {
+            return;
+        };
+        create_eviction_time_fixture(&pool, &schema).await;
+        sqlx::query(&format!(
+            r#"
+            INSERT INTO "{schema}"."Downloads"
+                ("Id", "CacheHitBytes", "CacheMissBytes", "IsActive", "IsEvicted")
+            VALUES (1, 10, 20, false, false), (2, 30, 40, false, false)
+            "#
+        ))
+        .execute(&pool)
+        .await
+        .expect("insert Downloads fixture");
+
+        let mut tx = pool.begin().await.expect("begin eviction transaction");
+        sqlx::query(&format!(r#"SET LOCAL search_path TO "{schema}""#))
+            .execute(&mut *tx)
+            .await
+            .expect("select isolated test schema");
+        let changed = evict_unchanged_downloads_tx(&mut tx, &[(1, 10, 20)], eviction_time())
+            .await
+            .expect("mark download evicted");
+        tx.commit().await.expect("commit eviction transaction");
+        let rows = read_eviction_times(&pool, &schema).await;
+        sqlx::query(&format!(r#"DROP SCHEMA "{schema}" CASCADE"#))
+            .execute(&pool)
+            .await
+            .expect("drop isolated test schema");
+
+        assert_eq!(changed, 1);
+        assert_eq!(
+            rows,
+            vec![(1, true, Some(eviction_time())), (2, false, None)]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_un_evicted_row_keeps_its_eviction_time() {
+        const TEST_NAME: &str = "an_un_evicted_row_keeps_its_eviction_time";
+        let Some((pool, schema)) = isolated_pool(TEST_NAME).await else {
+            return;
+        };
+        create_eviction_time_fixture(&pool, &schema).await;
+        sqlx::query(&format!(
+            r#"
+            INSERT INTO "{schema}"."Downloads"
+                ("Id", "CacheHitBytes", "CacheMissBytes", "IsActive", "IsEvicted", "EvictedAtUtc")
+            VALUES (1, 10, 20, false, true, $1)
+            "#
+        ))
+        .bind(eviction_time())
+        .execute(&pool)
+        .await
+        .expect("insert Downloads fixture");
+
+        let mut tx = pool.begin().await.expect("begin un-evict transaction");
+        sqlx::query(&format!(r#"SET LOCAL search_path TO "{schema}""#))
+            .execute(&mut *tx)
+            .await
+            .expect("select isolated test schema");
+        let changed = update_download_eviction_state_tx(&mut tx, &[(1, 10, 20)], false)
+            .await
+            .expect("un-evict download");
+        tx.commit().await.expect("commit un-evict transaction");
+        let rows = read_eviction_times(&pool, &schema).await;
+        sqlx::query(&format!(r#"DROP SCHEMA "{schema}" CASCADE"#))
+            .execute(&pool)
+            .await
+            .expect("drop isolated test schema");
+
+        assert_eq!(changed, 1);
+        assert_eq!(rows, vec![(1, false, Some(eviction_time()))]);
+    }
+
+    #[tokio::test]
+    async fn a_download_written_after_the_file_list_waits_for_the_next_scan() {
+        const TEST_NAME: &str = "a_download_written_after_the_file_list_waits_for_the_next_scan";
+        let Some((pool, schema)) = isolated_pool(TEST_NAME).await else {
+            return;
+        };
+        sqlx::raw_sql(&format!(
+            r#"
+            CREATE TABLE "{schema}"."Downloads" (
+                "Id" bigint PRIMARY KEY,
+                "IsEvicted" boolean NOT NULL,
+                "CacheHitBytes" bigint NOT NULL,
+                "CacheMissBytes" bigint NOT NULL,
+                "Datasource" text,
+                "Service" text,
+                "GameName" text,
+                "SteamAppId" bigint,
+                "DepotId" bigint,
+                "EpicAppId" text,
+                "BattleNetAppId" text,
+                "RiotAppId" text,
+                "XboxAppId" text,
+                "IsActive" boolean NOT NULL,
+                "EvictedAtUtc" timestamptz NULL
+            );
+            CREATE TABLE "{schema}"."LogEntries" (
+                "DownloadId" bigint NOT NULL,
+                "Service" text,
+                "Url" text,
+                "Datasource" text,
+                "BytesServed" bigint
+            );
+            CREATE TABLE "{schema}"."CheckpointRows" (
+                "OperationId" uuid PRIMARY KEY,
+                "Processed" integer NOT NULL,
+                "Evicted" integer NOT NULL,
+                "UnEvicted" integer NOT NULL,
+                "StartedAtUtc" timestamptz NOT NULL,
+                "FinalizedAtUtc" timestamptz NULL
+            );
+            "#
+        ))
+        .execute(&pool)
+        .await
+        .expect("create scan fixture tables");
+        // The scan reads its checkpoint after it has taken the file list and its id bound, and
+        // before it reads its first page. Reading the checkpoint through this view writes a new
+        // download, the way an ingest pass running beside the scan would.
+        sqlx::query(&format!(
+            r#"
+            CREATE FUNCTION "{schema}".write_concurrent_download() RETURNS boolean
+            LANGUAGE sql VOLATILE AS $$
+                INSERT INTO "{schema}"."Downloads"
+                    ("Id", "IsEvicted", "CacheHitBytes", "CacheMissBytes", "Datasource", "Service", "IsActive")
+                VALUES (2, false, 100, 0, 'default', 'steam', false)
+                ON CONFLICT ("Id") DO NOTHING;
+                SELECT true;
+            $$
+            "#
+        ))
+        .execute(&pool)
+        .await
+        .expect("create concurrent writer");
+        sqlx::query(&format!(
+            r#"CREATE VIEW "{schema}"."EvictionScanCheckpoints" AS
+               SELECT * FROM "{schema}"."CheckpointRows" WHERE "{schema}".write_concurrent_download()"#
+        ))
+        .execute(&pool)
+        .await
+        .expect("create checkpoint view");
+        sqlx::raw_sql(&format!(
+            r#"
+            INSERT INTO "{schema}"."Downloads"
+                ("Id", "IsEvicted", "CacheHitBytes", "CacheMissBytes", "Datasource", "Service", "IsActive")
+            VALUES (1, false, 100, 0, 'default', 'steam', false);
+            INSERT INTO "{schema}"."LogEntries" ("DownloadId", "Service", "Url", "Datasource", "BytesServed")
+            VALUES (1, 'steam', '/chunk/one', 'default', 10), (2, 'steam', '/chunk/two', 'default', 10);
+            "#
+        ))
+        .execute(&pool)
+        .await
+        .expect("seed scan fixture");
+        let operation_id = Uuid::new_v4();
+        sqlx::query(&format!(
+            r#"
+            INSERT INTO "{schema}"."CheckpointRows"
+                ("OperationId", "Processed", "Evicted", "UnEvicted", "StartedAtUtc")
+            VALUES ($1::uuid, 0, 0, 0, NOW())
+            "#
+        ))
+        .bind(operation_id.hyphenated().to_string())
+        .execute(&pool)
+        .await
+        .expect("seed checkpoint fixture");
+
+        let fixture = tempfile::tempdir().expect("create cache fixture");
+        let cache_root = fixture.path().join("cache");
+        cache_eviction_paths::create_cache_file(&cache_root);
+        let datasource_path = write_datasource_config(fixture.path(), &cache_root, "monolithic");
+        let operation_text = operation_id.to_string();
+        let result = run_scan_in_schema(&schema, &datasource_path, Some(&operation_text), None)
+            .await
+            .expect("run eviction scan beside a concurrent writer");
+        let rows: Vec<(i64, bool)> = sqlx::query(&format!(
+            r#"SELECT "Id", "IsEvicted" FROM "{schema}"."Downloads" ORDER BY "Id""#
+        ))
+        .fetch_all(&pool)
+        .await
+        .expect("read eviction results")
+        .into_iter()
+        .map(|row| (row.get("Id"), row.get("IsEvicted")))
+        .collect();
+        sqlx::query(&format!(r#"DROP SCHEMA "{schema}" CASCADE"#))
+            .execute(&pool)
+            .await
+            .expect("drop isolated test schema");
+
+        assert_eq!(result.processed, 1);
+        assert_eq!(rows, vec![(1, true), (2, false)]);
     }
 
     #[tokio::test]
@@ -1874,10 +2186,14 @@ mod tests {
                 "Datasource" text,
                 "Service" text,
                 "GameName" text,
-                "GameAppId" bigint,
+                "SteamAppId" bigint,
                 "DepotId" bigint,
                 "EpicAppId" text,
-                "IsActive" boolean NOT NULL
+                "BattleNetAppId" text,
+                "RiotAppId" text,
+                "XboxAppId" text,
+                "IsActive" boolean NOT NULL,
+                "EvictedAtUtc" timestamptz NULL
             )
             "#
         ))
@@ -1966,10 +2282,14 @@ mod tests {
                 "Datasource" text,
                 "Service" text,
                 "GameName" text,
-                "GameAppId" bigint,
+                "SteamAppId" bigint,
                 "DepotId" bigint,
                 "EpicAppId" text,
-                "IsActive" boolean NOT NULL
+                "BattleNetAppId" text,
+                "RiotAppId" text,
+                "XboxAppId" text,
+                "IsActive" boolean NOT NULL,
+                "EvictedAtUtc" timestamptz NULL
             )
             "#
         ))
@@ -2086,10 +2406,14 @@ mod tests {
                 "Datasource" text,
                 "Service" text,
                 "GameName" text,
-                "GameAppId" bigint,
+                "SteamAppId" bigint,
                 "DepotId" bigint,
                 "EpicAppId" text,
-                "IsActive" boolean NOT NULL
+                "BattleNetAppId" text,
+                "RiotAppId" text,
+                "XboxAppId" text,
+                "IsActive" boolean NOT NULL,
+                "EvictedAtUtc" timestamptz NULL
             )
             "#
         ))
@@ -2142,7 +2466,8 @@ mod tests {
                 "CacheHitBytes" bigint NOT NULL,
                 "CacheMissBytes" bigint NOT NULL,
                 "IsActive" boolean NOT NULL,
-                "IsEvicted" boolean NOT NULL
+                "IsEvicted" boolean NOT NULL,
+                "EvictedAtUtc" timestamptz NULL
             )
             "#
         ))
@@ -2193,7 +2518,7 @@ mod tests {
             .await
             .expect("select rollback schema");
         assert_eq!(
-            evict_unchanged_downloads_tx(&mut rollback, &judged)
+            evict_unchanged_downloads_tx(&mut rollback, &judged, eviction_time())
                 .await
                 .unwrap(),
             1
@@ -2222,7 +2547,7 @@ mod tests {
             .await
             .expect("select commit schema");
         assert_eq!(
-            evict_unchanged_downloads_tx(&mut committed, &judged)
+            evict_unchanged_downloads_tx(&mut committed, &judged, eviction_time())
                 .await
                 .unwrap(),
             1
@@ -2261,7 +2586,7 @@ mod tests {
             .execute(&mut *retry)
             .await
             .unwrap();
-        let repeated_transition = evict_unchanged_downloads_tx(&mut retry, &judged)
+        let repeated_transition = evict_unchanged_downloads_tx(&mut retry, &judged, eviction_time())
             .await
             .unwrap();
         update_checkpoint_tx(&mut retry, retry_id, 1, repeated_transition as usize, 0)
@@ -2295,7 +2620,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            evict_unchanged_downloads_tx(&mut missing, &judged)
+            evict_unchanged_downloads_tx(&mut missing, &judged, eviction_time())
                 .await
                 .unwrap(),
             1
@@ -2330,7 +2655,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            evict_unchanged_downloads_tx(&mut finalized, &judged)
+            evict_unchanged_downloads_tx(&mut finalized, &judged, eviction_time())
                 .await
                 .unwrap(),
             1

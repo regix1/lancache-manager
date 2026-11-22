@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
+import { attributesOf } from './source-contracts.mjs';
 
 /**
  * Closing a login modal has to stop the sign-in on the server, and finishing one must not. The
@@ -51,24 +52,6 @@ const initializerOf = (sourceFile, name) => {
   assert.ok(declarations[0].initializer, `${name} has no initializer`);
   return declarations[0].initializer.getText(sourceFile);
 };
-
-/** Every JSX element with the given tag, as a map of attribute name to source text. */
-const attributesOf = (sourceFile, tagName) =>
-  collect(
-    sourceFile,
-    (node) =>
-      (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) &&
-      node.tagName.getText(sourceFile) === tagName
-  ).map((node) =>
-    Object.fromEntries(
-      node.attributes.properties
-        .filter((attribute) => ts.isJsxAttribute(attribute))
-        .map((attribute) => [
-          attribute.name.getText(sourceFile),
-          attribute.initializer?.getText(sourceFile) ?? null
-        ])
-    )
-  );
 
 const closeHandler = initializerOf(steamModalFile, 'handleCloseModal');
 const submitHandler = initializerOf(steamModalFile, 'handleSubmit');

@@ -123,7 +123,8 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
       abortController.abort();
     }
     setLoading(false);
-    setError(null);
+    // The last failure is left for the next answer to replace: a retry starts here, and its click
+    // must not take the failure off the screen. The paths that end the form clear it themselves.
     setNeedsAuthorizationCode(false);
     setAuthorizationUrl('');
     setAuthorizationCode('');
@@ -137,6 +138,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
 
   const cancelPendingRequest = useCallback(() => {
     resetAuthForm();
+    setError(null);
   }, [resetAuthForm]);
 
   const cancelLogin = useCallback(() => {
@@ -156,6 +158,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
   useEffect(() => {
     formIdentityRef.current = identity;
     resetAuthForm();
+    setError(null);
     canceledAttemptRef.current = null;
     setStatus(null);
     setStatusIdentity(null);
@@ -170,16 +173,17 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identity, refreshStatus]);
 
-  const startLogin = useCallback(async () => {
+  // Resolves true once the start answered for this attempt; a failure reaches onError.
+  const startLogin = useCallback(async (): Promise<boolean> => {
     if (identityRef.current !== identity || !formCurrent || busyRef.current || attemptRef.current)
-      return;
+      return false;
     if (authStatus?.canSignIn !== true && authStatus?.canRecover !== true) {
       setError(
         accessUnavailable
           ? t('errors.integration.statusUnavailable')
           : t(getIntegrationReasonKey(authStatus?.ownershipReason))
       );
-      return;
+      return false;
     }
     resetAuthForm();
     const submittedAttempt = createUuid();
@@ -199,25 +203,28 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
         attemptId: submittedAttempt,
         recover: authStatus.canRecover === true
       });
-      if (!current()) return;
+      if (!current()) return false;
       attemptRef.current = response.attemptId;
       setAttemptId(response.attemptId);
       setLoginDeadline(Date.parse(response.expiresAtUtc));
       setAuthorizationUrl(response.authorizationUrl);
       setNeedsAuthorizationCode(true);
+      setError(null);
       setLoading(false);
+      return true;
     } catch (error) {
-      if (!current()) return;
+      if (!current()) return false;
       attemptRef.current = null;
       setAttemptId(null);
       if (error instanceof Error && error.name === 'AbortError') {
         setLoading(false);
-        return;
+        return false;
       }
       const message = getErrorMessage(error);
       setError(message);
       onError?.(message);
       setLoading(false);
+      return false;
     } finally {
       if (current()) {
         busyRef.current = false;
@@ -262,6 +269,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
           attemptRef.current = null;
           setAttemptId(null);
           setCodeAccepted(true);
+          setError(null);
           onSuccess?.();
           return true;
         }
@@ -334,9 +342,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
     const current = () => identityRef.current === identity && requestRef.current === request;
     busyRef.current = true;
 
-    // A fresh attempt starts here, so the last one's failure stops being the current answer. The
-    // other branch above reaches resetAuthForm through startLogin, which clears it there.
-    setError(null);
+    // The last attempt's failure stays on screen until this code is answered.
     setLoading(true);
     setMappingArmed(true);
     const controller = new AbortController();
@@ -353,6 +359,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
       attemptRef.current = null;
       setAttemptId(null);
       setCodeAccepted(true);
+      setError(null);
       onSuccess?.();
       return true;
     } catch (error) {
@@ -436,7 +443,9 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
     setAuthorizationCode,
     handleAuthenticate,
     resetAuthForm: () => {
-      if (identityRef.current === identity && attemptRef.current === attemptId) resetAuthForm();
+      if (identityRef.current !== identity || attemptRef.current !== attemptId) return;
+      resetAuthForm();
+      setError(null);
     },
     cancelPendingRequest: () => {
       if (identityRef.current === identity && attemptRef.current === attemptId)

@@ -26,7 +26,7 @@ public class DataMigrationController : ControllerBase
     /// per-pass rows again would count their bytes twice. A raw wsus or xboxlive row matches a row
     /// already renamed to xbox.
     /// </summary>
-    internal const string ImportCoveredRowSql = "SELECT COUNT(*) FROM \"Downloads\" WHERE \"Id\" <= @existingMaxId AND \"ClientIp\" = @clientIp AND lower(\"Datasource\") = lower(@datasource) AND \"DepotId\" IS NOT DISTINCT FROM @depotId AND (\"DepotId\" IS NOT NULL OR \"GameAppId\" IS NOT DISTINCT FROM @gameAppId) AND (lower(\"Service\") = lower(@service) OR (lower(@service) IN ('wsus', 'xboxlive') AND \"Service\" = 'xbox')) AND \"StartTimeUtc\" <= @startTimeUtc AND \"EndTimeUtc\" >= @endTimeUtc";
+    internal const string ImportCoveredRowSql = "SELECT COUNT(*) FROM \"Downloads\" WHERE \"Id\" <= @existingMaxId AND \"ClientIp\" = @clientIp AND lower(\"Datasource\") = lower(@datasource) AND \"DepotId\" IS NOT DISTINCT FROM @depotId AND (\"DepotId\" IS NOT NULL OR \"SteamAppId\" IS NOT DISTINCT FROM @steamAppId) AND (lower(\"Service\") = lower(@service) OR (lower(@service) IN ('wsus', 'xboxlive') AND \"Service\" = 'xbox')) AND \"StartTimeUtc\" <= @startTimeUtc AND \"EndTimeUtc\" >= @endTimeUtc";
 
     internal Func<Task>? BatchCommitted { get; init; }
 
@@ -196,6 +196,14 @@ public class DataMigrationController : ControllerBase
                 errors: recordsErrors,
                 message: $"Found {totalRecords:N0} records to import");
 
+            // The source may be an older install, whose Steam app id column has the name it had before.
+            string sourceSteamAppIdColumn;
+            using (var columnCmd = sourceConn.CreateCommand())
+            {
+                columnCmd.CommandText = "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name='Downloads' AND column_name='SteamAppId'";
+                sourceSteamAppIdColumn = await columnCmd.ExecuteScalarAsync() == null ? "GameAppId" : "SteamAppId";
+            }
+
             // Read and insert in batches
             var offset = 0;
             while (true)
@@ -205,9 +213,9 @@ public class DataMigrationController : ControllerBase
 
                 // Read batch from source
                 using var readCmd = sourceConn.CreateCommand();
-                readCmd.CommandText = @"
+                readCmd.CommandText = $@"
                     SELECT ""Service"", ""ClientIp"", ""StartTimeUtc"", ""EndTimeUtc"",
-                           ""CacheHitBytes"", ""CacheMissBytes"", ""IsActive"", ""DepotId"", ""GameAppId"", ""Datasource""
+                           ""CacheHitBytes"", ""CacheMissBytes"", ""IsActive"", ""DepotId"", ""{sourceSteamAppIdColumn}"", ""Datasource""
                     FROM ""Downloads""
                     ORDER BY ""StartTimeUtc""
                     LIMIT @limit OFFSET @offset";
@@ -239,7 +247,7 @@ public class DataMigrationController : ControllerBase
                     var cacheMissBytes = reader.GetInt64(5);
                     var isActive = !reader.IsDBNull(6) && reader.GetBoolean(6);
                     var depotId = reader.IsDBNull(7) ? (long?)null : reader.GetInt64(7);
-                    var gameAppId = reader.IsDBNull(8) ? (long?)null : reader.GetInt64(8);
+                    var steamAppId = reader.IsDBNull(8) ? (long?)null : reader.GetInt64(8);
                     var datasource = reader.IsDBNull(9) ? "default" : reader.GetString(9);
 
                     try
@@ -268,7 +276,7 @@ public class DataMigrationController : ControllerBase
                                     UPDATE ""Downloads"" SET
                                         ""Service"" = @service, ""EndTimeUtc"" = @endTimeUtc,
                                         ""CacheHitBytes"" = @cacheHitBytes, ""CacheMissBytes"" = @cacheMissBytes,
-                                        ""IsActive"" = @isActive, ""DepotId"" = @depotId, ""GameAppId"" = @gameAppId, ""Datasource"" = @datasource
+                                        ""IsActive"" = @isActive, ""DepotId"" = @depotId, ""SteamAppId"" = @steamAppId, ""Datasource"" = @datasource
                                     WHERE ""ClientIp"" = @clientIp AND ""StartTimeUtc"" = @startTimeUtc
                                       AND ""EndTimeUtc"" <= @endTimeUtc
                                       AND ""CacheHitBytes"" <= @cacheHitBytes
@@ -279,7 +287,7 @@ public class DataMigrationController : ControllerBase
                                 updateCmd.Parameters.AddWithValue("@cacheMissBytes", cacheMissBytes);
                                 updateCmd.Parameters.AddWithValue("@isActive", isActive);
                                 updateCmd.Parameters.AddWithValue("@depotId", (object?)depotId ?? DBNull.Value);
-                                updateCmd.Parameters.AddWithValue("@gameAppId", (object?)gameAppId ?? DBNull.Value);
+                                updateCmd.Parameters.AddWithValue("@steamAppId", (object?)steamAppId ?? DBNull.Value);
                                 updateCmd.Parameters.AddWithValue("@datasource", datasource);
                                 updateCmd.Parameters.AddWithValue("@clientIp", clientIp);
                                 updateCmd.Parameters.AddWithValue("@startTimeUtc", startTimeUtc);
@@ -308,9 +316,9 @@ public class DataMigrationController : ControllerBase
                                     Value = (object?)depotId ?? DBNull.Value
                                 });
                             coveredCmd.Parameters.Add(
-                                new NpgsqlParameter("gameAppId", NpgsqlDbType.Bigint)
+                                new NpgsqlParameter("steamAppId", NpgsqlDbType.Bigint)
                                 {
-                                    Value = (object?)gameAppId ?? DBNull.Value
+                                    Value = (object?)steamAppId ?? DBNull.Value
                                 });
                             var covered = Convert.ToInt32(await coveredCmd.ExecuteScalarAsync()) > 0;
 
@@ -324,9 +332,9 @@ public class DataMigrationController : ControllerBase
                                 insertCmd.Transaction = transaction;
                                 insertCmd.CommandText = @"
                                     INSERT INTO ""Downloads"" (""Service"", ""ClientIp"", ""StartTimeUtc"", ""EndTimeUtc"",
-                                        ""CacheHitBytes"", ""CacheMissBytes"", ""IsActive"", ""DepotId"", ""GameAppId"", ""Datasource"")
+                                        ""CacheHitBytes"", ""CacheMissBytes"", ""IsActive"", ""DepotId"", ""SteamAppId"", ""Datasource"")
                                     VALUES (@service, @clientIp, @startTimeUtc, @endTimeUtc,
-                                        @cacheHitBytes, @cacheMissBytes, @isActive, @depotId, @gameAppId, @datasource)";
+                                        @cacheHitBytes, @cacheMissBytes, @isActive, @depotId, @steamAppId, @datasource)";
                                 insertCmd.Parameters.AddWithValue("@service", service);
                                 insertCmd.Parameters.AddWithValue("@clientIp", clientIp);
                                 insertCmd.Parameters.AddWithValue("@startTimeUtc", startTimeUtc);
@@ -335,7 +343,7 @@ public class DataMigrationController : ControllerBase
                                 insertCmd.Parameters.AddWithValue("@cacheMissBytes", cacheMissBytes);
                                 insertCmd.Parameters.AddWithValue("@isActive", isActive);
                                 insertCmd.Parameters.AddWithValue("@depotId", (object?)depotId ?? DBNull.Value);
-                                insertCmd.Parameters.AddWithValue("@gameAppId", (object?)gameAppId ?? DBNull.Value);
+                                insertCmd.Parameters.AddWithValue("@steamAppId", (object?)steamAppId ?? DBNull.Value);
                                 insertCmd.Parameters.AddWithValue("@datasource", datasource);
                                 await insertCmd.ExecuteNonQueryAsync();
                                 imported = true;

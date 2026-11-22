@@ -11,14 +11,16 @@ public partial class GameCacheDetectionService
     /// Runs the full claim over every datasource and counts the cache files no game or service
     /// claims (<paramref name="removeLimits"/> null), or deletes them within the remaining confirmed
     /// limits. A remove pass saves the remaining unmapped list from every datasource's report, and
-    /// clears it when the pass ends early after deleting files.
+    /// clears it when the pass ends early after deleting files. <paramref name="onFilesRemoved"/> runs
+    /// once a remove pass ends having deleted files, or may have, whether it returns or throws.
     /// </summary>
     internal async Task<UnmappedFilesPassResult> RunUnmappedFilesPassAsync(
         Guid operationId,
         UnmappedFilesLimits? removeLimits,
         long? downloadWatchStart,
         Func<double, string, IReadOnlyDictionary<string, object?>?, Task> onProgress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action? onFilesRemoved = null)
     {
         var operationsDir = _pathResolver.GetOperationsDirectory();
         var rustBinaryPath = _pathResolver.GetRustGameDetectorPath();
@@ -277,6 +279,7 @@ public partial class GameCacheDetectionService
         {
             // The run ended after files were deleted, so the saved list still names some of them.
             // It is cleared rather than kept, and the next full scan measures it again.
+            onFilesRemoved?.Invoke();
             try
             {
                 await SaveRemainingUnmappedAsync(null);
@@ -287,6 +290,11 @@ public partial class GameCacheDetectionService
                 _logger.LogError(saveError, "[UnmappedFiles] Could not clear the saved list after the pass failed");
             }
             throw;
+        }
+
+        if (removedFiles > 0)
+        {
+            onFilesRemoved?.Invoke();
         }
 
         if (removeLimits != null)

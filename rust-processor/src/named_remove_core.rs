@@ -1,18 +1,18 @@
-//! Shared logic for the name-keyed removal bins (`cache_blizzard_remove`,
+//! Shared logic for the named removal bins (`cache_blizzard_remove`,
 //! `cache_riot_remove`, `cache_xbox_remove`).
 //!
-//! A name-keyed game is a Download with NEITHER a Steam AppId NOR an Epic AppId,
-//! identified by `(Service, GameName)`. The three bins differ ONLY in which service
+//! A named game is a Download with NEITHER a Steam AppId NOR an Epic AppId,
+//! identified by `(Service, GameKey)`. The three bins differ ONLY in which service
 //! string they pin, so the entire body lives here and each bin is a three-line
 //! wrapper that calls [`run`] with its service.
 //!
 //! Cache-file deletion, the permission gate, and the final report (which names the
 //! URLs whose access.log lines the host removes) are all delegated to
 //! [`crate::removal_core`] (the tail shared with the Steam and Epic bins). This module
-//! owns only the name-keyed HEAD: the DB queries that map `(service, game_name)` to
+//! owns only the named HEAD: the DB queries that map `(service, game_key)` to
 //! URLs and the DB-row delete.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::Parser;
 use serde_json::json;
 use sqlx::PgPool;
@@ -26,7 +26,7 @@ use crate::db;
 use crate::progress_events::ProgressReporter;
 use crate::removal_core::{self, ProgressCadence, RemovalReport, RemovalStageKeys};
 
-/// Positional args for a name-keyed removal bin. The owning service is pinned by the
+/// Positional args for a named removal bin. The owning service is pinned by the
 /// wrapper (it is NOT a positional arg), so the contract matches the Epic bin:
 /// `log_dir cache_dir game_name output_json progress_json`.
 #[derive(clap::Parser, Debug)]
@@ -39,6 +39,10 @@ struct Args {
 
     /// Game name to remove (e.g., "Diablo IV")
     game_name: String,
+
+    /// Typed key of the game (product code, patchline or product id); it alone selects the rows.
+    #[arg(long)]
+    game_key: String,
 
     /// Path to output JSON report
     output_json: String,
@@ -64,11 +68,13 @@ struct Args {
     #[arg(long = "count-only")]
     count_only: bool,
 
-    /// Canonical datasource whose history may be deleted by a standalone run.
+    /// Accepted from the shared launch; this remover never deletes rows.
+    #[allow(dead_code)] // clap rejects an unknown flag, and every launch passes it
     #[arg(long)]
     datasource: Option<String>,
 
-    /// Keep database history for manager-coordinated multi-datasource removal.
+    /// Accepted from the shared launch; this remover never deletes rows.
+    #[allow(dead_code)] // clap rejects an unknown flag, and every launch passes it
     #[arg(long = "skip-db-delete")]
     skip_db_delete: bool,
 
@@ -77,10 +83,10 @@ struct Args {
     operation_id: Option<String>,
 }
 
-/// Name-keyed services reuse the Steam removal stage keys (`signalr.gameRemove.*`)
+/// Named services reuse the Steam removal stage keys (`signalr.gameRemove.*`)
 /// for every stage EXCEPT starting, matching the pre-consolidation
 /// `cache_named_game_remove` bin. Steam still owns `signalr.gameRemove.*` for
-/// starting (it has a real gameAppId); named services (blizzard/riot/xbox)
+/// starting (it has a real steamAppId); named services (blizzard/riot/xbox)
 /// have neither a Steam nor an Epic AppId, so they get the existing AppID-free
 /// `signalr.namedRemove.*` starting key. This family already exists in
 /// en.json/zh.json (mirrors `signalr.epicRemove.*` text) and is already computed by
@@ -93,13 +99,13 @@ const NAMED_STAGE_KEYS: RemovalStageKeys = RemovalStageKeys {
 };
 
 /// Stage key for the starting progress event. AppID-free — named games have no
-/// Steam/Epic AppId, so the template must not reference `{{gameAppId}}`.
+/// Steam/Epic AppId, so the template must not reference `{{steamAppId}}`.
 const NAMED_GAME_REMOVE_STARTING_KEY: &str = "signalr.namedRemove.starting";
 
 const NAMED_SWEEP_STAGE_KEY: &str = "signalr.gameRemove.cache.sweeping";
 
 /// Context for the starting progress event. Carries `gameName` and `service`, and
-/// deliberately never a `gameAppId` key — named games (blizzard/riot/xbox) don't have
+/// deliberately never a `steamAppId` key — named games (blizzard/riot/xbox) don't have
 /// one. Extracted as a pure fn so the shape is unit-testable without a live removal run.
 fn starting_context(game_name: &str, service: &str) -> serde_json::Value {
     json!({ "gameName": game_name, "service": service })
@@ -113,45 +119,38 @@ fn normalize_service(service: &str) -> String {
     service.to_lowercase()
 }
 
-/// Stop the logical removal when a bare-metal candidate could not prove its
-/// recipe-computed key. Keeping the access-log and database rows makes the skipped
-/// object discoverable for a corrected retry; deleting those rows would orphan it.
-/// The URL query: $1 = GameName, $2 = lowercased owning service. Gates identity on
-/// `LOWER(d."Service") = $2` (the Download side) and returns each row's own `le."Service"`
-/// (the cache-hash service) without constraining it. That last part is what lets an `xbox`
-/// identity return its `wsus`-tagged URLs, and it is why this query alone is enough.
+/// The URL query for a game the daemon keys: $1 = lowercased owning service, $2 = the key.
+/// A download matches when its key is the game's, so a renamed game is removed under every
+/// name and a second edition sharing the title keeps its rows. The key test sits inside the id
+/// and service gates.
 ///
-/// A second "fallback" query used to run after this one, selecting the same columns through
-/// `le."DownloadId" IN (SELECT "Id" FROM "Downloads" WHERE <the same four predicates>)`. It could
-/// never add a row: `Downloads."Id"` is the primary key, so the inner join above and that subquery
-/// select exactly the same log rows, and the DISTINCT is over `le` columns either way. Every
-/// Blizzard, Riot and Xbox removal paid for the table twice and merged the second result into the
-/// first, changing nothing. Its comment defended it against constraining `le."Service"` - which
-/// this query never did either.
-const PRIMARY_URL_QUERY: &str = "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"BytesServed\"
+/// Gates identity on `LOWER(d."Service") = $1` (the Download side) and returns each row's own
+/// `le."Service"` (the cache-hash service) without constraining it. That last part is what lets
+/// an `xbox` identity return its `wsus`-tagged URLs.
+const KEYED_URL_QUERY: &str = "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"BytesServed\"
          FROM \"LogEntries\" le
          INNER JOIN \"Downloads\" d ON le.\"DownloadId\" = d.\"Id\"
-         WHERE d.\"GameName\" = $1
-           AND d.\"GameAppId\" IS NULL
+         WHERE COALESCE(d.\"BattleNetAppId\", d.\"RiotAppId\", d.\"XboxAppId\") = $2
+           AND d.\"SteamAppId\" IS NULL
            AND d.\"EpicAppId\" IS NULL
-           AND LOWER(d.\"Service\") = $2
+           AND LOWER(d.\"Service\") = $1
            AND le.\"Url\" IS NOT NULL";
 
-/// Query the database for all URLs associated with a name-keyed game.
-/// Joins LogEntries with Downloads via DownloadId, scoped to the (Service, GameName)
-/// pair where the Download has neither a Steam AppId nor an Epic AppId.
+/// Query the database for all URLs associated with a named game.
+/// Joins LogEntries with Downloads via DownloadId, scoped to the game's key, where the Download
+/// has neither a Steam AppId nor an Epic AppId.
 /// Returns: HashMap<URL, (service_lowercase, max_bytes_served)>
 async fn get_named_game_urls_from_db(
     pool: &PgPool,
     service: &str,
     game_name: &str,
+    game_key: &str,
 ) -> Result<HashMap<String, (String, i64)>> {
     eprintln!("Querying database for named game URLs...");
 
-    // Primary join: URLs whose Download is the named game.
-    let rows = sqlx::query(PRIMARY_URL_QUERY)
-        .bind(game_name)
+    let rows = sqlx::query(KEYED_URL_QUERY)
         .bind(service)
+        .bind(game_key)
         .fetch_all(pool)
         .await?;
 
@@ -180,125 +179,12 @@ async fn get_named_game_urls_from_db(
     Ok(url_data)
 }
 
-/// Delete database records for the named game (LogEntries + Downloads), scoped to
-/// (Service, GameName) with NULL Steam/Epic ids.
-async fn delete_named_game_from_database(
-    pool: &PgPool,
-    service: &str,
-    game_name: &str,
-    datasource: &str,
-) -> Result<(u64, u64)> {
-    eprintln!(
-        "Deleting database records for named game '{}/{}'...",
-        service, game_name
-    );
-
-    let mut transaction = pool.begin().await?;
-    sqlx::query("LOCK TABLE \"Downloads\" IN SHARE ROW EXCLUSIVE MODE")
-        .execute(&mut *transaction)
-        .await?;
-    sqlx::query("LOCK TABLE \"LogEntries\" IN SHARE ROW EXCLUSIVE MODE")
-        .execute(&mut *transaction)
-        .await?;
-
-    let mismatched_child: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM \"LogEntries\" le
-             INNER JOIN \"Downloads\" d ON le.\"DownloadId\" = d.\"Id\"
-             WHERE d.\"GameName\" = $1 AND d.\"GameAppId\" IS NULL
-               AND d.\"EpicAppId\" IS NULL AND LOWER(d.\"Service\") = $2
-               AND d.\"Datasource\" = $3 AND le.\"Datasource\" <> $3
-         )",
-    )
-    .bind(game_name)
-    .bind(service)
-    .bind(datasource)
-    .fetch_one(&mut *transaction)
-    .await?;
-    if mismatched_child {
-        anyhow::bail!(
-            "selected named-game history has a differently attributed log entry for datasource '{}'",
-            datasource
-        )
-    }
-
-    let log_result = sqlx::query(
-        "DELETE FROM \"LogEntries\" le WHERE le.\"Datasource\" = $3 AND le.\"DownloadId\" IN (
-             SELECT \"Id\" FROM \"Downloads\"
-             WHERE \"GameName\" = $1
-               AND \"GameAppId\" IS NULL
-               AND \"EpicAppId\" IS NULL
-               AND LOWER(\"Service\") = $2
-               AND \"Datasource\" = $3
-         )",
-    )
-    .bind(game_name)
-    .bind(service)
-    .bind(datasource)
-    .execute(&mut *transaction)
-    .await?;
-    let log_entries_deleted = log_result.rows_affected();
-    eprintln!("  Deleted {} log entry records", log_entries_deleted);
-
-    // Now safe to delete the downloads
-    let downloads_result = sqlx::query(
-        "DELETE FROM \"Downloads\"
-         WHERE \"GameName\" = $1
-           AND \"GameAppId\" IS NULL
-           AND \"EpicAppId\" IS NULL
-           AND LOWER(\"Service\") = $2
-           AND \"Datasource\" = $3",
-    )
-    .bind(game_name)
-    .bind(service)
-    .bind(datasource)
-    .execute(&mut *transaction)
-    .await?;
-    let downloads_deleted = downloads_result.rows_affected();
-    eprintln!("  Deleted {} download records", downloads_deleted);
-
-    transaction.commit().await?;
-    Ok((log_entries_deleted, downloads_deleted))
-}
-
-async fn validate_named_game_selection(
-    pool: &PgPool,
-    service: &str,
-    game_name: &str,
-    datasource: &str,
-) -> Result<()> {
-    let mismatched_child: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM \"LogEntries\" le
-             INNER JOIN \"Downloads\" d ON le.\"DownloadId\" = d.\"Id\"
-             WHERE d.\"GameName\" = $1
-               AND LOWER(d.\"Service\") = $2
-               AND d.\"GameAppId\" IS NULL
-               AND d.\"EpicAppId\" IS NULL
-               AND d.\"Datasource\" = $3
-               AND le.\"Datasource\" <> $3
-         )",
-    )
-    .bind(game_name)
-    .bind(service)
-    .bind(datasource)
-    .fetch_one(pool)
-    .await?;
-    if mismatched_child {
-        anyhow::bail!(
-            "selected named-game history has a differently attributed log entry for datasource '{}'",
-            datasource
-        )
-    }
-    Ok(())
-}
-
-/// Entry point for the name-keyed removal bins. `service` is the lowercased owning
+/// Entry point for the named removal bins. `service` is the lowercased owning
 /// service ("blizzard", "riot", "xbox") pinned by the wrapper bin.
 ///
 /// The orchestration skeleton (arg parse → starting → empty-url early return →
-/// cache delete → cancel cleanup → dir cleanup → permission gate → DB delete →
-/// final report) follows the prior `cache_named_game_remove` `main`, with the
+/// cache delete → cancel cleanup → dir cleanup → permission gate → final report)
+/// follows the prior `cache_named_game_remove` `main`, with the
 /// cache delete / permission message delegated to `removal_core`. The host removes
 /// the report's `purge_urls` from access.log in its own locked step.
 pub async fn run(service: &str) -> Result<()> {
@@ -319,10 +205,6 @@ pub async fn run(service: &str) -> Result<()> {
     let progress_path = PathBuf::from(&args.progress_json);
     let reporter = ProgressReporter::new(args.progress);
 
-    if !args.count_only && !args.skip_db_delete && args.datasource.is_none() {
-        anyhow::bail!("--datasource is required when database deletion is enabled")
-    }
-
     // Whole removal routed through the single failure funnel: the wrapper bins
     // (cache_blizzard_remove / cache_riot_remove / cache_xbox_remove) just `await` this
     // function as their whole `main` body, so finish_or_exit here is what turns a
@@ -339,7 +221,7 @@ pub async fn run(service: &str) -> Result<()> {
 
         // Per-game Riot removal works the same on bare-metal as on monolithic: the game -> URL
         // mapping is materialized in the database at ingest (the CDN host names the game, the
-        // rows record its URLs), so removal targets that game's URLs by joining GameName -> URLs
+        // rows record its URLs), so removal targets that game's URLs by joining GameKey -> URLs
         // and computing the per-URL cache key. The cache key need not encode the host. Bundles
         // shared byte-for-byte across Riot titles are a rare content-dedup case that affects
         // monolithic identically; the bare-metal KEY-header verification only ever prevents a
@@ -385,11 +267,12 @@ pub async fn run(service: &str) -> Result<()> {
             0,
             0,
         )?;
-        let url_data = get_named_game_urls_from_db(&pool, &service, game_name).await?;
+        let url_data =
+            get_named_game_urls_from_db(&pool, &service, game_name, &args.game_key).await?;
 
         // A count run stops here. It walks the same list a removal would walk, reports how many of
-        // those files exist on disk, and returns before the cache sweep and the database delete
-        // below are reachable. A game with no URLs reports zero rather than taking the no-URL
+        // those files exist on disk, and returns before the cache sweep below is reachable. A
+        // game with no URLs reports zero rather than taking the no-URL
         // exit, so the confirmation always has a number.
         if args.count_only {
             let collection_progress = removal_core::CollectionProgress {
@@ -448,18 +331,6 @@ pub async fn run(service: &str) -> Result<()> {
             game_name
         );
 
-        if !args.skip_db_delete {
-            validate_named_game_selection(
-                &pool,
-                &service,
-                game_name,
-                args.datasource
-                    .as_deref()
-                    .context("datasource missing after validation")?,
-            )
-            .await?;
-        }
-
         // Steps 1-3 (cache delete, dir cleanup, verification gate, permission gate) are the
         // URL-scoped sequence shared with the Epic bin.
         let lifecycle = removal_core::RemovalLifecycleKeys {
@@ -491,18 +362,6 @@ pub async fn run(service: &str) -> Result<()> {
             // Cancellation confirmed during the cache sweep - partial dirs cleaned, exit 0.
             return Ok(());
         };
-
-        if !args.skip_db_delete {
-            delete_named_game_from_database(
-                &pool,
-                &service,
-                game_name,
-                args.datasource
-                    .as_deref()
-                    .context("datasource missing after validation")?,
-            )
-            .await?;
-        }
 
         // Write final report
         let report = RemovalReport::from_tail(game_name, &tail);
@@ -549,6 +408,8 @@ mod tests {
             "Diablo IV",
             "report.json",
             "progress.json",
+            "--game-key",
+            "fore",
         ];
         assert!(Args::try_parse_from(base).unwrap().operation_id.is_none());
         let mut supplied = base.to_vec();
@@ -575,17 +436,6 @@ mod tests {
         assert_eq!(normalize_service("XBOX"), "xbox");
     }
 
-    /// Primary query gates identity on the Download side (`LOWER(d."Service") = $2`) and selects
-    /// each log row's own `le."Service"` (the cache-hash service) without constraining it — this
-    /// is what lets an `xbox` identity return its `wsus`-tagged URLs.
-    #[test]
-    fn primary_query_gates_identity_on_download_service() {
-        assert!(PRIMARY_URL_QUERY.contains("LOWER(d.\"Service\") = $2"));
-        assert!(PRIMARY_URL_QUERY.contains("d.\"GameName\" = $1"));
-        assert!(PRIMARY_URL_QUERY.contains("d.\"GameAppId\" IS NULL"));
-        assert!(PRIMARY_URL_QUERY.contains("d.\"EpicAppId\" IS NULL"));
-    }
-
     /// Load-bearing, and it outlived the second query it was written for: constraining
     /// `le.Service` anywhere in this path makes Xbox removal (le.Service='wsus', identity 'xbox')
     /// return zero rows and leave cache and log behind. The query scopes on the Download side and
@@ -594,18 +444,59 @@ mod tests {
     fn url_query_does_not_constrain_log_entry_service() {
         // No predicate of the shape `LOWER(le."Service") = ...` anywhere in it.
         assert!(
-            !PRIMARY_URL_QUERY.contains("LOWER(le.\"Service\")"),
+            !KEYED_URL_QUERY.contains("LOWER(le.\"Service\")"),
             "the URL query must not constrain le.Service (breaks the Xbox wsus cache-service split)"
         );
         // Identity is gated on the Download side instead.
-        assert!(PRIMARY_URL_QUERY.contains("LOWER(d.\"Service\") = $2"));
+        assert!(KEYED_URL_QUERY.contains("LOWER(d.\"Service\") = $1"));
+    }
+
+    /// The keyed query matches a download by its key alone and keeps that test inside the id and
+    /// service gates so a game in another service (Steam included) never matches. No title takes
+    /// part, so a second edition sharing the title keeps its rows.
+    #[test]
+    fn keyed_query_matches_the_key_inside_the_gates() {
+        let key = "COALESCE(d.\"BattleNetAppId\", d.\"RiotAppId\", d.\"XboxAppId\")";
+        let key_clause = format!(
+            "WHERE {key} = $2\n           AND d.\"SteamAppId\" IS NULL\n           AND d.\"EpicAppId\" IS NULL\n           AND LOWER(d.\"Service\") = $1\n           AND le.\"Url\" IS NOT NULL"
+        );
+        assert!(KEYED_URL_QUERY.contains(&key_clause), "{KEYED_URL_QUERY}");
+        assert!(!KEYED_URL_QUERY.contains("\"GameName\""));
+        assert!(!KEYED_URL_QUERY.contains("ANY("));
+        assert!(!KEYED_URL_QUERY.contains("NOT EXISTS"));
+        assert!(!KEYED_URL_QUERY.contains("LOWER(le.\"Service\")"));
+        assert!(KEYED_URL_QUERY.starts_with(
+            "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"BytesServed\"\n         FROM \"LogEntries\" le\n         INNER JOIN \"Downloads\" d ON le.\"DownloadId\" = d.\"Id\""
+        ));
+    }
+
+    /// The key is the only selector the removal has, so a launch without one must fail to parse
+    /// instead of running against an empty selection.
+    #[test]
+    fn game_key_parses_from_the_launch() {
+        let base = [
+            "cache_named_remove",
+            "/logs",
+            "/cache",
+            "Overwatch 2",
+            "report.json",
+            "progress.json",
+        ];
+        assert!(
+            Args::try_parse_from(base).is_err(),
+            "a launch without --game-key must be refused"
+        );
+        let mut keyed = base.to_vec();
+        keyed.extend(["--game-key", "pro"]);
+        let keyed = Args::try_parse_from(keyed).unwrap();
+        assert_eq!(keyed.game_key, "pro");
     }
 
     /// The named-removal starting stage key must be the existing AppID-free
     /// `namedRemove.*` family (already used by GamesController's REST-side Started/Complete
     /// events and already present in en.json/zh.json), not the Steam
     /// `signalr.gameRemove.starting` key (which the i18n template hardcodes
-    /// `(AppID {{gameAppId}})` into — the placeholder bug this fix removes).
+    /// `(AppID {{steamAppId}})` into — the placeholder bug this fix removes).
     #[test]
     fn named_stage_keys_are_the_appid_free_family() {
         assert_eq!(
@@ -614,7 +505,7 @@ mod tests {
         );
     }
 
-    /// `starting_context` must carry `gameName` and must NEVER carry `gameAppId` — named
+    /// `starting_context` must carry `gameName` and must NEVER carry `steamAppId` — named
     /// games (blizzard/riot/xbox) have neither a Steam nor an Epic AppId.
     #[test]
     fn starting_context_has_game_name_and_no_game_app_id() {
@@ -628,8 +519,8 @@ mod tests {
             Some("blizzard")
         );
         assert!(
-            ctx.get("gameAppId").is_none(),
-            "named context must not carry gameAppId"
+            ctx.get("steamAppId").is_none(),
+            "named context must not carry steamAppId"
         );
     }
 }

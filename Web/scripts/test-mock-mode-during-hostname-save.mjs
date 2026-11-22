@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
-import { make, parseSource } from './transpile-module.mjs';
+import { heldPage, hookStore } from './component-hooks.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
+import { make } from './transpile-module.mjs';
 
 /**
  * The Clients section saves client-name lookup in two steps, each a POST followed by a full reverse
@@ -31,34 +32,6 @@ const SERVER_LOOKUP = {
   settings: SETTINGS
 };
 
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-const importedNames = parseSource(HOSTNAMES, typescript.ScriptKind.TSX)
-  .statements.filter(typescript.isImportDeclaration)
-  .flatMap((declaration) => {
-    const clause = declaration.importClause;
-    if (!clause || clause.isTypeOnly) return [];
-    const names = clause.name ? [clause.name.text] : [];
-    const bindings = clause.namedBindings;
-    if (bindings && typescript.isNamedImports(bindings))
-      names.push(
-        ...bindings.elements
-          .filter((element) => !element.isTypeOnly)
-          .map((element) => element.name.text)
-      );
-    return names;
-  });
-
-const turn = () => new Promise((resolve) => setImmediate(resolve));
-
-const changed = (previous, next) =>
-  !previous || !next || next.some((value, index) => !Object.is(value, previous[index]));
-
 /** A promise the test settles by hand. */
 const held = () => {
   let resolve;
@@ -77,48 +50,7 @@ const held = () => {
  *   hostname reads and the POSTs still out, a Settings toggle of mock mode and a wait for pending work.
  */
 const mountHostnames = () => {
-  const slots = [];
-  let cursor = 0;
-  let effects = [];
-  const hooks = {
-    useState: (initial) => {
-      const slot = (slots[cursor++] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => (slots[cursor++] ??= { current: initial }),
-    useMemo: (build, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!('value' in slot) || changed(slot.deps, deps)) {
-        slot.value = build();
-        slot.deps = deps;
-      }
-      return slot.value;
-    },
-    useCallback: (callback, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!slot.callback || changed(slot.deps, deps)) {
-        slot.callback = callback;
-        slot.deps = deps;
-      }
-      return slot.callback;
-    },
-    useEffect: (effect, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!slot.ran || changed(slot.deps, deps)) {
-        slot.ran = true;
-        slot.deps = deps;
-        effects.push({ slot, effect });
-      }
-    }
-  };
-  hooks.useLayoutEffect = hooks.useEffect;
+  const { hooks, draw, unmount } = hookStore();
 
   const reads = [];
   const saves = [];
@@ -129,7 +61,7 @@ const mountHostnames = () => {
   };
   const mock = { mockMode: false };
   const Hostnames = make(HOSTNAMES, 'ClientHostnameProvider', {
-    ...Object.fromEntries(importedNames.map((name) => [name, stub(name)])),
+    ...withStubs(HOSTNAMES, {}),
     React: { ...React, ...hooks },
     ...hooks,
     ApiService: {
@@ -145,22 +77,9 @@ const mountHostnames = () => {
     ClientHostnameContext: { Provider: stub('ClientHostnameContext') }
   });
 
-  const shown = () => {
-    cursor = 0;
-    effects = [];
-    const value = Hostnames({ children: null }).props.value;
-    for (const { slot, effect } of effects) {
-      if (typeof slot.cleanup === 'function') slot.cleanup();
-      slot.cleanup = effect();
-    }
-    return value;
-  };
-  const settle = async () => {
-    for (let draw = 0; draw < 6; draw += 1) {
-      await turn();
-      shown();
-    }
-  };
+  const shown = () => draw(() => Hostnames({ children: null })).props.value;
+  // The reads and saves here are held in lists of their own, so only the page's settle is shared.
+  const { settle } = heldPage(shown, unmount);
   return {
     shown,
     reads,

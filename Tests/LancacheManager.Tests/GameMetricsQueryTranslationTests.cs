@@ -71,13 +71,13 @@ public class GameMetricsQueryTranslationTests
         var sql = LancacheMetricsService.ExcludedClientsRemoved(context, NoHiddenClients, NoStatsExcludedClients)
             .ApplyClientFilters([], [], OnePrefillRule)
             .Where(d => (d.EpicAppId == null || d.EpicAppId == "")
-                && d.GameAppId != null
-                && d.GameAppId != 0)
-            .GroupBy(d => d.GameAppId)
+                && d.SteamAppId != null
+                && d.SteamAppId != 0)
+            .GroupBy(d => d.SteamAppId)
             .Select(g => new
             {
                 Service = g.Min(d => d.Service.ToLower()),
-                GameAppId = g.Key,
+                SteamAppId = g.Key,
                 GameName = g.Max(d => d.GameName),
                 TotalBytes = g.Sum(d => d.CacheHitBytes + d.CacheMissBytes),
                 HitBytes = g.Sum(d => d.CacheHitBytes),
@@ -101,7 +101,7 @@ public class GameMetricsQueryTranslationTests
         var sql = LancacheMetricsService.ExcludedClientsRemoved(context, NoHiddenClients, NoStatsExcludedClients)
             .ApplyClientFilters([], [], OnePrefillRule)
             .Where(d => (d.EpicAppId == null || d.EpicAppId == "")
-                && (d.GameAppId == null || d.GameAppId == 0)
+                && (d.SteamAppId == null || d.SteamAppId == 0)
                 && d.GameName != null
                 && d.GameName != "")
             .GroupBy(d => new { Service = d.Service.ToLower(), d.GameName })
@@ -187,12 +187,12 @@ public class GameMetricsQueryTranslationTests
         using var context = CreateContext();
 
         return LancacheMetricsService.ExcludedClientsRemoved(context, NoHiddenClients, NoStatsExcludedClients)
-            .Where(d => d.GameAppId != null && d.GameAppId != 0)
-            .GroupBy(d => d.GameAppId)
+            .Where(d => d.SteamAppId != null && d.SteamAppId != 0)
+            .GroupBy(d => d.SteamAppId)
             .Select(g => new
             {
                 Service = g.Min(d => d.Service.ToLower()),
-                GameAppId = g.Key,
+                SteamAppId = g.Key,
                 GameName = g.Max(d => d.GameName)
             })
             .ToQueryString();
@@ -211,12 +211,12 @@ public class GameMetricsQueryTranslationTests
 
         var sql = context.CachedGameDetections
             .Where(g => !g.IsEvicted
-                && (g.GameAppId != 0
+                && (g.SteamAppId != 0
                     || (g.EpicAppId != null && g.EpicAppId != "")
                     || (g.GameName != null && g.GameName != "")))
             .Select(g => new
             {
-                g.GameAppId,
+                g.SteamAppId,
                 g.GameName,
                 g.Service,
                 g.EpicAppId,
@@ -396,8 +396,8 @@ public class GameMetricsQueryTranslationTests
         // Per-game: the same 1100, so an excluded client cannot inflate a game's total while the
         // per-client series drops it.
         var gameTotal = downloads
-            .Where(d => d.GameAppId != null && d.GameAppId != 0)
-            .GroupBy(d => d.GameAppId)
+            .Where(d => d.SteamAppId != null && d.SteamAppId != 0)
+            .GroupBy(d => d.SteamAppId)
             .Select(g => g.Sum(d => d.CacheHitBytes + d.CacheMissBytes))
             .Single();
         Assert.Equal(1100, gameTotal);
@@ -433,7 +433,7 @@ public class GameMetricsQueryTranslationTests
         var download = SteamDownload(id, "10.0.0.1", hitBytes);
         download.Service = service;
         download.GameName = gameName;
-        download.GameAppId = gameName == "Counter-Strike 2" ? 730 : null;
+        download.SteamAppId = gameName == "Counter-Strike 2" ? 730 : null;
         return download;
     }
 
@@ -450,7 +450,7 @@ public class GameMetricsQueryTranslationTests
             CacheHitBytes = hitBytes,
             CacheMissBytes = 0,
             IsActive = false,
-            GameAppId = 730,
+            SteamAppId = 730,
             GameName = "Counter-Strike 2",
             Datasource = "default",
             IsEvicted = false

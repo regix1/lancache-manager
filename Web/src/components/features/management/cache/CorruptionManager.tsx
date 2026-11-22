@@ -16,9 +16,12 @@ import { useConfig } from '@contexts/useConfig';
 import { useDirectoryPermissionsContext } from '@contexts/useDirectoryPermissionsContext';
 import { useNotifications } from '@contexts/notifications';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
-import type {
-  CorruptionDetectionCompleteEvent,
-  CorruptionRemovalCompleteEvent
+import {
+  failedResetIncludes,
+  type CorruptionDetectionCompleteEvent,
+  type CorruptionRemovalCompleteEvent,
+  type DatabaseResetProgressEvent,
+  type ResetTableKey
 } from '@contexts/SignalRContext/types';
 import type { UnifiedNotification } from '@contexts/notifications/types';
 import { useOperationBusy } from '@/hooks/useOperationBusy';
@@ -103,6 +106,12 @@ const corruptionRemovalRunIds = (notifications: readonly UnifiedNotification[]):
   return ids;
 };
 
+/** The reset tables whose rows this card shows; a failed reset of any of them reads again. */
+const SHOWN_TABLES: readonly ResetTableKey[] = [
+  'CachedCorruptionDetections',
+  'CachedCorruptionScans'
+];
+
 const isActiveCorruptionRemoval = (notification: UnifiedNotification): boolean =>
   notification.type === 'corruption_removal' &&
   (notification.status === 'running' ||
@@ -176,6 +185,9 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
   const [cachedLoadError, setCachedLoadError] = useState<string | null>(null);
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
   const resultEpochRef = useRef(0);
+  // Counts the saved-scan reads started. A scan start that answers clears the read failure it
+  // was clicked over only when no read began since, so it never erases a newer read's failure.
+  const cachedReadRef = useRef(0);
   const activeDetectionNotification = runs.find(
     (notification) =>
       notification.type === 'corruption_detection' &&
@@ -464,6 +476,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       // A failure on screen stays until this read answers (`applyCachedScan` writes it then), so
       // its Retry keeps the box.
       beginLoad(showNotification);
+      cachedReadRef.current += 1;
       const requestEpoch = resultEpochRef.current;
       try {
         const cached = await ApiService.getCachedCorruptionDetection(method);
@@ -558,6 +571,19 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
   useReconnectRefetch(isConnected, resyncSnapshot);
   // A removal's cache repair can change the snapshot after its Complete event already reloaded it.
   useRepairEnd(['corruption_removal'], resyncSnapshot);
+
+  // A reset sends no event of these tables' own, and a failed one can still have committed its
+  // delete, so both endings read the results and the history again.
+  useEffect(() => {
+    const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
+      if (event.status !== 'completed' && !failedResetIncludes(event, SHOWN_TABLES)) return;
+      void loadCachedData();
+      setHistoryRefreshKey((key) => key + 1);
+    };
+
+    on('DatabaseResetProgress', handleDatabaseResetProgress);
+    return () => off('DatabaseResetProgress', handleDatabaseResetProgress);
+  }, [loadCachedData, off, on]);
 
   const handleThresholdChange = useCallback(
     (value: string) => {
@@ -675,7 +701,9 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       scanRequestInFlightRef.current = true;
       setStartingScanAction(action);
       resultEpochRef.current += 1;
-      setCachedLoadError(null);
+      // A failed saved-scan read stays on screen until the start answers: a refused start leaves
+      // it there, so the card never claims there is no saved scan when it only failed to load.
+      const readsAtClick = cachedReadRef.current;
       try {
         // The server's run row opens the card; the starting state ends once that run is listed.
         await ApiService.startCorruptionDetection(
@@ -684,6 +712,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
           lookbackDays,
           detectionMethod === 'structural' ? scanMode : undefined
         );
+        if (cachedReadRef.current === readsAtClick) setCachedLoadError(null);
       } catch (error: unknown) {
         // This route answers the same 400 for a refused scan and for a fleet with unusable
         // cache-key evidence, so neither can be softened without hiding the other.
@@ -712,6 +741,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       // The backend preserves the prior authoritative result when a scan fails or is canceled.
       // Reload on every same-method terminal event so the displayed result stays authoritative.
       beginLoad(true);
+      cachedReadRef.current += 1;
       const requestEpoch = resultEpochRef.current;
       void (async () => {
         try {
@@ -758,6 +788,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       // that differs (removal started elsewhere) updates history alone.
       if (event.detectionMethod && event.detectionMethod !== detectionMethod) return;
       beginLoad(true);
+      cachedReadRef.current += 1;
       const requestEpoch = resultEpochRef.current;
       void (async () => {
         try {

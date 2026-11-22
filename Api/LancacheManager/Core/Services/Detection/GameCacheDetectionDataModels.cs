@@ -6,7 +6,13 @@ internal readonly record struct CachedGameUnevictTargets(
     IReadOnlyList<NamedGameKey> NamedGameKeys);
 
 /// <summary>
-/// Identity of a named (Blizzard/Riot) game in the detection/eviction layer:
-/// (lowercased Service, GameName). Used where neither GameAppId nor EpicAppId exists.
+/// Identity of a named (Blizzard, Riot or Xbox) game in the detection and eviction layer, used where
+/// neither SteamAppId nor EpicAppId exists: the lowercased Service plus the game's key (product code,
+/// patchline or product id). The identity holds no name, so a renamed game stays one game and two
+/// editions sharing a title stay two. A row without a key has no identity and is left out where it
+/// is read.
 /// </summary>
-internal readonly record struct NamedGameKey(string Service, string GameName);
+internal readonly record struct NamedGameKey(string Service, string GameKey)
+{
+    internal static NamedGameKey For(string service, string gameKey) => new(service.ToLowerInvariant(), gameKey);
+}

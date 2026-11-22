@@ -336,7 +336,7 @@ public sealed class SteamLoginOperationLifetimeTests : IDisposable
     }
 
     /// <summary>Polls until the sign-in owns its guard, so the cancel lands mid-flight.</summary>
-    private static async Task WaitForActiveSignInAsync(SteamKit2Service service)
+    internal static async Task WaitForActiveSignInAsync(SteamKit2Service service)
     {
         var deadline = DateTime.UtcNow.AddSeconds(10);
         while (GetPrivateField<int>(service, "_loginActive") == 0)
@@ -354,13 +354,13 @@ public sealed class SteamLoginOperationLifetimeTests : IDisposable
         }
     }
 
-    private static UnifiedOperationTracker CreateTracker()
+    internal static UnifiedOperationTracker CreateTracker()
     {
         var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
         return new UnifiedOperationTracker(processManager, NullLogger<UnifiedOperationTracker>.Instance);
     }
 
-    private SteamKit2Service CreateService(
+    internal SteamKit2Service CreateService(
         IUnifiedOperationTracker tracker,
         SemaphoreSlim? sessionGate = null,
         Type? serviceType = null)
@@ -414,7 +414,7 @@ public sealed class SteamLoginOperationLifetimeTests : IDisposable
         throw new InvalidOperationException($"Field '{name}' was not found.");
     }
 
-    private static T GetPrivateField<T>(SteamKit2Service service, string name)
+    internal static T GetPrivateField<T>(SteamKit2Service service, string name)
     {
         for (var type = typeof(SteamKit2Service); type is not null; type = type.BaseType)
         {

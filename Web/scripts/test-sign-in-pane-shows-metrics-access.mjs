@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
-import { featureTree } from './component-tree.mjs';
+import { elementsIn, featureTree, inert as named } from './component-tree.mjs';
+import { mountSignInPane } from './sign-in-pane.mjs';
 import { make, translator } from './transpile-module.mjs';
 
 /**
@@ -17,12 +18,7 @@ import { make, translator } from './transpile-module.mjs';
 const ROW = 'src/components/features/user/MetricsAccessRow.tsx';
 const translate = translator('en');
 
-const named = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-const UserSettingRow = named('UserSettingRow');
+const PaneSettingRow = named('PaneSettingRow');
 const ErrorBlock = named('ErrorBlock');
 const HelpPopover = named('HelpPopover');
 const LoadingSpinner = named('LoadingSpinner');
@@ -47,12 +43,8 @@ const read = (node) => {
 test('the sign-in pane draws the metrics row while sign-in is on, and not while it is off', () => {
   const MetricsAccessRow = named('MetricsAccessRow');
   const drawsRow = (authenticationEnabled) => {
-    const { hooks, draw } = hookStore();
-    const Pane = make('src/components/features/user/SignInPane.tsx', 'SignInPane', {
-      React: { ...React, ...hooks },
-      ...hooks,
-      useTranslation: () => ({ t: (key) => key }),
-      useAuth: () => ({
+    const pane = mountSignInPane(
+      () => ({
         isMainAdmin: true,
         authenticationEnabled,
         accountMode: authenticationEnabled ? 'password' : 'unauthenticated',
@@ -60,36 +52,9 @@ test('the sign-in pane draws the metrics row while sign-in is on, and not while 
         loginServices: [],
         refreshAuth: async () => undefined
       }),
-      useErrorHandler: () => ({ notifyError: () => undefined }),
-      useHeldValue: (value) => value,
-      usesOidc: () => false,
-      AccessSetup: named('AccessSetup'),
-      ActionMenuItem: named('ActionMenuItem'),
-      Alert: named('Alert'),
-      Button: named('Button'),
-      HelpPopover,
-      PasswordField: named('PasswordField'),
-      RowActionsMenu: named('RowActionsMenu'),
-      ConfirmationModal: named('ConfirmationModal'),
-      ApiService: {},
-      authService: {},
-      API_BASE: '/api',
-      getErrorMessage: (error) => error.message,
-      UserPaneHeader: named('UserPaneHeader'),
-      UserPaneSection: ({ children }) => React.createElement(React.Fragment, null, children),
-      UserSettingRow,
-      MetricsAccessRow
-    });
-    let found = false;
-    const walk = (value) => {
-      if (Array.isArray(value)) value.forEach(walk);
-      else if (React.isValidElement(value)) {
-        if (value.type === MetricsAccessRow) found = true;
-        Object.values(value.props).forEach(walk);
-      }
-    };
-    walk(draw(() => Pane({})));
-    return found;
+      { MetricsAccessRow }
+    );
+    return elementsIn(pane.drawOnce()).some((element) => element.type === MetricsAccessRow);
   };
   const wrong = [];
   if (!drawsRow(true))
@@ -142,7 +107,7 @@ test('the sign-in pane shows whether the metrics endpoint asks for the key and k
     LoadingSpinner,
     ErrorBlock,
     HelpPopover,
-    UserSettingRow
+    PaneSettingRow
   });
   const settle = async () => {
     let drawn;

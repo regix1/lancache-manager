@@ -53,7 +53,8 @@ public sealed class RefusedExternalSignInLinkTests
             installation.Access,
             installation.Database.Factory,
             installation.Sessions,
-            installation.App.GetRequiredService<ISignalRNotificationService>());
+            installation.App.GetRequiredService<ISignalRNotificationService>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ExternalSignInService>.Instance);
 
         var steps = order == CallbackAfterSwitch
             ? new Func<Task>[] { SwitchAsync, CallbackAsync }

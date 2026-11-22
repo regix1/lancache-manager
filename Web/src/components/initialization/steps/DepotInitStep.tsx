@@ -16,6 +16,7 @@ import type {
 import ApiService from '@services/api.service';
 import { ApiError, type OperationConflictBody } from '@services/apiError';
 import { isAbortError, getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { formatCount, formatPercent } from '@utils/formatters';
 import type { PicsStatus } from '@/types';
 
@@ -45,7 +46,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
     null
   );
   const [downloadStatus, setDownloadStatus] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<FailureAttempt | null>(null);
   const [progress, setProgress] = useState(0);
   // The depot endpoints answer 409 when something else is already running. The pre-checks above each
   // call cover the common case, but a run started between the check and the request still lands here,
@@ -68,6 +69,8 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
   // True while this tab's GitHub import request is open. That request answers with the import's
   // own outcome, so a reconnect check meanwhile must not report one from the stored mappings.
   const importRequestRef = useRef(false);
+  // True once the open import's failed completion event has drawn its per-cause sentence.
+  const importFailedRef = useRef(false);
   const completeTimeoutRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const delayTimeoutRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
@@ -83,6 +86,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
   }, []);
 
   const finishImport = useCallback(() => {
+    setError(null);
     setDownloadStatus(t('initialization.depotInit.mappingsImportedSuccess'));
     setProgress(100);
     setInitializing(false);
@@ -107,7 +111,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
         if ((status.database?.totalMappings ?? 0) > 0) {
           finishImport();
         } else {
-          setError(t('initialization.depotInit.failedToDownload'));
+          setError(failedAttempt(t('initialization.depotInit.failedToDownload')));
           setInitializing(false);
           setSelectedMethod(null);
           setDownloadStatus(null);
@@ -144,7 +148,8 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
         if (event.success) {
           finishImport();
         } else {
-          setError(t(event.stageKey, event.context ?? undefined));
+          importFailedRef.current = true;
+          setError(failedAttempt(t(event.stageKey, event.context ?? undefined)));
           setInitializing(false);
           setSelectedMethod(null);
           setDownloadStatus(null);
@@ -184,10 +189,10 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
   const handleDownload = async () => {
     setInitializing(true);
     setSelectedMethod('cloud');
-    setError(null);
     setDownloadStatus(t('initialization.depotInit.startingDownload'));
 
     importRequestRef.current = true;
+    importFailedRef.current = false;
     try {
       await ApiService.downloadPrecreatedDepotData();
       // The request returns once the import has stored its mappings, so a completion event lost
@@ -199,7 +204,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
         // The server sends the failed completion event before it answers the request, so the
         // event's per-cause sentence is already shown and the request's generic text must not
         // replace it.
-        setError((shown) => shown ?? describeError(err));
+        if (!importFailedRef.current) setError(failedAttempt(describeError(err)));
       }
       setInitializing(false);
       setSelectedMethod(null);
@@ -212,12 +217,11 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
   const handleGenerate = async () => {
     setInitializing(true);
     setSelectedMethod('generate');
-    setError(null);
 
     try {
       const response = await ApiService.triggerSteamKitRebuild(false);
       if (response.requiresFullScan) {
-        setError(t('initialization.depotInit.unableToStart'));
+        setError(failedAttempt(t('initialization.depotInit.unableToStart')));
         setInitializing(false);
         setSelectedMethod(null);
         return;
@@ -226,9 +230,11 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
         // The conflict check ahead of this call already covers the common case; this is the
         // narrower race where a rebuild claimed the lock between that check and this request.
         setError(
-          response.rebuildInProgress
-            ? t('initialization.depotInit.operationInProgress')
-            : t('initialization.depotInit.failedToGenerate')
+          failedAttempt(
+            response.rebuildInProgress
+              ? t('initialization.depotInit.operationInProgress')
+              : t('initialization.depotInit.failedToGenerate')
+          )
         );
         setInitializing(false);
         setSelectedMethod(null);
@@ -236,7 +242,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
       }
       onGenerateOwn();
     } catch (err: unknown) {
-      setError(describeError(err));
+      setError(failedAttempt(describeError(err)));
       setInitializing(false);
       setSelectedMethod(null);
     }
@@ -245,7 +251,6 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
   const handleContinueUpdate = async () => {
     setInitializing(true);
     setSelectedMethod('continue');
-    setError(null);
     setDownloadStatus(t('initialization.depotInit.startingIncremental'));
 
     try {
@@ -257,7 +262,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
         });
         const fullScanResponse = await ApiService.triggerSteamKitRebuild(false);
         if (fullScanResponse.requiresFullScan) {
-          setError(t('initialization.depotInit.unableToStartScan'));
+          setError(failedAttempt(t('initialization.depotInit.unableToStartScan')));
           setInitializing(false);
           setSelectedMethod(null);
           setDownloadStatus(null);
@@ -265,9 +270,11 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
         }
         if (!fullScanResponse.started) {
           setError(
-            fullScanResponse.rebuildInProgress
-              ? t('initialization.depotInit.operationInProgress')
-              : t('initialization.depotInit.unableToStartScan')
+            failedAttempt(
+              fullScanResponse.rebuildInProgress
+                ? t('initialization.depotInit.operationInProgress')
+                : t('initialization.depotInit.unableToStartScan')
+            )
           );
           setInitializing(false);
           setSelectedMethod(null);
@@ -278,9 +285,11 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
         // Same race as the full-scan branch above: something else claimed the rebuild lock
         // between the conflict check and this request.
         setError(
-          response.rebuildInProgress
-            ? t('initialization.depotInit.operationInProgress')
-            : t('initialization.depotInit.unableToStartScan')
+          failedAttempt(
+            response.rebuildInProgress
+              ? t('initialization.depotInit.operationInProgress')
+              : t('initialization.depotInit.unableToStartScan')
+          )
         );
         setInitializing(false);
         setSelectedMethod(null);
@@ -289,7 +298,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
       }
       onContinue();
     } catch (err: unknown) {
-      setError(describeError(err));
+      setError(failedAttempt(describeError(err)));
       setInitializing(false);
       setSelectedMethod(null);
       setDownloadStatus(null);
@@ -367,7 +376,11 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
         )}
 
         {/* Error */}
-        {error && <Alert color="error">{error}</Alert>}
+        {error && (
+          <Alert color="error" key={error.attempt}>
+            {error.text}
+          </Alert>
+        )}
       </div>
     );
   }
@@ -428,7 +441,11 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
       )}
 
       {/* Error */}
-      {error && <Alert color="error">{error}</Alert>}
+      {error && (
+        <Alert color="error" key={error.attempt}>
+          {error.text}
+        </Alert>
+      )}
 
       {/* PICS Status */}
       {picsData && (

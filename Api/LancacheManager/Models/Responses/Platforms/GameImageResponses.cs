@@ -9,13 +9,15 @@ public class GameImageCacheVersionResponse
 }
 
 /// <summary>
-/// Response listing every game image the server can serve, keyed by the id the frontend looks up,
-/// with the version each image's bytes were stored at. The frontend puts that version in the banner
-/// URL, so one game's new artwork changes one URL instead of all of them.
+/// Response listing every game image the server can serve, grouped by service ("steam",
+/// "epicgames", "blizzard", "riot", "xbox") and keyed inside each service by the id the frontend
+/// looks up, with the version each image's bytes were stored at. An id only names a game together
+/// with its service. The frontend puts that version in the banner URL, so one game's new artwork
+/// changes one URL instead of all of them.
 /// </summary>
 public class AvailableGameImagesResponse
 {
-    public Dictionary<string, long> Images { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, Dictionary<string, long>> Images { get; set; } = new(StringComparer.Ordinal);
 }
 
 /// <summary>

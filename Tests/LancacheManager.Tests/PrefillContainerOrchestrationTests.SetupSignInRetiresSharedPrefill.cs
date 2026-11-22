@@ -53,7 +53,8 @@ public sealed partial class PrefillContainerOrchestrationTests
             },
             null);
         var pending = Assert.IsType<OidcSettings>(access.GetLoginSettings(loginId, setup: true));
-        var signIns = new ExternalSignInService(access, contexts, scene.Sessions, app.GetRequiredService<ISignalRNotificationService>());
+        var signIns = new ExternalSignInService(access, contexts, scene.Sessions, app.GetRequiredService<ISignalRNotificationService>(),
+            NullLogger<ExternalSignInService>.Instance);
 
         var properties = new AuthenticationProperties();
         properties.Items["access_revision"] = pending.Revision.ToString(CultureInfo.InvariantCulture);

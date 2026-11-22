@@ -93,27 +93,36 @@ public sealed class UnauthenticatedModeWipesAccountsTests : IDisposable
     }
 
     /// <summary>
-    /// A finished setup running a saved unauthenticated mode keeps no accounts either. An account can be
-    /// left behind one with no in-app save: a restart under a temporary signed-in
-    /// <c>Security__SignInMode</c>, an account made then, and the variable removed. The start deletes it.
+    /// A finished setup running a saved unauthenticated mode can still hold accounts with no in-app
+    /// save: a restart under a temporary signed-in <c>Security__SignInMode</c>, accounts made then, and
+    /// the variable removed. Removing a variable is no confirmed choice to delete them, so the start
+    /// keeps every account and shows the access step again for the mode to be chosen there.
     /// </summary>
     [Fact]
-    public async Task StartWithASavedUnauthenticatedModeAndAFinishedSetup_DeletesEveryAccountAsync()
+    public async Task StartWithASavedUnauthenticatedModeAndAFinishedSetup_KeepsTheAccountsAndAsksForTheModeAsync()
     {
         await using var scene = await SceneAsync(environmentMode: null);
         scene.State.UpdateAccess(access => access.Mode = AccountMode.Unauthenticated);
         Assert.False(scene.Sessions.IsAuthenticationEnabled(), "the saved mode did not turn sign-in off");
+        var start = new FirstAdminSessionResetService(
+            scene.Database.Factory,
+            scene.App.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<FirstAdminSessionResetService>.Instance);
 
-        await new FirstAdminSessionResetService(
-                scene.Database.Factory,
-                scene.App.GetRequiredService<IServiceScopeFactory>(),
-                NullLogger<FirstAdminSessionResetService>.Instance)
-            .StartAsync(CancellationToken.None);
+        await start.StartAsync(CancellationToken.None);
 
-        var wrong = await scene.LeftoversAsync();
-        Assert.True(
-            wrong.Count == 0,
-            "after a start with a saved unauthenticated mode and a finished setup: " + string.Join("; ", wrong));
+        await using (var read = await scene.Database.Factory.CreateDbContextAsync())
+        {
+            Assert.Equal(2, await read.UserAccounts.CountAsync());
+        }
+        Assert.True(scene.Access.IsSetupRequired(), "the access step is not shown to choose the mode");
+
+        await start.StartAsync(CancellationToken.None);
+
+        await using (var read = await scene.Database.Factory.CreateDbContextAsync())
+        {
+            Assert.Equal(2, await read.UserAccounts.CountAsync());
+        }
     }
 
     /// <summary>

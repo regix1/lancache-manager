@@ -62,7 +62,10 @@ export function usePersistentSteamAuth(options: UsePersistentSteamAuthOptions = 
     resetAuthForm: coreActions.resetAuthForm,
     cancelPendingRequest: coreActions.cancelPendingRequest,
     start: coreActions.start,
-    cancel: coreActions.cancel
+    cancel: coreActions.cancel,
+    ...(coreActions.switchToManualCode
+      ? { switchToManualCode: coreActions.switchToManualCode }
+      : {})
   };
 
   return {

@@ -235,36 +235,6 @@ public class PersistentLoginDualChannelChallengeTests
         return (daemon, session);
     }
 
-    // Test-only seam mirroring PersistentLoginChallengePushTests.cs: OnCredentialChallengeAsync and the
-    // session registry are protected on the base service, so production never exposes a way to inject a
-    // session or drive the follow-on-challenge event without a real socket round-trip. Also exposes the
-    // notifications proxy so tests can read recorded broadcasts.
-    private sealed class TestableSteamDaemonService : SteamDaemonService
-    {
-        public ISignalRNotificationService Notifications { get; }
-
-        public TestableSteamDaemonService(
-            Microsoft.Extensions.Logging.ILogger<SteamDaemonService> logger,
-            ISignalRNotificationService notifications,
-            IConfiguration configuration,
-            IPathResolver pathResolver,
-            IStateService stateService,
-            PrefillSessionService sessionService,
-            PrefillCacheService cacheService,
-            IOptionsMonitor<PrefillNetworkOptions> networkOptions)
-            : base(logger, notifications, configuration, pathResolver, stateService, sessionService, cacheService, networkOptions, new TestLancacheServerLocator(), new UnavailableContainerGatewayFactory())
-        {
-            Notifications = notifications;
-        }
-
-        public void InjectSession(DaemonSession session) => _sessions[session.Id] = session;
-
-        public Task InvokeOnCredentialChallengeAsync(DaemonSession session, CredentialChallenge challenge)
-            => OnCredentialChallengeAsync(session, challenge);
-
-        public Task InvokeNotifyAuthStateChangeAsync(DaemonSession session) => NotifyAuthStateChangeAsync(session);
-    }
-
     /// <summary>
     /// Returns a real challenge exactly once from StartLoginAsync - lets the reset test issue a fresh
     /// daemon login after the earlier challenge was consumed.
@@ -345,7 +315,7 @@ public class PersistentLoginDualChannelChallengeTests
         public Task<ClearCacheResult> GetCacheInfoAsync(CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems = null, CancellationToken cancellationToken = default)
+        public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
         public Task<CacheStatusResult> CheckCacheStatusAsync(List<uint> appIds, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)

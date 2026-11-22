@@ -64,7 +64,7 @@ const download = (overrides = {}) => ({
   cacheHitPercent: 25,
   isActive: false,
   gameName: 'Team Fortress 2',
-  gameAppId: 440,
+  steamAppId: 440,
   averageBytesPerSecond: 100,
   isEvicted: false,
   ...overrides

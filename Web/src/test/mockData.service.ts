@@ -1,5 +1,6 @@
 import { SERVICES } from '../utils/constants';
 import { getServiceFilterKey } from '../utils/serviceDisplayName';
+import { downloadGameKey } from '../utils/gameDetection';
 import type {
   RetroDownloadDto,
   RetroDownloadQueryParams,
@@ -311,13 +312,16 @@ interface MockRetroSource {
   appName: string;
   steamAppId: number | null;
   epicAppId: string | null;
+  /** The Battle.net product code of a Blizzard game; the mock carries no Riot or Xbox key. */
+  battleNetAppId: string | null;
   sizeBytes: number;
 }
 
 /**
  * The content the mock retro rows are built from. It deliberately carries every shape the retro
  * controls act on: named Steam titles, unmapped Steam content under the Unknown/Other label, one
- * title logged under two services so merging across services has something to merge, the
+ * title sold in two stores (Steam and Epic Grand Theft Auto V) that must stay two rows because
+ * they are two games with separate files, a Blizzard game named by its product code, the
  * xbox/xboxlive alias pair that folds into one service while wsus keeps its own, and the
  * service-only rows that carry no title at all.
  */
@@ -327,6 +331,7 @@ const MOCK_RETRO_SOURCES: MockRetroSource[] = [
     appName: game.name,
     steamAppId: parseInt(game.appId, 10),
     epicAppId: null,
+    battleNetAppId: null,
     sizeBytes: game.size
   })),
   {
@@ -334,6 +339,7 @@ const MOCK_RETRO_SOURCES: MockRetroSource[] = [
     appName: MOCK_RETRO_UNKNOWN_NAME,
     steamAppId: null,
     epicAppId: null,
+    battleNetAppId: null,
     sizeBytes: 3 * GIGABYTE
   },
   {
@@ -341,13 +347,15 @@ const MOCK_RETRO_SOURCES: MockRetroSource[] = [
     appName: MOCK_RETRO_UNKNOWN_NAME,
     steamAppId: null,
     epicAppId: null,
+    battleNetAppId: null,
     sizeBytes: 12 * GIGABYTE
   },
   {
     service: 'epicgames',
-    appName: 'Fortnite',
+    appName: 'Grand Theft Auto V',
     steamAppId: null,
-    epicAppId: 'fortnite',
+    epicAppId: 'cat-gtav',
+    battleNetAppId: null,
     sizeBytes: 30 * GIGABYTE
   },
   {
@@ -355,13 +363,15 @@ const MOCK_RETRO_SOURCES: MockRetroSource[] = [
     appName: 'Rocket League',
     steamAppId: null,
     epicAppId: 'rocket-league',
+    battleNetAppId: null,
     sizeBytes: 20 * GIGABYTE
   },
   {
     service: 'blizzard',
-    appName: 'Rocket League',
+    appName: 'Overwatch',
     steamAppId: null,
     epicAppId: null,
+    battleNetAppId: 'pro',
     sizeBytes: 20 * GIGABYTE
   },
   {
@@ -369,23 +379,47 @@ const MOCK_RETRO_SOURCES: MockRetroSource[] = [
     appName: 'blizzard',
     steamAppId: null,
     epicAppId: null,
+    battleNetAppId: null,
     sizeBytes: 40 * GIGABYTE
   },
-  { service: 'wsus', appName: 'wsus', steamAppId: null, epicAppId: null, sizeBytes: 6 * GIGABYTE },
-  { service: 'xbox', appName: 'xbox', steamAppId: null, epicAppId: null, sizeBytes: 18 * GIGABYTE },
+  {
+    service: 'wsus',
+    appName: 'wsus',
+    steamAppId: null,
+    epicAppId: null,
+    battleNetAppId: null,
+    sizeBytes: 6 * GIGABYTE
+  },
+  {
+    service: 'xbox',
+    appName: 'xbox',
+    steamAppId: null,
+    epicAppId: null,
+    battleNetAppId: null,
+    sizeBytes: 18 * GIGABYTE
+  },
   {
     service: 'xboxlive',
     appName: 'xboxlive',
     steamAppId: null,
     epicAppId: null,
+    battleNetAppId: null,
     sizeBytes: 9 * GIGABYTE
   },
-  { service: 'riot', appName: 'riot', steamAppId: null, epicAppId: null, sizeBytes: 15 * GIGABYTE },
+  {
+    service: 'riot',
+    appName: 'riot',
+    steamAppId: null,
+    epicAppId: null,
+    battleNetAppId: null,
+    sizeBytes: 15 * GIGABYTE
+  },
   {
     service: 'origin',
     appName: 'origin',
     steamAppId: null,
     epicAppId: null,
+    battleNetAppId: null,
     sizeBytes: 22 * GIGABYTE
   }
 ];
@@ -424,14 +458,19 @@ function buildMockDownloadGroups(downloads: Download[]): DashboardGameGroup[] {
 
   for (const download of downloads) {
     const serviceKey = getServiceFilterKey(download.service);
-    // The server's own cascade: one game seen under two services stays one row, so the app id keys
-    // it whenever there is one and the title keys it otherwise. Anything unresolved keys on the
-    // folded service, so the Xbox aliases share one bucket.
-    const key = download.gameName
-      ? download.gameAppId
-        ? `game-appid-${download.gameAppId}`
-        : `game-${download.gameName}`
-      : `service-${serviceKey}`;
+    // The server's own cascade: a game is keyed on its own key, never its title, because two
+    // editions or two stores that share a title are separate games. A named row with no key, and
+    // anything unresolved, keys on the folded service, so the Xbox aliases share one bucket.
+    const gameKey = download.battleNetAppId ?? download.riotAppId ?? download.xboxAppId;
+    const gameName = download.gameName;
+    const isGame = !!gameName && !!(download.steamAppId || download.epicAppId || gameKey);
+    const key = !isGame
+      ? `service-${serviceKey}`
+      : download.steamAppId
+        ? `game-appid-${download.steamAppId}`
+        : download.epicAppId
+          ? `game-epic-${download.epicAppId}`
+          : `game-${serviceKey}-${gameKey}`;
 
     let group = groups.get(key);
     if (!group) {
@@ -439,7 +478,7 @@ function buildMockDownloadGroups(downloads: Download[]): DashboardGameGroup[] {
         id: key,
         // A game group's name is its title. A bucket's is the folded service itself, unformatted,
         // because the panel writes the label around it in the reader's language.
-        name: download.gameName ?? serviceKey,
+        name: isGame ? gameName : serviceKey,
         // Answered from the summed bytes in the pass below, the way the server answers it.
         type: 'content',
         // The folded service, matching the key, so an alias cannot land a group under one service
@@ -453,9 +492,13 @@ function buildMockDownloadGroups(downloads: Download[]): DashboardGameGroup[] {
         // Both flags are answered over the whole membership in the pass below.
         isEvicted: true,
         isPartiallyEvicted: false,
-        hasRealGameName: !!download.gameName,
-        gameAppId: download.gameAppId,
-        gameName: download.gameName,
+        hasRealGameName: isGame,
+        steamAppId: isGame ? download.steamAppId : undefined,
+        epicAppId: isGame ? download.epicAppId : undefined,
+        battleNetAppId: isGame ? (download.battleNetAppId ?? undefined) : undefined,
+        riotAppId: isGame ? (download.riotAppId ?? undefined) : undefined,
+        xboxAppId: isGame ? (download.xboxAppId ?? undefined) : undefined,
+        gameName: isGame ? gameName : undefined,
         clientIps: [],
         downloadIds: []
       };
@@ -544,6 +587,9 @@ function buildMockRetroRows(now: Date): MockRetroRow[] {
       appName: source.appName,
       steamAppId: source.steamAppId,
       epicAppId: source.epicAppId,
+      battleNetAppId: source.battleNetAppId,
+      riotAppId: null,
+      xboxAppId: null,
       service: source.service,
       datasource: 'Default',
       clientIp,
@@ -662,9 +708,12 @@ function mockRetroPrimaryDownload(row: MockRetroRow): Download {
     cacheHitPercent: totalBytes > 0 ? (cacheHitBytes * 100) / totalBytes : 0,
     isActive: row.isActive,
     gameName: isRealMockGameName(row.appName, row.service) ? row.appName : undefined,
-    gameAppId: row.steamAppId ?? undefined,
+    steamAppId: row.steamAppId ?? undefined,
     depotId: row.depotId ?? undefined,
     epicAppId: row.epicAppId ?? undefined,
+    battleNetAppId: row.battleNetAppId,
+    riotAppId: row.riotAppId,
+    xboxAppId: row.xboxAppId,
     datasource: row.datasource,
     averageBytesPerSecond: row.averageBytesPerSecond,
     isEvicted: row.isEvicted
@@ -677,22 +726,25 @@ function mockRetroMergeKey(
   params: RetroDownloadQueryParams
 ): { key: string; kind: MockRetroBucketKind } {
   const normalizedService = getServiceFilterKey(row.service);
+  const gameKey = downloadGameKey(row);
 
   if (params.groupByService) {
     return { key: normalizedService, kind: 'game' };
   }
   if (params.mergeAcrossServices) {
     if (row.steamAppId) return { key: `game-appid-${row.steamAppId}`, kind: 'game' };
-    if (isRealMockGameName(row.appName, row.service))
-      return { key: `game-${row.appName}`, kind: 'game' };
+    // A game is keyed on its own key, never its title: one title sold in two stores is two games.
+    if (isRealMockGameName(row.appName, row.service)) {
+      if (row.epicAppId) return { key: `game-epic-${row.epicAppId}`, kind: 'game' };
+      if (gameKey) return { key: `game-${normalizedService}-${gameKey}`, kind: 'game' };
+    }
     if (params.groupUnknownGames && row.appName === MOCK_RETRO_UNKNOWN_NAME)
       return { key: 'unknown-other', kind: 'unknown' };
     return { key: `service-${normalizedService}`, kind: 'service' };
   }
   if (row.steamAppId) return { key: `${normalizedService}-app-${row.steamAppId}`, kind: 'game' };
   if (row.epicAppId) return { key: `${normalizedService}-epic-${row.epicAppId}`, kind: 'game' };
-  if (row.appName !== '' && row.appName !== row.service)
-    return { key: `${normalizedService}-name-${row.appName.toLowerCase()}`, kind: 'game' };
+  if (gameKey) return { key: `${normalizedService}-key-${gameKey}`, kind: 'game' };
   return { key: `${normalizedService}-unknown`, kind: 'game' };
 }
 
@@ -762,6 +814,9 @@ function mergeMockRetroRows(
               : first.appName,
       steamAppId: hideRowIdentity ? null : first.steamAppId,
       epicAppId: hideRowIdentity ? null : first.epicAppId,
+      battleNetAppId: hideRowIdentity ? null : first.battleNetAppId,
+      riotAppId: hideRowIdentity ? null : first.riotAppId,
+      xboxAppId: hideRowIdentity ? null : first.xboxAppId,
       service: kind === 'unknown' ? 'unknown' : bucketService,
       datasource: first.datasource,
       clientIp: first.clientIp,
@@ -919,14 +974,14 @@ class MockDataService {
       } else {
         // Regular download
         let gameName: string | undefined;
-        let gameAppId: number | undefined;
+        let steamAppId: number | undefined;
         let totalBytes: number;
 
         if (service === 'steam' && Math.random() < 0.85) {
           // 85% chance of identifiable Steam game
           const game = steamGames[Math.floor(Math.random() * steamGames.length)];
           gameName = game.name;
-          gameAppId = parseInt(game.appId, 10);
+          steamAppId = parseInt(game.appId, 10);
           // Vary the size a bit (80-100% of full game size)
           totalBytes = Math.floor(game.size * (0.8 + Math.random() * 0.2));
         } else {
@@ -959,7 +1014,7 @@ class MockDataService {
           cacheHitPercent: (cacheHitBytes / totalBytes) * 100,
           isActive: i < 3 && hoursAgo < 0.5, // First 3 recent downloads are active
           gameName,
-          gameAppId,
+          steamAppId,
           averageBytesPerSecond: durationMs > 0 ? totalBytes / (durationMs / 1000) : 0,
           isEvicted
         };
@@ -1211,15 +1266,15 @@ class MockDataService {
       const totalBytes = bytesPerSecond * windowSeconds;
       const cacheHitBytes = Math.floor(totalBytes * (0.85 - index * 0.25));
       const depotId = parseInt(game.appId, 10) + 1;
-      const gameAppId = parseInt(game.appId, 10);
+      const steamAppId = parseInt(game.appId, 10);
       const clientIp = CLIENT_IPS[index];
       const requestCount = 12 + index * 7;
       const cacheMissBytes = totalBytes - cacheHitBytes;
       return {
-        key: `steam|${clientIp}|app:${gameAppId}`,
+        key: `steam|${clientIp}|app:${steamAppId}`,
         depotId,
         gameName: game.name,
-        gameAppId,
+        steamAppId,
         gameNameResolved: true,
         service: 'steam',
         clientIp,
@@ -1452,7 +1507,7 @@ class MockDataService {
 
   /**
    * Generate mock game detection data matching the CachedDetectionResponse shape.
-   * The game_app_id values match STEAM_GAMES appIds so the detectionLookup Map
+   * The steam_app_id values match STEAM_GAMES appIds so the detectionLookup Map
    * can resolve "on disk" sizes for mock downloads.
    */
   static generateMockGameDetection(): CachedDetectionResponse {
@@ -1463,7 +1518,7 @@ class MockDataService {
       const filesCount = Math.max(1, Math.floor(totalSizeBytes / (64 * 1024 * 1024))); // ~64MB per file
 
       return {
-        game_app_id: appId,
+        steam_app_id: appId,
         game_name: game.name,
         cache_files_found: filesCount,
         total_size_bytes: totalSizeBytes,

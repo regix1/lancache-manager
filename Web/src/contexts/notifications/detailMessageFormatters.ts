@@ -13,6 +13,7 @@ import type {
   CorruptionDetectionProgressEvent,
   CorruptionDetectionCompleteEvent,
   DatabaseResetProgressEvent,
+  DatabaseResetTableId,
   CacheClearProgressEvent,
   CacheClearCompleteEvent,
   ScheduledPrefillProgressEvent,
@@ -22,6 +23,7 @@ import type {
   EpicGameMappingsUpdatedEvent,
   XboxGameMappingsUpdatedEvent
 } from '../SignalRContext/types';
+import type { StageContext } from './types';
 import i18n from '@/i18n';
 import { classifyRemovalKind, removalStageKey, withRemovalIdentity } from './removalKind';
 import { formatBytes, formatCount, formatPercent } from '@/utils/formatters';
@@ -197,7 +199,7 @@ export const formatGameRemovalProgressMessage = (event: GameRemovalProgressEvent
   const fallbackContext: Record<string, string | number | boolean> = withRemovalIdentity(
     { gameName: event.gameName },
     kind,
-    event.gameAppId,
+    event.steamAppId,
     event.epicAppId
   );
   const fallbackStageKey = removalStageKey(kind, 'starting');
@@ -420,6 +422,42 @@ export const formatCorruptionDetectionFailureMessage = (
 // Database Reset
 // ============================================================================
 
+const DATABASE_RESET_TABLE_LABEL_KEYS: Record<DatabaseResetTableId, string> = {
+  BannedPrefillUsers: 'management.sections.data.tables.bannedPrefillUsers.label',
+  CachedDetectionSummaries: 'management.sections.data.tables.cachedDetectionSummaries.label',
+  CachedGameDetections: 'management.sections.data.tables.cachedGameDetections.label',
+  CachedServiceDetections: 'management.sections.data.tables.cachedServiceDetections.label',
+  CacheSnapshots: 'management.sections.data.tables.cacheSnapshots.label',
+  ClientGroupMembers: 'management.sections.data.tables.clientGroupMembers.label',
+  ClientGroups: 'management.sections.data.tables.clientGroups.label',
+  CorruptionEvidence: 'management.sections.data.tables.corruptionEvidence.label',
+  EpicCdnPatterns: 'management.sections.data.tables.epicCdnPatterns.label',
+  EpicGameMappings: 'management.sections.data.tables.epicGameMappings.label',
+  Events: 'management.sections.data.tables.events.label',
+  EvictionScanCheckpoints: 'management.sections.data.tables.evictionScanCheckpoints.label',
+  GameImages: 'management.sections.data.tables.gameImages.label',
+  IdentityAuditEntries: 'management.sections.data.tables.identityAuditEntries.label',
+  PrefillAddressProbes: 'management.sections.data.tables.prefillAddressProbes.label',
+  PrefillCachedApps: 'management.sections.data.tables.prefillCachedApps.label',
+  PrefillCachedDepots: 'management.sections.data.tables.prefillCachedDepots.label',
+  PrefillHistoryEntries: 'management.sections.data.tables.prefillHistoryEntries.label',
+  PrefillSessions: 'management.sections.data.tables.prefillSessions.label',
+  ScheduleExecutions: 'management.sections.data.tables.scheduleExecutions.label',
+  UserPreferences: 'management.sections.data.tables.userPreferences.label',
+  XboxCdnPatterns: 'management.sections.data.tables.xboxCdnPatterns.label',
+  XboxGameMappings: 'management.sections.data.tables.xboxGameMappings.label'
+};
+
+/** The server sends the table id; the reader's language names it here. */
+export const labelClearedTable = (
+  stageKey: string | undefined,
+  context: StageContext | undefined
+): StageContext | undefined => {
+  if (stageKey !== 'signalr.dbReset.clearedTable' || !context) return context;
+  const tableId = context.tableName as DatabaseResetTableId;
+  return { ...context, tableName: i18n.t(DATABASE_RESET_TABLE_LABEL_KEYS[tableId]) };
+};
+
 /**
  * Formats the message for database reset progress.
  * @param event - The database reset progress event from SignalR
@@ -427,7 +465,7 @@ export const formatCorruptionDetectionFailureMessage = (
  */
 export const formatDatabaseResetProgressMessage = (event: DatabaseResetProgressEvent): string => {
   return event.stageKey
-    ? i18n.t(event.stageKey, event.context ?? {})
+    ? i18n.t(event.stageKey, labelClearedTable(event.stageKey, event.context) ?? {})
     : i18n.t('signalr.dbReset.starting');
 };
 

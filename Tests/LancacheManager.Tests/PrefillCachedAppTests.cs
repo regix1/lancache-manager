@@ -368,10 +368,13 @@ public class PrefillCachedAppTests
         context.Downloads.Add(new Download
         {
             Service = serviceName, ClientIp = "127.0.0.1", Datasource = "Default", GameName = "Game",
-            GameAppId = platform == PrefillPlatform.Steam ? 123 : null,
+            SteamAppId = platform == PrefillPlatform.Steam ? 123 : null,
             EpicAppId = platform == PrefillPlatform.Epic ? "123" : null,
-            XboxProductId = platform == PrefillPlatform.Xbox ? "123" : null,
-            StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow, IsEvicted = true
+            XboxAppId = platform == PrefillPlatform.Xbox ? "123" : null,
+            BattleNetAppId = platform == PrefillPlatform.BattleNet ? "123" : null,
+            RiotAppId = platform == PrefillPlatform.Riot ? "123" : null,
+            StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow, IsEvicted = true,
+            EvictedAtUtc = DateTime.UtcNow.AddHours(1)
         });
         await context.SaveChangesAsync();
         Assert.Empty(await service.GetCachedAppsAsync(platform));
@@ -396,6 +399,136 @@ public class PrefillCachedAppTests
         await context.SaveChangesAsync();
         Assert.Single(await service.GetCachedAppsAsync(PrefillPlatform.Epic));
         Assert.Equal(0, await PrefillCacheService.MatchingCachedApps(context, context.Downloads).ExecuteDeleteAsync());
+    }
+
+    [Theory]
+    [InlineData(PrefillPlatform.Steam, "steam")]
+    [InlineData(PrefillPlatform.Epic, "epicgames")]
+    public async Task EvictedOldVersion_PrefilledAgainStaysCached(PrefillPlatform platform, string serviceName)
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var service = new PrefillCacheService(new TestDbContextFactory(database.Options), NullLogger<PrefillCacheService>.Instance);
+        await service.RecordCachedAppAsync(platform, "123", "Game", 1, null);
+        await using var context = new AppDbContext(database.Options);
+        foreach (var isEvicted in new[] { true, false })
+        {
+            context.Downloads.Add(new Download
+            {
+                Service = serviceName, ClientIp = "127.0.0.1", Datasource = "Default", GameName = "Game",
+                SteamAppId = platform == PrefillPlatform.Steam ? 123 : null,
+                EpicAppId = platform == PrefillPlatform.Epic ? "123" : null,
+                StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow, IsEvicted = isEvicted,
+                EvictedAtUtc = isEvicted ? DateTime.UtcNow.AddHours(1) : null
+            });
+        }
+        await context.SaveChangesAsync();
+        Assert.Equal("123", Assert.Single(await service.GetCachedAppsAsync(platform)).AppId);
+    }
+
+    [Theory]
+    [InlineData(PrefillPlatform.BattleNet, "wow", "World of Warcraft", "wow", "World of Warcraft Classic", true)]
+    [InlineData(PrefillPlatform.Riot, "valorant", "Valorant", "valorant", "VALORANT", true)]
+    [InlineData(PrefillPlatform.BattleNet, "wow", "World of Warcraft", "wowf", "World of Warcraft", false)]
+    [InlineData(PrefillPlatform.BattleNet, "wow", "World of Warcraft", null, "World of Warcraft", false)]
+    public async Task KeyedEviction_MatchesTheDaemonKeyOnly(
+        PrefillPlatform platform, string appId, string appName, string? downloadKey, string downloadName, bool hidden)
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        await using (var seed = new AppDbContext(database.Options))
+        {
+            seed.PrefillCachedApps.Add(new PrefillCachedApp
+            {
+                Platform = platform, AppId = appId, AppName = appName, CachedAtUtc = RecordedAt
+            });
+            var download = GameDownload(platform.ToService(), isEvicted: true, evictedHoursAfterRecord: 1);
+            download.GameName = downloadName;
+            download.BattleNetAppId = platform == PrefillPlatform.BattleNet ? downloadKey : null;
+            download.RiotAppId = platform == PrefillPlatform.Riot ? downloadKey : null;
+            seed.Downloads.Add(download);
+            await seed.SaveChangesAsync();
+        }
+        var service = new PrefillCacheService(new TestDbContextFactory(database.Options), NullLogger<PrefillCacheService>.Instance);
+        Assert.Equal(hidden, (await service.GetCachedAppsAsync(platform)).Count == 0);
+    }
+
+    [Theory]
+    [InlineData(-1, true)]
+    [InlineData(1, false)]
+    [InlineData(null, true)]
+    public async Task EvictedApp_IsGoneOnlyWhenEvictedAfterItWasRecorded(int? evictedHoursAfterRecord, bool kept)
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        await using var context = new AppDbContext(database.Options);
+        context.PrefillCachedApps.Add(new PrefillCachedApp
+        {
+            Platform = PrefillPlatform.Epic, AppId = "epic-id", AppName = "Game", CachedAtUtc = RecordedAt
+        });
+        var download = GameDownload("epicgames", isEvicted: true, evictedHoursAfterRecord);
+        download.EpicAppId = "epic-id";
+        context.Downloads.Add(download);
+        await context.SaveChangesAsync();
+        var service = new PrefillCacheService(new TestDbContextFactory(database.Options), NullLogger<PrefillCacheService>.Instance);
+
+        Assert.Equal(kept, (await service.GetCachedAppsAsync(PrefillPlatform.Epic)).Count == 1);
+        Assert.Equal(kept ? 0 : 1, await RemoveProvenPrefillAsync(context, target: null));
+        Assert.Equal(kept, await context.PrefillCachedApps.AnyAsync());
+    }
+
+    [Theory]
+    [InlineData(false, 1, false)]
+    [InlineData(true, 1, true)]
+    [InlineData(false, -1, true)]
+    [InlineData(false, null, true)]
+    public async Task SteamDepot_LeftOutOnlyWhenEveryDownloadWasEvictedAfterItWasRecorded(
+        bool liveDownload, int? evictedHoursAfterRecord, bool kept)
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        await using var context = new AppDbContext(database.Options);
+        context.PrefillCachedDepots.Add(new PrefillCachedDepot
+        {
+            AppId = 123, DepotId = 124, ManifestId = 125, CachedAtUtc = RecordedAt
+        });
+        var evicted = GameDownload("steam", isEvicted: true, evictedHoursAfterRecord);
+        evicted.SteamAppId = 123;
+        context.Downloads.Add(evicted);
+        if (liveDownload)
+        {
+            var live = GameDownload("steam", isEvicted: false, evictedHoursAfterRecord: null);
+            live.SteamAppId = 123;
+            context.Downloads.Add(live);
+        }
+        await context.SaveChangesAsync();
+        var service = new PrefillCacheService(new TestDbContextFactory(database.Options), NullLogger<PrefillCacheService>.Instance);
+
+        Assert.Equal(kept, (await service.GetAllCachedDepotsAsync()).Count == 1);
+        Assert.Equal(kept, (await service.GetCacheSnapshotAsync([123])).Depots.Count == 1);
+        Assert.Equal(kept ? 0 : 1, await RemoveProvenPrefillAsync(context, target: null));
+        Assert.Equal(kept, await context.PrefillCachedDepots.AnyAsync());
+    }
+
+    [Theory]
+    [InlineData(-1, true)]
+    [InlineData(1, false)]
+    public async Task TargetedScan_RemovesOnlyRecordsEvictedAfterTheyWereWritten(int evictedHoursAfterRecord, bool kept)
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        await using var context = new AppDbContext(database.Options);
+        context.PrefillCachedApps.Add(new PrefillCachedApp
+        {
+            Platform = PrefillPlatform.Steam, AppId = "123", AppName = "Game", CachedAtUtc = RecordedAt
+        });
+        context.PrefillCachedDepots.Add(new PrefillCachedDepot
+        {
+            AppId = 123, DepotId = 124, ManifestId = 125, CachedAtUtc = RecordedAt
+        });
+        var download = GameDownload("steam", isEvicted: true, evictedHoursAfterRecord);
+        download.SteamAppId = 123;
+        context.Downloads.Add(download);
+        await context.SaveChangesAsync();
+
+        Assert.Equal(kept ? 0 : 2, await RemoveProvenPrefillAsync(context, new CacheRepairTarget { SteamAppId = 123 }));
+        Assert.Equal(kept, await context.PrefillCachedApps.AnyAsync());
+        Assert.Equal(kept, await context.PrefillCachedDepots.AnyAsync());
     }
 
     [Fact]
@@ -462,6 +595,21 @@ public class PrefillCachedAppTests
         Assert.Equal(platform, platform.ToService().ToPrefillPlatform());
         Assert.Null("unrelated".ToPrefillPlatform());
     }
+
+    private static readonly DateTime RecordedAt = new(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+
+    private static Download GameDownload(string service, bool isEvicted, int? evictedHoursAfterRecord) => new()
+    {
+        Service = service, ClientIp = "127.0.0.1", Datasource = "Default", GameName = "Game",
+        StartTimeUtc = RecordedAt.AddHours(-2), EndTimeUtc = RecordedAt.AddHours(-2),
+        IsEvicted = isEvicted,
+        EvictedAtUtc = evictedHoursAfterRecord is { } hours ? RecordedAt.AddHours(hours) : null
+    };
+
+    private static Task<int> RemoveProvenPrefillAsync(AppDbContext context, CacheRepairTarget? target) =>
+        (Task<int>)typeof(CacheReconciliationService)
+            .GetMethod("RemoveProvenPrefillAsync", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [context, target, CancellationToken.None])!;
 
     private sealed class FailingDepotCommandInterceptor : DbCommandInterceptor
     {

@@ -200,6 +200,7 @@ If you run more than one cache instance or split services across drives, see [Mu
 | `ConnectionStrings__DefaultConnection` | (auto) | Full PostgreSQL connection string override. For power users with complex setups not covered by individual `POSTGRES_*` variables. |
 | `CacheSnapshots__RetentionDays` | `90` | How long to keep cache snapshots. Older snapshots are automatically deleted. |
 | `CacheSnapshots__IntervalMinutes` | `60` | Advanced. How often to record a cache-size snapshot. |
+| `GitHubMappings__HttpsProxy` | (unset) | Proxy for the GitHub depot-map download only. Used for HTTPS on port 443 to `github.com` and `*.githubusercontent.com`, redirects included; every other host connects directly. Must be an absolute HTTP or HTTPS URL, for example `http://proxy:3128`; `http://user:pass@proxy:3128` signs in to the proxy. Unset: the download uses `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` like the rest of the app. |
 
 ### Cache slice size { #cache-slice-size }
 

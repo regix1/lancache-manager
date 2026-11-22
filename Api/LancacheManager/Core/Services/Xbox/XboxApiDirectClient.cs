@@ -10,8 +10,8 @@ namespace LancacheManager.Core.Services.Xbox;
 /// from lancache-manager (no auth, no Docker). Used by the Xbox mapping path to fetch a game's
 /// banner art by its ProductId ("bigId", e.g. "9NBLGGH537BL") at mapping time.
 ///
-/// The art is stored keyed by the GameName slug via the name-keyed banner path (Xbox rides the
-/// named-game model - <c>Service='xbox'</c>, <c>GameAppId=NULL</c>), so this client only needs to
+/// The art is stored under the Xbox Store product id via the keyed banner path (Xbox rides the
+/// named-game model - <c>Service='xbox'</c>, <c>SteamAppId=NULL</c>), so this client only needs to
 /// resolve a single image URL per ProductId. Empty <c>Products[]</c> returns null so the caller
 /// can fall back to the service-icon placeholder rather than showing a wrong image.
 /// </summary>

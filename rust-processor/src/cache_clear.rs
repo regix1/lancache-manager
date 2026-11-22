@@ -12,8 +12,6 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
-#[cfg(target_os = "linux")]
-use std::sync::OnceLock;
 use std::time::Instant;
 
 use cache_utils::{detect_filesystem_type, FilesystemType};
@@ -498,28 +496,31 @@ where
     };
     let (file_count, byte_count) = checked_file_totals(dir_path, &inspect)?;
 
-    static EMPTY_TEMPLATE: OnceLock<PathBuf> = OnceLock::new();
+    // The workers start together, so the folder is built under the lock: a worker that built it
+    // on its own would fail on the other's folder or delete it while that worker's rsync reads it.
+    static EMPTY_TEMPLATE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-    let empty_dir = match EMPTY_TEMPLATE.get() {
-        Some(path) => path,
-        None => {
-            let mut path = env::temp_dir();
-            path.push(format!(".lancache-empty-{}", std::process::id()));
+    let empty_dir = {
+        let mut template = EMPTY_TEMPLATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match template.as_ref() {
+            Some(path) => path.clone(),
+            None => {
+                let mut path = env::temp_dir();
+                path.push(format!(".lancache-empty-{}", std::process::id()));
 
-            if path.exists() {
-                fs::remove_dir_all(&path)?;
+                if path.exists() {
+                    fs::remove_dir_all(&path)?;
+                }
+                fs::create_dir(&path)?;
+
+                template.insert(path).clone()
             }
-            fs::create_dir(&path)?;
-
-            // Ignore error if another thread set it first.
-            let _ = EMPTY_TEMPLATE.set(path);
-            EMPTY_TEMPLATE
-                .get()
-                .expect("empty template directory should be set")
         }
     };
 
-    let output = execute(empty_dir, dir_path);
+    let output = execute(&empty_dir, dir_path);
 
     match output {
         Ok(result) => {

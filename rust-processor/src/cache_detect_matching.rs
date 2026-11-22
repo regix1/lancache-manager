@@ -1,6 +1,5 @@
 use anyhow::{bail, Result};
 use rayon::prelude::*;
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,7 +19,7 @@ use lancache_processor::cache_utils;
 type ServiceUrl = (String, String, i64);
 
 struct SteamGameInputs {
-    game_app_id: u32,
+    steam_app_id: u32,
     game_name: String,
     is_unresolved_depot: bool,
     depot_ids: HashSet<u32>,
@@ -46,42 +45,53 @@ pub(crate) fn group_epic_records(
     epic_map
 }
 
-/// Separator used to build the composite `(service, game_name)` key for named games.
-/// `\u{1}` (Start-of-Heading) cannot appear in a service or game name, so it is a safe
+/// Separator used to build the composite `(service, game_key)` key for named games.
+/// `\u{1}` (Start-of-Heading) cannot appear in a service or game key, so it is a safe
 /// delimiter that keeps the two parts unambiguously recoverable.
 const NAMED_KEY_SEP: char = '\u{1}';
 
-/// Build the composite key for a name-keyed game. Service is lowercased so
+/// Build the composite key for a named game. Service is lowercased so
 /// "Blizzard" and "blizzard" collapse to one game.
-pub(crate) fn named_game_key(service: &str, game_name: &str) -> String {
-    format!("{}{}{}", service.to_lowercase(), NAMED_KEY_SEP, game_name)
+pub(crate) fn named_game_key(service: &str, game_key: &str) -> String {
+    format!("{}{}{}", service.to_lowercase(), NAMED_KEY_SEP, game_key)
 }
 
-/// Group name-keyed (Blizzard/Riot/Xbox) download records by `(service, game_name)`.
+/// Group named (Blizzard/Riot/Xbox) download records by `(service, game_key)`.
 /// Mirrors `group_epic_records` but uses a composite string key instead of EpicAppId.
-/// Returns: key -> (identity_service_lowercase, game_name, service_urls).
+/// Returns: key -> (identity_service_lowercase, game_name, service_urls, game_key).
 ///
 /// IDENTITY vs CACHE-HASH split: the map key and the returned identity service use
 /// `record.service` (Downloads.Service) — the detection/removal identity — while each
 /// `ServiceUrl` tuple carries `record.cache_service` (LogEntries.Service), which is what
 /// `existing_cache_*_for_url` hashes to find the on-disk slices. For Blizzard/Riot the two are
 /// equal; for Xbox identity=`xbox` but cache-hash=`wsus`, so the cache lookup must use the latter.
+///
+/// Blizzard, Riot and Xbox group by the daemon's key, so a renamed game stays one game and two
+/// editions sharing a title stay two. A group is named after its record with the highest
+/// `newest_id`.
 pub(crate) fn group_named_records(
     records: &[NamedDownloadRecord],
-) -> HashMap<String, (String, String, Vec<ServiceUrl>)> {
-    let mut named_map: HashMap<String, (String, String, Vec<ServiceUrl>)> = HashMap::new();
-
+) -> HashMap<String, (String, String, Vec<ServiceUrl>, String)> {
+    let mut named_map: HashMap<String, (String, String, Vec<ServiceUrl>, String)> =
+        HashMap::new();
+    let mut newest_by_group: HashMap<String, i64> = HashMap::new();
     for record in records {
         let identity_service_lc = record.service.to_lowercase();
         let cache_service_lc = record.cache_service.to_lowercase();
-        let key = named_game_key(&record.service, &record.game_name);
-        let entry = named_map.entry(key).or_insert_with(|| {
+        let group = named_game_key(&record.service, &record.game_key);
+        let entry = named_map.entry(group.clone()).or_insert_with(|| {
             (
                 identity_service_lc.clone(),
                 record.game_name.clone(),
                 Vec::new(),
+                record.game_key.clone(),
             )
         });
+        let newest = newest_by_group.entry(group).or_insert(record.newest_id);
+        if record.newest_id > *newest {
+            *newest = record.newest_id;
+            entry.1 = record.game_name.clone();
+        }
         entry
             .2
             .push((cache_service_lc, record.url.clone(), record.bytes_served));
@@ -95,7 +105,7 @@ fn collect_steam_game_inputs(records: &[DownloadRecord]) -> Result<SteamGameInpu
         bail!("No records provided");
     }
 
-    let game_app_id = records[0].game_app_id;
+    let steam_app_id = records[0].steam_app_id;
     let game_name = records[0].game_name.clone();
     let is_unresolved_depot = records[0].is_unresolved_depot;
     let mut depot_ids: HashSet<u32> = HashSet::new();
@@ -114,7 +124,7 @@ fn collect_steam_game_inputs(records: &[DownloadRecord]) -> Result<SteamGameInpu
     }
 
     Ok(SteamGameInputs {
-        game_app_id,
+        steam_app_id,
         game_name,
         is_unresolved_depot,
         depot_ids,
@@ -130,7 +140,7 @@ pub(crate) fn games_in_claim_order(
     games_map: HashMap<u32, Vec<DownloadRecord>>,
 ) -> Vec<(u32, Vec<DownloadRecord>)> {
     let mut games: Vec<(u32, Vec<DownloadRecord>)> = games_map.into_iter().collect();
-    games.sort_unstable_by_key(|(game_app_id, _)| *game_app_id);
+    games.sort_unstable_by_key(|(steam_app_id, _)| *steam_app_id);
     games
 }
 
@@ -455,7 +465,7 @@ fn build_steam_game_cache_info(
     );
 
     GameCacheInfo {
-        game_app_id: inputs.game_app_id,
+        steam_app_id: inputs.steam_app_id,
         game_name: inputs.game_name,
         is_unresolved_depot: inputs.is_unresolved_depot,
         cache_files_found,
@@ -464,6 +474,9 @@ fn build_steam_game_cache_info(
         sample_urls,
         service: None,
         epic_app_id: None,
+        battle_net_app_id: None,
+        riot_app_id: None,
+        xbox_app_id: None,
         slice_sizes: slice_sizes_label(slice_sizes),
     }
 }
@@ -506,14 +519,6 @@ pub(crate) fn detect_steam_game_cache_info_incremental(
     ))
 }
 
-fn generate_epic_game_app_id(epic_app_id: &str) -> u32 {
-    let mut hasher = Sha256::new();
-    hasher.update(epic_app_id.as_bytes());
-    let hash = hasher.finalize();
-    let raw_hash = u32::from_le_bytes([hash[0], hash[1], hash[2], hash[3]]);
-    raw_hash | 0x80000000
-}
-
 fn build_epic_game_cache_info(
     epic_app_id: &str,
     game_name: &str,
@@ -526,7 +531,7 @@ fn build_epic_game_cache_info(
         cache_utils::sorted_sample_urls(service_urls.iter().map(|(_, url, _)| url.as_str()), 5);
 
     GameCacheInfo {
-        game_app_id: generate_epic_game_app_id(epic_app_id),
+        steam_app_id: 0,
         game_name: game_name.to_string(),
         is_unresolved_depot: false,
         cache_files_found,
@@ -535,6 +540,9 @@ fn build_epic_game_cache_info(
         sample_urls,
         service: Some("epicgames".to_string()),
         epic_app_id: Some(epic_app_id.to_string()),
+        battle_net_app_id: None,
+        riot_app_id: None,
+        xbox_app_id: None,
         slice_sizes: slice_sizes_label(slice_sizes),
     }
 }
@@ -583,8 +591,8 @@ pub(crate) fn detect_epic_game_cache_info_incremental(
     ))
 }
 
-/// Build a `GameCacheInfo` for a name-keyed game (Blizzard/Riot). Unlike Epic, the
-/// GameAppId stays 0 (no synthetic id — banners are name-keyed) and `epic_app_id` is None.
+/// Build a `GameCacheInfo` for a named game (Blizzard/Riot). As for Epic, the
+/// SteamAppId stays 0 (no synthetic id — banners are found by game key); `epic_app_id` is None.
 /// `service` carries the owning service ("blizzard"/"riot") so removal can scope by it.
 fn build_named_game_cache_info(
     service: &str,
@@ -598,7 +606,7 @@ fn build_named_game_cache_info(
         cache_utils::sorted_sample_urls(service_urls.iter().map(|(_, url, _)| url.as_str()), 5);
 
     GameCacheInfo {
-        game_app_id: 0,
+        steam_app_id: 0,
         game_name: game_name.to_string(),
         is_unresolved_depot: false,
         cache_files_found,
@@ -607,6 +615,9 @@ fn build_named_game_cache_info(
         sample_urls,
         service: Some(service.to_lowercase()),
         epic_app_id: None,
+        battle_net_app_id: None,
+        riot_app_id: None,
+        xbox_app_id: None,
         slice_sizes: slice_sizes_label(slice_sizes),
     }
 }
@@ -664,8 +675,14 @@ mod tests {
     use std::fs;
 
     /// Same-service record (Blizzard/Riot): identity service == cache-hash service.
-    fn rec(service: &str, game_name: &str, url: &str, bytes: i64) -> NamedDownloadRecord {
-        rec_split(service, service, game_name, url, bytes)
+    fn rec(
+        service: &str,
+        game_name: &str,
+        game_key: &str,
+        url: &str,
+        bytes: i64,
+    ) -> NamedDownloadRecord {
+        rec_split(service, service, game_name, game_key, url, bytes)
     }
 
     /// Split record (Xbox): identity service differs from the cache-hash (LogEntries) service.
@@ -673,6 +690,7 @@ mod tests {
         service: &str,
         cache_service: &str,
         game_name: &str,
+        game_key: &str,
         url: &str,
         bytes: i64,
     ) -> NamedDownloadRecord {
@@ -682,43 +700,111 @@ mod tests {
             game_name: game_name.to_string(),
             url: url.to_string(),
             bytes_served: bytes,
+            game_key: game_key.to_string(),
+            newest_id: 0,
         }
     }
 
+    /// Record that carries its newest download id.
+    fn rec_keyed(
+        service: &str,
+        game_name: &str,
+        game_key: &str,
+        newest_id: i64,
+        url: &str,
+    ) -> NamedDownloadRecord {
+        NamedDownloadRecord {
+            newest_id,
+            ..rec(service, game_name, game_key, url, 100)
+        }
+    }
+
+    /// The one group of `service` whose key is `game_key`.
+    fn keyed_group<'a>(
+        grouped: &'a HashMap<String, (String, String, Vec<ServiceUrl>, String)>,
+        game_key: &str,
+    ) -> &'a (String, String, Vec<ServiceUrl>, String) {
+        let matches: Vec<_> = grouped
+            .values()
+            .filter(|group| group.3 == game_key)
+            .collect();
+        assert_eq!(matches.len(), 1, "one group carries key {game_key}");
+        matches[0]
+    }
+
     #[test]
-    fn named_key_is_service_lowercased_plus_name() {
-        // Service is lowercased; game name preserved verbatim.
-        assert_eq!(
-            named_game_key("Blizzard", "Diablo IV"),
-            "blizzard\u{1}Diablo IV"
-        );
-        assert_eq!(
-            named_game_key("blizzard", "Diablo IV"),
-            "blizzard\u{1}Diablo IV"
-        );
+    fn a_renamed_game_is_one_group_under_its_newest_name() {
+        let records = vec![
+            rec_keyed("blizzard", "Overwatch", "pro", 10, "http://b/old"),
+            rec_keyed("blizzard", "Overwatch 2", "pro", 20, "http://b/new"),
+        ];
+        let grouped = group_named_records(&records);
+        assert_eq!(grouped.len(), 1);
+        let group = keyed_group(&grouped, "pro");
+        assert_eq!(group.1, "Overwatch 2");
+        assert_eq!(group.2.len(), 2);
+    }
+
+    #[test]
+    fn two_keys_are_two_groups() {
+        let records = vec![
+            rec_keyed("blizzard", "World of Warcraft", "wow", 1, "http://b/wow"),
+            rec_keyed("blizzard", "World of Warcraft Classic", "wowf", 2, "http://b/wowf"),
+        ];
+        let grouped = group_named_records(&records);
+        assert_eq!(grouped.len(), 2);
+        keyed_group(&grouped, "wow");
+        keyed_group(&grouped, "wowf");
+    }
+
+    #[test]
+    fn two_editions_sharing_a_title_are_two_groups() {
+        let records = vec![
+            NamedDownloadRecord {
+                newest_id: 1,
+                ..rec_split("xbox", "wsus", "Halo", "9N1", "http://x/one", 100)
+            },
+            NamedDownloadRecord {
+                newest_id: 2,
+                ..rec_split("xbox", "wsus", "Halo", "9N2", "http://x/two", 100)
+            },
+        ];
+        let grouped = group_named_records(&records);
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(keyed_group(&grouped, "9N1").1, "Halo");
+        assert_eq!(keyed_group(&grouped, "9N2").1, "Halo");
+    }
+
+    #[test]
+    fn named_key_is_service_lowercased_plus_key() {
+        // Service is lowercased; game key preserved verbatim.
+        assert_eq!(named_game_key("Blizzard", "fore"), "blizzard\u{1}fore");
+        assert_eq!(named_game_key("blizzard", "fore"), "blizzard\u{1}fore");
     }
 
     #[test]
     fn group_named_records_keeps_distinct_games_separate() {
-        // Same game name under two services must NOT collapse (Blizzard "X" vs Riot "X").
+        // Same game under two services must NOT collapse (Blizzard "X" vs Riot "X").
         let records = vec![
-            rec("Blizzard", "Diablo", "http://b/1", 100),
-            rec("Blizzard", "Diablo", "http://b/2", 200),
-            rec("riot", "Diablo", "http://r/1", 50),
-            rec("blizzard", "Overwatch", "http://b/3", 300),
+            rec("Blizzard", "Diablo", "d1", "http://b/1", 100),
+            rec("Blizzard", "Diablo", "d1", "http://b/2", 200),
+            rec("riot", "Diablo", "d1", "http://r/1", 50),
+            rec("blizzard", "Overwatch", "pro", "http://b/3", 300),
         ];
         let grouped = group_named_records(&records);
         // 3 distinct (service, game) keys.
         assert_eq!(grouped.len(), 3);
 
         let blizz_diablo = grouped
-            .get("blizzard\u{1}Diablo")
+            .get(&named_game_key("blizzard", "d1"))
             .expect("blizzard diablo present");
         assert_eq!(blizz_diablo.0, "blizzard");
         assert_eq!(blizz_diablo.1, "Diablo");
         assert_eq!(blizz_diablo.2.len(), 2);
 
-        let riot_diablo = grouped.get("riot\u{1}Diablo").expect("riot diablo present");
+        let riot_diablo = grouped
+            .get(&named_game_key("riot", "d1"))
+            .expect("riot diablo present");
         assert_eq!(riot_diablo.0, "riot");
         assert_eq!(riot_diablo.2.len(), 1);
     }
@@ -733,6 +819,7 @@ mod tests {
                 "xbox",
                 "wsus",
                 "Halo Infinite",
+                "9NP1P1WFS0LB",
                 "http://x/filestreamingservice/files/abc",
                 100,
             ),
@@ -740,6 +827,7 @@ mod tests {
                 "xbox",
                 "wsus",
                 "Halo Infinite",
+                "9NP1P1WFS0LB",
                 "http://x/filestreamingservice/files/def",
                 200,
             ),
@@ -748,7 +836,7 @@ mod tests {
         assert_eq!(grouped.len(), 1);
 
         let halo = grouped
-            .get("xbox\u{1}Halo Infinite")
+            .get(&named_game_key("xbox", "9NP1P1WFS0LB"))
             .expect("xbox halo present");
         // Identity service drives detection + removal.
         assert_eq!(halo.0, "xbox");
@@ -968,11 +1056,11 @@ mod tests {
         assert!(ids.starts_with("Err(") && ids.contains("has no target"), "{ids}");
     }
 
-    fn steam_record(game_app_id: u32, url: &str) -> DownloadRecord {
+    fn steam_record(steam_app_id: u32, url: &str) -> DownloadRecord {
         DownloadRecord {
             service: "steam".to_string(),
-            game_app_id,
-            game_name: format!("Game {game_app_id}"),
+            steam_app_id,
+            game_name: format!("Game {steam_app_id}"),
             url: url.to_string(),
             depot_id: None,
             bytes_served: 0,
@@ -995,9 +1083,9 @@ mod tests {
         let mut claimed: HashSet<u128> = HashSet::new();
         games_in_claim_order(games_map)
             .into_iter()
-            .map(|(game_app_id, records)| {
+            .map(|(steam_app_id, records)| {
                 let info = detect_steam_game_cache_info(&records, index, ONE_MIB, &mut claimed).unwrap();
-                (game_app_id, info.total_size_bytes)
+                (steam_app_id, info.total_size_bytes)
             })
             .collect()
     }
@@ -1124,10 +1212,24 @@ mod tests {
             0,
             &BTreeSet::new(),
         );
-        assert_eq!(info.game_app_id, 0);
+        assert_eq!(info.steam_app_id, 0);
         assert_eq!(info.epic_app_id, None);
         assert_eq!(info.service.as_deref(), Some("blizzard"));
         assert!(info.depot_ids.is_empty());
         assert_eq!(info.game_name, "Diablo");
+    }
+
+    #[test]
+    fn build_epic_game_cache_info_keeps_steam_app_id_zero() {
+        let game = build_epic_game_cache_info(
+            "e1",
+            "Fortnite",
+            &[("epicgames".to_string(), "http://e/1".to_string(), 0)],
+            0,
+            0,
+            &BTreeSet::new(),
+        );
+        assert_eq!(game.steam_app_id, 0);
+        assert_eq!(game.epic_app_id.as_deref(), Some("e1"));
     }
 }

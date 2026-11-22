@@ -289,20 +289,30 @@ public sealed class DatasourceRemovalTests
     public async Task NamedSelection_IsolatesServiceGameAndDatasourceAsync(string service)
     {
         await using var context = CreateContext();
-        var selected = DownloadRow(service, "Shared title", "Alpha");
+        // A named game is its key; the column that carries it depends on the service.
+        static Download Keyed(Download download, string key)
+        {
+            download.BattleNetAppId = download.Service == "blizzard" ? key : null;
+            download.RiotAppId = download.Service == "riot" ? key : null;
+            download.XboxAppId = download.Service is not ("blizzard" or "riot") ? key : null;
+            return download;
+        }
+        var selected = Keyed(DownloadRow(service, "Shared title", "Alpha"), "shared");
         context.Downloads.AddRange(
             selected,
-            DownloadRow(service, "Shared title", "Beta"),
-            DownloadRow("other", "Shared title", "Alpha"),
-            DownloadRow(service, "Other title", "Alpha"),
-            DownloadRow(service, "Shared title", "Alpha", gameAppId: 10),
-            DownloadRow(service, "Shared title", "Alpha", epicAppId: "epic-id"));
+            Keyed(DownloadRow(service, "Shared title", "Beta"), "shared"),
+            Keyed(DownloadRow("other", "Shared title", "Alpha"), "shared"),
+            Keyed(DownloadRow(service, "Shared title", "Alpha"), "other-edition"),
+            DownloadRow(service, "Shared title", "Alpha"),
+            Keyed(DownloadRow(service, "Shared title", "Alpha", steamAppId: 10), "shared"),
+            Keyed(DownloadRow(service, "Shared title", "Alpha", epicAppId: "epic-id"), "shared"));
         await context.SaveChangesAsync();
         var selection = new RemovalSelection(
             new[] { "alpha" },
             RemovalKind.Named,
             GameName: "Shared title",
-            Service: service);
+            Service: service,
+            GameKey: "shared");
 
         var matches = await CacheManagementService.SelectRemovalDownloads(context, selection)
             .Select(download => download.Id)
@@ -743,13 +753,13 @@ public sealed class DatasourceRemovalTests
         string service,
         string gameName,
         string datasource,
-        long? gameAppId = null,
+        long? steamAppId = null,
         string? epicAppId = null) => new()
     {
         Service = service,
         GameName = gameName,
         Datasource = datasource,
-        GameAppId = gameAppId,
+        SteamAppId = steamAppId,
         EpicAppId = epicAppId,
         ClientIp = "10.0.0.5",
         StartTimeUtc = DateTime.UtcNow.AddMinutes(-1),

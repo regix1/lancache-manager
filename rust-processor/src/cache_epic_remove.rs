@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::Parser;
 use serde_json::json;
 use sqlx::PgPool;
@@ -15,16 +15,16 @@ use lancache_processor::removal_core;
 use progress_events::ProgressReporter;
 use removal_core::{ProgressCadence, RemovalReport, RemovalStageKeys};
 
-/// Epic game cache removal utility - removes all cache files and database records
-/// for a specific Epic game identified by name, and reports the URLs whose
+/// Epic game cache removal utility - removes all cache files
+/// for a specific Epic game identified by its Epic app id, and reports the URLs whose
 /// access.log lines the host removes in its own locked step.
 ///
-/// Identity is `(GameName, EpicAppId IS NOT NULL)`. The shared delete/cleanup/
+/// Identity is `EpicAppId`: two Epic games can share a title. The shared delete/cleanup/
 /// permission tail lives in `removal_core`; this bin owns only the Epic
-/// HEAD: the `GameName + EpicAppId` URL query and the matching DB-row delete.
+/// HEAD: the `EpicAppId` URL query.
 #[derive(clap::Parser, Debug)]
 #[command(name = "cache_epic_remove")]
-#[command(about = "Removes all cache files for a specific Epic game by name")]
+#[command(about = "Removes all cache files for a specific Epic game by its Epic app id")]
 struct Args {
     /// Directory containing log files
     log_dir: String,
@@ -32,8 +32,12 @@ struct Args {
     /// Cache directory root (e.g., /cache or H:/cache)
     cache_dir: String,
 
-    /// Epic game name to remove (e.g., "Fortnite")
+    /// Epic game name, for the progress messages and the report (e.g., "Fortnite")
     game_name: String,
+
+    /// Epic app id of the game; it alone selects the rows.
+    #[arg(long = "epic-app-id")]
+    epic_app_id: String,
 
     /// Path to output JSON report
     output_json: String,
@@ -59,11 +63,13 @@ struct Args {
     #[arg(long = "count-only")]
     count_only: bool,
 
-    /// Canonical datasource whose history may be deleted by a standalone run.
+    /// Accepted from the shared launch; this remover never deletes rows.
+    #[allow(dead_code)] // clap rejects an unknown flag, and every launch passes it
     #[arg(long)]
     datasource: Option<String>,
 
-    /// Keep database history for manager-coordinated multi-datasource removal.
+    /// Accepted from the shared launch; this remover never deletes rows.
+    #[allow(dead_code)] // clap rejects an unknown flag, and every launch passes it
     #[arg(long = "skip-db-delete")]
     skip_db_delete: bool,
 
@@ -90,20 +96,21 @@ const EPIC_STAGE_KEYS: RemovalStageKeys = RemovalStageKeys {
 const PRIMARY_URL_QUERY: &str = "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"BytesServed\"
          FROM \"LogEntries\" le
          INNER JOIN \"Downloads\" d ON le.\"DownloadId\" = d.\"Id\"
-         WHERE d.\"GameName\" = $1 AND d.\"EpicAppId\" IS NOT NULL AND le.\"Url\" IS NOT NULL";
+         WHERE d.\"EpicAppId\" = $1 AND le.\"Url\" IS NOT NULL";
 
 /// Query the database for all URLs associated with an Epic game.
 /// Joins LogEntries with Downloads via DownloadId to find URLs for the specific game.
 /// Returns: HashMap<URL, (service_lowercase, max_bytes_served)>
 async fn get_epic_game_urls_from_db(
     pool: &PgPool,
+    epic_app_id: &str,
     game_name: &str,
 ) -> Result<HashMap<String, (String, i64)>> {
     eprintln!("Querying database for Epic game URLs...");
 
     // Query LogEntries joined with Downloads to find all URLs for this Epic game
     let rows = sqlx::query(PRIMARY_URL_QUERY)
-        .bind(game_name)
+        .bind(epic_app_id)
         .fetch_all(pool)
         .await?;
 
@@ -131,96 +138,6 @@ async fn get_epic_game_urls_from_db(
     Ok(url_data)
 }
 
-/// Delete database records for the Epic game (LogEntries + Downloads).
-async fn delete_epic_game_from_database(
-    pool: &PgPool,
-    game_name: &str,
-    datasource: &str,
-) -> Result<(u64, u64)> {
-    eprintln!("Deleting database records for Epic game '{}'...", game_name);
-
-    let mut transaction = pool.begin().await?;
-    sqlx::query("LOCK TABLE \"Downloads\" IN SHARE ROW EXCLUSIVE MODE")
-        .execute(&mut *transaction)
-        .await?;
-    sqlx::query("LOCK TABLE \"LogEntries\" IN SHARE ROW EXCLUSIVE MODE")
-        .execute(&mut *transaction)
-        .await?;
-
-    let mismatched_child: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM \"LogEntries\" le
-             INNER JOIN \"Downloads\" d ON le.\"DownloadId\" = d.\"Id\"
-             WHERE d.\"GameName\" = $1 AND d.\"EpicAppId\" IS NOT NULL
-               AND d.\"Datasource\" = $2 AND le.\"Datasource\" <> $2
-         )",
-    )
-    .bind(game_name)
-    .bind(datasource)
-    .fetch_one(&mut *transaction)
-    .await?;
-    if mismatched_child {
-        anyhow::bail!(
-            "selected Epic history has a differently attributed log entry for datasource '{}'",
-            datasource
-        )
-    }
-
-    let log_result = sqlx::query(
-        "DELETE FROM \"LogEntries\" le WHERE le.\"Datasource\" = $2 AND le.\"DownloadId\" IN (
-             SELECT \"Id\" FROM \"Downloads\" WHERE \"GameName\" = $1
-               AND \"EpicAppId\" IS NOT NULL AND \"Datasource\" = $2
-         )",
-    )
-    .bind(game_name)
-    .bind(datasource)
-    .execute(&mut *transaction)
-    .await?;
-    let log_entries_deleted = log_result.rows_affected();
-    eprintln!("  Deleted {} log entry records", log_entries_deleted);
-
-    // Now safe to delete the downloads
-    let downloads_result = sqlx::query(
-        "DELETE FROM \"Downloads\" WHERE \"GameName\" = $1 AND \"EpicAppId\" IS NOT NULL
-           AND \"Datasource\" = $2",
-    )
-    .bind(game_name)
-    .bind(datasource)
-    .execute(&mut *transaction)
-    .await?;
-    let downloads_deleted = downloads_result.rows_affected();
-    eprintln!("  Deleted {} download records", downloads_deleted);
-
-    transaction.commit().await?;
-    Ok((log_entries_deleted, downloads_deleted))
-}
-
-async fn validate_epic_game_selection(
-    pool: &PgPool,
-    game_name: &str,
-    datasource: &str,
-) -> Result<()> {
-    let mismatched_child: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM \"LogEntries\" le
-             INNER JOIN \"Downloads\" d ON le.\"DownloadId\" = d.\"Id\"
-             WHERE d.\"GameName\" = $1 AND d.\"EpicAppId\" IS NOT NULL
-               AND d.\"Datasource\" = $2 AND le.\"Datasource\" <> $2
-         )",
-    )
-    .bind(game_name)
-    .bind(datasource)
-    .fetch_one(pool)
-    .await?;
-    if mismatched_child {
-        anyhow::bail!(
-            "selected Epic history has a differently attributed log entry for datasource '{}'",
-            datasource
-        )
-    }
-    Ok(())
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
     cancel::install();
@@ -237,10 +154,6 @@ async fn main() -> Result<()> {
     let output_json = PathBuf::from(&args.output_json);
     let progress_path = PathBuf::from(&args.progress_json);
     let reporter = ProgressReporter::new(args.progress);
-
-    if !args.count_only && !args.skip_db_delete && args.datasource.is_none() {
-        anyhow::bail!("--datasource is required when database deletion is enabled")
-    }
 
     // Whole removal routed through the single failure funnel; the permission-error abort
     // below now just `bail!`s with context instead of also hand-emitting `failed`, so
@@ -278,12 +191,12 @@ async fn main() -> Result<()> {
 
     // Query database for URLs
     removal_core::write_progress(&progress_path, &reporter, "querying_database", "signalr.epicRemove.db.querying", json!({}), 5.0, 0, 0)?;
-    let url_data = get_epic_game_urls_from_db(&pool, game_name).await?;
+    let url_data = get_epic_game_urls_from_db(&pool, &args.epic_app_id, game_name).await?;
 
     // A count run stops here. It walks the same list a removal would walk, reports how many of
-    // those files exist on disk, and returns before the cache sweep and the database delete
-    // below are reachable. A game with no URLs reports zero rather than taking the no-URL exit,
-    // so the confirmation always has a number.
+    // those files exist on disk, and returns before the cache sweep below is reachable. A game
+    // with no URLs reports zero rather than taking the no-URL exit, so the confirmation always
+    // has a number.
     if args.count_only {
         let collection_progress = removal_core::CollectionProgress {
             progress_path: &progress_path,
@@ -316,19 +229,8 @@ async fn main() -> Result<()> {
 
     eprintln!("Found {} unique URLs for '{}'", url_data.len(), game_name);
 
-    if !args.skip_db_delete {
-        validate_epic_game_selection(
-            &pool,
-            game_name,
-            args.datasource
-                .as_deref()
-                .context("datasource missing after validation")?,
-        )
-        .await?;
-    }
-
     // Steps 1-3 (cache delete, dir cleanup, verification gate, permission gate) are the
-    // URL-scoped sequence shared with the name-keyed bins.
+    // URL-scoped sequence shared with the named bins.
     let lifecycle = removal_core::RemovalLifecycleKeys {
         cache_removing: "signalr.epicRemove.cache.removing",
         dirs_cleaning: "signalr.epicRemove.dirs.cleaning",
@@ -355,17 +257,6 @@ async fn main() -> Result<()> {
         // Cancellation confirmed during the cache sweep - partial dirs cleaned, exit 0.
         return Ok(());
     };
-
-    if !args.skip_db_delete {
-        delete_epic_game_from_database(
-            &pool,
-            game_name,
-            args.datasource
-                .as_deref()
-                .context("datasource missing after validation")?,
-        )
-        .await?;
-    }
 
     // Write final report
     let report = RemovalReport::from_tail(game_name, &tail);
@@ -400,6 +291,7 @@ mod tests {
             "Fortnite",
             "report.json",
             "progress.json",
+            "--epic-app-id=A1",
         ];
         assert!(Args::try_parse_from(base).unwrap().operation_id.is_none());
         let mut supplied = base.to_vec();
@@ -414,9 +306,22 @@ mod tests {
     }
 
     #[test]
-    fn primary_query_gates_identity_on_game_name_and_epic_app_id() {
-        assert!(PRIMARY_URL_QUERY.contains("d.\"GameName\" = $1"));
-        assert!(PRIMARY_URL_QUERY.contains("d.\"EpicAppId\" IS NOT NULL"));
+    fn primary_query_selects_by_epic_app_id_only() {
+        assert!(PRIMARY_URL_QUERY.contains("d.\"EpicAppId\" = $1"));
+        assert!(!PRIMARY_URL_QUERY.contains("\"GameName\""));
         assert!(PRIMARY_URL_QUERY.contains("le.\"Url\" IS NOT NULL"));
+    }
+
+    #[test]
+    fn epic_app_id_argument_is_required() {
+        assert!(Args::try_parse_from([
+            "cache_epic_remove",
+            "/logs",
+            "/cache",
+            "Fortnite",
+            "report.json",
+            "progress.json",
+        ])
+        .is_err());
     }
 }

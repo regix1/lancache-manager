@@ -85,7 +85,8 @@ public sealed class ExternalSignInAfterSignInOffTests
             installation.Access,
             installation.Database.Factory,
             installation.Sessions,
-            installation.App.GetRequiredService<ISignalRNotificationService>());
+            installation.App.GetRequiredService<ISignalRNotificationService>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ExternalSignInService>.Instance);
         ExternalSignInResult? signIn = null;
         Exception? thrown = null;
         try

@@ -23,6 +23,8 @@ interface PostgresConnectionFieldsProps {
   /** Per-field validation message, shown under the matching input. `ExternalDatabaseSetupStep`
    *  validates before submit; `DatabaseImportForm` has no client-side validation and omits this. */
   errors?: Partial<Record<PostgresConnectionField, string | null>>;
+  /** The caller's check count, handed to each field so a repeat of the same error is read again. */
+  attempt?: number;
 }
 
 /**
@@ -39,7 +41,8 @@ export const PostgresConnectionFields: React.FC<PostgresConnectionFieldsProps> =
   disabled,
   readOnly,
   passwordReveal,
-  errors
+  errors,
+  attempt
 }) => {
   const handleChange =
     (field: PostgresConnectionField) => (event: ChangeEvent<HTMLInputElement>) => {
@@ -50,7 +53,7 @@ export const PostgresConnectionFields: React.FC<PostgresConnectionFieldsProps> =
     <>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="sm:col-span-2">
-          <FormField label={labels.host} error={errors?.host}>
+          <FormField label={labels.host} error={errors?.host} attempt={attempt}>
             {(field) => (
               <input
                 {...noAutofill}
@@ -66,7 +69,7 @@ export const PostgresConnectionFields: React.FC<PostgresConnectionFieldsProps> =
           </FormField>
         </div>
         <div>
-          <FormField label={labels.port} error={errors?.port}>
+          <FormField label={labels.port} error={errors?.port} attempt={attempt}>
             {(field) => (
               <input
                 {...noAutofill}
@@ -84,7 +87,7 @@ export const PostgresConnectionFields: React.FC<PostgresConnectionFieldsProps> =
         </div>
       </div>
 
-      <FormField label={labels.database} error={errors?.database}>
+      <FormField label={labels.database} error={errors?.database} attempt={attempt}>
         {(field) => (
           <input
             {...noAutofill}
@@ -99,7 +102,7 @@ export const PostgresConnectionFields: React.FC<PostgresConnectionFieldsProps> =
         )}
       </FormField>
 
-      <FormField label={labels.username} error={errors?.username}>
+      <FormField label={labels.username} error={errors?.username} attempt={attempt}>
         {(field) => (
           <input
             {...field}
@@ -119,6 +122,7 @@ export const PostgresConnectionFields: React.FC<PostgresConnectionFieldsProps> =
           value={values.password}
           onChange={handleChange('password')}
           error={errors?.password}
+          attempt={attempt}
           disabled={disabled}
           readOnly={readOnly}
           inputClassName={inputClassName}
@@ -126,7 +130,7 @@ export const PostgresConnectionFields: React.FC<PostgresConnectionFieldsProps> =
           hidePasswordLabel={passwordReveal.hideLabel}
         />
       ) : (
-        <FormField label={labels.password} error={errors?.password}>
+        <FormField label={labels.password} error={errors?.password} attempt={attempt}>
           {(field) => (
             <input
               {...field}

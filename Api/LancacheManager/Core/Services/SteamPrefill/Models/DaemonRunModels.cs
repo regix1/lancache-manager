@@ -74,6 +74,16 @@ public sealed record DaemonRunStatus
     public string? NotificationMode { get; init; }
     public Guid? ParentOperationId { get; init; }
     public required DaemonRunOptions Options { get; init; }
+    /// <summary>
+    /// The request count the daemon runs now. Starts at the options' value and changes only after the daemon
+    /// accepts a new one; 0 means unknown (after a failed send or a restore), so the next pass sends.
+    /// </summary>
+    public int CurrentMaxConcurrency { get; init; }
+    /// <summary>
+    /// Null for a run on a picked value. For an Auto run, the most it may get: the guest limit, else
+    /// <see cref="DaemonStatus.RequestCeiling"/>, never above the session's advertised ceiling.
+    /// </summary>
+    public int? AutoConcurrencyCap { get; init; }
     public required DaemonRunSnapshot Snapshot { get; init; }
     public PrefillProgress? Progress { get; init; }
     public bool Recovering { get; init; }

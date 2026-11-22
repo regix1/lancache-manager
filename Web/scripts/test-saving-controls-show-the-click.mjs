@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import typescript from 'typescript';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { hookStore, turn } from './component-hooks.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
 import { LoadingSpinner } from './markup-shape.mjs';
-import { compileToUrl, compileTree, make, moduleUrl, parseSource } from './transpile-module.mjs';
+import { compileToUrl, compileTree, inert, make, moduleUrl } from './transpile-module.mjs';
 
 /**
  * A switch moves to the half the user clicked as soon as it is clicked, and stays there while its
@@ -22,71 +23,6 @@ const OPTIONS = [
   { value: 'off', label: 'Off' },
   { value: 'on', label: 'On', activeColor: 'success' }
 ];
-
-/** Whether a dependency list changed since the last render. */
-const changed = (previous, next) =>
-  !previous || !next || next.some((value, index) => !Object.is(value, previous[index]));
-
-/** One mounted component's hooks; `render` draws it and runs the effects whose dependencies moved. */
-const hookStore = () => {
-  const slots = [];
-  let cursor = 0;
-  let effects = [];
-  const hooks = {
-    useState: (initial) => {
-      const slot = (slots[cursor++] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => (slots[cursor++] ??= { current: initial }),
-    useMemo: (build, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!('value' in slot) || changed(slot.deps, deps)) {
-        slot.value = build();
-        slot.deps = deps;
-      }
-      return slot.value;
-    },
-    useCallback: (callback, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!slot.callback || changed(slot.deps, deps)) {
-        slot.callback = callback;
-        slot.deps = deps;
-      }
-      return slot.callback;
-    },
-    useEffect: (effect, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!slot.ran || changed(slot.deps, deps)) {
-        slot.ran = true;
-        slot.deps = deps;
-        effects.push({ slot, effect });
-      }
-    },
-    useId: () => {
-      cursor++;
-      return 'id';
-    }
-  };
-  hooks.useLayoutEffect = hooks.useEffect;
-  const render = (draw) => {
-    cursor = 0;
-    effects = [];
-    const tree = draw();
-    for (const { slot, effect } of effects) {
-      if (typeof slot.cleanup === 'function') slot.cleanup();
-      slot.cleanup = effect();
-    }
-    return tree;
-  };
-  return { hooks, render };
-};
 
 /** Every element in a drawn tree, children included. */
 const elementsOf = (tree) => {
@@ -112,13 +48,6 @@ const textOf = (node) =>
         ? textOf(node.props.children)
         : '';
 
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
 test('a switch whose value moves only when the server answers shows the clicked half while it saves', () => {
   const store = hookStore();
   const ToggleSwitch = make('src/components/ui/ToggleSwitch.tsx', 'ToggleSwitch', {
@@ -128,7 +57,7 @@ test('a switch whose value moves only when the server answers shows the clicked 
   });
   const picked = [];
   const draw = (loading) =>
-    store.render(() =>
+    store.draw(() =>
       ToggleSwitch({
         options: OPTIONS,
         value: 'off',
@@ -167,46 +96,10 @@ test('a switch whose value moves only when the server answers shows the clicked 
 
 const SESSION_PREFERENCES = 'src/components/features/user/SessionPreferences.tsx';
 
-/** Every name `path` imports. */
-const importedNames = (path) =>
-  parseSource(path, typescript.ScriptKind.TSX)
-    .statements.filter(typescript.isImportDeclaration)
-    .flatMap((declaration) => {
-      const clause = declaration.importClause;
-      if (!clause || clause.isTypeOnly) return [];
-      const names = clause.name ? [clause.name.text] : [];
-      const bindings = clause.namedBindings;
-      if (bindings && typescript.isNamedImports(bindings))
-        names.push(
-          ...bindings.elements
-            .filter((element) => !element.isTypeOnly)
-            .map((element) => element.name.text)
-        );
-      return names;
-    });
-
-/**
- * An inert stand-in for an import the test does not bind: callable, any field of it is another
- * stand-in, it lists nothing and it is not a promise.
- */
-const inert = () => {
-  const fields = new Map();
-  let result;
-  return new Proxy(() => undefined, {
-    get: (_target, key) => {
-      if (key === Symbol.iterator) return () => [][Symbol.iterator]();
-      if (key === Symbol.toPrimitive) return () => '';
-      if (key === 'length') return 0;
-      if (key === 'then' || key === '$$typeof') return undefined;
-      if (!fields.has(key)) fields.set(key, inert());
-      return fields.get(key);
-    },
-    apply: () => (result ??= inert()),
-    construct: () => inert()
-  });
-};
-
 const { DEFAULT_PREFERENCES } = await import(await compileToUrl('../src/types/userPreferences.ts'));
+const { MAX_THREAD_VALUE } = await import(
+  await compileToUrl('../src/components/features/prefill/hooks/prefillConstants.ts')
+);
 const { withoutSent } = await import(
   await compileToUrl('../src/components/features/user/draftEdits.ts')
 );
@@ -222,12 +115,11 @@ const { PREFILL_SERVICES, prefillServiceRecord } = await import(
   )
 );
 
-const turn = () => new Promise((resolve) => setImmediate(resolve));
-
 test("a guest's prefill access rows send nothing until Save, and a failed Save keeps the edits", async () => {
   const store = hookStore();
   const ToggleSwitch = stub('ToggleSwitch');
   const Button = stub('Button');
+  const SaveBar = stub('SaveBar');
   const EnhancedDropdown = stub('EnhancedDropdown');
   const toggles = [];
   const puts = [];
@@ -259,7 +151,7 @@ test("a guest's prefill access rows send nothing until Save, and a failed Save k
     { get: (target, key) => (key in target ? target[key] : held) }
   );
   const Pane = make(SESSION_PREFERENCES, 'SessionPreferences', {
-    ...Object.fromEntries(importedNames(SESSION_PREFERENCES).map((name) => [name, inert()])),
+    ...withStubs(SESSION_PREFERENCES, {}, inert),
     React: { ...React, ...store.hooks },
     ...store.hooks,
     useTranslation: () => ({
@@ -271,11 +163,13 @@ test("a guest's prefill access rows send nothing until Save, and a failed Save k
     useDefaultGuestPreferences: () => ({ prefs: { allowedTimeFormats: [] } }),
     getErrorMessage: (error) => error.message,
     DEFAULT_PREFERENCES,
+    MAX_THREAD_VALUE,
     PREFILL_SERVICES,
     prefillServiceRecord,
     withoutSent,
     ToggleSwitch,
     Button,
+    SaveBar,
     EnhancedDropdown,
     ApiService: api
   });
@@ -299,7 +193,7 @@ test("a guest's prefill access rows send nothing until Save, and a failed Save k
       retry: async () => undefined
     }
   });
-  const draw = () => elementsOf(store.render(() => Pane(props())));
+  const draw = () => elementsOf(store.draw(() => Pane(props())));
   /** The pane's prefill access controls, as drawn now. */
   const controls = () => {
     const elements = draw();
@@ -320,8 +214,9 @@ test("a guest's prefill access rows send nothing until Save, and a failed Save k
       steamUseDefault: steamRowElements.find(
         (element) => element.type === Button && textOf(element) === 'actions.useDefault'
       )?.props,
-      save: elements.find((element) => element.type === Button && textOf(element) === 'common.save')
-        ?.props,
+      save: elements.find(
+        (element) => element.type === SaveBar && element.props.label === 'common.save'
+      )?.props,
       // The save failures the pane shows, by the title each one carries.
       errors: elements.filter(
         (element) => element.props?.title === 'activeSessions.errors.savePreferences'
@@ -354,7 +249,7 @@ test("a guest's prefill access rows send nothing until Save, and a failed Save k
       switches: edited.switches.map((props) => props.value),
       steamThreads: edited.steamThreads.value,
       useDefaultShown: edited.steamUseDefault !== undefined,
-      saveDisabled: edited.save?.disabled
+      saveDisabled: !edited.save?.dirty
     },
     {
       toggles: 0,
@@ -369,7 +264,7 @@ test("a guest's prefill access rows send nothing until Save, and a failed Save k
 
   // Save sends every changed row; only Save shows busy. The thread write fails, and so does Steam's
   // grant, while the other grants' pushes land before their replies.
-  edited.save.onClick();
+  edited.save.onSave();
   await settle();
   const saving = controls();
   const sent = toggles.map(({ id, service, enabled }) => ({ id, service, enabled }));
@@ -387,13 +282,13 @@ test("a guest's prefill access rows send nothing until Save, and a failed Save k
     {
       sent,
       putSteamThreads: firstPut?.steamMaxThreadCount,
-      saveBusy: saving.save.loading,
+      saveBusy: saving.save.saving,
       switchesBusy: saving.switches.map((props) => props.loading === true),
       errors: failed.errors,
       switches: failed.switches.map((props) => props.value),
       steamThreads: failed.steamThreads.value,
-      saveBusyAfter: failed.save.loading,
-      saveDisabledAfter: failed.save.disabled
+      saveBusyAfter: failed.save.saving,
+      saveDisabledAfter: !failed.save.dirty
     },
     {
       sent: PREFILL_SERVICES.map((service) => ({
@@ -415,7 +310,7 @@ test("a guest's prefill access rows send nothing until Save, and a failed Save k
   );
 
   // Saving again: Steam's push lands before its reply, then a revoke from elsewhere turns it Off.
-  failed.save.onClick();
+  failed.save.onSave();
   await settle();
   const retried = toggles.map(({ service, enabled }) => ({ service, enabled }));
   session = { ...session, [steam.sessionEnabledField]: true };
@@ -431,7 +326,7 @@ test("a guest's prefill access rows send nothing until Save, and a failed Save k
       retried,
       secondPutSteamThreads: puts[1]?.steamMaxThreadCount,
       steamAfterSave: saved.switches[0].value,
-      saveDisabledAfterSave: saved.save.disabled,
+      saveDisabledAfterSave: !saved.save.dirty,
       steamAfterRevoke: revoked.switches[0].value
     },
     {
@@ -464,7 +359,7 @@ test('a saving button does not fade, a disabled or permission-checking one still
   const fades = (markup) => /disabled:opacity-/.test(markup);
   const saving = buttonMarkup({ loading: true });
   const busySwitch = renderToStaticMarkup(
-    store.render(() =>
+    store.draw(() =>
       ToggleSwitch({ options: OPTIONS, value: 'on', loading: true, onChange: () => undefined })
     )
   );

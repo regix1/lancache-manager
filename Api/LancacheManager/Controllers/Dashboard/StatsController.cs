@@ -1,9 +1,11 @@
+using System.Text.Json;
 using LancacheManager.Models;
 using LancacheManager.Configuration;
 using LancacheManager.Core.Cache;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Infrastructure.Utilities;
@@ -36,7 +38,6 @@ public class StatsController : ControllerBase
     private readonly IEventsService _eventsService;
     private readonly Func<DownloadSpeedSnapshot> _readActivity;
     private readonly OperationStateService _operationStateService;
-    private readonly PrefillSessionService _prefillSessions;
 
     public StatsController(
         AppDbContext context,
@@ -51,8 +52,7 @@ public class StatsController : ControllerBase
         IClientHostnameService clientHostnameService,
         IEventsService eventsService,
         RustSpeedTrackerService speedTracker,
-        OperationStateService operationStateService,
-        PrefillSessionService prefillSessions)
+        OperationStateService operationStateService)
     {
         _clientHostnameService = clientHostnameService;
         _capabilityService = capabilityService;
@@ -67,7 +67,6 @@ public class StatsController : ControllerBase
         _eventsService = eventsService;
         _readActivity = speedTracker.GetCurrentSnapshot;
         _operationStateService = operationStateService;
-        _prefillSessions = prefillSessions;
     }
 
     /// <summary>
@@ -79,24 +78,6 @@ public class StatsController : ControllerBase
             return new List<long>();
 
         return new List<long> { eventId.Value };
-    }
-
-    /// <summary>
-    /// Gets download IDs tagged to specific events.
-    /// Used to filter stats to only show downloads associated with events.
-    /// </summary>
-    private async Task<HashSet<long>> GetEventDownloadIdsAsync(List<long> eventIds)
-    {
-        if (eventIds.Count == 0)
-            return new HashSet<long>();
-
-        var downloadIds = await _context.EventDownloads
-            .AsNoTracking()
-            .Where(ed => eventIds.Contains(ed.EventId))
-            .Select(ed => ed.DownloadId)
-            .Distinct()
-            .ToListAsync();
-        return downloadIds.ToHashSet();
     }
 
     /// <summary>
@@ -221,7 +202,7 @@ public class StatsController : ControllerBase
         // Parse event IDs
         var eventIdList = ParseEventId(eventId);
 
-        // A cascade delete removes the event's EventDownloads rows, so an unknown id would
+        // A deleted event matches no downloads, so an unknown id would
         // otherwise flow through ApplyEventFilter as an empty (but 200 OK) result instead of
         // a clear signal that the id is gone.
         if (eventId.HasValue)
@@ -232,9 +213,8 @@ public class StatsController : ControllerBase
         // Build base query with time filtering
         var query = _context.Downloads.AsNoTracking();
 
-        // Apply event filter if provided (filters to only tagged downloads)
-        HashSet<long>? eventDownloadIds = eventIdList.Count > 0 ? await GetEventDownloadIdsAsync(eventIdList) : null;
-        query = query.ApplyEventFilter(eventIdList, eventDownloadIds);
+        // Apply event filter if provided (only downloads inside the event's dates)
+        query = query.ApplyEventFilter(eventIdList, _context.Events);
 
         // Normal stats omit hidden clients and stats-only exclusions.
         // Management passes includeExcluded=true so admins can still pick any known client.
@@ -272,17 +252,88 @@ public class StatsController : ControllerBase
     /// Gets the current stats exclusion settings.
     /// </summary>
     /// <remarks>
-    /// Returns the legacy stats-excluded-only IP list plus the full mode-aware rule set (hide vs exclude).
+    /// Returns the legacy stats-excluded-only IP list plus the full mode-aware rule set (hide vs exclude),
+    /// each service whose last prefill run that moved bytes recorded no address, and the start of the
+    /// newest run recorded before this install recorded run addresses, and every address a prefill run
+    /// was recorded under.
     /// </remarks>
     [HttpGet("exclusions")]
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(typeof(StatsExclusionsResponse), StatusCodes.Status200OK)]
-    public ActionResult<StatsExclusionsResponse> GetExcludedClients()
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
+    public async Task<ActionResult<StatsExclusionsResponse>> GetExcludedClients(CancellationToken ct = default)
     {
+        // A run is named only once every enabled datasource's last full ingest pass began after it
+        // ended: had its tagged request reached a log this manager reads, that pass would have read it.
+        // A datasource with no full pass yet has no cursor, so nothing can be named.
+        var cursors = _capabilityService.GetAllCapabilities()
+            .Select(capabilities => _stateRepository.GetPrefillMarkingCursorUtc(capabilities.DatasourceName))
+            .ToList();
+        var readPast = cursors.Contains(null) ? null : cursors.Min();
+        var unmeasured = new List<(Guid Id, PrefillPlatform Platform)>();
+        if (readPast is DateTime readPastUtc)
+        {
+            var runs = await _context.PrefillRuns
+                .AsNoTracking()
+                .Where(run => run.CompletedAtUtc != null)
+                .OrderByDescending(run => run.CompletedAtUtc)
+                .Select(run => new { run.Id, run.SnapshotJson, run.ClientAddressesJson, run.CompletedAtUtc, run.Session!.Platform })
+                .ToListAsync(ct);
+            var decided = new HashSet<PrefillPlatform>();
+            foreach (var run in runs.Where(run => !decided.Contains(run.Platform)))
+            {
+                var snapshot = JsonSerializer.Deserialize<DaemonRunSnapshot>(run.SnapshotJson)
+                    ?? throw new JsonException("Persisted run snapshot is null.");
+                // A run canceled before it sent its tagged request moved nothing and had nothing to record.
+                if (snapshot.BytesTransferred > 0 && decided.Add(run.Platform)
+                    && run.ClientAddressesJson == "[]" && run.CompletedAtUtc < readPastUtc)
+                {
+                    unmeasured.Add((run.Id, run.Platform));
+                }
+            }
+        }
+
+        // A probe row means the ingest read the run's tagged request and its address is not committed yet.
+        var unmeasuredIds = unmeasured.Select(run => run.Id).ToList();
+        var pending = await _context.PrefillAddressProbes
+            .AsNoTracking()
+            .Where(probe => unmeasuredIds.Contains(probe.Token))
+            .Select(probe => probe.Token)
+            .ToListAsync(ct);
+
+        // Every run written since this install's update stores an address list, so a run with none
+        // was recorded before the install began recording run addresses.
+        var lastRunBeforeAddresses = await _context.PrefillRuns
+            .AsNoTracking()
+            .Where(run => run.ClientAddressesJson == null)
+            .MaxAsync(run => (DateTime?)run.StartedAtUtc, ct);
+
+        // The marking pass flags a download as prefill only at one of its run's recorded addresses,
+        // so a prefill rule for one address matches nothing at any other.
+        var runAddressLists = await _context.PrefillRuns
+            .AsNoTracking()
+            .Where(run => run.ClientAddressesJson != null)
+            .Select(run => run.ClientAddressesJson!)
+            .Distinct()
+            .ToListAsync(ct);
+        var prefillRunAddresses = runAddressLists
+            .SelectMany(addressesJson => JsonSerializer.Deserialize<List<string>>(addressesJson)
+                ?? throw new JsonException("Persisted run addresses are null."))
+            .Distinct()
+            .OrderBy(address => address, StringComparer.Ordinal)
+            .ToList();
+
         return Ok(new StatsExclusionsResponse
         {
             Ips = _stateRepository.GetStatsExcludedOnlyClientIps(),
-            Rules = _stateRepository.GetExcludedClientRules()
+            Rules = _stateRepository.GetExcludedClientRules(),
+            UnmeasuredPrefillPlatforms = unmeasured
+                .Where(run => !pending.Contains(run.Id))
+                .Select(run => run.Platform)
+                .OrderBy(platform => platform)
+                .ToList(),
+            LastRunBeforeAddressesUtc = lastRunBeforeAddresses,
+            PrefillRunAddresses = prefillRunAddresses
         });
     }
 
@@ -313,12 +364,7 @@ public class StatsController : ControllerBase
                 });
             }
 
-            // The window check and the save run as one step beside the marking pass, so two saves
-            // never both start a window and a pass never marks across the clear.
-            await _prefillSessions.SaveRulesAsync(
-                () => _stateRepository.GetPrefillMarkingSinceUtc() is null
-                    && normalizedRules.Any(rule => rule.Traffic == ClientExclusionTraffic.Prefill),
-                () => _stateRepository.SetExcludedClientRules(normalizedRules));
+            _stateRepository.SetExcludedClientRules(normalizedRules);
         }
         else
         {
@@ -400,10 +446,8 @@ public class StatsController : ControllerBase
         var removed = await _reconciliationService.RemoveOrphanedDownloadsAsync(_context, request.DownloadIds, cancellationToken);
         if (removed > 0)
         {
-            await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new
-            {
-                reason = "orphaned-downloads-removed"
-            });
+            await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new SignalRNotifications.HistoryRefresh());
+            await _notifications.NotifyAllAsync(SignalREvents.DownloadHistoryChanged);
         }
 
         return Ok(new OrphanedDownloadsRemovedResponse { Removed = removed });
@@ -455,6 +499,11 @@ public class StatsController : ControllerBase
         await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new
         {
             reason = "eviction-updated"
+        });
+        // The mode in force, in the shape of this route's response, so every open page applies it.
+        await _notifications.NotifyAllAsync(SignalREvents.EvictionSettingsChanged, new
+        {
+            evictedDataMode = _stateRepository.GetEvictedDataMode()
         });
 
         if (request.EvictedDataMode == EvictedDataMode.Remove.ToWireString())
@@ -546,7 +595,8 @@ public class StatsController : ControllerBase
             .Where(d => d.IsEvicted)
             .ExecuteUpdateAsync(s => s.SetProperty(d => d.IsEvicted, false), ct);
 
-        await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new { reason = "eviction-reset" });
+        await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new SignalRNotifications.HistoryRefresh());
+        await _notifications.NotifyAllAsync(SignalREvents.DownloadHistoryChanged);
         return Ok(new EvictionResetResponse { Reset = resetCount });
     }
 
@@ -616,7 +666,7 @@ public class StatsController : ControllerBase
         // Parse event IDs
         var eventIdList = ParseEventId(eventId);
 
-        // A cascade delete removes the event's EventDownloads rows, so an unknown id would
+        // A deleted event matches no downloads, so an unknown id would
         // otherwise flow through ApplyEventFilter as an empty (but 200 OK) result instead of
         // a clear signal that the id is gone.
         if (eventId.HasValue)
@@ -632,9 +682,8 @@ public class StatsController : ControllerBase
         var evictedMode = _stateRepository.GetEvictedDataMode();
         var query = BaseDownloadsQuery(hiddenClientIps, evictedMode);
 
-        // Apply event filter if provided (filters to only tagged downloads)
-        HashSet<long>? eventDownloadIds = eventIdList.Count > 0 ? await GetEventDownloadIdsAsync(eventIdList) : null;
-        query = query.ApplyEventFilter(eventIdList, eventDownloadIds);
+        // Apply event filter if provided (only downloads inside the event's dates)
+        query = query.ApplyEventFilter(eventIdList, _context.Events);
 
         // Apply time filtering if provided
         query = query.ApplyTimeRange(startTime, endTime);
@@ -678,7 +727,7 @@ public class StatsController : ControllerBase
         // Parse event IDs
         var eventIdList = ParseEventId(eventId);
 
-        // A cascade delete removes the event's EventDownloads rows, so an unknown id would
+        // A deleted event matches no downloads, so an unknown id would
         // otherwise flow through ApplyEventFilter as an empty (but 200 OK) result instead of
         // a clear signal that the id is gone.
         if (eventId.HasValue)
@@ -713,9 +762,8 @@ public class StatsController : ControllerBase
         // Filter out hidden IPs completely, but include excluded IPs (they'll be excluded from calculations)
         var downloadsQuery = BaseDownloadsQuery(hiddenClientIps, evictedMode);
 
-        // Apply event filter if provided (filters to only tagged downloads)
-        HashSet<long>? eventDownloadIds = eventIdList.Count > 0 ? await GetEventDownloadIdsAsync(eventIdList) : null;
-        downloadsQuery = downloadsQuery.ApplyEventFilter(eventIdList, eventDownloadIds);
+        // Apply event filter if provided (only downloads inside the event's dates)
+        downloadsQuery = downloadsQuery.ApplyEventFilter(eventIdList, _context.Events);
 
         downloadsQuery = downloadsQuery.ApplyTimeRange(startTime, endTime);
 

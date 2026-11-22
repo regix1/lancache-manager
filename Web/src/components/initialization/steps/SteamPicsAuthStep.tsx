@@ -10,6 +10,7 @@ import { SteamAuthModal } from '@components/modals/auth/SteamAuthModal';
 import { useSteamAuthentication } from '@hooks/useSteamAuthentication';
 import ApiService from '@services/api.service';
 import { ApiError } from '@services/apiError';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useSteamAuth } from '@contexts/useSteamAuth';
 import { useAuth } from '@contexts/useAuth';
 import { getIntegrationReasonKey } from '../../../types';
@@ -30,7 +31,7 @@ export const SteamPicsAuthStep: React.FC<SteamPicsAuthStepProps> = ({ onComplete
   const [selectedMode, setSelectedMode] = useState<AuthMode>('anonymous');
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<FailureAttempt | null>(null);
   useEffect(() => {
     setShowAuthModal(false);
     setError(null);
@@ -62,7 +63,6 @@ export const SteamPicsAuthStep: React.FC<SteamPicsAuthStepProps> = ({ onComplete
     if (identityRef.current !== identity || !canUseAnonymous || saving) return;
     const caller = identity;
     setSaving(true);
-    setError(null);
 
     try {
       await ApiService.setSteamAuthMode('anonymous');
@@ -73,9 +73,11 @@ export const SteamPicsAuthStep: React.FC<SteamPicsAuthStepProps> = ({ onComplete
     } catch (err: unknown) {
       if (identityRef.current !== caller) return;
       setError(
-        err instanceof ApiError && err.body?.stageKey
-          ? t(err.body.stageKey, err.body.context ?? {})
-          : t('initialization.steamPicsAuth.networkError')
+        failedAttempt(
+          err instanceof ApiError && err.body?.stageKey
+            ? t(err.body.stageKey, err.body.context ?? {})
+            : t('initialization.steamPicsAuth.networkError')
+        )
       );
     } finally {
       if (identityRef.current === caller) setSaving(false);
@@ -153,7 +155,11 @@ export const SteamPicsAuthStep: React.FC<SteamPicsAuthStepProps> = ({ onComplete
         </fieldset>
 
         {/* Error Display */}
-        {error && <Alert color="error">{error}</Alert>}
+        {error && (
+          <Alert color="error" key={error.attempt}>
+            {error.text}
+          </Alert>
+        )}
 
         {/* Continue Button */}
         {selectedMode === 'anonymous' && (

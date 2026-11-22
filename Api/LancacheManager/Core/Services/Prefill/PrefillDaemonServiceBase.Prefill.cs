@@ -13,7 +13,7 @@ public abstract partial class PrefillDaemonServiceBase
     {
         if (!_sessions.TryGetValue(sessionId, out var session))
             throw new KeyNotFoundException($"Session not found: {sessionId}");
-        var active = session.Runs.Values.Where(run => run.TerminalCompletedFlag != 2).ToArray();
+        var active = session.Runs.Values.Where(run => run.IsActive).ToArray();
         if (active.Length > 1) throw new DaemonCommandException("ambiguous-operation");
         if (active.Length == 1)
             await CancelPrefillRunAsync(sessionId, active[0].PrefillRunId, false, cancellationToken);
@@ -331,7 +331,8 @@ public abstract partial class PrefillDaemonServiceBase
         int? maxConcurrency = null,
         CancellationToken cancellationToken = default,
         Guid? scheduleId = null, List<string>? appIds = null, Guid? operationId = null,
-        string? scheduleName = null, string? notificationMode = null, Guid? parentOperationId = null)
+        string? scheduleName = null, string? notificationMode = null, Guid? parentOperationId = null,
+        int? autoConcurrencyCap = null)
     {
         if (!_sessions.TryGetValue(sessionId, out var session))
             throw new KeyNotFoundException($"Session not found: {sessionId}");
@@ -355,11 +356,7 @@ public abstract partial class PrefillDaemonServiceBase
         }
         if (session.Capabilities.SupportsConcurrentPrefill)
         {
-            List<CachedAppInput> cachedApps = force
-                ? []
-                : (await _cacheService.GetCachedAppsAsync(Platform, cancellationToken))
-                    .Select(app => new CachedAppInput { AppId = app.AppId, Revision = app.CacheRevision })
-                    .ToList();
+            List<CachedAppInput> cachedApps = force ? [] : await ReadCachedVersionsAsync(cancellationToken);
             var selection = all ? "all" : recent ? "recent" : recentlyPurchased ? "recently_purchased"
                 : top.HasValue ? "top" : "selected";
             if ((all ? 1 : 0) + (recent ? 1 : 0) + (recentlyPurchased ? 1 : 0) + (top.HasValue ? 1 : 0) > 1
@@ -368,6 +365,8 @@ public abstract partial class PrefillDaemonServiceBase
                 || appIds?.Any(id => string.IsNullOrWhiteSpace(id) || id.Length > 100) == true)
                 throw new LancacheManager.Middleware.ValidationException("Choose a non-empty explicit selection or one preset.");
             ScheduledPrefillConfigFactory.RefuseTopCountAboveLimit(Platform, top);
+            // A guest's picked value is already capped by the controller, so the cap matters only to Auto.
+            var ceiling = Math.Min(autoConcurrencyCap ?? DaemonStatus.RequestCeiling, session.Capabilities.MaxConcurrentRequests);
             var options = new DaemonRunOptions
             {
                 AppIds = appIds?.Distinct(StringComparer.Ordinal).ToArray(),
@@ -377,13 +376,218 @@ public abstract partial class PrefillDaemonServiceBase
                 OperatingSystems = ScheduledPrefillConfigFactory.SupportsOperatingSystemSelection(Platform)
                     ? operatingSystems?.ToArray() ?? [] : [],
                 CachedApps = cachedApps,
-                MaxConcurrency = Math.Clamp(maxConcurrency ?? session.Capabilities.MaxConcurrentRequests,
-                    1, session.Capabilities.MaxConcurrentRequests)
+                // Auto is counted when the run is added (StartRunAsync), so a Start that overlaps another counts it.
+                MaxConcurrency = maxConcurrency is int picked ? Math.Clamp(picked, 1, ceiling) : 0
             };
+            // A service or game removal deletes the prefill cached records of what it removes when it ends, so a game
+            // this run downloads meanwhile would read as not cached and download again, or keep a record for files
+            // the removal deleted. A Steam game removal names no service; its kind is the platform. A cache clear
+            // deletes every platform's files, and its records in the repair that runs after its operation ended.
+            if (_operationTracker?.GetActiveOperations(null).Any(removal =>
+                    removal.Type == OperationType.CacheClearing
+                    || removal.Metadata is RemovalMetrics metrics
+                    && (removal.Type == OperationType.ServiceRemoval ? metrics.EntityKey
+                        : removal.Type == OperationType.GameRemoval ? metrics.Service ?? metrics.EntityKind
+                        : null)?.ToPrefillPlatform() == Platform) == true
+                || _operationTracker?.GetRuns().Runs.Any(run =>
+                    run.Repairing && run.OperationType == OperationType.CacheClearing.ToWireString()) == true)
+                throw new LancacheManager.Middleware.ConflictException(
+                    "Another operation is touching the same cache files. Wait for it to finish.")
+                { StageKey = "errors.conflict.overlappingEntity" };
             return await StartRunAsync(session, options, operationId ?? Guid.NewGuid(), scheduleId,
-                scheduleName, notificationMode, parentOperationId, cancellationToken);
+                scheduleName, notificationMode, parentOperationId, cancellationToken,
+                autoCap: maxConcurrency is null ? ceiling : null);
         }
         throw new DaemonCommandException("daemon-outdated");
+    }
+
+    // A blank stored version proves nothing about the current one, so the daemon must download that game.
+    private async Task<List<CachedAppInput>> ReadCachedVersionsAsync(CancellationToken cancellationToken)
+        => (await _cacheService.GetCachedAppsAsync(Platform, cancellationToken))
+            .Where(app => !string.IsNullOrWhiteSpace(app.CacheRevision))
+            .Select(app => new CachedAppInput { AppId = app.AppId, Revision = app.CacheRevision })
+            .ToList();
+
+    /// <summary>
+    /// Parks a removal of this platform's games while a prefill run of the platform runs. The removal deletes the
+    /// prefill cached records of what it removes, and a run still going would record a game afterwards whose earlier
+    /// files the removal deleted. The queue parks the request on <paramref name="scope"/>; a run's end raises the
+    /// tracker's BlockerCleared event, which starts it. A cache clear calls it on every daemon.
+    /// </summary>
+    public void BlockWhileRunning(ConflictScope scope)
+    {
+        if (HasActiveRun())
+            throw new OperationBlockedException(scope, new OperationConflictResponse
+            {
+                StageKey = "errors.conflict.overlappingEntity"
+            });
+    }
+
+    public bool HasActiveRun() => GetAllSessions().Any(session => session.Runs.Values.Any(run => run.IsActive));
+
+    // The fewest requests an Auto run is split down to, so a run beside many others still downloads.
+    private const int RunFloor = 4;
+
+    // The tuner of the first daemon AllDaemons returns is the one for the whole process, so all five services tune one
+    // total; a daemon built without the others (a test) tunes its own.
+    internal AutoRequestTuner AutoTuner { get; } = new();
+
+    // Owner is the first daemon walked: its tuner and clock serve the whole process.
+    private sealed record AutoRequestCount(PrefillDaemonServiceBase Owner, int AutoRuns, int TunedRuns, int Lowest,
+        int Highest, IReadOnlyList<AutoRunReading> Runs);
+
+    // Every active run is read, a run on a picked value included: the runs share one link, so Auto requests that only
+    // take speed from a picked run add nothing to the measured total, and Auto gives way to it. Only Auto runs divide
+    // the total and set its bounds, so a picked run's requests never pass into Auto when it ends. A run whose count does
+    // not follow the total (a picked value, a daemon that cannot take a change, a guest run held by its own cap) is read
+    // but not tuned. A run whose session's status is not read yet may still take changes, so it is tuned. A run whose
+    // daemon is not answering gives no reading: its bytes are unknown, not zero, and its frozen count would keep every
+    // window from being judged until the daemon comes back; it still holds its share of the total and still counts as
+    // tuned. The daemons are walked one at a time, not listed first, so a Start that reserves while this walk runs is
+    // still reserved when the caller reads the Starts in progress.
+    private static AutoRequestCount CountAutoRequests(IEnumerable<PrefillDaemonServiceBase> daemons)
+    {
+        PrefillDaemonServiceBase? owner = null;
+        int autoRuns = 0, tunedRuns = 0, floors = 0, ceilings = 0;
+        var runs = new List<AutoRunReading>();
+        foreach (var daemon in daemons)
+        {
+            owner ??= daemon;
+            foreach (var session in daemon.GetAllSessions())
+            {
+                foreach (var run in session.Runs.Values.Where(run => run.IsActive))
+                {
+                    var tuned = false;
+                    if (run.AutoConcurrencyCap is int cap)
+                    {
+                        var ceiling = session.Capabilities is { } status ? Math.Min(cap, status.MaxConcurrentRequests) : cap;
+                        autoRuns++;
+                        floors += Math.Min(RunFloor, ceiling);
+                        ceilings += ceiling;
+                        // A daemon that cannot change its count keeps the run at its start value, and a guest run is held
+                        // by its own cap, below what its daemon allows: neither follows the total. A status not read yet
+                        // may still take changes, so that run is tuned.
+                        tuned = session.Capabilities is not { SupportsConcurrencyChange: false }
+                            && !(session.Capabilities is { } limits && cap < limits.MaxConcurrentRequests);
+                        if (tuned) tunedRuns++;
+                    }
+                    if (run.Recovering) continue;
+                    var snapshot = run.Snapshot;
+                    runs.Add(new AutoRunReading(run.PrefillRunId, snapshot.BytesTransferred,
+                        snapshot.CompletedApps + snapshot.CachedApps + snapshot.FailedApps + snapshot.CanceledApps
+                            + snapshot.SkippedApps,
+                        run.CancelRequested || run.TerminalCompletedFlag != 0 || snapshot.State is "canceling", tuned));
+                }
+            }
+        }
+        // AllDaemons always yields this daemon, so the walk never ends without an owner.
+        return new AutoRequestCount(owner!, autoRuns, tunedRuns, floors, ceilings, runs);
+    }
+
+    // Starts that reserved a share are read after the run count, so a Start that reserved while this count was running
+    // is counted; a run already added and not yet released counts twice for that moment, which only lowers a share.
+    internal static int ResolveAutoConcurrency(IEnumerable<PrefillDaemonServiceBase> daemons)
+    {
+        var count = CountAutoRequests(daemons);
+        // The next Auto prefill after none starts again from the starting total.
+        if (count.AutoRuns == 0) count.Owner.AutoTuner.Reset();
+        return Math.Max(RunFloor,
+            count.Owner.AutoTuner.Total / Math.Max(1, count.AutoRuns + Volatile.Read(ref _startingRuns)));
+    }
+
+    // Starts between counting their share and adding their run, so two Starts at once never divide by one count.
+    private static int _startingRuns;
+
+    private IEnumerable<PrefillDaemonServiceBase> AllDaemons()
+        => _services is null ? [this] : ResolveAllDaemons(_services);
+
+    /// <summary>
+    /// Records the client address the cache logged for each run's tagged request on the running run, so a Hide
+    /// prefill rule reads it from the moment it is recorded.
+    /// </summary>
+    public static void ApplyMeasuredAddresses(IServiceProvider services, IReadOnlyDictionary<Guid, string> addressByRunId)
+    {
+        // Most log passes find no tagged request.
+        if (addressByRunId.Count == 0) return;
+        foreach (var session in ResolveAllDaemons(services).SelectMany(daemon => daemon.GetAllSessions(includeTerminating: true)))
+        {
+            foreach (var (runId, address) in addressByRunId)
+            {
+                if (session.Runs.TryGetValue(runId, out var run))
+                    run.PrefillAddresses = [address];
+            }
+        }
+    }
+
+    private static readonly SemaphoreSlim _autoRebalanceGate = new(1, 1);
+
+    // A run whose request count the pass sent, so its session's open pages get the new count once the pass is done.
+    private sealed record ChangedRun(PrefillDaemonServiceBase Daemon, DaemonSession Session, Guid RunId);
+
+    // One pass at a time for the whole process: a later pass always recounts, so the last one leaves every Auto run
+    // on the current share. A daemon image without the command keeps its start value.
+    private async Task RebalanceAutoRunsAsync()
+    {
+        ChangedRun?[] changed;
+        await _autoRebalanceGate.WaitAsync();
+        try
+        {
+            var daemons = AllDaemons().ToList();
+            var share = ResolveAutoConcurrency(daemons);
+            // Every run's change goes out at once, so a daemon that does not answer holds no other run's change.
+            changed = await Task.WhenAll(daemons.SelectMany(daemon => daemon.GetAllSessions()
+                .SelectMany(session => session.Runs.Values.Select(run => ChangeAsync(daemon, session, run, share)))));
+        }
+        finally { _autoRebalanceGate.Release(); }
+        // One update carries every run of its session. It is sent after the gate, so a slow page never delays the
+        // next pass.
+        await Task.WhenAll(changed.OfType<ChangedRun>().DistinctBy(run => run.Session)
+            .Where(run => run.Daemon.IsSessionLive(run.Session))
+            .Select(run => run.Daemon.SendRunSessionUpdateAsync(run.Session, run.RunId)));
+
+        async Task<ChangedRun?> ChangeAsync(PrefillDaemonServiceBase daemon, DaemonSession session, DaemonRun run, int share)
+        {
+            if (session.Recovering || session.Capabilities is not { SupportsConcurrencyChange: true } status) return null;
+            if (run.AutoConcurrencyCap is not int cap || !run.IsActive) return null;
+            var target = Math.Clamp(share, 1, Math.Min(cap, status.MaxConcurrentRequests));
+            if (target == run.CurrentMaxConcurrency) return null;
+            // A Start holds PrefillWork through its whole admission; waiting on it would hold every other
+            // service's runs at their old share. Its own admission fires a pass when it ends.
+            if (run.AdmissionPending || run.CancelRequested) return null;
+            Task change;
+            await run.PrefillWork.WaitAsync();
+            try
+            {
+                if (session.Recovering || run.TerminalCompletedFlag != 0 || run.AdmissionPending || run.CancelRequested)
+                    return null;
+                change = session.Client.ChangeConcurrencyAsync(run.PrefillRunId, run.DaemonInstanceId, target);
+            }
+            // The reply is awaited after the work is released, so a Cancel or a Stop never waits for a daemon that does
+            // not answer. A change that reaches the daemon after its cancel leaves the run's end alone: an ended run
+            // answers operation-not-found into the catch below, and a stopping run only gets a request limit.
+            finally
+            {
+                run.PrefillWork.Release();
+                // A progress or end that arrived while this held the work asked for a read; the run's own service
+                // reads it, or a finished run stays shown as running until the stall sweep.
+                daemon.ReconcileIfRequested(session, run);
+            }
+            try
+            {
+                await change;
+                run.CurrentMaxConcurrency = target;
+            }
+            // One run's failed send must not leave the later runs on their old share, whatever the send threw
+            // (a torn-down stream throws ObjectDisposedException, a failed re-auth UnauthorizedAccessException).
+            // 0 means unknown, so the next pass sends again; the end of RecoverRunsAsync fires one after a
+            // reconnect.
+            catch (Exception ex)
+            {
+                run.CurrentMaxConcurrency = 0;
+                _logger.LogWarning(ex, "Could not change prefill {RunId} to {Requests} requests", run.PrefillRunId, target);
+            }
+            return new ChangedRun(daemon, session, run.PrefillRunId);
+        }
     }
 
     /// <summary>
@@ -478,7 +682,7 @@ public abstract partial class PrefillDaemonServiceBase
             catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException
                 || ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
             {
-                run.Recovering = true;
+                MarkRunRecovering(session, run);
                 session.Recovering = true;
                 _logger.LogWarning(ex, "Cancellation awaits reconnection for prefill {RunId}", runId);
             }
@@ -517,48 +721,65 @@ public abstract partial class PrefillDaemonServiceBase
 
     private async Task<PrefillResult> StartRunAsync(DaemonSession session, DaemonRunOptions options, Guid runId,
         Guid? scheduleId, string? scheduleName, string? notificationMode, Guid? parentOperationId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, int? autoCap)
     {
         DaemonRun run;
         if (notificationMode is not null and not "visible" and not "silent" and not "hidden")
             throw new ArgumentException("Notification mode must be visible, silent, or hidden.", nameof(notificationMode));
-        lock (session.PrefillLock)
+        // Reserved until the run is added, so another Auto Start counting at the same moment counts this one; a Start
+        // on a picked value takes no share.
+        if (autoCap is not null) Interlocked.Increment(ref _startingRuns);
+        try
         {
-            var status = session.Capabilities!;
-            if (!IsSessionLive(session) || session.Status != DaemonSessionStatus.Active || _stopping
-                || session.AdmissionClosed || session.Recovering || session.CancellationTokenSource.IsCancellationRequested)
-                throw new DaemonCommandException("outcome-unknown");
-            if (Platform.RequiresLogin() && session.AuthState != DaemonAuthState.Authenticated)
-                throw new DaemonCommandException("auth-lost", true, SignInLostStageKey);
-            if (session.Runs.ContainsKey(runId)) throw new DaemonCommandException("operation-conflict");
-            if (session.Runs.Values.Count(active => active.TerminalCompletedFlag != 2) >= status.MaxConcurrentRuns
-                || (scheduleId.HasValue && session.Runs.Values.Any(active => active.TerminalCompletedFlag != 2
-                    && active.PrefillScheduleId == scheduleId)))
-                throw new PrefillAlreadyRunningException("The prefill daemon has no available run slots.");
-            var now = DateTimeOffset.UtcNow;
-            run = new DaemonRun
+            if (autoCap is int cap)
+                options = options with { MaxConcurrency = Math.Clamp(ResolveAutoConcurrency(AllDaemons()), 1, cap) };
+            lock (session.PrefillLock)
             {
-                PrefillRunId = runId,
-                SessionId = session.Id,
-                DaemonInstanceId = status.DaemonInstanceId!,
-                PrefillScheduleId = scheduleId,
-                ScheduleName = scheduleName,
-                Options = options,
-                AdmissionPending = true,
-                NotificationMode = notificationMode,
-                ParentOperationId = parentOperationId,
-                PrefillAddresses = session.PrefillAddresses,
-                Snapshot = new DaemonRunSnapshot
+                var status = session.Capabilities!;
+                if (!IsSessionLive(session) || session.Status != DaemonSessionStatus.Active || _stopping
+                    || session.AdmissionClosed || session.Recovering || session.CancellationTokenSource.IsCancellationRequested)
+                    throw new DaemonCommandException("outcome-unknown");
+                if (Platform.RequiresLogin() && session.AuthState != DaemonAuthState.Authenticated)
+                    throw new DaemonCommandException("auth-lost", true, SignInLostStageKey);
+                if (session.Runs.ContainsKey(runId)) throw new DaemonCommandException("operation-conflict");
+                if (session.Runs.Values.Count(active => active.IsActive) >= status.MaxConcurrentRuns
+                    || (scheduleId.HasValue && session.Runs.Values.Any(active => active.IsActive
+                        && active.PrefillScheduleId == scheduleId)))
+                    throw new PrefillAlreadyRunningException("The prefill daemon has no available run slots.");
+                var now = DateTimeOffset.UtcNow;
+                run = new DaemonRun
                 {
-                    OperationId = runId.ToString(),
+                    PrefillRunId = runId,
+                    SessionId = session.Id,
                     DaemonInstanceId = status.DaemonInstanceId!,
-                    StartedAt = now,
-                    UpdatedAt = now,
-                    State = "started",
-                    TotalApps = options.AppIds?.Count ?? 0
-                }
-            };
-            session.Runs.TryAdd(runId, run);
+                    PrefillScheduleId = scheduleId,
+                    ScheduleName = scheduleName,
+                    Options = options,
+                    AdmissionPending = true,
+                    NotificationMode = notificationMode,
+                    ParentOperationId = parentOperationId,
+                    AutoConcurrencyCap = autoCap,
+                    CurrentMaxConcurrency = options.MaxConcurrency,
+                    // A probing daemon sends one tagged request at run start and the manager records the address the
+                    // cache logged for it; Docker settings cannot say which address the cache logs in every setup.
+                    PrefillAddresses = status.Features?.Contains("addressProbe", StringComparer.Ordinal) == true
+                        ? [] : session.PrefillAddresses,
+                    Snapshot = new DaemonRunSnapshot
+                    {
+                        OperationId = runId.ToString(),
+                        DaemonInstanceId = status.DaemonInstanceId!,
+                        StartedAt = now,
+                        UpdatedAt = now,
+                        State = "started",
+                        TotalApps = options.AppIds?.Count ?? 0
+                    }
+                };
+                session.Runs.TryAdd(runId, run);
+            }
+        }
+        finally
+        {
+            if (autoCap is not null) Interlocked.Decrement(ref _startingRuns);
         }
         await run.PrefillWork.WaitAsync(CancellationToken.None);
         var persisted = false;
@@ -622,7 +843,7 @@ public abstract partial class PrefillDaemonServiceBase
             && ex is not PrefillAlreadyRunningException && ex is not DaemonCommandException)
         {
             // A lost acknowledgment is not evidence that the process-owned run stopped.
-            run.Recovering = true;
+            MarkRunRecovering(session, run);
             session.Recovering = true;
             _logger.LogWarning(ex, "Prefill {RunId} awaits operation recovery", runId);
             return new PrefillResult
@@ -658,8 +879,16 @@ public abstract partial class PrefillDaemonServiceBase
                     run.Completion.TrySetResult(DaemonSessionDto.FromRun(run));
                 }
             }
-            if (!persisted) session.Runs.TryRemove(runId, out _);
+            if (!persisted)
+            {
+                session.Runs.TryRemove(runId, out _);
+                // A removal parked behind this run while its admission was pending can start now.
+                _operationTracker?.NotifyBlockerCleared();
+            }
             run.PrefillWork.Release();
+            // Every end of a Start changes the shares: an admitted run now counts for the others, a refused one no
+            // longer does, and a pass skipped this run while its admission was pending.
+            FireAndForgetAsync(() => RebalanceAutoRunsAsync(), nameof(RebalanceAutoRunsAsync));
             if (persisted && run.TerminalCompletedFlag == 0)
                 FireAndForgetAsync(() => RefreshRunsAsync(session.Id), nameof(RefreshRunsAsync));
             if (persisted && !refused && cancelAfterAdmission && run.TerminalCompletedFlag == 0)
@@ -769,7 +998,12 @@ public abstract partial class PrefillDaemonServiceBase
             throw new KeyNotFoundException($"Session not found: {sessionId}");
         }
 
-        return await session.Client.GetSelectedAppsStatusAsync(operatingSystems, cancellationToken);
+        // A run that is not forced gets these same lists, so the estimate decides from what the run
+        // decides from; a forced run sends none and shows no estimate.
+        var cachedApps = await ReadCachedVersionsAsync(cancellationToken);
+        List<CachedDepotInput> cachedDepots = Platform == PrefillPlatform.Steam
+            ? (await GetCachedDepotsAsync(false, cancellationToken))! : [];
+        return await session.Client.GetSelectedAppsStatusAsync(operatingSystems, cachedApps, cachedDepots, cancellationToken);
     }
 
     /// <summary>

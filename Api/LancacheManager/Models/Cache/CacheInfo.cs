@@ -40,7 +40,9 @@ public class CacheInfo
     public long CacheScanTotalBytes { get; set; }
 
     /// <summary>
-    /// True when mount used space has changed significantly since the last cache file scan.
+    /// True when the last cache file scan no longer matches the disk: mount used space has changed
+    /// past the drift tolerance, a cache root could not be read, or a removal deleted cache files
+    /// since the scan.
     /// </summary>
     public bool ScanStale { get; set; }
 }

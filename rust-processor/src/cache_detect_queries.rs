@@ -8,7 +8,7 @@ use lancache_processor::cache_utils;
 #[derive(Debug)]
 pub struct DownloadRecord {
     pub(crate) service: String,
-    pub(crate) game_app_id: u32,
+    pub(crate) steam_app_id: u32,
     pub(crate) game_name: String,
     pub(crate) url: String,
     pub(crate) depot_id: Option<u32>,
@@ -29,11 +29,11 @@ pub struct EpicDownloadRecord {
     pub(crate) bytes_served: i64,
 }
 
-/// Name-keyed game record for services without an AppId or EpicAppId (Blizzard, Riot, Xbox).
-/// Identity = (Service, GameName); GameAppId/EpicAppId are both NULL on the Download.
+/// Named game record for services without an AppId or EpicAppId (Blizzard, Riot, Xbox).
+/// Identity = (Service, GameKey); SteamAppId/EpicAppId are both NULL on the Download.
 /// Mirrors `EpicDownloadRecord` but drops the `epic_app_id` column.
 ///
-/// `service` (Downloads.Service) is the IDENTITY used for the (service, game_name) key and the
+/// `service` (Downloads.Service) is the IDENTITY used for the (service, game_key) key and the
 /// removal gate. `cache_service` (LogEntries.Service) is the CACHE-HASH service used to derive
 /// cache keys, because cache files are hashed `(service, url)`. For Blizzard/Riot the two
 /// are equal; for Xbox the identity is `xbox` while the cache-hash service stays `wsus` (Xbox
@@ -47,6 +47,12 @@ pub struct NamedDownloadRecord {
     pub(crate) url: String,
     /// Max bytes observed for this URL (`MAX(LogEntries.BytesServed)`); sizes the probe chunk count.
     pub(crate) bytes_served: i64,
+    /// The daemon's key for the game (Battle.net product code, Riot patchline or Xbox product
+    /// id); the query reads only keyed downloads, so every record carries one.
+    pub(crate) game_key: String,
+    /// Newest download id behind this record (`MAX(Downloads.Id)`); a renamed game takes the
+    /// name of its newest record.
+    pub(crate) newest_id: i64,
 }
 
 /// Shared by the sampling and no-limit paths so the two cannot drift apart - they diverge only
@@ -96,19 +102,19 @@ pub async fn query_game_downloads(
     }
 
     // No name filter: an unknown-depot row starts as "Unknown Game (Depot D)" with the depot
-    // id in GameAppId, but the post-scan resolver renames it in place (depot 4000 becomes
-    // "Garry's Mod", GameAppId still 4000). Matching on the name meant a renamed row stopped
+    // id in SteamAppId, but the post-scan resolver renames it in place (depot 4000 becomes
+    // "Garry's Mod", SteamAppId still 4000). Matching on the name meant a renamed row stopped
     // excluding its depot, so every incremental scan re-detected it and reported one phantom
-    // "new game". Any detection row whose GameAppId equals the depot id already carries that
+    // "new game". Any detection row whose SteamAppId equals the depot id already carries that
     // depot's bytes, whatever it is currently named.
     let excluded_unknown_depot_ids: Vec<i64> = if excluded_game_ids.is_empty() {
         Vec::new()
     } else {
         let mut unknown_exclusions = QueryBuilder::<Postgres>::new(
             r#"
-            SELECT "GameAppId"
+            SELECT "SteamAppId"
             FROM "CachedGameDetections"
-            WHERE "GameAppId" IN (
+            WHERE "SteamAppId" IN (
             "#,
         );
 
@@ -164,7 +170,7 @@ pub async fn query_game_downloads(
         let mut rows = mapped_query.build().fetch(&mut *conn);
         while let Some(row) = rows.try_next().await? {
             let service: String = row.get(0);
-            let game_app_id: i64 = row.get(1);
+            let steam_app_id: i64 = row.get(1);
             let game_name: String = row.get(2);
             let url: String = row.get(3);
             let depot_id: Option<i64> = row.get(4);
@@ -173,7 +179,7 @@ pub async fn query_game_downloads(
 
             let record = DownloadRecord {
                 service,
-                game_app_id: game_app_id as u32,
+                steam_app_id: steam_app_id as u32,
                 game_name,
                 url,
                 depot_id: depot_id.map(|d| d as u32),
@@ -182,8 +188,8 @@ pub async fn query_game_downloads(
             };
 
             if let Some(limit) = max_urls_per_game {
-                if Some(record.game_app_id) != current_game_id {
-                    current_game_id = Some(record.game_app_id);
+                if Some(record.steam_app_id) != current_game_id {
+                    current_game_id = Some(record.steam_app_id);
                     current_game_count = 0;
                 }
 
@@ -195,7 +201,7 @@ pub async fn query_game_downloads(
 
             mapped_url_count += 1;
             games_map
-                .entry(record.game_app_id)
+                .entry(record.steam_app_id)
                 .or_default()
                 .push(record);
         }
@@ -280,7 +286,7 @@ pub async fn query_game_downloads(
                 .or_default()
                 .push(DownloadRecord {
                     service,
-                    game_app_id: depot_id_u32,
+                    steam_app_id: depot_id_u32,
                     game_name: format!("Unknown Game (Depot {})", depot_id_u32),
                     url,
                     depot_id: Some(depot_id_u32),
@@ -300,7 +306,7 @@ pub async fn query_service_downloads(
     eprintln!("Querying LogEntries for non-game services...");
 
     // Hold out every URL already handled per-game in Phase 3 (Steam depots), Phase 3b (Epic
-    // downloads) or Phase 3c (name-keyed Blizzard/Riot games) so it is not re-probed here.
+    // downloads) or Phase 3c (named Blizzard/Riot games) so it is not re-probed here.
     // Without these, the service bucket re-scans every URL already matched per-game -
     // typically millions of redundant probes - AND double-counts named-game URLs as both a
     // game and the service.
@@ -328,7 +334,7 @@ pub async fn query_service_downloads(
             ON le.\"DownloadId\" = d.\"Id\" AND d.\"EpicAppId\" IS NOT NULL
         LEFT JOIN \"Downloads\" dn
             ON le.\"DownloadId\" = dn.\"Id\"
-           AND dn.\"GameAppId\" IS NULL
+           AND dn.\"SteamAppId\" IS NULL
            AND dn.\"EpicAppId\" IS NULL
            AND dn.\"GameName\" IS NOT NULL
         WHERE le.\"Service\" IS NOT NULL
@@ -410,42 +416,49 @@ pub async fn query_epic_game_downloads(conn: &mut PgConnection) -> Result<Vec<Ep
     Ok(records)
 }
 
-/// Query LogEntries for name-keyed game URLs (Blizzard, Riot) - games that have a
-/// GameName but neither a Steam AppId nor an Epic AppId. Identity = (Service, GameName).
+/// GROUP BY (d.Service, le.Service, Url, GameName) + MAX(BytesServed) so each named
+/// (identity-service, url) carries the URL's largest observed size for probe-chunk sizing.
+///
+/// IDENTITY vs CACHE-HASH split (load-bearing for Xbox):
+///   - d."Service" (aliased "Service") is the IDENTITY — it matches the column the removal
+///     binary (cache_{service}_remove) gates on (LOWER(d."Service") = $service) and is what
+///     the (service, game_key) detection key uses.
+///   - le."Service" (aliased "CacheService") is the CACHE-HASH service — cache files are hashed
+///     `(service, url)`, so file paths must be derived from the LogEntries service.
+///
+/// For Blizzard/Riot the two are equal (d.Service == le.Service at ingest). For Xbox the identity
+/// is `xbox` while the cache-hash service stays `wsus` — selecting le."Service" separately is what
+/// lets Xbox detection find its cache files under the wsus hash.
+///
+/// Evicted rows are INCLUDED on purpose — same rationale as query_epic_game_downloads: the
+/// disk probe decides what is cached, and the post-detection un-evict pass heals rows whose
+/// files are back on disk.
+///
+/// A download without a key is left out: detection groups a named game by its key alone, and
+/// the upgrade keys or un-names every row stored before the ingest wrote keys.
+const NAMED_GAME_QUERY: &str = r#"SELECT d."Service", le."Service" AS "CacheService", le."Url", d."GameName", MAX(le."BytesServed") AS "MaxBytes",
+        COALESCE(d."BattleNetAppId", d."RiotAppId", d."XboxAppId") AS "GameKey",
+        MAX(d."Id") AS "NewestId"
+ FROM "LogEntries" le
+ INNER JOIN "Downloads" d ON le."DownloadId" = d."Id"
+ WHERE d."SteamAppId" IS NULL
+   AND d."EpicAppId" IS NULL
+   AND d."GameName" IS NOT NULL
+   AND le."Url" IS NOT NULL
+   AND COALESCE(d."BattleNetAppId", d."RiotAppId", d."XboxAppId") IS NOT NULL
+ GROUP BY d."Service", le."Service", le."Url", d."GameName",
+          COALESCE(d."BattleNetAppId", d."RiotAppId", d."XboxAppId")
+ ORDER BY d."Service", d."GameName""#;
+
+/// Query LogEntries for named game URLs (Blizzard, Riot) - games that have a
+/// GameName but neither a Steam AppId nor an Epic AppId. Identity = (Service, GameKey).
 /// Mirrors `query_epic_game_downloads` but gates on
-/// `GameAppId IS NULL AND EpicAppId IS NULL AND GameName IS NOT NULL` instead of EpicAppId.
+/// `SteamAppId IS NULL AND EpicAppId IS NULL AND GameName IS NOT NULL` and a non-null key
+/// instead of EpicAppId.
 pub async fn query_named_game_downloads(conn: &mut PgConnection) -> Result<Vec<NamedDownloadRecord>> {
     eprintln!("Querying LogEntries for named (Blizzard/Riot) game URLs...");
 
-    // GROUP BY (d.Service, le.Service, Url, GameName) + MAX(BytesServed) so each named
-    // (identity-service, url) carries the URL's largest observed size for probe-chunk sizing.
-    //
-    // IDENTITY vs CACHE-HASH split (load-bearing for Xbox):
-    //   - d."Service" (aliased "Service") is the IDENTITY — it matches the column the removal
-    //     binary (cache_{service}_remove) gates on (LOWER(d."Service") = $service) and is what
-    //     the (service, game_name) detection key uses.
-    //   - le."Service" (aliased "CacheService") is the CACHE-HASH service — cache files are hashed
-    //     `(service, url)`, so file paths must be derived from the LogEntries service.
-    // For Blizzard/Riot the two are equal (d.Service == le.Service at ingest). For Xbox the identity
-    // is `xbox` while the cache-hash service stays `wsus` — selecting le."Service" separately is what
-    // lets Xbox detection find its cache files under the wsus hash.
-    //
-    // Evicted rows are INCLUDED on purpose — same rationale as query_epic_game_downloads: the
-    // disk probe decides what is cached, and the post-detection un-evict pass heals rows whose
-    // files are back on disk.
-    let rows = sqlx::query(
-        "SELECT d.\"Service\", le.\"Service\" AS \"CacheService\", le.\"Url\", d.\"GameName\", MAX(le.\"BytesServed\") AS \"MaxBytes\"
-         FROM \"LogEntries\" le
-         INNER JOIN \"Downloads\" d ON le.\"DownloadId\" = d.\"Id\"
-         WHERE d.\"GameAppId\" IS NULL
-           AND d.\"EpicAppId\" IS NULL
-           AND d.\"GameName\" IS NOT NULL
-           AND le.\"Url\" IS NOT NULL
-         GROUP BY d.\"Service\", le.\"Service\", le.\"Url\", d.\"GameName\"
-         ORDER BY d.\"Service\", d.\"GameName\"",
-    )
-    .fetch_all(&mut *conn)
-    .await?;
+    let rows = sqlx::query(NAMED_GAME_QUERY).fetch_all(&mut *conn).await?;
 
     let records: Vec<NamedDownloadRecord> = rows
         .iter()
@@ -455,6 +468,8 @@ pub async fn query_named_game_downloads(conn: &mut PgConnection) -> Result<Vec<N
             url: row.get::<String, _>("Url"),
             game_name: row.get::<String, _>("GameName"),
             bytes_served: row.get::<Option<i64>, _>("MaxBytes").unwrap_or(0),
+            game_key: row.get::<String, _>("GameKey"),
+            newest_id: row.get::<i64, _>("NewestId"),
         })
         .collect();
 
@@ -490,7 +505,7 @@ pub async fn query_evicted_game_download_urls(pool: &PgPool) -> Result<Vec<Evict
          WHERE d.\"IsEvicted\" = true
            AND d.\"GameName\" IS NOT NULL
            AND (d.\"EpicAppId\" IS NOT NULL
-                OR (d.\"GameAppId\" IS NULL AND d.\"EpicAppId\" IS NULL))
+                OR (d.\"SteamAppId\" IS NULL AND d.\"EpicAppId\" IS NULL))
            AND (d.\"CacheHitBytes\" > 0 OR d.\"CacheMissBytes\" > 0)
            AND le.\"Url\" IS NOT NULL
          GROUP BY d.\"Id\", le.\"Service\", le.\"Url\"",
@@ -555,6 +570,18 @@ mod tests {
         );
     }
 
+    /// Detection groups a named game by its key alone, so a row without a key has no game to
+    /// join; the query must leave such rows out instead of handing them a title-based group.
+    #[test]
+    fn named_game_query_reads_only_keyed_downloads() {
+        assert!(
+            NAMED_GAME_QUERY.contains(
+                r#"AND COALESCE(d."BattleNetAppId", d."RiotAppId", d."XboxAppId") IS NOT NULL"#
+            ),
+            "named detection must read only downloads that carry a game key"
+        );
+    }
+
     /// A download whose Epic claim lands between two claim queries must still be claimed where
     /// the run began: the service query has to keep its URL in the service group.
     #[tokio::test]
@@ -584,7 +611,7 @@ mod tests {
             .expect("connect to test schema");
 
         sqlx::query(
-            r#"CREATE TABLE "Downloads" ("Id" BIGINT PRIMARY KEY, "GameAppId" BIGINT, "EpicAppId" TEXT, "GameName" TEXT)"#,
+            r#"CREATE TABLE "Downloads" ("Id" BIGINT PRIMARY KEY, "SteamAppId" BIGINT, "EpicAppId" TEXT, "GameName" TEXT)"#,
         )
         .execute(&pool)
         .await

@@ -43,7 +43,7 @@ const POLL_INTERVAL_MS: u64 = 100;
 /// the poll stopped, so nothing is skipped between polls.
 const MAX_POLL_BYTES: u64 = 8 * 1024 * 1024;
 
-fn replace_pattern_lookup_cache(cache: &mut HashMap<u128, Option<String>>) {
+fn replace_pattern_lookup_cache(cache: &mut HashMap<u128, Option<(String, String)>>) {
     *cache = HashMap::new();
 }
 
@@ -76,7 +76,11 @@ struct GameSpeedInfo {
     depot_id: u32,
     game_name: Option<String>,
     game_name_resolved: bool,
-    game_app_id: Option<u32>,
+    steam_app_id: Option<u32>,
+    epic_app_id: Option<String>,
+    battle_net_app_id: Option<String>,
+    riot_app_id: Option<String>,
+    xbox_app_id: Option<String>,
     service: String,
     client_ip: String,
     bytes_per_second: f64,
@@ -331,7 +335,10 @@ impl SourceState {
 enum ContentKey {
     SteamApp(u32),
     SteamDepot(u32),
-    Named(String),
+    Epic(String),
+    BattleNet(String),
+    Riot(String),
+    Xbox(String),
     Service,
 }
 
@@ -356,7 +363,7 @@ struct FlowState {
     datasources: Vec<String>,
     depot_ids: Vec<u32>,
     game_name: Option<String>,
-    game_app_id: Option<u32>,
+    steam_app_id: Option<u32>,
     first_seen: NaiveDateTime,
     last_seen: NaiveDateTime,
     active_until: NaiveDateTime,
@@ -371,7 +378,7 @@ impl FlowState {
     fn new(
         entry: &SpeedLogEntry,
         game_name: Option<String>,
-        game_app_id: Option<u32>,
+        steam_app_id: Option<u32>,
         window_secs: i64,
     ) -> Self {
         let active_until = entry.timestamp + chrono::Duration::seconds(MAX_WINDOW_SECONDS);
@@ -380,7 +387,7 @@ impl FlowState {
             datasources: entry.datasources.clone(),
             depot_ids: entry.depot_id.into_iter().collect(),
             game_name,
-            game_app_id,
+            steam_app_id,
             first_seen: entry.timestamp,
             last_seen: entry.timestamp,
             active_until,
@@ -398,7 +405,7 @@ impl FlowState {
         &mut self,
         entry: &SpeedLogEntry,
         game_name: Option<String>,
-        game_app_id: Option<u32>,
+        steam_app_id: Option<u32>,
         window_secs: i64,
     ) {
         merge_aliases(&mut self.datasources, &entry.datasources);
@@ -411,8 +418,8 @@ impl FlowState {
         if game_name.is_some() {
             self.game_name = game_name;
         }
-        if game_app_id.is_some() {
-            self.game_app_id = game_app_id;
+        if steam_app_id.is_some() {
+            self.steam_app_id = steam_app_id;
         }
 
         if entry.timestamp > self.last_seen {
@@ -482,8 +489,8 @@ impl FlowState {
         if self.game_name.is_none() {
             self.game_name = other.game_name;
         }
-        if self.game_app_id.is_none() {
-            self.game_app_id = other.game_app_id;
+        if self.steam_app_id.is_none() {
+            self.steam_app_id = other.steam_app_id;
         }
         self.first_seen = self.first_seen.min(other.first_seen);
         self.last_seen = self.last_seen.max(other.last_seen);
@@ -521,7 +528,7 @@ fn format_utc(value: NaiveDateTime) -> String {
 
 struct GameTotals {
     game_name: Option<String>,
-    game_app_id: Option<u32>,
+    steam_app_id: Option<u32>,
     first_seen: NaiveDateTime,
     last_seen: NaiveDateTime,
     active_until: NaiveDateTime,
@@ -541,7 +548,7 @@ struct SpeedTracker {
     entries: VecDeque<SpeedLogEntry>,
     flows: HashMap<FlowKey, FlowState>,
     revision: i64,
-    depot_cache: HashMap<u32, (Option<String>, Option<u32>)>, // depot_id -> (game_name, game_app_id)
+    depot_cache: HashMap<u32, (Option<String>, Option<u32>)>, // depot_id -> (game_name, steam_app_id)
     last_depot_refresh: Option<Instant>,
     // Committed record checkpoint + bounded scan cursor per source (see SourceState). An absent
     // key is the explicit UNINITIALIZED state, kept distinct from an anchored byte-0 checkpoint.
@@ -550,11 +557,11 @@ struct SpeedTracker {
     // for months, and a heavy chunked download pushes tens of thousands of unique URLs into
     // these maps between the 60s pattern-reload clears - ~180 bytes each as Strings, ~46 as
     // digests. None (no match) is cached too.
-    epic_cdn_cache: HashMap<u128, Option<String>>, // md5(url) -> game_name (None = no match)
-    epic_patterns: Vec<(String, String)>,          // (ChunkBaseUrl trimmed, GameName)
+    epic_cdn_cache: HashMap<u128, Option<(String, String)>>, // md5(url) -> (game_name, app_id) (None = no match)
+    epic_patterns: Vec<(String, String, String)>, // (ChunkBaseUrl trimmed, AppId, GameName)
     last_epic_pattern_load: Option<Instant>,
-    xbox_cdn_cache: HashMap<u128, Option<String>>, // md5(url) -> game_name (None = no match)
-    xbox_patterns: Vec<(String, String)>,          // (UrlFragment, Title), longest-first
+    xbox_cdn_cache: HashMap<u128, Option<(String, String)>>, // md5(url) -> (title, product_id) (None = no match)
+    xbox_patterns: Vec<(String, String, String)>, // (UrlFragment, ProductId, Title), longest-first
     last_xbox_pattern_load: Option<Instant>,
 }
 
@@ -865,7 +872,7 @@ impl SpeedTracker {
         client_ip: &str,
         service: &str,
         depot_id: u32,
-        game_app_id: u32,
+        steam_app_id: u32,
         game_name: Option<String>,
     ) {
         let old_key = FlowKey {
@@ -881,12 +888,12 @@ impl SpeedTracker {
         if game_name.is_some() {
             state.game_name = game_name;
         }
-        state.game_app_id = Some(game_app_id);
+        state.steam_app_id = Some(steam_app_id);
         let new_key = FlowKey {
             source_root: source_root.to_path_buf(),
             client_ip: client_ip.to_string(),
             service: service.to_string(),
-            content: ContentKey::SteamApp(game_app_id),
+            content: ContentKey::SteamApp(steam_app_id),
         };
         if let Some(existing) = self.flows.get_mut(&new_key) {
             existing.merge(state);
@@ -914,14 +921,14 @@ impl SpeedTracker {
             .collect();
 
         for (key, depot_id) in unresolved {
-            let (game_name, game_app_id) = self.lookup_depot(depot_id).await;
-            if let Some(game_app_id) = game_app_id {
+            let (game_name, steam_app_id) = self.lookup_depot(depot_id).await;
+            if let Some(steam_app_id) = steam_app_id {
                 self.move_depot_flow(
                     &key.source_root,
                     &key.client_ip,
                     &key.service,
                     depot_id,
-                    game_app_id,
+                    steam_app_id,
                     game_name,
                 );
             }
@@ -933,17 +940,20 @@ impl SpeedTracker {
         source_root: &PathBuf,
         client_ip: &str,
         service: &str,
-    ) -> Option<String> {
+    ) -> Option<(String, String)> {
         self.flows
             .iter()
             .filter(|(key, _)| {
                 key.source_root == *source_root
                     && key.client_ip == client_ip
                     && key.service == service
-                    && matches!(key.content, ContentKey::Named(_))
+            })
+            .filter_map(|(key, state)| match &key.content {
+                ContentKey::BattleNet(code) => Some((code, state)),
+                _ => None,
             })
             .max_by_key(|(_, state)| state.last_seen)
-            .and_then(|(_, state)| state.game_name.clone())
+            .and_then(|(code, state)| state.game_name.clone().map(|name| (code.clone(), name)))
     }
 
     fn record_flow(
@@ -951,7 +961,7 @@ impl SpeedTracker {
         key: FlowKey,
         entries: Vec<SpeedLogEntry>,
         game_name: Option<String>,
-        game_app_id: Option<u32>,
+        steam_app_id: Option<u32>,
     ) {
         let window_secs = self.effective_window_secs();
         if let ContentKey::SteamApp(app_id) = key.content {
@@ -972,11 +982,11 @@ impl SpeedTracker {
 
         for entry in entries {
             if let Some(state) = self.flows.get_mut(&key) {
-                state.record(&entry, game_name.clone(), game_app_id, window_secs);
+                state.record(&entry, game_name.clone(), steam_app_id, window_secs);
             } else {
                 self.flows.insert(
                     key.clone(),
-                    FlowState::new(&entry, game_name.clone(), game_app_id, window_secs),
+                    FlowState::new(&entry, game_name.clone(), steam_app_id, window_secs),
                 );
             }
         }
@@ -1035,11 +1045,11 @@ impl SpeedTracker {
             let Some(depot_id) = entry.depot_id else {
                 continue;
             };
-            let (game_name, game_app_id) = depot_resolutions
+            let (game_name, steam_app_id) = depot_resolutions
                 .get(&depot_id)
                 .cloned()
                 .unwrap_or((None, None));
-            let content = game_app_id
+            let content = steam_app_id
                 .map(ContentKey::SteamApp)
                 .unwrap_or(ContentKey::SteamDepot(depot_id));
             let key = FlowKey {
@@ -1048,18 +1058,31 @@ impl SpeedTracker {
                 service: entry.service.clone(),
                 content,
             };
-            self.record_flow(key, vec![entry], game_name, game_app_id);
+            self.record_flow(key, vec![entry], game_name, steam_app_id);
         }
 
         for ((source_root, client_ip, service), entries) in service_groups {
             if service.contains("epic") {
-                let mut groups: HashMap<Option<String>, Vec<SpeedLogEntry>> = HashMap::new();
+                let mut groups: HashMap<
+                    Option<String>,
+                    (Vec<SpeedLogEntry>, HashMap<String, usize>),
+                > = HashMap::new();
                 for entry in entries {
-                    let game_name = self.lookup_epic_game(&entry.request_url).await;
-                    groups.entry(game_name).or_default().push(entry);
+                    let found = self.lookup_epic_game(&entry.request_url).await;
+                    let group = groups
+                        .entry(found.as_ref().map(|(_, app_id)| app_id.clone()))
+                        .or_default();
+                    if let Some((title, _)) = found {
+                        *group.1.entry(title).or_default() += 1;
+                    }
+                    group.0.push(entry);
                 }
-                for (game_name, entries) in groups {
-                    let content = content_key(game_name.as_deref());
+                for (app_id, (entries, titles)) in groups {
+                    let game_name = titles
+                        .into_iter()
+                        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
+                        .map(|(title, _)| title);
+                    let content = app_id.map(ContentKey::Epic).unwrap_or(ContentKey::Service);
                     self.record_flow(
                         FlowKey {
                             source_root: source_root.clone(),
@@ -1073,28 +1096,31 @@ impl SpeedTracker {
                     );
                 }
             } else if service.contains("blizzard") || service.contains("battle") {
-                let mut game_counts: HashMap<String, usize> = HashMap::new();
+                let mut game_counts: HashMap<(String, String), usize> = HashMap::new();
                 let mut shared_label = None;
                 for entry in &entries {
                     if let Some(segment) = tact_products::extract_tact_product(&entry.request_url) {
                         match tact_products::resolve_tact_segment(&segment) {
-                            tact_products::TactResolution::Game(name) => {
-                                *game_counts.entry(name).or_insert(0) += 1;
+                            tact_products::TactResolution::Game { code, name } => {
+                                *game_counts.entry((code, name)).or_insert(0) += 1;
                             }
-                            tact_products::TactResolution::Shared(label) => {
-                                shared_label = Some(label);
+                            tact_products::TactResolution::Shared { code, name: label } => {
+                                shared_label = Some((code, label));
                             }
                             tact_products::TactResolution::Unknown => {}
                         }
                     }
                 }
-                let group_name = game_counts
+                let (code, group_name) = game_counts
                     .into_iter()
                     .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
-                    .map(|(name, _)| name)
+                    .map(|(game, _)| game)
                     .or_else(|| self.existing_named_game(&source_root, &client_ip, &service))
-                    .or(shared_label);
-                let content = content_key(group_name.as_deref());
+                    .or(shared_label)
+                    .unzip();
+                let content = code
+                    .map(ContentKey::BattleNet)
+                    .unwrap_or(ContentKey::Service);
                 let game_name = group_name.unwrap_or_else(|| get_service_display_name(&service));
                 self.record_flow(
                     FlowKey {
@@ -1108,17 +1134,21 @@ impl SpeedTracker {
                     None,
                 );
             } else if service.contains("riot") {
-                let mut groups: HashMap<Option<String>, Vec<SpeedLogEntry>> = HashMap::new();
+                let mut groups: HashMap<Option<(String, String)>, Vec<SpeedLogEntry>> =
+                    HashMap::new();
                 for entry in entries {
-                    let game_name = entry
+                    let game = entry
                         .cdn_host
                         .as_deref()
                         .and_then(riot_hosts::resolve_riot_host)
-                        .map(str::to_string);
-                    groups.entry(game_name).or_default().push(entry);
+                        .map(|game| (game.patchline.to_string(), game.name.to_string()));
+                    groups.entry(game).or_default().push(entry);
                 }
-                for (game_name, entries) in groups {
-                    let content = content_key(game_name.as_deref());
+                for (game, entries) in groups {
+                    let (patchline, game_name) = game.unzip();
+                    let content = patchline
+                        .map(ContentKey::Riot)
+                        .unwrap_or(ContentKey::Service);
                     self.record_flow(
                         FlowKey {
                             source_root: source_root.clone(),
@@ -1132,13 +1162,28 @@ impl SpeedTracker {
                     );
                 }
             } else if service.contains("wsus") || service.contains("xboxlive") {
-                let mut groups: HashMap<Option<String>, Vec<SpeedLogEntry>> = HashMap::new();
+                let mut groups: HashMap<
+                    Option<String>,
+                    (Vec<SpeedLogEntry>, HashMap<String, usize>),
+                > = HashMap::new();
                 for entry in entries {
-                    let game_name = self.lookup_xbox_game(&entry.request_url).await;
-                    groups.entry(game_name).or_default().push(entry);
+                    let found = self.lookup_xbox_game(&entry.request_url).await;
+                    let group = groups
+                        .entry(found.as_ref().map(|(_, product_id)| product_id.clone()))
+                        .or_default();
+                    if let Some((title, _)) = found {
+                        *group.1.entry(title).or_default() += 1;
+                    }
+                    group.0.push(entry);
                 }
-                for (game_name, entries) in groups {
-                    let content = content_key(game_name.as_deref());
+                for (product_id, (entries, titles)) in groups {
+                    let game_name = titles
+                        .into_iter()
+                        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
+                        .map(|(title, _)| title);
+                    let content = product_id
+                        .map(ContentKey::Xbox)
+                        .unwrap_or(ContentKey::Service);
                     self.record_flow(
                         FlowKey {
                             source_root: source_root.clone(),
@@ -1227,7 +1272,7 @@ impl SpeedTracker {
                 ))
                 .or_insert_with(|| GameTotals {
                     game_name: state.game_name.clone(),
-                    game_app_id: state.game_app_id,
+                    steam_app_id: state.steam_app_id,
                     first_seen: state.first_seen,
                     last_seen: state.last_seen,
                     active_until: state.active_until,
@@ -1245,8 +1290,8 @@ impl SpeedTracker {
             {
                 group.game_name = state.game_name.clone();
             }
-            if state.game_app_id.is_some() {
-                group.game_app_id = state.game_app_id;
+            if state.steam_app_id.is_some() {
+                group.steam_app_id = state.steam_app_id;
             }
             group.first_seen = group.first_seen.min(state.first_seen);
             group.last_seen = group.last_seen.max(state.last_seen);
@@ -1300,7 +1345,23 @@ impl SpeedTracker {
                         depot_id,
                         game_name: group.game_name,
                         game_name_resolved,
-                        game_app_id: group.game_app_id,
+                        steam_app_id: group.steam_app_id,
+                        epic_app_id: match &content {
+                            ContentKey::Epic(app_id) => Some(app_id.clone()),
+                            _ => None,
+                        },
+                        battle_net_app_id: match &content {
+                            ContentKey::BattleNet(code) => Some(code.clone()),
+                            _ => None,
+                        },
+                        riot_app_id: match &content {
+                            ContentKey::Riot(patchline) => Some(patchline.clone()),
+                            _ => None,
+                        },
+                        xbox_app_id: match content {
+                            ContentKey::Xbox(product_id) => Some(product_id),
+                            _ => None,
+                        },
                         service,
                         client_ip,
                         // Each source row has its own divisor, so the game's rate is their sum.
@@ -1329,8 +1390,11 @@ impl SpeedTracker {
                 .cmp(&b.0.service)
                 .then_with(|| a.0.game_name.cmp(&b.0.game_name))
                 .then_with(|| a.0.client_ip.cmp(&b.0.client_ip))
-                .then_with(|| a.0.game_app_id.cmp(&b.0.game_app_id))
+                .then_with(|| a.0.steam_app_id.cmp(&b.0.steam_app_id))
                 .then_with(|| a.0.depot_id.cmp(&b.0.depot_id))
+                // The groups map iterates in a new order every snapshot; the unique key keeps two
+                // games sharing a title in one place.
+                .then_with(|| a.0.key.cmp(&b.0.key))
         });
 
         let mut clients: HashMap<String, (f64, i64, usize, i64, i64, NaiveDateTime)> =
@@ -1405,7 +1469,7 @@ impl SpeedTracker {
 
         // Load patterns with game names, longest ChunkBaseUrl first
         let result = sqlx::query(
-            "SELECT p.\"ChunkBaseUrl\", COALESCE(m.\"Name\", p.\"Name\") as \"GameName\" \
+            "SELECT p.\"ChunkBaseUrl\", p.\"AppId\", COALESCE(m.\"Name\", p.\"Name\") as \"GameName\" \
              FROM \"EpicCdnPatterns\" p \
              LEFT JOIN \"EpicGameMappings\" m ON p.\"AppId\" = m.\"AppId\" \
              ORDER BY LENGTH(p.\"ChunkBaseUrl\") DESC",
@@ -1419,10 +1483,11 @@ impl SpeedTracker {
                     .iter()
                     .filter_map(|row| {
                         let chunk_base_url: Option<String> = row.get("ChunkBaseUrl");
+                        let app_id: Option<String> = row.get("AppId");
                         let game_name: Option<String> = row.get("GameName");
-                        match (chunk_base_url, game_name) {
-                            (Some(url), Some(name)) => {
-                                Some((url.trim_end_matches('/').to_string(), name))
+                        match (chunk_base_url, app_id, game_name) {
+                            (Some(url), Some(app_id), Some(name)) => {
+                                Some((url.trim_end_matches('/').to_string(), app_id, name))
                             }
                             _ => None,
                         }
@@ -1438,7 +1503,8 @@ impl SpeedTracker {
         }
     }
 
-    async fn lookup_epic_game(&mut self, url: &str) -> Option<String> {
+    /// Answers the matched pattern's (title, app id), the order `lookup_xbox_game` answers.
+    async fn lookup_epic_game(&mut self, url: &str) -> Option<(String, String)> {
         // Check cache first
         let key = cache_utils::calculate_md5_digest(url);
         if let Some(cached) = self.epic_cdn_cache.get(&key) {
@@ -1452,8 +1518,8 @@ impl SpeedTracker {
         let result = self
             .epic_patterns
             .iter()
-            .find(|(chunk_base, _)| url.contains(chunk_base.as_str()))
-            .map(|(_, name)| name.clone());
+            .find(|(chunk_base, _, _)| url.contains(chunk_base.as_str()))
+            .map(|(_, app_id, name)| (name.clone(), app_id.clone()));
 
         // Cache the result (including None for no match)
         self.epic_cdn_cache.insert(key, result.clone());
@@ -1472,7 +1538,7 @@ impl SpeedTracker {
         // Load Xbox fragment -> title, longest UrlFragment first so the most specific
         // fragment wins. Prefer the (richer) mapping title, falling back to the pattern title.
         let result = sqlx::query(
-            "SELECT p.\"UrlFragment\", COALESCE(m.\"Title\", p.\"Title\") AS \"Title\" \
+            "SELECT p.\"UrlFragment\", p.\"ProductId\", COALESCE(m.\"Title\", p.\"Title\") AS \"Title\" \
              FROM \"XboxCdnPatterns\" p \
              LEFT JOIN \"XboxGameMappings\" m ON p.\"ProductId\" = m.\"ProductId\" \
              ORDER BY LENGTH(p.\"UrlFragment\") DESC",
@@ -1486,17 +1552,18 @@ impl SpeedTracker {
                     .iter()
                     .filter_map(|row| {
                         let fragment: Option<String> = row.get("UrlFragment");
+                        let product_id: Option<String> = row.get("ProductId");
                         let title: Option<String> = row.get("Title");
-                        match (fragment, title) {
+                        match (fragment, product_id, title) {
                             // Keep ONLY well-formed /filestreamingservice/files/<GUID> fragments,
                             // using the SAME shared shape guard as log_processor (the primary
                             // canonicalizer) and the C# resolver (XboxMappingService.IsValidFragment).
                             // A malformed / short / non-GUID fragment would `contains()`-match generic
                             // wsus URLs and relabel Windows Update traffic as a game.
-                            (Some(frag), Some(name))
+                            (Some(frag), Some(product_id), Some(name))
                                 if cache_utils::is_valid_xbox_fragment(&frag) =>
                             {
-                                Some((frag, name))
+                                Some((frag, product_id, name))
                             }
                             _ => None,
                         }
@@ -1512,7 +1579,8 @@ impl SpeedTracker {
         }
     }
 
-    async fn lookup_xbox_game(&mut self, url: &str) -> Option<String> {
+    /// Answers the matched fragment's (title, product id).
+    async fn lookup_xbox_game(&mut self, url: &str) -> Option<(String, String)> {
         // Check cache first.
         let key = cache_utils::calculate_md5_digest(url);
         if let Some(cached) = self.xbox_cdn_cache.get(&key) {
@@ -1531,8 +1599,8 @@ impl SpeedTracker {
         let result = self
             .xbox_patterns
             .iter()
-            .find(|(fragment, _)| url_lower.contains(&fragment.to_ascii_lowercase()))
-            .map(|(_, name)| name.clone());
+            .find(|(fragment, _, _)| url_lower.contains(&fragment.to_ascii_lowercase()))
+            .map(|(_, product_id, name)| (name.clone(), product_id.clone()));
 
         // Cache the result (including None for no match).
         self.xbox_cdn_cache.insert(key, result.clone());
@@ -1579,20 +1647,14 @@ impl SpeedTracker {
     }
 }
 
-/// The lookup's own answer decides the row: a title it found is a game row even when the title reads
-/// like the service's label, and a failed lookup is the service row.
-fn content_key(game_name: Option<&str>) -> ContentKey {
-    match game_name {
-        Some(name) => ContentKey::Named(name.trim().to_ascii_lowercase()),
-        None => ContentKey::Service,
-    }
-}
-
 /// Whether a row's name is a title its lookup found, rather than the service label standing in
 /// for one.
 fn is_game_name_resolved(content: &ContentKey, game_name: Option<&str>) -> bool {
     match content {
-        ContentKey::Named(_) => true,
+        ContentKey::Epic(_)
+        | ContentKey::BattleNet(_)
+        | ContentKey::Riot(_)
+        | ContentKey::Xbox(_) => true,
         ContentKey::Service => false,
         ContentKey::SteamApp(_) | ContentKey::SteamDepot(_) => game_name.is_some(),
     }
@@ -1602,7 +1664,10 @@ fn traffic_key(service: &str, client_ip: &str, content: &ContentKey) -> String {
     let identity = match content {
         ContentKey::SteamApp(app_id) => format!("app:{app_id}"),
         ContentKey::SteamDepot(depot_id) => format!("depot:{depot_id}"),
-        ContentKey::Named(game_name) => format!("name:{}", game_name.trim().to_ascii_lowercase()),
+        ContentKey::Epic(app_id) => format!("epic:{app_id}"),
+        ContentKey::BattleNet(code) => format!("battlenet:{code}"),
+        ContentKey::Riot(patchline) => format!("riot:{patchline}"),
+        ContentKey::Xbox(product_id) => format!("xbox:{product_id}"),
         ContentKey::Service => "service".to_string(),
     };
     format!(
@@ -1682,7 +1747,7 @@ fn build_game_speed_info(
     client_ip: String,
     service: String,
     game_name: Option<String>,
-    game_app_id: Option<u32>,
+    steam_app_id: Option<u32>,
     speed_divisor: f64,
 ) -> GameSpeedInfo {
     let total_bytes: i64 = entries.iter().map(|e| e.bytes_sent).sum();
@@ -1708,17 +1773,21 @@ fn build_game_speed_info(
         .map(|entry| entry.timestamp)
         .max()
         .unwrap_or(first_seen);
-    let content = game_app_id
+    let content = steam_app_id
         .map(ContentKey::SteamApp)
         .or_else(|| (depot_id > 0).then_some(ContentKey::SteamDepot(depot_id)))
-        .unwrap_or_else(|| content_key(game_name.as_deref()));
+        .unwrap_or(ContentKey::Service);
 
     GameSpeedInfo {
         key: traffic_key(&service, &client_ip, &content),
         depot_id,
         game_name_resolved: is_game_name_resolved(&content, game_name.as_deref()),
         game_name,
-        game_app_id,
+        steam_app_id,
+        epic_app_id: None,
+        battle_net_app_id: None,
+        riot_app_id: None,
+        xbox_app_id: None,
         service,
         client_ip,
         bytes_per_second: total_bytes as f64 / speed_divisor,
@@ -1740,7 +1809,7 @@ fn build_game_speed_info(
 /// yields two rows for the same game. Buckets whose depot did NOT resolve to an app keep
 /// their own per-depot identity, so two unknown depots never merge. This mirrors the
 /// `resolved_groups` collapse the non-depot services use. `resolve` maps a depot_id to
-/// its looked-up `(game_name, game_app_id)` (see `lookup_depot`); a partially resolved
+/// its looked-up `(game_name, steam_app_id)` (see `lookup_depot`); a partially resolved
 /// depot (AppId known, AppName not yet mapped) still merges by app_id.
 #[cfg(test)]
 fn collapse_depot_groups<F>(
@@ -1755,8 +1824,8 @@ where
     // resolved app from colliding with an unresolved depot that shares its numeric id.
     let mut collapsed: HashMap<(bool, u32, String), Vec<SpeedLogEntry>> = HashMap::new();
     for ((depot_id, client_ip), entries) in depot_groups {
-        let (_, game_app_id) = resolve(depot_id);
-        let key = match game_app_id {
+        let (_, steam_app_id) = resolve(depot_id);
+        let key = match steam_app_id {
             Some(app_id) => (true, app_id, client_ip),
             None => (false, depot_id, client_ip),
         };
@@ -1767,25 +1836,25 @@ where
         .into_iter()
         .map(|((_, _, client_ip), entries)| {
             let rep_depot_id = pick_representative_depot(&entries);
-            let (mut game_name, mut game_app_id) = resolve(rep_depot_id);
+            let (mut game_name, mut steam_app_id) = resolve(rep_depot_id);
             // A merged group can mix fully- and partially-resolved depots (a mapping
             // row may carry an AppId with no AppName yet); borrow the missing name/app
             // from a sibling depot so the merged row never loses what a split row had.
-            if game_name.is_none() || game_app_id.is_none() {
+            if game_name.is_none() || steam_app_id.is_none() {
                 let mut sibling_depots: Vec<u32> =
                     entries.iter().filter_map(|e| e.depot_id).collect();
                 sibling_depots.sort_unstable();
                 sibling_depots.dedup();
                 for depot_id in sibling_depots {
-                    if game_name.is_some() && game_app_id.is_some() {
+                    if game_name.is_some() && steam_app_id.is_some() {
                         break;
                     }
                     let (name, app_id) = resolve(depot_id);
                     if game_name.is_none() {
                         game_name = name;
                     }
-                    if game_app_id.is_none() {
-                        game_app_id = app_id;
+                    if steam_app_id.is_none() {
+                        steam_app_id = app_id;
                     }
                 }
             }
@@ -1799,7 +1868,7 @@ where
                 client_ip,
                 service,
                 game_name,
-                game_app_id,
+                steam_app_id,
                 speed_divisor,
             )
         })
@@ -2023,7 +2092,7 @@ mod tests {
         assert_eq!(row.total_bytes, 3000, "bytes are summed across both depots");
         assert_eq!(row.bytes_per_second, 3000.0 / WINDOW_SECONDS as f64);
         assert_eq!(row.request_count, 2);
-        assert_eq!(row.game_app_id, Some(730));
+        assert_eq!(row.steam_app_id, Some(730));
         assert_eq!(row.client_ip, "10.0.0.1");
         // Representative depot = the one contributing the most bytes (1002 here).
         assert_eq!(row.depot_id, 1002);
@@ -2043,7 +2112,7 @@ mod tests {
 
         let rows = collapse_depot_groups(groups, none_resolver, WINDOW_SECONDS as f64);
         assert_eq!(rows.len(), 2, "two unknown depots must not merge");
-        assert!(rows.iter().all(|r| r.game_app_id.is_none()));
+        assert!(rows.iter().all(|r| r.steam_app_id.is_none()));
     }
 
     #[test]
@@ -2094,7 +2163,7 @@ mod tests {
         );
         let row = &rows[0];
         assert_eq!(row.total_bytes, 3000);
-        assert_eq!(row.game_app_id, Some(730));
+        assert_eq!(row.steam_app_id, Some(730));
         assert_eq!(row.depot_id, 1002, "the unnamed depot has the most bytes");
         assert_eq!(
             row.game_name.as_deref(),
@@ -2144,7 +2213,7 @@ mod tests {
     #[test]
     fn pattern_cache_replacement_releases_retained_capacity() {
         let mut cache = HashMap::with_capacity(256);
-        cache.insert(1, Some("Epic Game".to_string()));
+        cache.insert(1, Some(("Epic Game".to_string(), "fn".to_string())));
         cache.insert(2, None);
         let previous_capacity = cache.capacity();
 
@@ -2703,17 +2772,17 @@ mod tests {
     async fn game_and_client_counts_follow_client_qualified_content_identity() {
         let base = Utc::now();
         let mut tracker = lazy_tracker(Vec::new());
-        for (client_ip, game_name, bytes_sent) in [
-            ("10.0.0.11", "Game A", 1000),
-            ("10.0.0.11", "Game B", 2000),
-            ("10.0.0.12", "Game A", 3000),
+        for (client_ip, game_name, app_id, bytes_sent) in [
+            ("10.0.0.11", "Game A", "game-a", 1000),
+            ("10.0.0.11", "Game B", "game-b", 2000),
+            ("10.0.0.12", "Game A", "game-a", 3000),
         ] {
             tracker.record_flow(
                 FlowKey {
                     source_root: PathBuf::from("root-a"),
                     client_ip: client_ip.to_string(),
                     service: "epic".to_string(),
-                    content: ContentKey::Named(game_name.to_ascii_lowercase()),
+                    content: ContentKey::Epic(app_id.to_string()),
                 },
                 vec![flow_entry(
                     base.naive_utc(),
@@ -2754,14 +2823,17 @@ mod tests {
     async fn epic_title_equal_to_the_service_label_is_its_own_game() {
         let base = Utc::now();
         let mut tracker = lazy_tracker(Vec::new());
-        for (client_ip, request_url, title) in [
-            ("10.0.0.21", "/chunks/found.chunk", Some("Epic Games")),
+        for (client_ip, request_url, found) in [
+            (
+                "10.0.0.21",
+                "/chunks/found.chunk",
+                Some(("Epic Games".to_string(), "launcher-app".to_string())),
+            ),
             ("10.0.0.22", "/chunks/missing.chunk", None),
         ] {
-            tracker.epic_cdn_cache.insert(
-                cache_utils::calculate_md5_digest(request_url),
-                title.map(str::to_string),
-            );
+            tracker
+                .epic_cdn_cache
+                .insert(cache_utils::calculate_md5_digest(request_url), found);
             let mut entry = flow_entry(
                 base.naive_utc(),
                 base.naive_utc(),
@@ -2781,7 +2853,8 @@ mod tests {
             .iter()
             .find(|game| game.client_ip == "10.0.0.21")
             .expect("found title row");
-        assert_eq!(found.key, "epic|10.0.0.21|name:epic games");
+        assert_eq!(found.key, "epic|10.0.0.21|epic:launcher-app");
+        assert_eq!(found.epic_app_id.as_deref(), Some("launcher-app"));
         assert!(found.game_name_resolved);
         assert_eq!(found.game_name.as_deref(), Some("Epic Games"));
         let missing = snapshot
@@ -2792,6 +2865,52 @@ mod tests {
         assert_eq!(missing.key, "epic|10.0.0.22|service");
         assert!(!missing.game_name_resolved);
         assert_eq!(missing.game_name.as_deref(), Some("Epic Games"));
+    }
+
+    // Two Epic games that share a title are two downloads: the app id is the identity.
+    #[tokio::test]
+    async fn epic_games_sharing_a_title_keep_one_row_per_app_id() {
+        let base = Utc::now();
+        let mut tracker = lazy_tracker(Vec::new());
+        for (request_url, app_id) in [
+            ("/chunks/first.chunk", "first-app"),
+            ("/chunks/second.chunk", "second-app"),
+        ] {
+            tracker.epic_cdn_cache.insert(
+                cache_utils::calculate_md5_digest(request_url),
+                Some(("Shared Title".to_string(), app_id.to_string())),
+            );
+            let mut entry = flow_entry(
+                base.naive_utc(),
+                base.naive_utc(),
+                "10.0.0.23",
+                "epic",
+                "root-a",
+                "Primary",
+                1000,
+            );
+            entry.request_url = request_url.to_string();
+            tracker.entries.push_back(entry);
+        }
+
+        let snapshot = tracker.calculate_snapshot(base).await;
+        let mut rows: Vec<(&str, Option<&str>)> = snapshot
+            .game_speeds
+            .iter()
+            .map(|game| (game.key.as_str(), game.epic_app_id.as_deref()))
+            .collect();
+        rows.sort_unstable();
+        assert_eq!(
+            rows,
+            vec![
+                ("epic|10.0.0.23|epic:first-app", Some("first-app")),
+                ("epic|10.0.0.23|epic:second-app", Some("second-app"))
+            ]
+        );
+        assert!(snapshot
+            .game_speeds
+            .iter()
+            .all(|game| game.game_name.as_deref() == Some("Shared Title")));
     }
 
     #[tokio::test]
@@ -3427,7 +3546,7 @@ mod tests {
         assert_eq!(migrated.first_seen, first_seen);
         assert_eq!(migrated.active_until, active_until);
         assert_eq!(migrated.depot_ids, vec![1001]);
-        assert_eq!(migrated.game_app_id, Some(730));
+        assert_eq!(migrated.steam_app_id, Some(730));
     }
 
     #[test]

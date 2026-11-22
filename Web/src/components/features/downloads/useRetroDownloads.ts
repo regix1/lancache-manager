@@ -61,7 +61,7 @@ interface RetroDownloadsHookOptions {
   startTime?: number;
   /** Unix end time (seconds) from header time filter. */
   endTime?: number;
-  /** Optional event filter - only downloads tagged to this event. */
+  /** Optional event filter - only downloads inside this event's dates. */
   eventId?: number;
 }
 
@@ -404,7 +404,7 @@ export function useRetroDownloads(options: RetroDownloadsHookOptions): RetroDown
           return;
         }
         if (err instanceof ApiError && err.status === 404) {
-          // The tagged event was deleted between selection and this request. The shared
+          // The picked event was deleted between selection and this request. The shared
           // selection is pruned elsewhere, so an empty result is the correct state here,
           // not an error banner.
           setData(EMPTY_RESPONSE);

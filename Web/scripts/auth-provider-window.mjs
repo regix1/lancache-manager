@@ -1,7 +1,8 @@
-import { readFileSync } from 'node:fs';
 import React from 'react';
+import { turn } from './component-hooks.mjs';
+import { inert as stub, withStubs } from './component-tree.mjs';
 import { bareAnswer, loadAuthService, noAnswer } from './sign-out-auth-service.mjs';
-import { bindLifted, importsOf, liftConstArrow, make } from './transpile-module.mjs';
+import { bindLifted, liftConstArrow, make, translator } from './transpile-module.mjs';
 
 /**
  * One browser window running the shipped auth provider on a small hook store that keeps effect and
@@ -20,29 +21,16 @@ const AUTH_STATE_CHANGED = 'auth-state-changed';
 const AUTH_SESSION_UPDATED = 'auth-session-updated';
 const SHOW_TOAST = 'show-toast';
 
-const englishTexts = JSON.parse(
-  readFileSync(new URL('../src/i18n/locales/en.json', import.meta.url), 'utf8')
-);
-
 /**
  * The error toast the sign-out raises with the shipped English text of `key`.
  *
  * @param {string} key The `auth.errors` key, e.g. `logoutUnconfirmed`.
  * @returns {{ type: string, message: string }} The toast detail.
  */
-export const signOutNotice = (key) => ({ type: 'error', message: englishTexts.auth.errors[key] });
-
-/** Draws nothing; the test reads the props it was given from the element tree. */
-const stub = (name) => {
-  const component = () => null;
-  Object.defineProperty(component, 'name', { value: name });
-  return component;
-};
-
-/** Every name the provider imports, so a stub stands in for any the test does not bind itself. */
-const importedNames = importsOf(AUTH_CONTEXT).map(({ local }) => local);
-
-const turn = () => new Promise((resolve) => setImmediate(resolve));
+export const signOutNotice = (key) => ({
+  type: 'error',
+  message: translator('en')(`auth.errors.${key}`)
+});
 
 /**
  * The status answer for an admin signed in on `sessionId`.
@@ -209,7 +197,7 @@ export const mountAuthWindow = async (firstAnswer, signOutStatus) => {
   };
   hooks.useLayoutEffect = hooks.useEffect;
   const AuthState = make(AUTH_CONTEXT, 'AuthProvider', {
-    ...Object.fromEntries(importedNames.map((name) => [name, stub(name)])),
+    ...withStubs(AUTH_CONTEXT, {}),
     React: { ...React, ...hooks },
     ...hooks,
     authService,

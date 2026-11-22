@@ -8,8 +8,8 @@ import { bindLifted, collectNodes, liftConstArrow, parseSource } from './transpi
  *
  * The phone-approval wait outlives the request that started it. While it runs the account is marked
  * as signing in and every later attempt is refused with "a Steam sign-in is already in progress",
- * for up to two minutes. Dismissing the modal already sends the cancel; switching to manual code
- * entry, and the whole setup wizard, did not.
+ * for up to two minutes. Dismissing the modal and the setup wizard send the cancel. Switching to
+ * manual code entry is not an abandon: the typed code goes into the phone wait's own sign-in.
  */
 
 const MODAL_PATH = 'src/components/modals/auth/SteamAuthModal.tsx';
@@ -42,10 +42,11 @@ const runSwitchToManualCode = () => {
   return calls;
 };
 
-test('switching to manual code entry cancels the phone wait it abandons', () => {
+// The phone approval keeps waiting while the code is typed: the code goes into the same Steam
+// sign-in, so ending that sign-in here makes the server refuse the code as expired.
+test('switching to manual code entry keeps the phone wait the code is typed into', () => {
   const calls = runSwitchToManualCode();
-  assert.equal(calls.cancelLogin, 1);
-  assert.equal(calls.cancelRequest, 1);
+  assert.equal(calls.cancelLogin, 0, 'the switch ended the sign-in the code is meant for');
 });
 
 test('switching to manual code entry still opens the code box', () => {
@@ -57,7 +58,7 @@ test('switching to manual code entry still opens the code box', () => {
   ]);
 });
 
-test('switching to manual code entry cancels through the hook once sign-in is allowed', () => {
+test('switching to manual code entry ends no sign-in through the hook or the prop', () => {
   let hookCancels = 0;
   let propCancels = 0;
   const noop = () => undefined;
@@ -79,8 +80,8 @@ test('switching to manual code entry cancels through the hook once sign-in is al
     }
   })();
 
-  assert.equal(hookCancels, 1);
-  assert.equal(propCancels, 0);
+  assert.equal(hookCancels, 0, 'the switch ended the sign-in through the hook');
+  assert.equal(propCancels, 0, 'the switch ended the sign-in through the prop');
 });
 
 test('a sign-in that succeeded does not cancel itself', async () => {

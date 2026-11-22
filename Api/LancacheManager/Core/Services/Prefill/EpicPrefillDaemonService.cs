@@ -32,8 +32,9 @@ public class EpicPrefillDaemonService : PrefillDaemonServiceBase
         IPrefillContainerGatewayFactory containerGatewayFactory,
         IActivityRegistry? activityRegistry = null,
         IUnifiedOperationTracker? operationTracker = null,
-        TimeProvider? cacheStatusClock = null)
-        : base(logger, notifications, configuration, pathResolver, stateService, sessionService, cacheService, networkOptions, locator, containerGatewayFactory, activityRegistry, operationTracker, cacheStatusClock)
+        TimeProvider? cacheStatusClock = null,
+        IServiceProvider? services = null)
+        : base(logger, notifications, configuration, pathResolver, stateService, sessionService, cacheService, networkOptions, locator, containerGatewayFactory, activityRegistry, operationTracker, cacheStatusClock, services)
     {
         _mappingService = mappingService;
     }

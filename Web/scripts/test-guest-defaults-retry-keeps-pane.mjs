@@ -3,6 +3,8 @@ import test from 'node:test';
 import ts from 'typescript';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { turn as settle } from './component-hooks.mjs';
+import { deferred } from './login-hook-drivers.mjs';
 import { bindLifted, liftConstArrow, liftHookCallback } from './transpile-module.mjs';
 
 /**
@@ -14,20 +16,6 @@ import { bindLifted, liftConstArrow, liftHookCallback } from './transpile-module
 
 const USERS = 'src/components/features/user/UserTab.tsx';
 const LOAD_FAILURE = 'The server could not be reached.';
-
-/** A promise the test settles by hand, standing in for reads that are still on the wire. */
-const deferred = () => {
-  let resolve;
-  let reject;
-  const promise = new Promise((done, fail) => {
-    resolve = done;
-    reject = fail;
-  });
-  return { promise, resolve, reject };
-};
-
-/** Lets every pending `.then`/`await` continuation run. */
-const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 /** The Users screen's guest-defaults state, its shipped loader, and the shipped Guest access pane. */
 const guestAccessScreen = () => {

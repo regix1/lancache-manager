@@ -106,6 +106,14 @@ public sealed class AccessController : ControllerBase
         }
 
         var response = _accessService.Apply(request, session?.AccountId);
+        // An account that a sign-in or a create saved between the delete and the mode save still exists. Every
+        // account write reads the mode again after it saves and takes itself back once sign-in reads off, so a
+        // write this load misses is one that saw sign-in off.
+        if (request.Mode == AccountMode.Unauthenticated
+            && (await _accessService.AccountIdsAsync()).Count > 0)
+        {
+            await _accessService.DeleteEveryAccountAsync(session?.AccountId, session?.Id, HttpContext.RequestServices);
+        }
         if (!response.RequiresLoginTest
             && _accessService.IsAuthenticationEnabled()
             && _sessionService is not null
@@ -115,6 +123,13 @@ public sealed class AccessController : ControllerBase
             // shared session started. A stop that fails is logged by the stop and stays listed for an admin.
             await PrefillDaemonServiceBase.TerminateGuestSessionsAsync(PrefillDaemonServiceBase.ResolveAllDaemons(HttpContext.RequestServices),
                 retired, "Shared session retired", PrefillDaemonServiceBase.AccessEndedReasonKey, retired.ToString());
+        }
+        // A change that waits for a test sign-in ends these sessions once that sign-in succeeds instead.
+        if (!response.RequiresLoginTest
+            && _accessService.IsAuthenticationEnabled()
+            && _sessionService is not null)
+        {
+            await _sessionService.EndSessionsTheModeRefusesAsync(_accessService, HttpContext.RequestServices, session?.Id);
         }
         // Sign-in back on with no account: the first-admin wizard comes next, and the hour it may create the
         // account in has usually passed since the start or since the accounts were deleted.

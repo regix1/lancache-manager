@@ -2,8 +2,8 @@ namespace LancacheManager.Models;
 
 public class GameCacheInfo
 {
-    [System.Text.Json.Serialization.JsonPropertyName("game_app_id")]
-    public long GameAppId { get; set; }
+    [System.Text.Json.Serialization.JsonPropertyName("steam_app_id")]
+    public long SteamAppId { get; set; }
 
     [System.Text.Json.Serialization.JsonPropertyName("game_name")]
     public string GameName { get; set; } = string.Empty;
@@ -53,6 +53,25 @@ public class GameCacheInfo
     /// </summary>
     [System.Text.Json.Serialization.JsonPropertyName("epic_app_id")]
     public string? EpicAppId { get; set; }
+
+    /// <summary>
+    /// The Battle.net product code of a Blizzard game; null for other stores. Two editions sharing a
+    /// title are two games, and a renamed game keeps one key.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonPropertyName("battle_net_app_id")]
+    public string? BattleNetAppId { get; set; }
+
+    /// <summary>
+    /// The Riot patchline of a Riot game; null for other stores.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonPropertyName("riot_app_id")]
+    public string? RiotAppId { get; set; }
+
+    /// <summary>
+    /// The Xbox Store product id of an Xbox game; null for other stores.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonPropertyName("xbox_app_id")]
+    public string? XboxAppId { get; set; }
 
     /// <summary>
     /// True when ALL associated downloads for this game are evicted.

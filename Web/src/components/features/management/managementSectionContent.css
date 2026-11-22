@@ -601,10 +601,6 @@
   margin-top: 0.125rem;
 }
 
-.metrics-reset-button {
-  margin-left: auto;
-}
-
 /* Two-column labeled facts (single column below 640px). Short pairs render
    inline (label: value); wide cells stack their label above a block value so
    multi-line cache paths keep their own lines. */
