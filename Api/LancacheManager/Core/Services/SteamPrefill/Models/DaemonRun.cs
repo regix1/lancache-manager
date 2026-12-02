@@ -20,6 +20,9 @@ public sealed class DaemonRun
     public int TerminalSavePending;
     public long LastProgressTicksUtc = DateTime.UtcNow.Ticks;
     public long LastProgressBytes { get; set; }
+    /// <summary>The snapshot the shown speed was last measured from.</summary>
+    public DaemonRunSnapshot? SpeedSample { get; set; }
+    public double BytesPerSecond { get; set; }
     public bool Recovering { get; set; }
     public bool CancelRequested { get; set; }
     public string? CancelReason { get; set; }

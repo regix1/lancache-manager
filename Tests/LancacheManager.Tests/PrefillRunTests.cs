@@ -56,6 +56,30 @@ public sealed class PrefillRunTests
         Assert.Contains(fixture.Session.Runs.Values, run => run.TerminalCompletedFlag != 2);
     }
 
+    [Fact]
+    public async Task TheShownSpeedIsMeasuredOverASecondNotBetweenBurstsAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        var run = await fixture.StartAsync("10");
+        var start = run.SpeedSample!.UpdatedAt;
+        var startBytes = run.SpeedSample.BytesTransferred;
+        var shown = new List<double>();
+        // Snapshots milliseconds apart, as a daemon that reports every read sends them: a burst, nothing, a burst.
+        foreach (var (milliseconds, bytes) in new[] { (10, 4_000_000L), (20, 4_000_000L), (30, 8_000_000L), (1000, 10_000_000L), (1010, 10_100_000L) })
+        {
+            fixture.Client.Set(run, "downloading", startBytes + bytes, "downloading");
+            var page = fixture.Client.Pages[run.PrefillRunId];
+            fixture.Client.Pages[run.PrefillRunId] = page with
+            {
+                Operation = page.Operation with { UpdatedAt = start.AddMilliseconds(milliseconds) }
+            };
+            await fixture.RefreshAsync();
+            shown.Add(run.LastProgress!.BytesPerSecond);
+        }
+
+        Assert.Equal(new double[] { 0, 0, 0, 10_000_000, 10_000_000 }, shown);
+    }
+
     [Theory]
     [InlineData("success", 100, true)]
     [InlineData("already_cached", 0, false)]

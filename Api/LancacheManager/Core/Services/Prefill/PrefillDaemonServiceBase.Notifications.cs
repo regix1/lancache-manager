@@ -1255,8 +1255,15 @@ public abstract partial class PrefillDaemonServiceBase
             if (!run.Items.TryGetValue(item.AppId, out var previous) || item.Sequence > previous.Sequence)
                 run.Items[item.AppId] = item;
         }
-        var elapsed = (snapshot.UpdatedAt - run.Snapshot.UpdatedAt).TotalSeconds;
-        var bytesPerSecond = elapsed > 0 ? Math.Max(0, snapshot.BytesTransferred - run.Snapshot.BytesTransferred) / elapsed : 0;
+        // A daemon can send a snapshot after every read, milliseconds apart, and the bytes between two of those
+        // swing from none to megabytes, so the speed is measured over a second or more.
+        run.SpeedSample ??= run.Snapshot;
+        var elapsed = (snapshot.UpdatedAt - run.SpeedSample.UpdatedAt).TotalSeconds;
+        if (elapsed >= 1)
+        {
+            run.BytesPerSecond = Math.Max(0, snapshot.BytesTransferred - run.SpeedSample.BytesTransferred) / elapsed;
+            run.SpeedSample = snapshot;
+        }
         run.Snapshot = snapshot;
         run.Recovering = false;
         Interlocked.Exchange(ref run.FailedRecoveryChecks, 0);
@@ -1291,7 +1298,7 @@ public abstract partial class PrefillDaemonServiceBase
             BytesDownloaded = snapshot.CurrentItem?.BytesTransferred ?? 0,
             PercentComplete = snapshot.CurrentItem?.TotalBytes is > 0
                 ? Math.Min(100, 100d * snapshot.CurrentItem.BytesTransferred / snapshot.CurrentItem.TotalBytes.Value) : 0,
-            BytesPerSecond = bytesPerSecond,
+            BytesPerSecond = run.BytesPerSecond,
             TotalBytes = snapshot.CurrentItem?.TotalBytes ?? 0,
             TotalApps = snapshot.TotalApps,
             UpdatedApps = snapshot.CompletedApps,
