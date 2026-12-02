@@ -280,9 +280,11 @@
 }
 
 /* The shared track is the well's own fill, so in the well it takes the hairline color: the empty
-   part of the bar still shows where 100% ends. */
+   part of the bar still shows where 100% ends. A width, not a flex-basis: Safari leaves a basis
+   out of the cell's own width, so the cell collapses and the bar draws over the size beside it. */
 .rdl-row-hit .hit-bar {
-  flex: 0 0 4rem;
+  flex: 0 0 auto;
+  width: 4rem;
   background: var(--theme-border-secondary);
 }
 
@@ -419,7 +421,7 @@
   }
 
   .rdl-row-hit .hit-bar {
-    flex-basis: 2.5rem;
+    width: 2.5rem;
   }
 
   .rdl-row-hit .hit-bar + span {
