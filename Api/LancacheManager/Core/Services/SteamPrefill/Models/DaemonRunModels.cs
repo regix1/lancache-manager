@@ -14,6 +14,7 @@ public sealed record DaemonRunOptions
     public IReadOnlyList<CachedAppInput> CachedApps { get; init; } = [];
     public string? Mode { get; init; }
     public string? CacheGeneration { get; init; }
+    public long? PieceBytes { get; init; }
 }
 
 public sealed record CachedAppInput

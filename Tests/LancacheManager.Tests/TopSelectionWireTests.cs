@@ -49,6 +49,24 @@ public sealed class TopSelectionWireTests
     }
 
     [Theory]
+    [InlineData(1_048_576L)]
+    [InlineData(null)]
+    public async Task PrefillCarriesThePieceSizeOnlyWhenTheRunHasOneAsync(long? pieceBytes)
+    {
+        var parameters = await CapturePrefillParametersAsync(new DaemonRunOptions
+        {
+            Selection = "selected",
+            AppIds = ["teamfighttactics"],
+            MaxConcurrency = 1,
+            PieceBytes = pieceBytes
+        });
+
+        // The Riot daemon asks for whole bundles when the command names no size.
+        Assert.Equal(pieceBytes?.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            parameters.TryGetProperty("pieceBytes", out var sent) ? sent.GetString() : null);
+    }
+
+    [Theory]
     [InlineData("g3")]
     [InlineData(null)]
     public async Task CacheStatusCarriesTheCacheGenerationOnlyWhenGivenAsync(string? cacheGeneration)

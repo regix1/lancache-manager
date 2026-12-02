@@ -397,13 +397,36 @@ public abstract partial class PrefillDaemonServiceBase
                     ? operatingSystems?.ToArray() ?? [] : [],
                 CachedApps = cachedApps,
                 // Auto is counted when the run is added (StartRunAsync), so a Start that overlaps another counts it.
-                MaxConcurrency = maxConcurrency is int picked ? Math.Clamp(picked, 1, ceiling) : 0
+                MaxConcurrency = maxConcurrency is int picked ? Math.Clamp(picked, 1, ceiling) : 0,
+                PieceBytes = Platform == PrefillPlatform.Riot ? RiotPieceBytes() : null
             };
             return await StartRunAsync(session, options, operationId ?? Guid.NewGuid(), scheduleId,
                 scheduleName, notificationMode, parentOperationId, cancellationToken,
                 autoCap: maxConcurrency is null ? ceiling : null);
         }
         throw new DaemonCommandException("daemon-outdated");
+    }
+
+    // The cache logs a request when it ends, so the Riot daemon asks for each bundle in pieces of the cache's slice
+    // size and the Downloads page follows the run. Only a standard LANCache slices Riot files: a bare-metal cache
+    // fetches the whole bundle for every piece and lets a waiting piece fetch it again after five seconds, so any
+    // other layout, or a log mount that does not answer, gets whole bundles. Auto leaves the size to the cache,
+    // whose default slice is 1 MiB; a piece smaller than the slice only waits for it.
+    private long? RiotPieceBytes()
+    {
+        if (_services?.GetService<DatasourceCapabilityService>() is not { } capabilityService)
+            return null;
+        try
+        {
+            return capabilityService.GetAllCapabilities()
+                .All(datasource => datasource.CacheKeyScheme == CacheKeyScheme.SupportedMonolithic)
+                ? _stateService.GetCacheSliceSizeBytes() ?? 1024 * 1024
+                : null;
+        }
+        catch (LancacheManager.Middleware.ServiceUnavailableException)
+        {
+            return null;
+        }
     }
 
     // A blank stored version proves nothing about the current one, so the daemon must download that game.

@@ -1796,6 +1796,8 @@ public abstract class DaemonClientBase : IDaemonClient
             parameters["mode"] = options.Mode;
         if (options.CacheGeneration is not null)
             parameters["cacheGeneration"] = options.CacheGeneration;
+        if (options.PieceBytes is long pieceBytes)
+            parameters["pieceBytes"] = pieceBytes.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (options.AppIds is not null)
             parameters["appIds"] = JsonSerializer.Serialize(options.AppIds, _jsonOptions);
         switch (options.Selection)
