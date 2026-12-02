@@ -51,7 +51,13 @@ public partial class CacheManagementService
     {
         _logger.LogInformation("{LogTag} Starting removal for {Target}", logTag, targetDescription);
 
-        _datasourceService.RefreshPermissions();
+        // Re-reading every datasource's folders waits no longer than the log mount answers, so a stalled mount
+        // does not hold the cache lock.
+        await LogMount.AskAsync(() =>
+        {
+            _datasourceService.RefreshPermissions();
+            return true;
+        }, string.Join(", ", _datasourceService.GetDatasources().Select(source => source.LogPath)), cancellationToken);
         var executionPlan = PrepareRemovalExecutionPlan(
             logTag,
             rustBinaryPath,
@@ -121,14 +127,20 @@ public partial class CacheManagementService
                         }
                         // The named remover takes a key and the Epic remover an app id; the Steam remover rejects both flags.
                         // `--flag=value` keeps a key that begins with "-" the flag's value.
-                        if (removalSelection is { Kind: RemovalKind.Named, GameKey: { } gameKey })
+                        // The named remover also takes the service the rows name, so it removes the
+                        // files of the rows this removal deletes and no other service's.
+                        if (removalSelection is { Kind: RemovalKind.Named, GameKey: { } gameKey, Service: { } namedService })
                         {
                             arguments.Add("--game-key=" + gameKey);
+                            arguments.Add("--service=" + namedService);
                         }
                         if (removalSelection is { Kind: RemovalKind.Epic, GameKey: { } epicAppId })
                         {
                             arguments.Add("--epic-app-id=" + epicAppId);
                         }
+                        // Every game remover keeps the file of a URL a download logged after this cut
+                        // requested, the same cut the log step reads.
+                        arguments.Add("--newest-log-entry-id=" + newestLogEntryIdBefore);
                         // clap reads every entry after `--` as a value, so a game name that begins
                         // with "-" is never taken for a flag.
                         arguments.AddRange(["--", datasource.LogPath, datasource.CachePath, target, execution.OutputJsonPath, execution.ProgressJsonPath]);
@@ -186,6 +198,10 @@ public partial class CacheManagementService
                         operationId.Value,
                         datasource: null,
                         cancellationToken);
+                    // Marked before the log step's purge and history commit: a force stop after this line becomes a
+                    // cancel, which stops a log child that has not published and lets one that has finish with the
+                    // tail; one that came first canceled the token the step checks.
+                    _operationTracker.MarkWorkCommitted(operationId.Value);
                     aggregatedReport.LogEntriesRemoved += await RunRemovalLogStepAsync(
                         operationId.Value,
                         datasource,

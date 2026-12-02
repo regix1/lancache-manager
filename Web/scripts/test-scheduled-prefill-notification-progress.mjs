@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import ts from 'typescript';
+import { hookStore } from './component-hooks.mjs';
 import {
   bindLifted,
   findSoleNode,
@@ -174,28 +175,23 @@ test('scheduled announcements throttle ordinary text and announce lifecycle tran
     (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'useNotificationAnnouncement'
   );
   let now = 10000;
-  let state;
-  let ref;
+  let store = hookStore();
+  let previous;
   const announced = [];
-  const hook = bindLifted(declaration.getText(source), {
-    useTranslation: () => ({ t: (key) => key }),
-    useState: (initial) => {
-      state ??= initial;
-      return [
-        state,
-        (value) => {
-          state = value;
-          announced.push(value);
-        }
-      ];
-    },
-    useRef: (initial) => (ref ??= { current: initial }),
-    useEffect: (effect) => effect(),
-    Date: { now: () => now },
-    ANNOUNCEMENT_MIN_INTERVAL_MS: 5000,
-    isTerminalNotificationStatus: (status) =>
-      ['completed', 'failed', 'canceled', 'skipped'].includes(status)
-  });
+  const runHook = (nextCard) => {
+    const hook = bindLifted(declaration.getText(source), {
+      useTranslation: () => ({ t: (key) => key }),
+      ...store.hooks,
+      Date: { now: () => now },
+      ANNOUNCEMENT_MIN_INTERVAL_MS: 5000,
+      isTerminalNotificationStatus: (status) =>
+        ['completed', 'failed', 'canceled', 'skipped'].includes(status)
+    });
+    store.draw(() => hook(nextCard));
+    const current = store.draw(() => hook(nextCard));
+    if (previous !== undefined && current !== previous) announced.push(current);
+    previous = current;
+  };
   const card = {
     type: 'scheduled_prefill',
     status: 'running',
@@ -203,48 +199,48 @@ test('scheduled announcements throttle ordinary text and announce lifecycle tran
     progress: 10,
     details: {}
   };
-  hook(card);
+  runHook(card);
   for (let index = 0; index < 25; index++) {
     now += 100;
-    hook({ ...card, message: `Game ${index}`, progress: 10 + index / 10 });
+    runHook({ ...card, message: `Game ${index}`, progress: 10 + index / 10 });
   }
   assert.equal(announced.length, 0);
   now = 15000;
-  hook({ ...card, message: 'Latest game', progress: 30 });
+  runHook({ ...card, message: 'Latest game', progress: 30 });
   assert.equal(announced.length, 1);
   const recovering = { ...card, message: 'Latest game', details: { recovering: true } };
-  hook(recovering);
+  runHook(recovering);
   assert.equal(announced.length, 2);
-  for (let index = 0; index < 25; index++) hook(recovering);
+  for (let index = 0; index < 25; index++) runHook(recovering);
   assert.equal(announced.length, 2);
-  hook({ ...recovering, status: 'canceling' });
+  runHook({ ...recovering, status: 'canceling' });
   assert.equal(announced.length, 3);
   assert.match(announced[2], /prefill.progress.canceling/);
   const terminal = { ...card, message: 'Finished', status: 'completed' };
-  hook(terminal);
-  hook(terminal);
+  runHook(terminal);
+  runHook(terminal);
   assert.equal(announced.length, 4);
 
   for (const status of ['completed', 'failed', 'canceled', 'skipped']) {
     for (const progressAriaValueText of [undefined, 'Everything was already cached']) {
-      state = undefined;
-      ref = undefined;
+      store = hookStore();
+      previous = undefined;
       announced.length = 0;
       const running = {
         ...card,
         message: 'Everything was already cached',
         progressAriaValueText
       };
-      hook(running);
+      runHook(running);
       now += 5000;
-      hook({ ...running });
+      runHook({ ...running });
       assert.equal(announced.length, 0, 'ordinary same-text progress remains silent');
-      hook({ ...running, status });
+      runHook({ ...running, status });
       assert.equal(announced.length, 1, 'same-text terminal announces once');
       assert.equal(announced[0], `prefill.runs.${status} Everything was already cached`);
       for (let index = 0; index < 25; index++) {
         now += 5000;
-        hook({ ...running, status });
+        runHook({ ...running, status });
       }
       assert.equal(announced.length, 1, 'duplicate terminal remains silent');
     }

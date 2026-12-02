@@ -64,13 +64,15 @@ test('a logout the server never received says so, and leaves this device signed 
     throw new TypeError('fetch failed');
   };
 
-  await authService.logout();
+  const result = await authService.logout();
 
-  assert.deepEqual(
-    toasts,
-    [{ type: 'error', message: 'auth.errors.logoutUnreachable' }],
+  assert.equal(result.outcome, 'unchanged');
+  assert.equal(
+    result.message,
+    'auth.errors.logoutUnreachable',
     'a logout the server never received passed without a word to the user'
   );
+  assert.deepEqual(toasts, []);
   assert.equal(authService.isAuthenticated, true, 'an unreached logout signed this device out');
   assert.equal(authService.authMode, 'authenticated', 'an unreached logout cleared authMode');
   releaseWindow();
@@ -81,9 +83,11 @@ test('a logout the server accepted stays quiet', async () => {
   const authService = await loadAuthService();
   globalThis.fetch = async () => ({ ok: true, status: 200 });
 
-  await authService.logout();
+  const result = await authService.logout();
 
-  assert.deepEqual(toasts, [], 'a logout that worked still bothered the user');
+  assert.equal(result.outcome, 'ended');
+  assert.equal(result.message, null, 'a logout that worked still bothered the user');
+  assert.deepEqual(toasts, []);
   releaseWindow();
 });
 
@@ -95,19 +99,20 @@ test('a logout the server refused says so and reports the session was not ended'
   const originalError = console.error;
   console.error = () => undefined;
 
-  let ended;
+  let result;
   try {
-    ended = await authService.logout();
+    result = await authService.logout();
   } finally {
     console.error = originalError;
   }
 
-  assert.equal(ended, 'unchanged', 'a refused logout was reported as ended');
-  assert.deepEqual(
-    toasts,
-    [{ type: 'error', message: 'auth.errors.logoutIncomplete' }],
+  assert.equal(result.outcome, 'unchanged', 'a refused logout was reported as ended');
+  assert.equal(
+    result.message,
+    'auth.errors.logoutIncomplete',
     'a logout the server refused passed without a word to the user'
   );
+  assert.deepEqual(toasts, []);
   assert.equal(authService.authMode, 'authenticated', 'a refused logout cleared authMode');
   releaseWindow();
 });

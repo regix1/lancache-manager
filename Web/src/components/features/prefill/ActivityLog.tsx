@@ -106,23 +106,12 @@ const LogIcon = memo(({ type }: { type: LogEntryType }) => {
 LogIcon.displayName = 'LogIcon';
 
 const LogEntryRow = memo(
-  ({
-    entry,
-    isLast,
-    clock
-  }: {
-    entry: LogEntry;
-    isLast: boolean;
-    clock: Omit<TimestampSettings, 'style'>;
-  }) => {
+  ({ entry, clock }: { entry: LogEntry; clock: Omit<TimestampSettings, 'style'> }) => {
     const style = typeStyles[entry.type];
 
+    // Rows are told apart by their own padding, never a line between them.
     return (
-      <div
-        className={`group flex items-start gap-2 sm:gap-3 px-2 sm:px-3 py-2 sm:py-2.5 transition-colors duration-100 hover:bg-[var(--theme-bg-hover)] ${
-          isLast ? '' : 'border-b border-[var(--theme-border-secondary)]'
-        }`}
-      >
+      <div className="group flex items-start gap-2 sm:gap-3 px-4 sm:px-3 py-2 sm:py-2.5">
         {/* Timestamp - hidden on mobile, shown on sm+ */}
         <span className="hidden sm:block text-[11px] font-mono flex-shrink-0 tabular-nums pt-1.5 opacity-50 group-hover:opacity-80 transition-opacity text-[var(--theme-text-muted)] tracking-[0.02em]">
           {formatTimestamp(entry.timestamp, { ...clock, style: 'timeSeconds' })}
@@ -226,19 +215,14 @@ export function ActivityLog({
         <>
           {/* Log Entries - max 10 per page */}
           <div className={`pt-1 ${totalPages <= 1 ? 'pb-2' : 'pb-1'}`}>
-            {visibleEntries.map((entry, index) => (
-              <LogEntryRow
-                key={entry.id}
-                entry={entry}
-                isLast={index === visibleEntries.length - 1}
-                clock={clock}
-              />
+            {visibleEntries.map((entry) => (
+              <LogEntryRow key={entry.id} entry={entry} clock={clock} />
             ))}
           </div>
 
           {/* Pagination Footer */}
           {totalPages > 1 && (
-            <div className="flex items-center justify-between px-2 sm:px-3 h-12 min-h-[48px] border-t border-[var(--theme-border-secondary)] bg-[var(--theme-bg-secondary)] rounded-b-xl">
+            <div className="flex items-center justify-between px-2 sm:px-3 h-12 min-h-[48px] bg-[var(--theme-bg-secondary)] rounded-b-xl">
               {/* Entry count - hidden on very small screens */}
               <span className="hidden sm:block text-[10px] sm:text-[11px] tabular-nums text-[var(--theme-text-muted)]">
                 {t('prefill.activityLog.paginationCount', {

@@ -244,7 +244,7 @@ public sealed class SetupStatusVisibilityTests : IDisposable
         await host.AssertIsolationAsync(isolationClient);
         host.Application.Services.GetRequiredService<StateService>().SetSetupCompleted(true);
         using var admin = await host.CreateAdminClientAsync();
-        using var guest = await CreateGuestClientAsync(host);
+        using var guest = await host.CreateGuestClientAsync();
 
         var adminSetup = await admin.GetFromJsonAsync<JsonElement>("/api/system/setup");
         var guestSetup = await guest.GetFromJsonAsync<JsonElement>("/api/system/setup");
@@ -316,7 +316,7 @@ public sealed class SetupStatusVisibilityTests : IDisposable
         using var isolationClient = host.Application.CreateClient();
         await host.AssertIsolationAsync(isolationClient);
         using var anonymous = host.Application.CreateClient();
-        using var guest = await CreateGuestClientAsync(host);
+        using var guest = await host.CreateGuestClientAsync();
 
         using var withoutSession = await anonymous.GetAsync("/api/game-images/available");
         using var withGuestSession = await guest.GetAsync("/api/game-images/available");
@@ -384,31 +384,6 @@ public sealed class SetupStatusVisibilityTests : IDisposable
         body.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()!
             : string.Empty;
-
-    private static async Task<HttpClient> CreateGuestClientAsync(EndpointAuthorizationHost host)
-    {
-        var client = host.Application.CreateClient();
-
-        try
-        {
-            using var scope = host.Application.Services.CreateScope();
-            var sessions = scope.ServiceProvider.GetRequiredService<SessionService>();
-            var guest = await sessions.CreateGuestSessionAsync(new DefaultHttpContext());
-            Assert.NotNull(guest);
-
-            var cookieWriter = new DefaultHttpContext();
-            sessions.SetSessionCookie(cookieWriter, guest!.Value.RawToken, DateTime.UtcNow.AddDays(1));
-            client.DefaultRequestHeaders.Add(
-                "Cookie",
-                cookieWriter.Response.Headers.SetCookie.ToString().Split(';')[0]);
-            return client;
-        }
-        catch
-        {
-            client.Dispose();
-            throw;
-        }
-    }
 
     private static UserSession NewSession() => new()
     {

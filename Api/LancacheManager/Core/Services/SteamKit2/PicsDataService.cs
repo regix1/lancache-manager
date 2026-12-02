@@ -469,7 +469,7 @@ public class PicsDataService
                         var appId = mapping.AppIds[i];
                         var appName = mapping.AppNames?.ElementAtOrDefault(i);
                         // The published depot file is built by lancache-pics
-                        // (PicsDataCollector/Services/DataPersistenceService.cs:144), which still writes
+                        // (PicsDataCollector DataPersistenceService.BuildPicsData), which still writes
                         // "App {id}" for an app it has no name for, as did the files older versions of this
                         // app wrote; that placeholder is stored as no name.
                         if (appName == $"App {appId}")
@@ -614,7 +614,8 @@ public class PicsDataService
                         await beforeCommit(db);
                     }
 
-                    await transaction.CommitAsync(cancellationToken);
+                    // No token: a cancel while the commit's answer is out cannot tell whether the import was saved.
+                    await transaction.CommitAsync(CancellationToken.None);
 
                     _logger.LogInformation($"Imported PICS data: {allMappings.Count} mappings upserted (tableWasEmpty={tableIsEmpty})");
                 });

@@ -3,7 +3,6 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using LancacheManager.Models;
 using LancacheManager.Security;
-using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace LancacheManager.Tests;
@@ -269,7 +268,11 @@ public sealed class AntiforgeryTokenTests
         using var isolationClient = host.Application.CreateClient();
         await host.AssertIsolationAsync(isolationClient);
 
-        using var guestClient = await GuestClientAsync(host);
+        using var guestClient = await host.CreateGuestClientAsync();
+        // A caller with no session at all is refused by the same two answers this client is used to measure, so the
+        // session has to be shown to be on the request before either means anything.
+        var reported = await guestClient.GetFromJsonAsync<AuthStatusResponse>("/api/auth/status");
+        Assert.Equal(SessionType.Guest, reported?.SessionType);
 
         using var guestCredentials = await guestClient.PostAsJsonAsync(
             "/api/setup/credentials",
@@ -288,50 +291,6 @@ public sealed class AntiforgeryTokenTests
             "/api/setup/credentials",
             new SetupCredentialsRequest());
         Assert.Equal(HttpStatusCode.BadRequest, answered.StatusCode);
-    }
-
-    /// <summary>
-    /// A client carrying a real guest session and the token this origin issued it, which is everything a
-    /// visitor can hold without signing in. The session is minted through the service the guest sign-in
-    /// endpoint calls rather than through the endpoint, because that endpoint refuses while setup is
-    /// unfinished and every host in this suite is an unfinished install.
-    /// </summary>
-    private static async Task<HttpClient> GuestClientAsync(EndpointAuthorizationHost host)
-    {
-        var client = host.Application.CreateClient();
-
-        try
-        {
-            using var scope = host.Application.Services.CreateScope();
-            var sessions = scope.ServiceProvider.GetRequiredService<SessionService>();
-            var guest = await sessions.CreateGuestSessionAsync(new DefaultHttpContext());
-            Assert.NotNull(guest);
-
-            // Round-tripping the cookie through the writer keeps the cookie name out of this helper.
-            var cookieWriter = new DefaultHttpContext();
-            sessions.SetSessionCookie(cookieWriter, guest!.Value.RawToken, DateTime.UtcNow.AddDays(1));
-            client.DefaultRequestHeaders.Add(
-                "Cookie",
-                cookieWriter.Response.Headers.SetCookie.ToString().Split(';')[0]);
-
-            using var status = await client.GetAsync("/api/auth/status");
-            Assert.Equal(HttpStatusCode.OK, status.StatusCode);
-            client.DefaultRequestHeaders.Add(
-                AntiforgeryToken.HeaderName,
-                EndpointAuthorizationHost.AntiforgeryTokenFrom(status));
-
-            // A caller with no session at all is refused by the same two answers this client is used to
-            // measure, so the session has to be shown to be on the request before either means anything.
-            var reported = await status.Content.ReadFromJsonAsync<AuthStatusResponse>();
-            Assert.Equal(SessionType.Guest, reported?.SessionType);
-
-            return client;
-        }
-        catch
-        {
-            client.Dispose();
-            throw;
-        }
     }
 
     /// <summary>

@@ -67,4 +67,11 @@ public interface IOperationWaitlist
         Func<Task<Guid?>> start,
         CancellationToken ct,
         OperationRequestKey requestKey);
+
+    /// <summary>
+    /// Runs <paramref name="section"/> under the same lock as <see cref="EnqueueAsync"/>, where a removal checks for
+    /// prefill runs and registers, so a prefill Start's check and add, or a Retry's, never interleave with a removal's.
+    /// The lock is held until <paramref name="section"/> returns.
+    /// </summary>
+    Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct);
 }

@@ -676,13 +676,12 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
     }
 
     [Fact]
-    public async Task SavedPrefillRulesComeBackWithAllFourFieldsAndTheSaveBroadcastsAfterTheRefresh()
+    public async Task ASavedPrefillSettingComesBackAndTheSaveBroadcastsAfterTheRefresh()
     {
         await using var database = await TestDatabase.CreateAsync();
         var state = StateTestMethods.CreateStateService(_root);
         List<ClientExclusionRule> rules =
         [
-            CacheScanGateHarness.PrefillRule("10.0.0.5", ClientExclusionModes.Hide, PrefillPlatform.Steam),
             CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Exclude)
         ];
         var (controller, recorder) = ExclusionsController(new AppDbContext(database.Options), state);
@@ -723,6 +722,60 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
 
         Assert.Equal(before, state.GetExcludedClientRules().Select(rule => rule.RuleKey));
         Assert.Empty(recorder.Events);
+    }
+
+    [Fact]
+    public async Task APrefillRuleWithAnAddressOrServicesOrASecondRuleIsRefused()
+    {
+        var state = StateTestMethods.CreateStateService(_root);
+        state.SetExcludedClientRules([new ClientExclusionRule { Ip = "10.0.0.9", Mode = ClientExclusionModes.Exclude }]);
+        var before = state.GetExcludedClientRules().Select(rule => rule.RuleKey).ToList();
+        // The 400 answers before any database work, so no context is needed.
+        var (controller, recorder) = ExclusionsController(null!, state);
+
+        foreach (var rules in new List<ClientExclusionRule>[]
+                 {
+                     [CacheScanGateHarness.PrefillRule("10.0.0.5", ClientExclusionModes.Hide)],
+                     [CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Hide, PrefillPlatform.Steam)],
+                     [
+                         CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Exclude),
+                         CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Hide)
+                     ]
+                 })
+        {
+            var result = await controller.UpdateExcludedClientsAsync(new UpdateStatsExclusionsRequest { Rules = rules });
+
+            var body = Assert.IsType<BadRequestObjectResult>(result.Result).Value!;
+            Assert.Equal("errors.stats.prefillRuleRefused", Property<string>(body, "stageKey"));
+        }
+
+        Assert.Equal(before, state.GetExcludedClientRules().Select(rule => rule.RuleKey));
+        Assert.Empty(recorder.Events);
+    }
+
+    [Theory]
+    [InlineData(ClientExclusionModes.Exclude)]
+    [InlineData(ClientExclusionModes.Hide)]
+    public async Task AnAnyAddressPrefillRuleIsAcceptedAndRemovingItLeavesNone(string mode)
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var state = StateTestMethods.CreateStateService(_root);
+        var (controller, _) = ExclusionsController(new AppDbContext(database.Options), state);
+        var rule = CacheScanGateHarness.PrefillRule("", mode);
+
+        var result = await controller.UpdateExcludedClientsAsync(new UpdateStatsExclusionsRequest { Rules = [rule] });
+
+        var answer = Assert.IsType<StatsExclusionsResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(rule.RuleKey, Assert.Single(state.GetPrefillRules()).RuleKey);
+        Assert.Equal(rule.RuleKey, Assert.Single(answer.Rules).RuleKey);
+
+        var cleared = await controller.UpdateExcludedClientsAsync(new UpdateStatsExclusionsRequest
+        {
+            Rules = [new ClientExclusionRule { Ip = "10.0.0.9", Mode = ClientExclusionModes.Hide }]
+        });
+
+        Assert.IsType<StatsExclusionsResponse>(Assert.IsType<OkObjectResult>(cleared.Result).Value);
+        Assert.Empty(state.GetPrefillRules());
     }
 
     [Fact]
@@ -981,39 +1034,44 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
     }
 
     [Fact]
-    public void AnUpgradedInstallWithTheSwitchOnReadsOneHiddenPrefillRule()
+    public void AnUpgradeDropsEveryPrefillRuleAndKeepsAllTrafficRules()
     {
-        WriteState(new AppState { SeparatePrefillTraffic = true });
+        WriteState(new AppState
+        {
+            ExcludedClientRules =
+            [
+                CacheScanGateHarness.PrefillRule("10.0.0.5", ClientExclusionModes.Hide),
+                CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Exclude, PrefillPlatform.Steam),
+                new ClientExclusionRule { Ip = "10.0.0.9", Mode = ClientExclusionModes.Exclude, Traffic = ClientExclusionTraffic.All }
+            ]
+        });
 
-        var state = StateTestMethods.CreateStateService(_root);
-        var migrated = Assert.Single(state.GetExcludedClientRules());
-        Assert.Equal(CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Hide).RuleKey, migrated.RuleKey);
+        // Each service reads the file on its first call, so the second one loads what the first saved.
+        foreach (var read in new IStateService[] { StateTestMethods.CreateStateService(_root), StateTestMethods.CreateStateService(_root) })
+        {
+            Assert.Empty(read.GetPrefillRules());
+            var kept = Assert.Single(read.GetExcludedClientRules());
+            Assert.Equal(("10.0.0.9", ClientExclusionTraffic.All), (kept.Ip, kept.Traffic));
+        }
 
-        // An unrelated save while the switch is still on stores the migrated rule; the next load
-        // must not read a second copy of it.
-        state.SetEvictedDataMode("hide");
-        Assert.Single(StateTestMethods.CreateStateService(_root).GetExcludedClientRules());
-
-        state.SetExcludedClientRules(state.GetExcludedClientRules());
-        Assert.False(state.GetState().SeparatePrefillTraffic);
-        var reloaded = StateTestMethods.CreateStateService(_root);
-        Assert.Single(reloaded.GetHiddenPrefillRules());
+        var saved = SavedState();
+        Assert.False(saved.SeparatePrefillTraffic);
+        Assert.True(saved.PrefillRulesMigrated);
+        Assert.DoesNotContain(saved.ExcludedClientRules, rule => rule.Traffic == ClientExclusionTraffic.Prefill);
     }
 
     [Fact]
-    public void DeletingTheMigratedRuleTurnsPrefillHidingOffForGood()
+    public void AnUpgradeOfTheSeparatePrefillSwitchLeavesNoPrefillRule()
     {
         WriteState(new AppState { SeparatePrefillTraffic = true });
-        var state = StateTestMethods.CreateStateService(_root);
 
-        state.SetExcludedClientRules([new ClientExclusionRule { Ip = "10.0.0.5", Mode = ClientExclusionModes.Hide }]);
-
-        foreach (var read in new IStateService[] { state, StateTestMethods.CreateStateService(_root) })
+        foreach (var read in new IStateService[] { StateTestMethods.CreateStateService(_root), StateTestMethods.CreateStateService(_root) })
         {
-            var kept = Assert.Single(read.GetExcludedClientRules());
-            Assert.Equal(("10.0.0.5", ClientExclusionTraffic.All), (kept.Ip, kept.Traffic));
+            Assert.Empty(read.GetPrefillRules());
             Assert.Empty(read.GetHiddenPrefillRules());
         }
+
+        Assert.False(SavedState().SeparatePrefillTraffic);
     }
 
     // With no prefill rule nothing is created at first start: a fresh state stores no exclusion
@@ -1300,6 +1358,10 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
         Directory.CreateDirectory(directory);
         File.WriteAllText(Path.Combine(directory, "state.json"), System.Text.Json.JsonSerializer.Serialize(state));
     }
+
+    private AppState SavedState()
+        => System.Text.Json.JsonSerializer.Deserialize<AppState>(
+            File.ReadAllText(Path.Combine(_root, nameof(IPathResolver.GetStateDirectory), "state.json")))!;
 
     private static T Property<T>(object target, string name)
         => (T)target.GetType().GetProperty(name)!.GetValue(target)!;

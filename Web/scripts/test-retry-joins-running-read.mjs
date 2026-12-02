@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
-import { inert as stub, withStubs } from './component-tree.mjs';
+import { errorBlockOn, inert as stub, withStubs } from './component-tree.mjs';
 import { make } from './transpile-module.mjs';
 
 /**
@@ -21,7 +21,6 @@ import { make } from './transpile-module.mjs';
 const SCHEDULE_HISTORY = 'src/components/features/management/schedules/ScheduleHistory.tsx';
 const SESSION_PREFERENCES = 'src/contexts/SessionPreferencesContext.tsx';
 const DISPLAY_PREFERENCES = 'src/components/features/management/sections/DisplayPreferences.tsx';
-const ERROR_BLOCK = 'src/components/ui/ErrorBlock.tsx';
 const SESSION = 'session-1';
 const MESSAGE = 'The read failed';
 
@@ -31,13 +30,7 @@ const Button = stub('Button');
 const errorBlockHarness = () => {
   // The error block's own effects never ran here, and the test reads only the props it draws.
   const blockStore = hookStore({ effects: false });
-  const ErrorBlock = make(ERROR_BLOCK, 'ErrorBlock', {
-    ...withStubs(ERROR_BLOCK, {}),
-    React: { ...React, ...blockStore.hooks },
-    ...blockStore.hooks,
-    useConnectionLost: () => false,
-    Button
-  });
+  const ErrorBlock = errorBlockOn(blockStore.hooks, { Button });
   const retryButtons = (tree) => {
     const found = [];
     const walk = (node) => {

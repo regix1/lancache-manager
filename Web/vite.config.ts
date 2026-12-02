@@ -1,21 +1,10 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import fs from 'fs';
-
-// Read version from VERSION file, fallback to package.json
-let version = '0.0.0';
-try {
-  version = fs.readFileSync(path.resolve(import.meta.dirname, '../VERSION'), 'utf-8').trim();
-} catch {
-  version = JSON.parse(
-    fs.readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf-8')
-  ).version;
-}
 
 export default defineConfig({
   define: {
-    __APP_VERSION__: JSON.stringify(version)
+    __APP_VERSION__: JSON.stringify(process.env.VITE_APP_VERSION ?? '')
   },
   plugins: [react()],
   resolve: {

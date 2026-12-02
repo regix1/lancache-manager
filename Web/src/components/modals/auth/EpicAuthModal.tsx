@@ -306,12 +306,8 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
               variant="filled"
               color="primary"
               onClick={handleSubmit}
-              disabled={
-                state.canAuthenticate === false ||
-                loading ||
-                isSubmitting ||
-                !authorizationCode.trim()
-              }
+              disabled={state.canAuthenticate === false || !authorizationCode.trim()}
+              aria-disabled={loading || isSubmitting}
               className="min-h-[44px] sm:min-h-10"
             >
               {t('modals.epicAuth.actions.submitCode')}
@@ -331,7 +327,8 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
               variant="filled"
               color="primary"
               onClick={handleSubmit}
-              disabled={state.canAuthenticate === false || loading || isSubmitting}
+              disabled={state.canAuthenticate === false}
+              aria-disabled={loading || isSubmitting}
               className="min-h-[44px] sm:min-h-10"
             >
               {t('modals.epicAuth.actions.continue')}

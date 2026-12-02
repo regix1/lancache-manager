@@ -21,12 +21,13 @@ namespace LancacheManager.Tests;
 
 /// <summary>
 /// With sign-in off every browser runs on the one shared session. That row is remade on the next
-/// request of any browser (<c>Api/LancacheManager/Security/Sessions/SessionAuthenticationHandler.cs:47</c>),
+/// request of any browser (<c>SessionAuthenticationHandler.HandleAuthenticateAsync</c>, through
+/// <c>SessionService.GetOrCreateAuthDisabledAdminSessionAsync</c>),
 /// so revoking or deleting it can change nothing anyone sees, and the Users page offers neither: the
 /// server refuses both. Turning sign-in off also ends the owner's account session, so the owner's
 /// browser moves to the shared session and the Users page lists that one row.
 /// </summary>
-// Shares the process-wide shared session (SessionService.cs:44) with SessionAuthenticationHandlerTests.
+// Shares the process-wide shared session (SessionService._authDisabledAdminSession) with SessionAuthenticationHandlerTests.
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class SharedSessionRevokeWithSignInOffTests : IDisposable
 {

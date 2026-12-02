@@ -1,8 +1,10 @@
 import React from 'react';
 import { heldPage, hookStore } from './component-hooks.mjs';
 import { withStubs } from './component-tree.mjs';
-import { make } from './transpile-module.mjs';
+import { compileTree, make } from './transpile-module.mjs';
 import { failedAttempt } from './failure-attempt.mjs';
+
+const { usesOidc } = await import(await compileTree('../src/utils/accountMode.ts'));
 
 /**
  * The Sign-in pane of the Users page drawn by hand: the shipped `SignInPane` on the shared hook
@@ -33,7 +35,7 @@ export const mountSignInPane = (useAuth, bindings = {}) => {
       useErrorHandler: () => ({ notifyError: () => undefined }),
       useHeldValue: (value) => value,
       useAuth,
-      usesOidc: (mode) => mode === 'oidc',
+      usesOidc,
       getErrorMessage: (error) => error.message,
       failedAttempt,
       API_BASE: '/api',

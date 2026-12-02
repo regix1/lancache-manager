@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { turn } from './component-hooks.mjs';
+import { hookStore, turn } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
 import { make } from './transpile-module.mjs';
 
 /**
  * Turning mock mode off in Settings starts a real client-hostname read, which waits on reverse DNS
- * and can take seconds (`Web/src/contexts/ClientHostnameContext.tsx:41-43`). Turning mock mode back
+ * and can take seconds (`refreshHostnames` in `Web/src/contexts/ClientHostnameContext.tsx`). Turning mock mode back
  * on before it answers puts the page on generated data, and mock mode never shows real names or a
- * real failure (`:49-50`). So whatever that read answers, and whenever it answers, the mock page keeps
+ * real failure (its `mockModeRef` branch). So whatever that read answers, and whenever it answers, the mock page keeps
  * raw addresses, no "failed to load" box and no spinner.
  *
  * The shipped provider runs on a small hook store that keeps effect and callback dependencies, the
@@ -22,60 +22,8 @@ const LAN_ADDRESS = '192.168.1.40';
 const LAN_HOSTNAME = 'living-room-pc.lan';
 const FAILURE = 'Reverse lookup failed';
 
-const changed = (previous, next) =>
-  !previous || !next || next.some((value, index) => !Object.is(value, previous[index]));
-
-/**
- * Mounts the provider for a signed-in admin with mock mode on.
- *
- * @returns {{ shown: () => Record<string, unknown>, reads: Array<{ succeed: Function, fail: Function }>,
- *   setMockMode: (on: boolean) => Promise<void>, settle: () => Promise<void> }} What the provider hands
- *   the screens after a fresh draw, the reads still out, a Settings toggle of mock mode and a wait for
- *   pending work.
- */
 const mountHostnames = () => {
-  const slots = [];
-  let cursor = 0;
-  let effects = [];
-  const hooks = {
-    useState: (initial) => {
-      const slot = (slots[cursor++] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => (slots[cursor++] ??= { current: initial }),
-    useMemo: (build, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!('value' in slot) || changed(slot.deps, deps)) {
-        slot.value = build();
-        slot.deps = deps;
-      }
-      return slot.value;
-    },
-    useCallback: (callback, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!slot.callback || changed(slot.deps, deps)) {
-        slot.callback = callback;
-        slot.deps = deps;
-      }
-      return slot.callback;
-    },
-    useEffect: (effect, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!slot.ran || changed(slot.deps, deps)) {
-        slot.ran = true;
-        slot.deps = deps;
-        effects.push({ slot, effect });
-      }
-    }
-  };
-  hooks.useLayoutEffect = hooks.useEffect;
+  const { hooks, draw } = hookStore();
 
   const reads = [];
   const mock = { mockMode: true };
@@ -97,16 +45,7 @@ const mountHostnames = () => {
     ClientHostnameContext: { Provider: stub('ClientHostnameContext') }
   });
 
-  const shown = () => {
-    cursor = 0;
-    effects = [];
-    const value = Hostnames({ children: null }).props.value;
-    for (const { slot, effect } of effects) {
-      if (typeof slot.cleanup === 'function') slot.cleanup();
-      slot.cleanup = effect();
-    }
-    return value;
-  };
+  const shown = () => draw(() => Hostnames({ children: null })).props.value;
   const settle = async () => {
     for (let draw = 0; draw < 6; draw += 1) {
       await turn();

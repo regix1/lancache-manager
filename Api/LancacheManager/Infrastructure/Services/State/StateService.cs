@@ -31,6 +31,12 @@ public class StateService : IStateService
     private readonly object _cacheClearLock = new object();
     private readonly object _repairLock = new object();
     private readonly object _signalLock = new object();
+    // Async because a holder awaits a daemon's answer while it holds the generation it sent.
+    private readonly SemaphoreSlim _cacheGenerationLock = new(1, 1);
+    // Reader exit takes only this lock so active readers never block behind a waiting bump holding _cacheGenerationLock.
+    private readonly object _cacheGenerationReadersLock = new();
+    private int _cacheGenerationReaders;
+    private TaskCompletionSource<bool>? _cacheGenerationReadersDone;
     private TaskCompletionSource<bool> _setupCompletedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource<bool> _logsProcessedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private AppState? _cachedState;
@@ -39,6 +45,9 @@ public class StateService : IStateService
     private List<OperationRepair>? _cachedOperationRepairs;
     private int _consecutiveFailures = 0;
     private bool _migrationAttempted = false;
+    private bool _stateLoadFailed;
+    private bool _cacheOperationsLoadFailed;
+    private bool _operationHistoryLoadFailed;
 
     // Retention windows for the two persisted operation lists. Both prune on the same
     // condition - the record reached a terminal state and has aged past its window - but the
@@ -90,10 +99,9 @@ public class StateService : IStateService
                 return _cachedState;
             }
 
-            // Whether we may persist the normalized/seeded scheduled-prefill result below. Left true on the
-            // normal load / legacy-migration paths; the outer corrupt-load fallback flips it false so a
-            // transient read error never overwrites a possibly-recoverable state.json.
-            var canPersistScheduledPrefillInit = true;
+            // A whole-file load failure leaves state.json untouched during GetState() and stays armed until the
+            // first explicit save moves that unreadable file aside after writing its replacement temp file.
+            _stateLoadFailed = false;
 
             // True when a corrupt SECTION was recovered per-section below. A recovery load must not rewrite
             // state.json (neither the one-time Steam-auth migration save nor the anchor-seed save) so the
@@ -164,7 +172,7 @@ public class StateService : IStateService
             {
                 _logger.LogError(ex, "Failed to load state, using default");
                 _cachedState = new AppState();
-                canPersistScheduledPrefillInit = false;
+                _stateLoadFailed = true;
             }
 
             // Fix 2: seed first-run anchors for enabled positive-interval services that have no last-run key
@@ -180,7 +188,8 @@ public class StateService : IStateService
             var notificationModeMigrated = MigrateEvictionNotificationsToServiceMode(loadedState);
             var utcTimeFormatMigrated = MigrateAllowedTimeFormatsForUtc(loadedState);
             var guestThreadLimitsSeeded = SeedGuestThreadLimitsFromSteam(loadedState);
-            if ((anchorsSeeded || notificationModeMigrated || utcTimeFormatMigrated || guestThreadLimitsSeeded) && canPersistScheduledPrefillInit && !loadedWithSectionRecovery)
+            var prefillRulesMigrated = MigratePrefillRulesToOneSetting(loadedState);
+            if ((anchorsSeeded || notificationModeMigrated || utcTimeFormatMigrated || guestThreadLimitsSeeded || prefillRulesMigrated) && !_stateLoadFailed && !loadedWithSectionRecovery)
             {
                 SaveLoadedState(loadedState);
             }
@@ -242,7 +251,30 @@ public class StateService : IStateService
         {
             stream.Flush(true);
         }
+        SetAsideUnreadableFile(_stateFilePath, ref _stateLoadFailed);
         File.Move(tempFile, _stateFilePath, true);
+    }
+
+    /// <summary>
+    /// Moves an unreadable state or operation file aside with its original bytes once its replacement temp file is on
+    /// disk, logs a warning naming both paths, and clears <paramref name="loadFailed"/>. The new name does not end in
+    /// ".json", so operation-file cleanup leaves it in place.
+    /// </summary>
+    private void SetAsideUnreadableFile(string filePath, ref bool loadFailed)
+    {
+        if (!loadFailed)
+        {
+            return;
+        }
+
+        if (File.Exists(filePath))
+        {
+            var movedTo = $"{filePath}.unreadable-{DateTime.UtcNow:yyyyMMddTHHmmssZ}";
+            File.Move(filePath, movedTo);
+            _logger.LogWarning("Moved unreadable state file {FilePath} aside to {MovedTo}", filePath, movedTo);
+        }
+
+        loadFailed = false;
     }
 
     /// <summary>
@@ -272,7 +304,9 @@ public class StateService : IStateService
     {
         lock (_lock)
         {
-            var state = GetState().ShallowClone();
+            // A full copy, so an updater that edits a nested collection leaves the cached state as it was
+            // when the save below fails.
+            var state = JsonSerializer.Deserialize<AppState>(JsonSerializer.Serialize(GetState()))!;
             updater(state);
             SaveState(state);
         }
@@ -699,8 +733,9 @@ public class StateService : IStateService
                 return;
             }
 
-            // UpdateState clones shallowly, so a failed save leaves memory ahead of disk.
-            // _consecutiveFailures remains non-zero until a later save writes the whole cached state.
+            // A failed save leaves the cached state as it was, so the retry above sees the change again.
+            // The failure count matters when the startup save failed: the app then runs on state that never
+            // reached disk, so a pass with no change must still write it.
             UpdateState(state =>
             {
                 if (positions != null)
@@ -770,13 +805,14 @@ public class StateService : IStateService
     /// readable row, and skipping the retention prune would leave the two getters behaving differently
     /// for the rest of the process lifetime.
     /// </summary>
-    private List<T> LoadOperationList<T>(ref List<T>? cache, string filePath, Action cleanup)
+    private List<T> LoadOperationList<T>(ref List<T>? cache, string filePath, Action cleanup, ref bool loadFailed)
     {
         if (cache != null)
         {
             return cache;
         }
 
+        loadFailed = false;
         try
         {
             if (!File.Exists(filePath))
@@ -804,6 +840,7 @@ public class StateService : IStateService
         {
             _logger.LogError(ex, "Failed to load operation list from {Path}", filePath);
             cache = new List<T>();
+            loadFailed = true;
             return cache;
         }
     }
@@ -852,7 +889,7 @@ public class StateService : IStateService
     {
         lock (_cacheClearLock)
         {
-            return LoadOperationList(ref _cachedCacheClearOperations, _cacheOperationsFilePath, PruneCacheClearOperations);
+            return LoadOperationList(ref _cachedCacheClearOperations, _cacheOperationsFilePath, PruneCacheClearOperations, ref _cacheOperationsLoadFailed);
         }
     }
 
@@ -894,6 +931,7 @@ public class StateService : IStateService
             var json = JsonSerializer.Serialize(_cachedCacheClearOperations, new JsonSerializerOptions { WriteIndented = true });
             var tempFile = _cacheOperationsFilePath + ".tmp";
             File.WriteAllText(tempFile, json);
+            SetAsideUnreadableFile(_cacheOperationsFilePath, ref _cacheOperationsLoadFailed);
             File.Move(tempFile, _cacheOperationsFilePath, true);
             _logger.LogTrace("Cache clear operations saved to {Path}", _cacheOperationsFilePath);
         }
@@ -937,7 +975,7 @@ public class StateService : IStateService
     {
         lock (_operationLock)
         {
-            return LoadOperationList(ref _cachedOperationStates, _operationHistoryFilePath, PruneOperationStates);
+            return LoadOperationList(ref _cachedOperationStates, _operationHistoryFilePath, PruneOperationStates, ref _operationHistoryLoadFailed);
         }
     }
 
@@ -984,6 +1022,7 @@ public class StateService : IStateService
             var json = JsonSerializer.Serialize(_cachedOperationStates, new JsonSerializerOptions { WriteIndented = true });
             var tempFile = _operationHistoryFilePath + ".tmp";
             File.WriteAllText(tempFile, json);
+            SetAsideUnreadableFile(_operationHistoryFilePath, ref _operationHistoryLoadFailed);
             File.Move(tempFile, _operationHistoryFilePath, true);
             _logger.LogTrace("Operation states saved to {Path}", _operationHistoryFilePath);
         }
@@ -2072,6 +2111,32 @@ public class StateService : IStateService
     }
 
     /// <summary>
+    /// One-time migration: prefill traffic is one setting for every address (Count, Stats only or Hidden),
+    /// stored as at most one prefill rule with no address and no services. Rules saved before that, for one
+    /// address, for some services, or read from the old separate-prefill switch, are not that setting, so
+    /// every prefill rule is removed and the setting starts at Count; whole-client rules stay.
+    /// Gated on <see cref="AppState.PrefillRulesMigrated"/> rather than on the rules, so the setting an admin
+    /// picks afterwards survives a restart. Returns true when the state changed.
+    /// </summary>
+    private static bool MigratePrefillRulesToOneSetting(AppState state)
+    {
+        if (state.PrefillRulesMigrated)
+        {
+            return false;
+        }
+
+        // Built from the list before the removal: with no rule left, the next load reads the legacy list
+        // as whole-client rules, so it must hold only whole-client addresses.
+        state.ExcludedClientIps = BuildExcludedIpList(state.ExcludedClientRules, state.ExcludedClientIps);
+        state.ExcludedClientRules = state.ExcludedClientRules
+            .Where(rule => rule.Traffic != ClientExclusionTraffic.Prefill)
+            .ToList();
+        state.SeparatePrefillTraffic = false;
+        state.PrefillRulesMigrated = true;
+        return true;
+    }
+
+    /// <summary>
     /// Anchors the initial first-run for each enabled service that has no last-run key yet and runs on
     /// either a positive interval or a custom schedule, stamping it to <paramref name="nowUtc"/> so the
     /// next poll schedules it one interval (or one occurrence) out instead of running it immediately.
@@ -2572,6 +2637,8 @@ public class StateService : IStateService
         state.AllowedTimeFormats ??= new List<string>(TimeFormats.All);
         state.DefaultPrefillOperatingSystems ??= new List<string> { "windows", "linux", "macos" };
         state.DefaultPrefillMaxConcurrency ??= "default";
+        // A missing or unknown stored mode reads as the full download.
+        state.DefaultPrefillMode = state.DefaultPrefillMode is "incremental" ? "incremental" : "full";
         state.ExcludedClientIps ??= new List<string>();
         state.ExcludedClientRules = ResolveExcludedClientRules(state);
         state.DatasourceCacheSizeOverrides = NormalizeDatasourceCacheSizeOverrides(state.DatasourceCacheSizeOverrides);
@@ -2903,8 +2970,8 @@ public class StateService : IStateService
     {
         UpdateState(state =>
         {
-            // The incoming list is stored as sent, never resolved: resolving it while the old switch
-            // is still on would put back a migrated rule the user just deleted.
+            // The incoming list is stored as sent: an empty list stays empty instead of falling back to
+            // the legacy address list, which would put back the rules the user just removed.
             var normalized = rules.Count == 0
                 ? new List<ClientExclusionRule>()
                 : NormalizeRules(rules, state.ExcludedClientIps);
@@ -3038,20 +3105,9 @@ public class StateService : IStateService
 
     private static List<ClientExclusionRule> ResolveExcludedClientRules(AppState state)
     {
-        var resolved = state.ExcludedClientRules != null && state.ExcludedClientRules.Count > 0
+        return state.ExcludedClientRules != null && state.ExcludedClientRules.Count > 0
             ? NormalizeRules(state.ExcludedClientRules, state.ExcludedClientIps)
             : NormalizeRules(null, state.ExcludedClientIps);
-        if (!state.SeparatePrefillTraffic)
-        {
-            return resolved;
-        }
-
-        // An install that had the separate-prefill switch on reads it as one hidden prefill rule for
-        // every address. The load stores this list back, so it goes through the key dedupe to stay
-        // a single rule once a later save wrote it while the switch was still on.
-        return NormalizeRules(
-            [.. resolved, new ClientExclusionRule { Mode = ClientExclusionModes.Hide, Traffic = ClientExclusionTraffic.Prefill }],
-            null);
     }
 
     private static List<string> BuildExcludedIpList(List<ClientExclusionRule>? rules, List<string>? fallback)
@@ -3244,6 +3300,88 @@ public class StateService : IStateService
 
         // Invalid value - fall back to auto
         UpdateState(state => state.DefaultPrefillMaxConcurrency = "auto");
+    }
+
+    public string GetDefaultPrefillMode() => GetState().DefaultPrefillMode;
+
+    public void SetDefaultPrefillMode(string mode) => UpdateState(state => state.DefaultPrefillMode = mode);
+
+    public string? GetCacheGeneration() => GetState().CacheGeneration;
+
+    public async Task BumpCacheGenerationAsync(CancellationToken cancellationToken = default)
+    {
+        await _cacheGenerationLock.WaitAsync(cancellationToken);
+        try
+        {
+            Task? readersDone = null;
+            lock (_cacheGenerationReadersLock)
+            {
+                if (_cacheGenerationReaders > 0)
+                {
+                    var waitingReaders = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _cacheGenerationReadersDone = waitingReaders;
+                    readersDone = waitingReaders.Task;
+                }
+            }
+
+            if (readersDone != null)
+            {
+                await readersDone.WaitAsync(cancellationToken);
+            }
+
+            UpdateState(state => state.CacheGeneration = Guid.NewGuid().ToString("N"));
+        }
+        finally
+        {
+            lock (_cacheGenerationReadersLock)
+            {
+                _cacheGenerationReadersDone = null;
+            }
+
+            _cacheGenerationLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Runs <paramref name="operation"/> with the current cache generation. Concurrent callers share that generation
+    /// and run together, while a bump waits for active callers to finish before replacing it.
+    /// </summary>
+    public async Task<T> RunWithCacheGenerationAsync<T>(Func<string?, Task<T>> operation, CancellationToken cancellationToken = default)
+    {
+        await _cacheGenerationLock.WaitAsync(cancellationToken);
+        string? generation;
+        try
+        {
+            generation = GetCacheGeneration();
+            lock (_cacheGenerationReadersLock)
+            {
+                _cacheGenerationReaders++;
+            }
+        }
+        finally
+        {
+            _cacheGenerationLock.Release();
+        }
+
+        try
+        {
+            return await operation(generation);
+        }
+        finally
+        {
+            TaskCompletionSource<bool>? finished = null;
+            lock (_cacheGenerationReadersLock)
+            {
+                _cacheGenerationReaders--;
+                if (_cacheGenerationReaders == 0)
+                {
+                    finished = _cacheGenerationReadersDone;
+                    _cacheGenerationReadersDone = null;
+                }
+            }
+
+            finished?.TrySetResult(true);
+        }
     }
 
     // Default Guest Max Thread Count Methods

@@ -164,7 +164,38 @@ public sealed class NamedGameRemovalArgumentTests
         Assert.Equal(2, rust.Runs);
     }
 
-    private static void AddRow(AppDbContext context, string datasource, string gameName, string gameKey, string url)
+    [LinuxFact]
+    public async Task EpicAndServiceRemovalsPassTheNewestLogEntryCutAsync()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        await using var database = await TestDatabase.CreateAsync();
+        long newestLogEntryId;
+        await using (var seed = database.Factory.CreateDbContext())
+        {
+            AddRow(seed, "alpha", "Fortnite", "Fortnite", "/Builds/Fortnite/chunk-0.chunk");
+            await seed.SaveChangesAsync();
+            newestLogEntryId = await seed.LogEntries.MaxAsync(entry => entry.Id);
+        }
+
+        using var harness = new RemovalHarness(database, "Fortnite");
+        await harness.Manager.RemoveEpicGameFromCacheAsync("Fortnite", "Fortnite");
+        var epicLaunch = Assert.Single(harness.Rust.Launches);
+        Assert.Contains("--newest-log-entry-id=" + newestLogEntryId, epicLaunch.ArgumentList);
+        Assert.Contains("--epic-app-id=Fortnite", epicLaunch.ArgumentList);
+
+        harness.Rust.Launches.Clear();
+        using var serviceHarness = new RemovalHarness(database, "wsus");
+        await serviceHarness.Manager.RemoveServiceFromCacheAsync("wsus");
+        var serviceLaunch = Assert.Single(serviceHarness.Rust.Launches);
+        Assert.Contains("--newest-log-entry-id=" + newestLogEntryId, serviceLaunch.ArgumentList);
+        Assert.Equal("wsus", serviceLaunch.ArgumentList[serviceLaunch.ArgumentList.IndexOf("--") + 3]);
+    }
+
+    internal static void AddRow(AppDbContext context, string datasource, string gameName, string gameKey, string url)
     {
         var now = DateTime.UtcNow;
         var download = new Download
@@ -212,9 +243,7 @@ public sealed class NamedGameRemovalArgumentTests
             ((PathResolverProxy)(object)pathResolver).Root = _root;
 
             File.WriteAllText(Path.Combine(_root, "stored-name"), gameName);
-            var remover = pathResolver.GetRustNamedGameRemoverPath(Service);
-            File.WriteAllText(
-                remover,
+            var script =
                 "#!/bin/bash\n"
                 // As clap reads them: before "--" an entry that begins with "-" is a flag and an
                 // unknown one ends the run; every entry after "--" is a value.
@@ -223,8 +252,8 @@ public sealed class NamedGameRemovalArgumentTests
                 + "  case \"$1\" in\n"
                 + "    --) shift; values+=(\"$@\"); break ;;\n"
                 + "    --count-only) count=1 ;;\n"
-                + "    --progress|-p|--skip-db-delete|--key-scheme=*|--slice-size=*|--datasource=*|--operation-id=*|--game-key=*) ;;\n"
-                + "    --key-scheme|--slice-size|--datasource|--operation-id|--game-key)\n"
+                + "    --progress|-p|--skip-db-delete|--key-scheme=*|--slice-size=*|--datasource=*|--operation-id=*|--game-key=*|--epic-app-id=*|--newest-log-entry-id=*|--service=*) ;;\n"
+                + "    --key-scheme|--slice-size|--datasource|--operation-id|--game-key|--epic-app-id|--newest-log-entry-id|--service)\n"
                 + "      [[ $2 == -* ]] && { echo \"error: a value is required for '$1'\" >&2; exit 2; }; shift ;;\n"
                 + "    -*) echo \"error: unexpected argument '$1' found\" >&2; exit 2 ;;\n"
                 + "    *) values+=(\"$1\") ;;\n"
@@ -236,11 +265,20 @@ public sealed class NamedGameRemovalArgumentTests
                 + "if ((count)); then\n"
                 + "  printf '{\"cache_files_found\":%s,\"bytes_found\":%s}' \"$found\" \"$((found * 1024))\" > \"${values[3]}\"\n"
                 + "else\n"
-                + "  printf '{\"steam_app_id\":0,\"cache_files_deleted\":%s,\"total_bytes_freed\":%s}' \"$found\" \"$((found * 1024))\" > \"${values[3]}\"\n"
-                + "fi\n");
-            File.SetUnixFileMode(
-                remover,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                + "  printf '{\"steam_app_id\":0,\"service_name\":\"test\",\"cache_files_deleted\":%s,\"total_bytes_freed\":%s,\"database_entries_deleted\":0,\"purge_urls\":[]}' \"$found\" \"$((found * 1024))\" > \"${values[3]}\"\n"
+                + "fi\n";
+            foreach (var remover in new[]
+                     {
+                         pathResolver.GetRustNamedGameRemoverPath(Service),
+                         pathResolver.GetRustEpicRemoverPath(),
+                         pathResolver.GetRustServiceRemoverPath()
+                     }.Distinct(StringComparer.Ordinal))
+            {
+                File.WriteAllText(remover, script);
+                File.SetUnixFileMode(
+                    remover,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
 
             var configuration = new ConfigurationBuilder()
                 .AddInMemoryCollection(new Dictionary<string, string?>

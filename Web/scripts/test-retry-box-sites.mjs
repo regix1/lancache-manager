@@ -501,7 +501,7 @@ test('corruption results: both boxes stay through Retry, with Retry busy', async
     setCorruptionDetails: noop,
     ApiService: { getCorruptionDetails: () => detailRead.promise },
     getErrorMessage: (error) => error.message,
-    getServiceDisplayName: (service) => service,
+    formatServiceLabel: (service) => service,
     notifyError: noop,
     t: (key) => key
   });
@@ -574,7 +574,7 @@ test('corruption scan history: list and detail boxes stay through Retry', async 
       ApiService: { getCorruptionHistoryDetails: () => detailRead.promise },
       validateCorruptionHistoryDetails: (value) => value,
       getErrorMessage: (error) => error.message,
-      getServiceDisplayName: (service) => service,
+      formatServiceLabel: (service) => service,
       notifyError: noop,
       t: (key) => key
     }
@@ -680,7 +680,7 @@ test('log positions, log counts and themes keep their boxes through Retry', asyn
 test('eviction settings keep their box through Retry, with Retry busy', () => {
   const { file, node } = errorBlock(
     'src/components/features/management/sections/StorageSection.tsx',
-    'loadEvictionSettings()'
+    'reloadEvictionMode'
   );
   assert.equal(
     drawnWith(file, node, 'evictionLoading', {

@@ -1134,6 +1134,8 @@ public sealed class DepotImportTests
             };
         }
 
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct) => section();
+
         public async Task<OperationConflictResponse?> StartUnlessBusyAsync(
             OperationType type, ConflictScope scope, Func<Task<Guid?>> start, CancellationToken ct, OperationRequestKey requestKey)
         {

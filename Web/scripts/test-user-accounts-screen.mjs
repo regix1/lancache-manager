@@ -105,7 +105,9 @@ test('the account pane is built from the shared components, not new ones', () =>
     [detailFile, '@components/ui/Button', ['Button']],
     [dialogsFile, '@components/common/ConfirmationModal', ['ConfirmationModal']],
     [dialogsFile, '@components/ui/Modal', ['Modal']],
-    [userTabFile, '@components/ui/ManagerCard', ['EmptyState', 'LoadingState']],
+    [userTabFile, '@components/ui/ManagerCard', ['EmptyState']],
+    [userTabFile, '@components/common/ListRowSkeleton', ['ListRowSkeleton']],
+    [userTabFile, '@components/common/PaneSkeleton', ['PaneSkeleton']],
     [userTabFile, '@components/ui/Badge', ['Badge']]
   ];
 
@@ -137,7 +139,7 @@ test('the account pane is built from the shared components, not new ones', () =>
 
 test('the accounts list defines an empty, a loading and an error state', () => {
   const rendered = renderedTags(userTabFile);
-  for (const tag of ['LoadingState', 'EmptyState', 'ErrorBlock']) {
+  for (const tag of ['ListRowSkeleton', 'EmptyState', 'ErrorBlock']) {
     assert.ok(rendered.has(tag), `the Users list never renders ${tag}`);
   }
 

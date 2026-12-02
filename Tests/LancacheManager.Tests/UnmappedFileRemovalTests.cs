@@ -1003,16 +1003,24 @@ public sealed partial class UnmappedFileRemovalTests
         Assert.Equal(100, ended.PercentComplete);
     }
 
-    private static Task WriteProgressAsync(ProcessStartInfo process, string stageKey, double percent) =>
-        File.WriteAllTextAsync(
-            Run.QuotedArgument(process, 2),
-            JsonSerializer.Serialize(new Dictionary<string, object>
-            {
-                ["status"] = "running",
-                ["stageKey"] = stageKey,
-                ["percentComplete"] = percent
-            }),
-            CancellationToken.None);
+    internal static Task WriteProgressAsync(
+        ProcessStartInfo process,
+        string stageKey,
+        double percent,
+        IReadOnlyDictionary<string, object>? context = null)
+    {
+        var row = new Dictionary<string, object>
+        {
+            ["status"] = "running",
+            ["stageKey"] = stageKey,
+            ["percentComplete"] = percent
+        };
+        if (context != null)
+        {
+            row["context"] = context;
+        }
+        return File.WriteAllTextAsync(Run.QuotedArgument(process, 2), JsonSerializer.Serialize(row), CancellationToken.None);
+    }
 
     [Fact]
     public async Task ADownloadSeenOnTheLastLoopEventAfterTheChildFinished_StillSavesTheListAsync()

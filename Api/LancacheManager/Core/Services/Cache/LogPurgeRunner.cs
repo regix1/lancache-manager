@@ -86,7 +86,11 @@ internal sealed class LogPurgeRunner
             }
 
             // With no log file left there is nothing to purge, so no log step starts and no child runs.
-            var affectedLogPaths = NginxLogRotationService.GetAffectedLogPaths(datasource);
+            // The log mount reads have the mount limit and end on cancel, so a stalled mount does not hold the log lock.
+            var affectedLogPaths = await LogMount.AskAsync(
+                () => NginxLogRotationService.GetAffectedLogPaths(datasource),
+                datasource.LogPath,
+                cancellationToken);
             if (affectedLogPaths.Count == 0)
             {
                 return new PurgeLogEntriesReport();
@@ -96,7 +100,14 @@ internal sealed class LogPurgeRunner
                 affectedLogPaths,
                 expectsPublication: true,
                 cancellationToken);
-            _nginxLogRotationService.ValidateReopenCheck(reopenCheck);
+            await LogMount.AskAsync(
+                () =>
+                {
+                    _nginxLogRotationService.ValidateReopenCheck(reopenCheck);
+                    return true;
+                },
+                datasource.LogPath,
+                cancellationToken);
             // A refusal or a cancel up to here touched no log, so the repair resets no position for it;
             // from here on the repair finishes the step.
             cancellationToken.ThrowIfCancellationRequested();
@@ -110,6 +121,14 @@ internal sealed class LogPurgeRunner
                 rustBinaryPath,
                 args);
 
+            // The run's stop reaches the child through this token: a child that has published is left to finish its
+            // tail and is killed only if it outlives the limit.
+            using var childStop = new CancellationTokenSource();
+            using var stopBeforePublish = cancellationToken.Register(() =>
+            {
+                if (reopenCheck.Published) childStop.CancelAfter(NginxReopenCheck.PublishedTailLimit);
+                else childStop.Cancel();
+            });
             ProcessExecutionResult purgeResult;
             try
             {
@@ -118,7 +137,7 @@ internal sealed class LogPurgeRunner
                 purgeResult = await _rustProcessHelper.ExecuteTrackedProcessWithProgressEventsAsync(
                     start,
                     operationId,
-                    cancellationToken,
+                    childStop.Token,
                     onProgress == null
                         ? null
                         : async _ =>
@@ -145,8 +164,8 @@ internal sealed class LogPurgeRunner
                     CancellationToken.None);
                 if (!failedReopen.Success)
                 {
-                    // A canceled child stops before it publishes. The record already holds the
-                    // started step, so the repair redoes it and reopens nginx then.
+                    // A canceled child stopped before it published, or outlived the limit after it did. The record
+                    // already holds the started step, so the repair redoes it and reopens nginx then.
                     if (error is OperationCanceledException && cancellationToken.IsCancellationRequested)
                     {
                         _logger.LogWarning(

@@ -68,7 +68,7 @@ export const PasswordField: React.FC<PasswordFieldProps> = ({
           />
           <button
             type="button"
-            className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-themed-muted focus-ring"
+            className="pointer-target-44 absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-themed-muted focus-ring"
             onClick={() => setVisible((prev) => !prev)}
             aria-label={visible ? hidePasswordLabel : showPasswordLabel}
           >

@@ -50,14 +50,14 @@ const EventsTab: React.FC = () => {
 
   if (loading && events.length === 0) {
     return (
-      <div className="space-y-6 animate-fadeIn">
+      <div className="space-y-6">
         <LoadingState shape="calendar" />
       </div>
     );
   }
 
   return (
-    <div className="space-y-6 animate-fadeIn">
+    <div className="space-y-6">
       {/* Header Section */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-end gap-4">
         <div className="flex items-center gap-3">

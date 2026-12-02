@@ -30,7 +30,7 @@ export type NotificationVariant = 'success' | 'error' | 'info' | 'warning';
 /**
  * Lifecycle status for a persisted `PrefillSession`. Mirrors the backend
  * `PrefillSessionStatus` enum which is explicitly serialized as PascalCase
- * (see comment in `Api/LancacheManager/Models/PrefillSessionStatus.cs`).
+ * (see comment in `Api/LancacheManager/Models/Prefill/PrefillSessionStatus.cs`).
  */
 export type PrefillSessionStatus = 'Active' | 'Terminated' | 'Orphaned' | 'Cleaned' | 'Canceled';
 

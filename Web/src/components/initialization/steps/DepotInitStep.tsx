@@ -71,6 +71,10 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
   const importRequestRef = useRef(false);
   // True once the open import's failed completion event has drawn its per-cause sentence.
   const importFailedRef = useRef(false);
+  // The mount and reconnect status checks answer with what the server held when they left. An
+  // import event that writes the step meanwhile is newer, so it moves this number and the older
+  // answer is dropped.
+  const statusRequestRef = useRef(0);
   const completeTimeoutRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const delayTimeoutRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
@@ -101,8 +105,10 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
   }, [onComplete, t]);
 
   const checkActiveOperation = useCallback(async () => {
+    const request = ++statusRequestRef.current;
     try {
       const status: PicsStatus = await ApiService.getPicsStatus();
+      if (request !== statusRequestRef.current) return;
       if (status.steamKit2?.isRebuildRunning) {
         setInitializing(true);
         setDownloadStatus(t('initialization.depotInit.operationInProgress'));
@@ -129,6 +135,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
   useEffect(() => {
     const handleDepotMappingStarted = (event: DepotMappingStartedEvent) => {
       if (event.scanMode === 'github') {
+        statusRequestRef.current += 1;
         setInitializing(true);
         setSelectedMethod('cloud');
         setDownloadStatus(t(event.stageKey, event.context ?? undefined));
@@ -138,6 +145,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
 
     const handleDepotMappingProgress = (event: DepotMappingProgressEvent) => {
       if (selectedMethodRef.current === 'cloud') {
+        statusRequestRef.current += 1;
         setProgress(event.percentComplete || 0);
         setDownloadStatus(t(event.stageKey, event.context ?? undefined));
       }
@@ -145,6 +153,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
 
     const handleDepotMappingComplete = (event: DepotMappingCompleteEvent) => {
       if (event.scanMode === 'github') {
+        statusRequestRef.current += 1;
         if (event.success) {
           finishImport();
         } else {
@@ -346,9 +355,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
         {initializing && progress < 100 && (
           <div className="space-y-3">
             <div className="p-3 rounded-lg text-center bg-themed-tertiary">
-              <p className="text-sm font-medium text-themed-primary">
-                {downloadStatus || t('initialization.depotInit.downloading')}
-              </p>
+              <p className="text-sm font-medium text-themed-primary">{downloadStatus}</p>
             </div>
             {progress > 0 && (
               <ProgressBar
@@ -369,9 +376,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
         {/* Success */}
         {progress === 100 && (
           <div className="p-4 rounded-lg text-center bg-themed-success">
-            <p className="text-sm text-themed-success">
-              {downloadStatus || t('initialization.depotInit.importSuccess')}
-            </p>
+            <p className="text-sm text-themed-success">{downloadStatus}</p>
           </div>
         )}
 
@@ -407,6 +412,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
                 size="sm"
                 className="pointer-target-44"
                 onClick={onBackToSteamAuth}
+                disabled={initializing && selectedMethod !== null}
               >
                 {t('initialization.depotInit.changeAuthMethod')}
               </Button>
@@ -495,14 +501,12 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
             size="sm"
             onClick={handleDownload}
             loading={initializing && selectedMethod === 'cloud'}
-            disabled={initializing || usingSteamAuth}
+            disabled={(initializing && selectedMethod !== 'cloud') || usingSteamAuth}
             fullWidth
           >
             {usingSteamAuth
               ? t('initialization.depotInit.unavailable')
-              : initializing && selectedMethod === 'cloud'
-                ? t('initialization.depotInit.downloading')
-                : t('initialization.depotInit.download')}
+              : t('initialization.depotInit.download')}
           </Button>
         </div>
 
@@ -529,12 +533,10 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
             size="sm"
             onClick={handleGenerate}
             loading={initializing && selectedMethod === 'generate'}
-            disabled={initializing}
+            disabled={initializing && selectedMethod !== 'generate'}
             fullWidth
           >
-            {initializing && selectedMethod === 'generate'
-              ? t('initialization.depotInit.processing')
-              : t('initialization.depotInit.generate')}
+            {t('initialization.depotInit.generate')}
           </Button>
         </div>
 
@@ -562,12 +564,10 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
               size="sm"
               onClick={handleContinueUpdate}
               loading={initializing && selectedMethod === 'continue'}
-              disabled={initializing}
+              disabled={initializing && selectedMethod !== 'continue'}
               fullWidth
             >
-              {initializing && selectedMethod === 'continue'
-                ? t('initialization.depotInit.updating')
-                : t('initialization.depotInit.update')}
+              {t('initialization.depotInit.update')}
             </Button>
           </div>
         )}

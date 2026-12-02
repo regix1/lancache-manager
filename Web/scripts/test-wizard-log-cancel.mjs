@@ -254,6 +254,10 @@ async function startWizard(overrides) {
     ApiService: {
       getProcessingStatus: () => {
         server.statusReads += 1;
+        // Both reads sit behind the AccountHolder policy, so an ended session answers 401 or 403 (apiError.ts).
+        if (server.refusal?.read === 'status') {
+          return Promise.reject(new ApiError(server.refusal.status, 'Unauthorized'));
+        }
         return Promise.resolve(
           server.processing
             ? {
@@ -267,6 +271,9 @@ async function startWizard(overrides) {
       },
       getTrackedOperation: (id) => {
         server.asked.push(id);
+        if (server.refusal?.read === 'run') {
+          return Promise.reject(new ApiError(server.refusal.status, 'Unauthorized'));
+        }
         const run = server.runs.get(id);
         // A dropped run is kept for 5 minutes after the 10 second drop, then the id answers 200 with no status.
         const forgotten =
@@ -753,4 +760,27 @@ test('a waiting pass the queue could not start says so', async () => {
   assert.equal(view.spinner, false);
   assert.equal(view.continueButton, false);
   wizard.dispose();
+});
+
+test('a watchdog read refused because the session ended is not repeated', async () => {
+  for (const read of ['status', 'run']) {
+    for (const status of [401, 403]) {
+      const wizard = await startWizard({});
+      // The mount's own status read has answered; the watchdog's reads are refused from here on.
+      wizard.server.processing = read === 'status';
+      wizard.server.refusal = { read, status };
+      const before = read === 'status' ? wizard.server.statusReads : 0;
+      await wizard.advanceTo(120);
+      const sent =
+        read === 'status'
+          ? wizard.server.statusReads - before
+          : wizard.server.asked.filter((id) => id === 'op').length;
+      assert.equal(
+        sent,
+        1,
+        `${status} on the ${read} read: no retry can change the answer once the session ended (${sent} reads sent)`
+      );
+      wizard.dispose();
+    }
+  }
 });

@@ -61,7 +61,7 @@ export const FullScanRequiredModal: React.FC<FullScanRequiredModalProps> = ({
 
         {/* The two ways forward are rows of one list with the same shape, so they read as
             alternatives. Only the recommended one carries the filled button. */}
-        <div className="well-surface divided-list">
+        <div className="well-surface">
           {showDownloadOption && (
             <div className="mgmt-row full-scan-modal-choice">
               <div className="mgmt-row__body">
@@ -81,9 +81,7 @@ export const FullScanRequiredModal: React.FC<FullScanRequiredModalProps> = ({
                 aria-busy={isDownloading}
                 className="full-scan-modal-choice-action"
               >
-                {isDownloading
-                  ? t('modals.fullScan.github.downloading')
-                  : t('modals.fullScan.github.downloadButton')}
+                {t('modals.fullScan.github.downloadButton')}
               </Button>
             </div>
           )}

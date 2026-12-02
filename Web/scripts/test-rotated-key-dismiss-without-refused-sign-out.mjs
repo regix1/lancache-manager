@@ -7,15 +7,15 @@ import {
   signedInAnswer,
   unmountAuthWindow
 } from './auth-provider-window.mjs';
-import { turn } from './component-hooks.mjs';
+import { hookStore, turn } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
 import { make } from './transpile-module.mjs';
 
 /**
  * With authentication on, the owner rotates the API key in Settings. The rotation ends every
- * session, the owner's own included (`ApiKeysController.cs:219`), and issues no new antiforgery
+ * session, the owner's own included (`ApiKeysController.RegenerateApiKeyAsync`), and issues no new antiforgery
  * token, so a sign-out sent after it finds no session and the antiforgery check refuses it with a
- * 400, as it does after "Delete every account" (`SignInPane.tsx`, settle row T22). Closing the
+ * 400, as it does after "Delete every account" (`SignInPane.tsx`). Closing the
  * new-key dialog sent that sign-out, which raised "The sign-out did not finish" over the sign-in
  * dialog it opens, and the toast is false: the window is already signed out. Closing the dialog
  * after a rotation that succeeded must open the sign-in dialog with no sign-out toast.
@@ -35,10 +35,6 @@ const ConfirmationModal = stub('ConfirmationModal');
 const ApiKeyRotatedModal = stub('ApiKeyRotatedModal');
 const Modal = stub('Modal');
 
-/** Whether a dependency list changed since the last render. */
-const changed = (previous, next) =>
-  !previous || !next || next.some((value, index) => !Object.is(value, previous[index]));
-
 /**
  * The shipped card on its own hook store, reading the provider through `auth`.
  *
@@ -47,31 +43,7 @@ const changed = (previous, next) =>
  *   dependencies changed, and returns the props of every element of `type` it drew.
  */
 const mountCard = (auth) => {
-  const slots = [];
-  let cursor = 0;
-  let effects = [];
-  const hooks = {
-    useState: (initial) => {
-      const slot = (slots[cursor++] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => (slots[cursor++] ??= { current: initial }),
-    useEffect: (effect, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!slot.ran || changed(slot.deps, deps)) {
-        slot.ran = true;
-        slot.deps = deps;
-        effects.push({ slot, effect });
-      }
-    }
-  };
+  const { hooks, draw } = hookStore();
   const Card = make(COMPONENT, 'AuthenticationManager', {
     ...withStubs(COMPONENT, {}),
     React: { ...React, ...hooks },
@@ -101,13 +73,7 @@ const mountCard = (auth) => {
   });
 
   return (type) => {
-    cursor = 0;
-    effects = [];
-    const tree = Card({ onError: () => undefined, onSuccess: () => undefined });
-    for (const { slot, effect } of effects) {
-      if (typeof slot.cleanup === 'function') slot.cleanup();
-      slot.cleanup = effect();
-    }
+    const tree = draw(() => Card({ onError: () => undefined, onSuccess: () => undefined }));
     const found = [];
     const walk = (node) => {
       if (Array.isArray(node)) {

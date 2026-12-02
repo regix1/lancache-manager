@@ -60,6 +60,24 @@ test('the sign-in pane draws the metrics row while sign-in is on, and not while 
   if (!drawsRow(true))
     wrong.push('with sign-in on, the pane does not say whether /metrics asks for the key');
   if (drawsRow(false)) wrong.push('with sign-in off, the pane draws the metrics row');
+  const HelpPopoverStub = named('HelpPopover');
+  const apiKeyOidcPane = mountSignInPane(
+    () => ({
+      isMainAdmin: true,
+      authenticationEnabled: true,
+      accountMode: 'apiKeyOidc',
+      signInModeFromEnvironment: false,
+      loginServices: [{ id: 'sso-1', kind: 'generic', displayName: 'SSO', environmentFields: [] }],
+      refreshAuth: async () => undefined
+    }),
+    { MetricsAccessRow, HelpPopover: HelpPopoverStub }
+  );
+  const serviceHelp = elementsIn(apiKeyOidcPane.drawOnce()).find(
+    (element) => element.type === HelpPopoverStub
+  );
+  if (!String(serviceHelp?.props.children ?? '').includes('accessSetup.connectionActive')) {
+    wrong.push('apiKeyOidc mode did not mark the OIDC login service active');
+  }
   assert.deepEqual(wrong, [], wrong.join('; '));
 });
 

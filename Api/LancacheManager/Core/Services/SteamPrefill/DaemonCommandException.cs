@@ -15,7 +15,9 @@ public sealed class DaemonCommandException : ServiceUnavailableException
     {
         ErrorCode = errorCode is "auth-lost" or "game-details-unavailable" or "run-limit"
             or "operation-conflict" or "operation-not-found" or "instance-changed"
-            or "ambiguous-operation" or "outcome-unknown" or "daemon-outdated" ? errorCode : null;
+            or "ambiguous-operation" or "outcome-unknown" or "daemon-outdated"
+            or "prefill-active" or "cache-in-use" or "clear-failed" or "invalid-mode"
+            or "invalid-cache-generation" or "login-in-progress" or "already-logged-in" ? errorCode : null;
         RequiresLogin = requiresLogin || ErrorCode == "auth-lost";
         StageKey = RequiresLogin
             ? loginStageKey
@@ -43,6 +45,12 @@ public sealed class DaemonCommandException : ServiceUnavailableException
                 "ambiguous-operation" => "Choose which prefill run to cancel.",
                 "outcome-unknown" => "The outcome of this prefill could not be recovered.",
                 "daemon-outdated" => "The prefill daemon image is too old for this version. Stop the container and start it again from LANCache Manager, or update a pinned image tag.",
+                "prefill-active" => "A prefill is running. Try again after it finishes.",
+                "cache-in-use" => "Game details or manifests are still being read. Try again when they finish.",
+                "clear-failed" => "The temporary cache could not be deleted. Try again.",
+                "invalid-mode" => "The prefill service did not accept this download mode.",
+                "invalid-cache-generation" => "The prefill service did not accept the cache record id.",
+                "login-in-progress" => "A login attempt is already in progress for this session.",
                 _ => "The prefill daemon could not complete the request. Try again."
             };
     }
@@ -56,6 +64,12 @@ public sealed class DaemonCommandException : ServiceUnavailableException
         "ambiguous-operation" => "errors.prefill.ambiguousOperation",
         "outcome-unknown" => "errors.prefill.outcomeUnknown",
         "daemon-outdated" => "errors.prefill.daemonOutdated",
+        "prefill-active" => "errors.prefill.prefillActive",
+        "cache-in-use" => "errors.prefill.cacheInUse",
+        "clear-failed" => "errors.prefill.clearFailed",
+        "invalid-mode" => "errors.prefill.invalidMode",
+        "invalid-cache-generation" => "errors.prefill.invalidCacheGeneration",
+        "login-in-progress" => "errors.prefill.loginInProgress",
         _ => null
     };
 }

@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { eventHub, heldPage, hookStore, quietConsole } from './component-hooks.mjs';
-import { withStubs } from './component-tree.mjs';
-import { failReset, signalRTypes } from './reset-readers.mjs';
-import { compileTree, make } from './transpile-module.mjs';
+import { mountSessionPreferences, quietConsole } from './component-hooks.mjs';
+import { failReset } from './reset-readers.mjs';
 
 /**
  * A database reset that names `UserPreferences` and then reports failed may have deleted the rows
@@ -17,14 +14,8 @@ import { compileTree, make } from './transpile-module.mjs';
  * preference reads are held until the test answers them, in each case the reset can leave behind.
  */
 
-const SESSION_PREFERENCES = 'src/contexts/SessionPreferencesContext.tsx';
 const OWN = 'session-own';
 const OTHER = 'session-other';
-
-const real = async (file) => import(await compileTree(file));
-const pending = await real('../src/utils/pendingPreferences.ts');
-const guestGate = await real('../src/utils/guestDefaultPreferenceGate.ts');
-const preferenceTypes = await real('../src/types/userPreferences.ts');
 
 /** A session's saved preferences with its clock picked: UTC, 12-hour. */
 const saved = (allowedTimeFormats) => ({
@@ -64,47 +55,6 @@ const answer = (body) => ({
   text: async () => JSON.stringify(body)
 });
 
-/** The provider for the signed-in admin of `OWN`, with every preference read held. */
-const mountSessionPreferences = () => {
-  const { hooks, draw, unmount } = hookStore();
-  const socket = eventHub();
-  let page;
-  const SessionPreferences = make(
-    SESSION_PREFERENCES,
-    'SessionPreferencesProvider',
-    withStubs(SESSION_PREFERENCES, {
-      ...signalRTypes,
-      ...pending,
-      ...guestGate,
-      ...preferenceTypes,
-      React: { ...React, ...hooks },
-      ...hooks,
-      useSignalR: () => socket,
-      useAuth: () => ({ isAdmin: true, hasSession: true, sessionId: OWN, isLoading: false }),
-      useReconnectRefetch: () => undefined,
-      ApiService: { getFetchOptions: () => ({}) },
-      assertOk: async (response) => response,
-      getErrorMessage: (error) => error.message,
-      getCachedDefaultGuestPreferences: () => ({}),
-      APP_EVENTS: { PREFERENCE_CHANGED: 'preference-changed' },
-      SessionPreferencesContext: { Provider: 'Provider' }
-    })
-  );
-  const shown = () => draw(() => SessionPreferences({ children: null })).props.value;
-  page = heldPage(shown, unmount);
-  const shipped = globalThis.fetch;
-  globalThis.fetch = (url) => page.held('fetch')(String(url));
-  return {
-    ...page,
-    socket,
-    shown,
-    unmount: () => {
-      unmount();
-      globalThis.fetch = shipped;
-    }
-  };
-};
-
 /** The saved preferences the server answers for a read of `url`. */
 const savedFor = (url) => (url.endsWith(encodeURIComponent(OTHER)) ? OTHER_SAVED : OWN_SAVED);
 
@@ -118,7 +68,7 @@ test('a failed preferences reset keeps the shown clocks until its read answers',
   const wrong = [];
   await quietConsole(async () => {
     for (const { name, reread } of CASES) {
-      const page = mountSessionPreferences();
+      const page = await mountSessionPreferences(OWN);
       try {
         page.drawOnce();
         await page.settle();

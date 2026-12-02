@@ -464,6 +464,8 @@ public sealed class ScheduledHeavyOperationWaitlistTests
             return Task.FromResult(_response);
         }
 
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct) => section();
+
         public Task<OperationConflictResponse?> StartUnlessBusyAsync(
             OperationType type,
             ConflictScope scope,

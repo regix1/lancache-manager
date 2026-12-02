@@ -375,10 +375,8 @@ const UniversalNotificationBar: React.FC = () => {
   return (
     <div className={`w-full ${!stickyDisabled ? 'sticky top-12 z-40 md:top-0 md:z-50' : ''}`}>
       <div
-        className={`w-full border-b bg-[var(--theme-nav-bg)] transition-[transform,opacity] duration-300 ease-out motion-reduce:transition-none ${
-          fullItems.length > 0
-            ? 'border-[var(--theme-nav-border)] shadow-sm no-dark-shadow'
-            : 'border-transparent shadow-none'
+        className={`w-full bg-[var(--theme-nav-bg)] transition-[transform,opacity] duration-300 ease-out motion-reduce:transition-none ${
+          fullItems.length > 0 ? 'shadow-sm no-dark-shadow' : 'shadow-none'
         }${isAnimatingOut && notifications.length === 0 ? ' -translate-y-full opacity-0' : ''}`}
       >
         {/* One strip spans the bar edge to edge, flush under the navigation: every condensed

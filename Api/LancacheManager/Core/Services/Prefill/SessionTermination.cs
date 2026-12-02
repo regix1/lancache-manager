@@ -13,6 +13,7 @@ internal sealed class SessionTermination
     public Task? Work { get; set; }
     public Task? Removal { get; set; }
     public bool Removed { get; set; }
+    public bool RunsReleased { get; set; }
     public bool ActivityRetired { get; set; }
     public bool Persisted { get; set; }
     public bool GlobalSent { get; set; }

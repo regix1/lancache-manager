@@ -629,7 +629,10 @@ public sealed partial class PrefillContainerOrchestrationTests
         using var riot = new TestRiotDaemon(adminDeps, new RecordingContainerGateway());
         var controller = new PrefillAdminController(adminDeps.SessionService, steam, epic, battle, riot, (XboxPrefillDaemonService)daemon,
             adminDeps.CacheService, adminDeps.Notifications, NullLogger<PrefillAdminController>.Instance);
-        var http = new DefaultHttpContext();
+        var http = new DefaultHttpContext
+        {
+            RequestServices = new DaemonLookup { Daemons = { steam, epic, daemon, battle, riot } }
+        };
         http.Items["Session"] = new UserSession { Id = Guid.NewGuid(), SessionType = SessionType.Admin };
         controller.ControllerContext = new ControllerContext { HttpContext = http };
         async Task<string?> ListedWaitKeyAsync()

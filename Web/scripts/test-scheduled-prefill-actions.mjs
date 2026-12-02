@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
+import { hookStore } from './component-hooks.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { failedAttempt, failedWith, shownTexts } from './failure-attempt.mjs';
 
@@ -373,42 +374,45 @@ function placement(options = {}, browser = {}) {
   const published = [];
   let move;
   let stateIndex = 0;
+  const panelStore = hookStore({ effects: false });
   const hook = bindLifted(
     getComponent(anchoredSource, 'useAnchoredPanel')
       .getText(anchoredSource)
       .replace(/^export /, ''),
     {
       ...bindings,
-      useCallback: (callback) => callback,
-      useRef: (current) => ({ current }),
+      ...panelStore.hooks,
       useState: (initial) => {
-        let value = initial;
         const index = stateIndex++;
+        const [value, setValue] = panelStore.hooks.useState(initial);
         return [
           value,
           (update) => {
-            value = typeof update === 'function' ? update(value) : update;
-            if (index === 0) published.push(value);
+            setValue((current) => {
+              const next = typeof update === 'function' ? update(current) : update;
+              if (index === 0) published.push(next);
+              return next;
+            });
           }
         ];
       },
       useExitPresence: () => ({ present: true, closing: false }),
       DROPDOWN_EXIT_MS: 150,
-      useLayoutEffect: () => undefined,
-      useEffect: () => undefined,
       useAnchorFollow: ({ onAnchorMove }) => {
         move = onAnchorMove;
       }
     }
   );
-  hook({
-    open: true,
-    anchorRef: { current: null },
-    panelRef,
-    onClose: () => undefined,
-    gutter: MENU_GUTTER_PX,
-    ...options
-  });
+  panelStore.draw(() =>
+    hook({
+      open: true,
+      anchorRef: { current: null },
+      panelRef,
+      onClose: () => undefined,
+      gutter: MENU_GUTTER_PX,
+      ...options
+    })
+  );
   return { panelRef, published, move, window };
 }
 
@@ -560,7 +564,13 @@ test('Actions follows later size and anchor changes with nonzero document scroll
   const f = placement(actionOptions(), { scrollX: 31, scrollY: 3642 });
   const anchor = { top: 300, bottom: 344, left: 60, right: 297, width: 237, height: 44 };
   f.move(anchor);
-  f.panelRef.current = { offsetWidth: 237, offsetHeight: 146 };
+  f.panelRef.current = {
+    offsetWidth: 237,
+    offsetHeight: 146,
+    scrollHeight: 146,
+    clientHeight: 146,
+    style: {}
+  };
   f.move(anchor);
   for (const position of f.published) {
     assert.equal(position.left - f.window.scrollX, 60);
@@ -574,9 +584,13 @@ test('Actions follows later size and anchor changes with nonzero document scroll
   f.move({ ...anchor, top: 750, bottom: 794 });
   assert.equal(f.published[4].openUpward, true);
   assert.equal(f.published[4].top - 3642, 600);
-  f.panelRef.current.offsetHeight = 900;
+  Object.assign(f.panelRef.current, { offsetHeight: 900, scrollHeight: 900, clientHeight: 900 });
   f.move({ ...anchor, top: 750, bottom: 794 });
   assert.equal(f.published[5].top - 3642, 8);
+  // 750 px above the trigger, less the 4 px gap and the 8 px gutter: the panel is cut to that
+  // room and scrolls, instead of sliding down over its trigger.
+  assert.equal(f.published[5].availableHeight, 738);
+  assert.equal(f.panelRef.current.style.maxHeight, '738px');
 });
 
 test('shared dropdown width resolution preserves tokens, units and fallbacks', () => {
@@ -650,6 +664,7 @@ const persistentPlatformSources = [
 const containerSignalRSource = parseSource(
   'src/components/features/management/schedules/scheduled-prefill/usePersistentPrefillContainerSignalR.ts'
 );
+const refreshThrottleSource = parseSource('src/hooks/useRefreshThrottle.ts');
 const challengeSignalRSource = parseSource(
   'src/components/features/management/schedules/scheduled-prefill/usePersistentLoginChallengeSignalR.ts'
 );
@@ -2674,51 +2689,29 @@ test('bulk confirmation changes only returned record enablement and preserves ne
 });
 
 function hooks() {
-  const slots = [];
-  let cursor = 0;
+  const base = hookStore({ effects: false });
+  const slots = new Set();
   let effects = [];
+  let idCount = 0;
   const changed = (previous, next) =>
     !previous ||
     !next ||
     previous.length !== next.length ||
     next.some((value, index) => value !== previous[index]);
   const runtime = {
-    useState(initial) {
-      const index = cursor++;
-      if (!slots[index])
-        slots[index] = { value: typeof initial === 'function' ? initial() : initial };
-      return [
-        slots[index].value,
-        (value) => {
-          slots[index].value = typeof value === 'function' ? value(slots[index].value) : value;
-        }
-      ];
-    },
-    useRef(initial) {
-      const index = cursor++;
-      if (!slots[index]) slots[index] = { current: initial };
-      return slots[index];
-    },
-    useMemo(make, dependencies) {
-      const index = cursor++;
-      if (changed(slots[index]?.dependencies, dependencies))
-        slots[index] = { value: make(), dependencies };
-      return slots[index].value;
-    },
-    useCallback(callback, dependencies) {
-      return runtime.useMemo(() => callback, dependencies);
-    },
+    ...base.hooks,
     useId() {
-      const index = cursor++;
-      if (!slots[index]) slots[index] = { value: `test-id-${index}` };
-      return slots[index].value;
+      const slot = base.hooks.useRef(null);
+      slot.current ??= `test-id-${++idCount}`;
+      return slot.current;
     },
     useEffect(callback, dependencies) {
-      const index = cursor++;
-      if (changed(slots[index]?.dependencies, dependencies)) {
+      const slot = base.hooks.useRef(null);
+      slots.add(slot);
+      if (changed(slot.current?.dependencies, dependencies)) {
         effects.push(() => {
-          slots[index]?.cleanup?.();
-          slots[index] = { dependencies, cleanup: callback() };
+          slot.current?.cleanup?.();
+          slot.current = { dependencies, cleanup: callback() };
         });
       }
     },
@@ -2728,14 +2721,14 @@ function hooks() {
       pending.forEach((effect) => effect());
     },
     render(render, props, commit, flushPending = true) {
-      cursor = 0;
-      const tree = render(props);
+      const tree = base.draw(() => render(props));
       commit?.(tree);
       if (flushPending) runtime.flushEffects();
       return tree;
     },
     unmount() {
-      slots.forEach((slot) => slot?.cleanup?.());
+      slots.forEach((slot) => slot.current?.cleanup?.());
+      base.unmount();
     }
   };
   return runtime;
@@ -3831,6 +3824,10 @@ const mountContainers = (initial) => {
       {
         ...common,
         useRefreshRate: () => ({ getRefreshInterval: () => 500 }),
+        useRefreshThrottle: component(refreshThrottleSource, 'useRefreshThrottle', {
+          ...common,
+          MIN_REFRESH_INTERVAL_MS: 500
+        }),
         PERSISTENT_PREFILL_CONTAINER_SIGNALR_EVENTS: []
       }
     ),
@@ -4489,6 +4486,10 @@ test('feature owner keeps actual container and challenge subscriptions balanced 
     {
       ...common,
       useRefreshRate: () => ({ getRefreshInterval: () => 500 }),
+      useRefreshThrottle: component(refreshThrottleSource, 'useRefreshThrottle', {
+        ...common,
+        MIN_REFRESH_INTERVAL_MS: 500
+      }),
       PERSISTENT_PREFILL_CONTAINER_SIGNALR_EVENTS: containerEvents
     }
   );
@@ -4738,6 +4739,10 @@ test('a persistent session update from a validity save reloads the shown re-logi
       {
         ...common,
         useRefreshRate: () => ({ getRefreshInterval: () => 500 }),
+        useRefreshThrottle: component(refreshThrottleSource, 'useRefreshThrottle', {
+          ...common,
+          MIN_REFRESH_INTERVAL_MS: 500
+        }),
         PERSISTENT_PREFILL_CONTAINER_SIGNALR_EVENTS: ['DaemonSessionUpdated']
       }
     ),

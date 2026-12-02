@@ -1,3 +1,4 @@
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Models;
 using LancacheManager.Core.Services.SteamPrefill;
 
@@ -118,6 +119,7 @@ public abstract partial class PrefillDaemonServiceBase
             return new CacheStatusResult { Version = 2, Apps = requested.Select(appId => completed[appId]).ToList() };
         }
         client.CacheStatusClock = CacheStatusClock;
+        var cacheGeneration = TakesPrefillMode(session) ? _stateService.GetCacheGeneration() : null;
         string? message = null;
         CacheReason? stopReason = null;
         foreach (var batch in numericAppIds.Chunk(16))
@@ -138,7 +140,8 @@ public abstract partial class PrefillDaemonServiceBase
                     scope,
                     expiresAtUtc,
                     operatingSystems,
-                    cancellationToken);
+                    cancellationToken,
+                    cacheGeneration: cacheGeneration);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -209,8 +212,9 @@ public abstract partial class PrefillDaemonServiceBase
         {
             try
             {
+                // A blank stored version proves nothing about the current one, as for a Start (ReadCachedVersionsAsync).
                 cachedApps = (await _cacheService.GetCachedAppsAsync(Platform, readToken.Token))
-                    .Where(app => requestedSet.Contains(app.AppId))
+                    .Where(app => requestedSet.Contains(app.AppId) && !string.IsNullOrWhiteSpace(app.CacheRevision))
                     .ToDictionary(app => app.AppId, StringComparer.OrdinalIgnoreCase);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -332,7 +336,7 @@ public abstract partial class PrefillDaemonServiceBase
         CancellationToken cancellationToken = default,
         Guid? scheduleId = null, List<string>? appIds = null, Guid? operationId = null,
         string? scheduleName = null, string? notificationMode = null, Guid? parentOperationId = null,
-        int? autoConcurrencyCap = null)
+        int? autoConcurrencyCap = null, string? mode = null)
     {
         if (!_sessions.TryGetValue(sessionId, out var session))
             throw new KeyNotFoundException($"Session not found: {sessionId}");
@@ -347,9 +351,14 @@ public abstract partial class PrefillDaemonServiceBase
                 await session.RecoveryWork.WaitAsync(cancellationToken);
                 session.RecoveryWork.Release();
             }
-            // An image replace closes admission while it holds the lease; StartRunAsync answers the same.
-            if (session.AdmissionClosed || session.Recovering)
-                throw new DaemonCommandException("outcome-unknown");
+            lock (session.PrefillLock)
+            {
+                if (IsSessionLive(session) && session.LoggingOut)
+                    throw LogoutInProgressRefusal();
+                // An image replace closes admission while it holds the lease; StartRunAsync answers the same.
+                if (session.AdmissionClosed || session.Recovering)
+                    throw new DaemonCommandException("outcome-unknown");
+            }
             // A Prefill Sessions reset holds the lease without a read, and a failed pass stores nothing.
             if (session.Capabilities is null)
                 throw new DaemonCommandException();
@@ -365,10 +374,21 @@ public abstract partial class PrefillDaemonServiceBase
                 || appIds?.Any(id => string.IsNullOrWhiteSpace(id) || id.Length > 100) == true)
                 throw new LancacheManager.Middleware.ValidationException("Choose a non-empty explicit selection or one preset.");
             ScheduledPrefillConfigFactory.RefuseTopCountAboveLimit(Platform, top);
+            // A browser Start names the mode its control shows while that pick's save is still out.
+            mode ??= _stateService.GetDefaultPrefillMode();
+            var takesMode = TakesPrefillMode(session);
+            // An older Steam image runs Full whatever it is sent, so an Incremental setting is refused rather than
+            // quietly downloading everything.
+            if (Platform == PrefillPlatform.Steam && mode == "incremental" && !takesMode)
+                throw new LancacheManager.Middleware.ConflictException(
+                    "This Steam prefill image cannot run an Incremental prefill. Update the image, or choose Full.")
+                { StageKey = "errors.prefill.modeNeedsNewerDaemon" };
             // A guest's picked value is already capped by the controller, so the cap matters only to Auto.
             var ceiling = Math.Min(autoConcurrencyCap ?? DaemonStatus.RequestCeiling, session.Capabilities.MaxConcurrentRequests);
             var options = new DaemonRunOptions
             {
+                // The generation is read with the send, under the cache generation lock (StartRunAsync).
+                Mode = takesMode ? mode : null,
                 AppIds = appIds?.Distinct(StringComparer.Ordinal).ToArray(),
                 Selection = selection,
                 Force = force,
@@ -379,21 +399,6 @@ public abstract partial class PrefillDaemonServiceBase
                 // Auto is counted when the run is added (StartRunAsync), so a Start that overlaps another counts it.
                 MaxConcurrency = maxConcurrency is int picked ? Math.Clamp(picked, 1, ceiling) : 0
             };
-            // A service or game removal deletes the prefill cached records of what it removes when it ends, so a game
-            // this run downloads meanwhile would read as not cached and download again, or keep a record for files
-            // the removal deleted. A Steam game removal names no service; its kind is the platform. A cache clear
-            // deletes every platform's files, and its records in the repair that runs after its operation ended.
-            if (_operationTracker?.GetActiveOperations(null).Any(removal =>
-                    removal.Type == OperationType.CacheClearing
-                    || removal.Metadata is RemovalMetrics metrics
-                    && (removal.Type == OperationType.ServiceRemoval ? metrics.EntityKey
-                        : removal.Type == OperationType.GameRemoval ? metrics.Service ?? metrics.EntityKind
-                        : null)?.ToPrefillPlatform() == Platform) == true
-                || _operationTracker?.GetRuns().Runs.Any(run =>
-                    run.Repairing && run.OperationType == OperationType.CacheClearing.ToWireString()) == true)
-                throw new LancacheManager.Middleware.ConflictException(
-                    "Another operation is touching the same cache files. Wait for it to finish.")
-                { StageKey = "errors.conflict.overlappingEntity" };
             return await StartRunAsync(session, options, operationId ?? Guid.NewGuid(), scheduleId,
                 scheduleName, notificationMode, parentOperationId, cancellationToken,
                 autoCap: maxConcurrency is null ? ceiling : null);
@@ -423,7 +428,29 @@ public abstract partial class PrefillDaemonServiceBase
             });
     }
 
-    public bool HasActiveRun() => GetAllSessions().Any(session => session.Runs.Values.Any(run => run.IsActive));
+    // A session being stopped, persistent or not, keeps its runs until its teardown loop has attempted to end them;
+    // an unsaved run left for a retried Stop stays listed on GetAllSessions(includeTerminating: true) without
+    // parking removals.
+    public bool HasActiveRun()
+    {
+        List<DaemonSession> sessions;
+        lock (_terminationSync)
+        {
+            sessions = _sessions.Values
+                .Concat(_terminations.Values
+                    .Where(t => !t.Complete && !t.RunsReleased)
+                    .Select(t => t.Session))
+                .ToList();
+        }
+
+        return sessions.Any(session => session.Runs.Values.Any(run => run.IsActive));
+    }
+
+    // A Steam image that lists the mode reads the download mode and the cache generation; an older one, and every
+    // other service, is sent neither.
+    private bool TakesPrefillMode(DaemonSession session)
+        => Platform == PrefillPlatform.Steam
+           && session.Capabilities?.Features?.Contains("prefillMode", StringComparer.Ordinal) == true;
 
     // The fewest requests an Auto run is split down to, so a run beside many others still downloads.
     private const int RunFloor = 4;
@@ -658,7 +685,9 @@ public abstract partial class PrefillDaemonServiceBase
         }
         var sent = false;
         var threw = false;
-        await run.PrefillWork.WaitAsync(cancellationToken);
+        // A cancel the person asked for is stored and sent even if their request stops waiting meanwhile (a reconcile
+        // can hold the run's work), so none of these waits ends with the request.
+        await run.PrefillWork.WaitAsync(CancellationToken.None);
         try
         {
             if (run.TerminalCompletedFlag != 0) return false;
@@ -666,7 +695,7 @@ public abstract partial class PrefillDaemonServiceBase
             // turn that cancel into a failure.
             if (!run.CancelRequested)
             {
-                await _sessionService.SetRunCancellationAsync(runId, cancellationToken, reason);
+                await _sessionService.SetRunCancellationAsync(runId, CancellationToken.None, reason);
                 run.CancelReason = reason;
                 run.CancelDeadlineUtc = DateTime.UtcNow + GetRunStallTimeout(run);
             }
@@ -674,13 +703,13 @@ public abstract partial class PrefillDaemonServiceBase
             if (session.Recovering) return false;
             try
             {
-                await session.Client.CancelPrefillAsync(runId, run.DaemonInstanceId, cancellationToken);
+                await session.Client.CancelPrefillAsync(runId, run.DaemonInstanceId, CancellationToken.None);
                 sent = true;
             }
-            // A caller that stops waiting has not lost the daemon: the recorded cancel is sent again by the next
-            // recovery pass, and marking the session recovering would refuse every Start until then.
+            // An unanswered send (the client's reply timeout) leaves the daemon's state unknown, so the session
+            // recovers and the next recovery pass sends the recorded cancel again.
             catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException
-                || ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+                or OperationCanceledException)
             {
                 MarkRunRecovering(session, run);
                 session.Recovering = true;
@@ -723,64 +752,93 @@ public abstract partial class PrefillDaemonServiceBase
         Guid? scheduleId, string? scheduleName, string? notificationMode, Guid? parentOperationId,
         CancellationToken cancellationToken, int? autoCap)
     {
-        DaemonRun run;
         if (notificationMode is not null and not "visible" and not "silent" and not "hidden")
             throw new ArgumentException("Notification mode must be visible, silent, or hidden.", nameof(notificationMode));
-        // Reserved until the run is added, so another Auto Start counting at the same moment counts this one; a Start
-        // on a picked value takes no share.
-        if (autoCap is not null) Interlocked.Increment(ref _startingRuns);
-        try
+        // A removal checks for prefill runs and registers under the wait queue's gate, so this Start checks for
+        // removals and adds its run under it too: whichever comes second sees the first. A daemon built without the
+        // app's services, or a test's daemon lookup, has no queue.
+        var run = _services?.GetService<IOperationWaitlist>() is { } queue
+            ? await queue.RunLockedAsync(() => Task.FromResult(AddRun()), cancellationToken)
+            : AddRun();
+
+        DaemonRun AddRun()
         {
-            if (autoCap is int cap)
-                options = options with { MaxConcurrency = Math.Clamp(ResolveAutoConcurrency(AllDaemons()), 1, cap) };
-            lock (session.PrefillLock)
+            // A service or game removal deletes the prefill cached records of what it removes when it ends, so a game
+            // this run downloads meanwhile would read as not cached and download again, or keep a record for files
+            // the removal deleted. A Steam game removal names no service; its kind is the platform. A cache clear
+            // deletes every platform's files, and its records in the repair that runs after its operation ended.
+            if (_operationTracker?.GetActiveOperations(null).Any(removal =>
+                    removal.Type == OperationType.CacheClearing
+                    || removal.Metadata is RemovalMetrics metrics
+                    && (removal.Type == OperationType.ServiceRemoval ? metrics.EntityKey
+                        : removal.Type == OperationType.GameRemoval ? metrics.Service ?? metrics.EntityKind
+                        : null)?.ToPrefillPlatform() == Platform) == true
+                || _operationTracker?.GetRuns().Runs.Any(listed =>
+                    listed.Repairing && listed.OperationType == OperationType.CacheClearing.ToWireString()) == true)
+                throw new LancacheManager.Middleware.ConflictException(
+                    "Another operation is touching the same cache files. Wait for it to finish.")
+                { StageKey = "errors.conflict.overlappingEntity" };
+            // Reserved until the run is added, so another Auto Start counting at the same moment counts this one; a
+            // Start on a picked value takes no share.
+            if (autoCap is not null) Interlocked.Increment(ref _startingRuns);
+            try
             {
-                var status = session.Capabilities!;
-                if (!IsSessionLive(session) || session.Status != DaemonSessionStatus.Active || _stopping
-                    || session.AdmissionClosed || session.Recovering || session.CancellationTokenSource.IsCancellationRequested)
-                    throw new DaemonCommandException("outcome-unknown");
-                if (Platform.RequiresLogin() && session.AuthState != DaemonAuthState.Authenticated)
-                    throw new DaemonCommandException("auth-lost", true, SignInLostStageKey);
-                if (session.Runs.ContainsKey(runId)) throw new DaemonCommandException("operation-conflict");
-                if (session.Runs.Values.Count(active => active.IsActive) >= status.MaxConcurrentRuns
-                    || (scheduleId.HasValue && session.Runs.Values.Any(active => active.IsActive
-                        && active.PrefillScheduleId == scheduleId)))
-                    throw new PrefillAlreadyRunningException("The prefill daemon has no available run slots.");
-                var now = DateTimeOffset.UtcNow;
-                run = new DaemonRun
+                if (autoCap is int cap)
+                    options = options with { MaxConcurrency = Math.Clamp(ResolveAutoConcurrency(AllDaemons()), 1, cap) };
+                lock (session.PrefillLock)
                 {
-                    PrefillRunId = runId,
-                    SessionId = session.Id,
-                    DaemonInstanceId = status.DaemonInstanceId!,
-                    PrefillScheduleId = scheduleId,
-                    ScheduleName = scheduleName,
-                    Options = options,
-                    AdmissionPending = true,
-                    NotificationMode = notificationMode,
-                    ParentOperationId = parentOperationId,
-                    AutoConcurrencyCap = autoCap,
-                    CurrentMaxConcurrency = options.MaxConcurrency,
-                    // A probing daemon sends one tagged request at run start and the manager records the address the
-                    // cache logged for it; Docker settings cannot say which address the cache logs in every setup.
-                    PrefillAddresses = status.Features?.Contains("addressProbe", StringComparer.Ordinal) == true
-                        ? [] : session.PrefillAddresses,
-                    Snapshot = new DaemonRunSnapshot
+                    var status = session.Capabilities!;
+                    if (IsSessionLive(session) && session.LoggingOut)
+                        throw LogoutInProgressRefusal();
+                    if (!IsSessionLive(session) || session.Status != DaemonSessionStatus.Active || _stopping
+                        || session.AdmissionClosed || session.Recovering
+                        || session.CancellationTokenSource.IsCancellationRequested)
+                        throw new DaemonCommandException("outcome-unknown");
+                    if (Platform.RequiresLogin() && session.AuthState != DaemonAuthState.Authenticated)
+                        throw new DaemonCommandException("auth-lost", true, SignInLostStageKey);
+                    if (session.Runs.ContainsKey(runId)) throw new DaemonCommandException("operation-conflict");
+                    if (session.Runs.Values.Count(active => active.IsActive) >= status.MaxConcurrentRuns
+                        || (scheduleId.HasValue && session.Runs.Values.Any(active => active.IsActive
+                            && active.PrefillScheduleId == scheduleId)))
+                        throw new PrefillAlreadyRunningException("The prefill daemon has no available run slots.");
+                    var now = DateTimeOffset.UtcNow;
+                    var added = new DaemonRun
                     {
-                        OperationId = runId.ToString(),
+                        PrefillRunId = runId,
+                        SessionId = session.Id,
                         DaemonInstanceId = status.DaemonInstanceId!,
-                        StartedAt = now,
-                        UpdatedAt = now,
-                        State = "started",
-                        TotalApps = options.AppIds?.Count ?? 0
-                    }
-                };
-                session.Runs.TryAdd(runId, run);
+                        PrefillScheduleId = scheduleId,
+                        ScheduleName = scheduleName,
+                        Options = options,
+                        AdmissionPending = true,
+                        NotificationMode = notificationMode,
+                        ParentOperationId = parentOperationId,
+                        AutoConcurrencyCap = autoCap,
+                        CurrentMaxConcurrency = options.MaxConcurrency,
+                        // A probing daemon sends one tagged request at run start and the manager records the address
+                        // the cache logged for it; Docker settings cannot say which address the cache logs in every setup.
+                        PrefillAddresses = status.Features?.Contains("addressProbe", StringComparer.Ordinal) == true
+                            ? [] : session.PrefillAddresses,
+                        Snapshot = new DaemonRunSnapshot
+                        {
+                            OperationId = runId.ToString(),
+                            DaemonInstanceId = status.DaemonInstanceId!,
+                            StartedAt = now,
+                            UpdatedAt = now,
+                            State = "started",
+                            TotalApps = options.AppIds?.Count ?? 0
+                        }
+                    };
+                    session.Runs.TryAdd(runId, added);
+                    return added;
+                }
+            }
+            finally
+            {
+                if (autoCap is not null) Interlocked.Decrement(ref _startingRuns);
             }
         }
-        finally
-        {
-            if (autoCap is not null) Interlocked.Decrement(ref _startingRuns);
-        }
+
         await run.PrefillWork.WaitAsync(CancellationToken.None);
         var persisted = false;
         var refused = false;
@@ -791,10 +849,15 @@ public abstract partial class PrefillDaemonServiceBase
             // The sign-in may have been lost while this Start waited for the gate.
             if (Platform.RequiresLogin() && session.AuthState != DaemonAuthState.Authenticated)
                 throw new DaemonCommandException("auth-lost", true, SignInLostStageKey);
-            if (!IsSessionLive(session) || session.AdmissionClosed || session.Recovering
-                || session.Capabilities?.DaemonInstanceId != run.DaemonInstanceId
-                || session.LoginOperationId.HasValue)
-                throw new DaemonCommandException("instance-changed");
+            lock (session.PrefillLock)
+            {
+                if (IsSessionLive(session) && session.LoggingOut)
+                    throw LogoutInProgressRefusal();
+                if (!IsSessionLive(session) || session.AdmissionClosed || session.Recovering
+                    || session.Capabilities?.DaemonInstanceId != run.DaemonInstanceId
+                    || session.LoginOperationId.HasValue)
+                    throw new DaemonCommandException("instance-changed");
+            }
             await _sessionService.CreateRunAsync(run, scheduleId.HasValue ? "schedule" : "manual", cancellationToken);
             persisted = true;
             bool canceledDuringAdmission;
@@ -813,7 +876,15 @@ public abstract partial class PrefillDaemonServiceBase
                 };
             }
             var cachedDepots = await GetCachedDepotsAsync(options.Force, session.CancellationTokenSource.Token);
-            var result = await session.Client.PrefillAsync(runId, run.DaemonInstanceId, options,
+            // A run sent the mode is sent the cache generation too, read and sent while no clear or removal can change
+            // it, so the daemon admits the run on the generation that is still current and keeps its records.
+            var result = options.Mode is null
+                ? await SendAsync(options)
+                : await _stateService.RunWithCacheGenerationAsync(
+                    generation => SendAsync(options with { CacheGeneration = generation }),
+                    session.CancellationTokenSource.Token);
+            Task<PrefillResult> SendAsync(DaemonRunOptions sent) => session.Client.PrefillAsync(runId,
+                run.DaemonInstanceId, sent,
                 cachedDepots: cachedDepots,
                 cancellationToken: session.CancellationTokenSource.Token);
             if (!result.Success)
@@ -973,19 +1044,6 @@ public abstract partial class PrefillDaemonServiceBase
         }
 
         return await session.Client.ClearCacheAsync(cancellationToken);
-    }
-
-    /// <summary>
-    /// Gets cache info
-    /// </summary>
-    public async Task<ClearCacheResult> GetCacheInfoAsync(string sessionId, CancellationToken cancellationToken = default)
-    {
-        if (!_sessions.TryGetValue(sessionId, out var session))
-        {
-            throw new KeyNotFoundException($"Session not found: {sessionId}");
-        }
-
-        return await session.Client.GetCacheInfoAsync(cancellationToken);
     }
 
     /// <summary>

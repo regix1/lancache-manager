@@ -1,6 +1,5 @@
 using LancacheManager.Core.Interfaces;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using LancacheManager.Core.Services;
@@ -289,6 +288,7 @@ public sealed partial class OperationTerminalContractTests
             CacheReconciliationService reconciliation = null!;
             CorruptionDetectionService detection = null!;
             GameCacheDetectionService games = null!;
+            CacheManagementService cacheManagement = null!;
             var registrations = new ServiceCollection();
             registrations.AddScoped(_ => new AppDbContext(database.Options));
             registrations.AddSingleton(sources);
@@ -299,8 +299,9 @@ public sealed partial class OperationTerminalContractTests
             registrations.AddSingleton(_ => reconciliation);
             registrations.AddSingleton(_ => detection);
             registrations.AddSingleton(_ => games);
-            // A clean clear that saw no downloads skips the scan and drops the cached scan through this service.
-            registrations.AddSingleton((CacheManagementService)RuntimeHelpers.GetUninitializedObject(typeof(CacheManagementService)));
+            // A clear's start and end change the cache generation and mark the Cache Size figure through this service,
+            // and a clean clear that saw no downloads drops the cached scan through it.
+            registrations.AddSingleton(_ => cacheManagement);
             _services = registrations.BuildServiceProvider();
             OperationState = operationState = new OperationStateService(
                 Logger<OperationStateService>(),
@@ -320,6 +321,11 @@ public sealed partial class OperationTerminalContractTests
                 new BattleNetMappingStartupResolveService(
                     new BattleNetMappingService(Contexts, notifications, forwarded, Logger<BattleNetMappingService>()),
                     Logger<BattleNetMappingStartupResolveService>()));
+            cacheManagement = new CacheManagementService(configuration, Logger<CacheManagementService>(), paths, rust, null!,
+                sources, State, Contexts, games, forwarded, notifications,
+                DispatchProxy.Create<ILancacheEnvFileReader, NullReturningProxy>(),
+                new OperationConflictChecker(forwarded, OperationState, Logger<OperationConflictChecker>()), capability,
+                CacheScanGateHarness.Idle(), OperationState, null!);
             Clear = clear = new CacheClearingService(Logger<CacheClearingService>(), notifications, configuration, paths, State,
                 rust, sources, forwarded, capability, OperationState,
                 new OperationConflictChecker(forwarded, OperationState, Logger<OperationConflictChecker>()));
@@ -1039,8 +1045,7 @@ public sealed partial class OperationTerminalContractTests
         var api = Path.Combine(FindRepositoryRoot(), "Api");
         var offenders = Directory
             .EnumerateFiles(api, "*.cs", SearchOption.AllDirectories)
-            .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}")
-                && !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
+            .Where(path => !PushOrderSenderCoverageTests.IsBuildOutput(path))
             .Where(path => File.ReadAllText(path)
                 .Contains("canceled by user", StringComparison.OrdinalIgnoreCase))
             .Select(Path.GetFileName)

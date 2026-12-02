@@ -10,7 +10,8 @@ import { compileToUrl } from './transpile-module.mjs';
  * a manual stop nothing restarts it while that flag stays false. So zeroing the flags on a timeout
  * or a dropped network turned one slow status call into a dead socket that only a page reload
  * could bring back. A gateway's 502, 503 or 504 is a proxy answering for a server that did not, so
- * it counts as unanswered too. A call the server actually answered still signs the service out.
+ * it counts as unanswered too, and so does any other error status: the route answers a dead or
+ * missing session with a 200 "not signed in", so an error never says the session ended.
  */
 
 const moduleUrl = (source) =>
@@ -111,20 +112,16 @@ test('a gateway answering for a stopped server keeps the last-known session on t
   delete globalThis.fetch;
 });
 
-test('a status call the server answered with a failure still signs the service out', async () => {
-  const authService = await loadAuthService();
-  await signIn(authService);
+test('a status call the server answered with an error keeps the last-known session on the service', async () => {
+  for (const status of [500, 520, 524]) {
+    const authService = await loadAuthService();
+    await signIn(authService);
 
-  globalThis.fetch = async () => {
-    throw new Error('HTTP 500');
-  };
-  const answer = await authService.checkAuth();
+    globalThis.fetch = async () => ({ ok: false, status });
+    const answer = await authService.checkAuth();
 
-  assert.equal(answer.reachable, true, 'an answered call reads as unanswered');
-  assert.equal(authService.isAuthenticated, false, 'a refused session is still signed in');
-  assert.equal(authService.authMode, 'unauthenticated', 'a refused session keeps its authMode');
-  assert.equal(authService.sessionType, null, 'a refused session keeps its sessionType');
-  assert.equal(authService.sessionId, null, 'a refused session keeps its sessionId');
+    assertSessionKept(authService, answer, `error status ${status}`);
+  }
   delete globalThis.fetch;
 });
 

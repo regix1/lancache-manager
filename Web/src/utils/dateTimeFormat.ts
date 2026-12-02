@@ -84,23 +84,33 @@ const STYLE_OPTIONS: Record<TimestampStyle, Intl.DateTimeFormatOptions> = {
   dateShort: { dateStyle: 'short' }
 };
 
-// The language Intl formats in when it is given no locale: the browser's. Read once, because the
+// The locale Intl formats in when it is given none: the browser's. Read once, because the
 // schedule preview formats thousands of candidate days per recompute.
-const RUNTIME_LANGUAGE = new Intl.Locale(new Intl.DateTimeFormat().resolvedOptions().locale)
-  .language;
+const RUNTIME_LOCALE = new Intl.Locale(new Intl.DateTimeFormat().resolvedOptions().locale);
+const RUNTIME_LANGUAGE = RUNTIME_LOCALE.language;
 
 /**
  * The locale a date or relative time is written in. The browser's own when it speaks the app's
- * language, so an en-GB reader keeps day-month order; the app's language when it does not, so a
- * Chinese page on an English browser does not print "Nov 11, 2026" inside a Chinese sentence.
+ * language, so an en-GB reader keeps day-month order. Otherwise the app's language, so a Chinese
+ * page on an English browser does not print "Nov 11, 2026" inside a Chinese sentence; an English
+ * page also takes the browser's region, so on a de-DE browser it writes day-month order as en-DE.
+ * A Chinese page writes Simplified script everywhere, because its text is Simplified and the Chinese
+ * of regions such as HK, MO and TW writes Traditional characters ("9 小時後"): bare `zh` on a
+ * browser of another language, and the browser's region in Simplified script (`zh-Hans-HK`) on a
+ * Chinese browser, so a Hong Kong reader keeps day-first order.
  */
 export function resolveDisplayLocale(): string | undefined {
-  return i18n.language === RUNTIME_LANGUAGE ? undefined : i18n.language;
+  if (i18n.language === 'zh' && RUNTIME_LANGUAGE === 'zh') {
+    return RUNTIME_LOCALE.region === undefined ? 'zh-Hans' : `zh-Hans-${RUNTIME_LOCALE.region}`;
+  }
+  if (i18n.language === RUNTIME_LANGUAGE) return undefined;
+  return i18n.language === 'zh' || RUNTIME_LOCALE.region === undefined
+    ? i18n.language
+    : `${i18n.language}-${RUNTIME_LOCALE.region}`;
 }
 
 /**
- * Format an absolute moment for display, in the browser's locale when it speaks the app's language
- * and in the app's language otherwise.
+ * Format an absolute moment for display, in the locale {@link resolveDisplayLocale} picks.
  *
  * Preferences are arguments rather than reads, so the same body serves the reactive hook and the
  * plain function without either of them keeping a copy of the Intl options.

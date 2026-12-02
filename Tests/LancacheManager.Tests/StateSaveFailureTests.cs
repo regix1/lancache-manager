@@ -112,6 +112,30 @@ public sealed class StateSaveFailureTests : IDisposable
         Assert.False(service.GetSetupCompleted());
     }
 
+    [Fact]
+    public void SettingChange_AfterUnreadableLoadWhenTempWriteFails_KeepsOriginalStateFileUntilTempWriteSucceeds()
+    {
+        Directory.CreateDirectory(StateDirectory);
+        const string unreadableBytes = "<<<unparseable-state";
+        File.WriteAllText(StateFilePath, unreadableBytes);
+        BlockStateFileWrites();
+        var service = CreateStateService();
+
+        _ = service.GetState();
+        Assert.Throws<ServiceUnavailableException>(() => service.SetTopGameCount(42));
+
+        Assert.True(File.Exists(StateFilePath));
+        Assert.Equal(unreadableBytes, File.ReadAllText(StateFilePath));
+        Assert.Empty(Directory.GetFiles(StateDirectory, "state.json.unreadable-*"));
+
+        Directory.Delete(TempStateFilePath);
+        service.SetTopGameCount(42);
+
+        var setAside = Assert.Single(Directory.GetFiles(StateDirectory, "state.json.unreadable-*"));
+        Assert.Equal(unreadableBytes, File.ReadAllText(setAside));
+        Assert.Equal(42, CreateStateService().GetState().TopGameCount);
+    }
+
     private string StateDirectory => Path.Combine(_root, nameof(IPathResolver.GetStateDirectory));
 
     private string StateFilePath => Path.Combine(StateDirectory, "state.json");

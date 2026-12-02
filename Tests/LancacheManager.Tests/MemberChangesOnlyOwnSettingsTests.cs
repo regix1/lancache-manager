@@ -15,7 +15,7 @@ namespace LancacheManager.Tests;
 /// server refuses both with 403 when a member names another account's session, even when the request
 /// is sent by hand. The stored settings of that other account stay as they were.
 /// </summary>
-// The host boots the app on the suite's shared database and shared session (SessionService.cs:45).
+// The host boots the app on the suite's shared database and shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class MemberChangesOnlyOwnSettingsTests
 {

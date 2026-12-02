@@ -3,7 +3,11 @@ import test from 'node:test';
 import React from 'react';
 import { eventHub, hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, inert } from './component-tree.mjs';
-import { compileToUrl, compileTree, moduleUrl } from './transpile-module.mjs';
+import {
+  DEFAULT_PREFERENCES,
+  PREFILL_SERVICES,
+  mountSessionPreferencesPane
+} from './session-preferences-pane.mjs';
 
 /**
  * A session's preference rows wait for their Save button: a Save whose writes fail keeps every edit
@@ -16,7 +20,6 @@ import { compileToUrl, compileTree, moduleUrl } from './transpile-module.mjs';
  * answers given by hand.
  */
 
-const PANE = 'src/components/features/user/SessionPreferences.tsx';
 const PREFERENCES_SECTION = 'user.panes.sections.prefs';
 const SAVE_FAILED = 'activeSessions.errors.savePreferences';
 const RATES = {
@@ -27,19 +30,6 @@ const RATES = {
   RELAXED: 30000,
   SLOW: 60000
 };
-
-const { DEFAULT_PREFERENCES } = await import(await compileToUrl('../src/types/userPreferences.ts'));
-const { PREFILL_SERVICES, prefillServiceRecord } = await import(
-  await compileTree(
-    '../src/components/features/prefill/hooks/prefillServiceConfig.ts',
-    Object.fromEntries(
-      ['SteamIcon', 'EpicIcon', 'BlizzardIcon', 'RiotIcon', 'XboxIcon'].map((name) => [
-        `@components/ui/${name}`,
-        moduleUrl(`export const ${name} = () => null;`)
-      ])
-    )
-  )
-);
 
 const shippedFetch = globalThis.fetch;
 const shippedWindow = globalThis.window;
@@ -53,8 +43,6 @@ test.afterEach(() => {
  * row. Reads and writes answer at once; with `failWrites` every write is refused.
  */
 const mountPane = async ({ session, row, viewer, failWrites = false }) => {
-  const { hooks, draw } = hookStore();
-  const hub = eventHub();
   const server = { stored: { ...DEFAULT_PREFERENCES, ...row } };
   const writes = [];
   const write = (name, args, store) => {
@@ -75,60 +63,16 @@ const mountPane = async ({ session, row, viewer, failWrites = false }) => {
         server.stored = { ...server.stored, refreshRate: rate === '' ? null : rate };
       })
   };
-  globalThis.fetch = () => new Promise(() => undefined);
-  const ToggleSwitch = inert('ToggleSwitch');
-  const Button = inert('Button');
-  const EnhancedDropdown = inert('EnhancedDropdown');
-  const MultiSelectDropdown = inert('MultiSelectDropdown');
-  const PaneSection = inert('PaneSection');
-  const PaneSettingRow = inert('PaneSettingRow');
-  const SaveBar = inert('SaveBar');
-  const { Root: Pane } = await featureTree(PANE, 'SessionPreferences', {
-    React: { ...React, ...hooks },
-    ...hooks,
-    useTranslation: () => ({ t: (key) => key }),
-    useSignalR: () => hub,
-    useReconnectRefetch: () => undefined,
-    useErrorHandler: () => ({ notifyError: () => undefined }),
-    useDefaultGuestPreferences: () => ({ prefs: { allowedTimeFormats: [] } }),
-    useAuth: () => ({ sessionType: viewer }),
-    useRefreshRate: () => ({ systemRate: 'STANDARD' }),
-    getErrorMessage: (error) => error.message,
-    assertOk: async () => undefined,
-    isAccountHolder: (sessionType) => sessionType === 'admin' || sessionType === 'user',
-    ApiService: api,
-    themeService: {},
-    DEFAULT_PREFERENCES,
-    PREFILL_SERVICES,
-    prefillServiceRecord,
+  const {
+    view,
+    settle,
+    hub,
     ToggleSwitch,
-    Button,
     EnhancedDropdown,
-    MultiSelectDropdown,
     PaneSection,
     PaneSettingRow,
     SaveBar
-  });
-  const props = {
-    session,
-    availableThemes: [{ id: 'dark-default', name: 'Dark' }],
-    defaultGuestTheme: 'dark-default',
-    defaultGuestRefreshRate: 'STANDARD',
-    guestDefaultsLoaded: true,
-    guestThreadDefaults: {
-      values: prefillServiceRecord(() => null),
-      error: null,
-      retrying: false,
-      retry: async () => undefined
-    }
-  };
-  const view = () => draw(() => Pane(props));
-  const settle = async () => {
-    for (let step = 0; step < 10; step += 1) {
-      await turn();
-      view();
-    }
-  };
+  } = await mountSessionPreferencesPane({ session, viewer, api });
   const section = (tree) =>
     elementsIn(tree).filter(
       (element) => element.type === PaneSection && element.props.title === PREFERENCES_SECTION

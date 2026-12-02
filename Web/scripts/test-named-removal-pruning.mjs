@@ -97,7 +97,8 @@ export const classifyGameFromCacheInfo = () => 'steam';`);
     setServices: (update) => {
       list.services = update(list.services);
     },
-    removalTargetRef
+    removalTargetRef,
+    dropOlderReads: () => undefined
   });
   react.__effects.forEach((effect) => effect());
 

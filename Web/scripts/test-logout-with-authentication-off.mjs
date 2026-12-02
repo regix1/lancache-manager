@@ -9,11 +9,12 @@ import {
 
 /**
  * With authentication off, every browser shares one admin session, and the next request after a
- * sign-out gets that shared session again (`SessionAuthenticationHandler.cs:42-79`). So when the
+ * sign-out gets that shared session again (the sign-in-off branch of `SessionAuthenticationHandler.HandleAuthenticateAsync`). So when the
  * admin clicks Log Out in Settings, the window stays signed in: the status read that follows answers
  * signed in, or gets no answer at all when the server is down. Settings watches the auth mode and
  * reports "session revoked" and moves to the Dashboard the moment it goes from signed in to signed
- * out (`AuthenticationManager.tsx:115-123`, `App.tsx:142-146`), so the auth mode the provider hands
+ * out (the `hasShownRevocationModal` effect in `AuthenticationManager.tsx`, and the effect in
+ * `App.tsx` that switches away from auth-required tabs when auth is lost), so the auth mode the provider hands
  * the app must never pass through signed out on the way, whatever the sign-out answered. The live
  * connection stops whenever the auth service reads signed out, so it must stay open as well.
  */

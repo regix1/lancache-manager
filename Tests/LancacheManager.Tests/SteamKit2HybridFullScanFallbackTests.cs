@@ -180,6 +180,8 @@ public sealed class SteamKit2HybridFullScanFallbackTests
             return Task.FromResult(new OperationStartResponse { Status = OperationStartStatus.Waiting });
         }
 
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct) => section();
+
         public Task<OperationConflictResponse?> StartUnlessBusyAsync(
             OperationType type, ConflictScope scope, Func<Task<Guid?>> start, CancellationToken ct,
             OperationRequestKey requestKey)

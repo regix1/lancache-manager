@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using System.Buffers;
 using System.Text.Json;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using LancacheManager.Core.Interfaces;
@@ -23,6 +24,10 @@ public class SetupController : ControllerBase
 
     private static readonly string[] _blockedPasswords =
         { "lancache", "password", "12345678", "admin123", "qwerty123", "lancache1", "lancache123" };
+
+    // One writer of the credentials file at a time. The controller is built per request, so the
+    // lock is static.
+    private static readonly SemaphoreSlim _credentialsWriteLock = new(1, 1);
 
     private readonly ILogger<SetupController> _logger;
     private readonly IPathResolver _pathResolver;
@@ -205,93 +210,103 @@ public class SetupController : ControllerBase
 
         var configPath = _pathResolver.GetPostgresCredentialsPath();
 
-        // Update the PostgreSQL user password first. Persisting credentials before this
-        // can leave the system in a broken partial state if ALTER USER fails.
+        // Held across the role change and the file write, so two saves together cannot leave the
+        // role on one password and the file on the other.
+        await _credentialsWriteLock.WaitAsync();
         try
         {
-            using var conn = new Npgsql.NpgsqlConnection(connectionSettings.ConnectionString);
-            await conn.OpenAsync();
-
-            string alterUserSql;
-            using (var buildSql = conn.CreateCommand())
+            // Update the PostgreSQL user password first. Persisting credentials before this
+            // can leave the system in a broken partial state if ALTER USER fails.
+            try
             {
-                // ALTER USER is a PostgreSQL utility statement, so bind parameters can't be
-                // used directly for PASSWORD. Build the statement server-side with format()
-                // so both the identifier and literal are escaped safely. The raw value goes in:
-                // %L quotes whatever it is handed, so doubling the quotes here as well would
-                // store a password containing ' with two of them and leave the role's password
-                // different from the one written to the credentials file below.
-                buildSql.CommandText =
-                    "SELECT format('ALTER USER %I WITH PASSWORD %L', @username, @password)";
-                buildSql.Parameters.AddWithValue("username", username);
-                buildSql.Parameters.AddWithValue("password", request.Password);
-                alterUserSql = (string?)await buildSql.ExecuteScalarAsync()
-                    ?? throw new InvalidOperationException("Failed to build ALTER USER statement.");
-            }
+                using var conn = new Npgsql.NpgsqlConnection(connectionSettings.ConnectionString);
+                await conn.OpenAsync();
 
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = alterUserSql;
-            await cmd.ExecuteNonQueryAsync();
-            _logger.LogInformation("PostgreSQL password updated for user {Username}", username);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to set PostgreSQL password for user {Username}", username);
-            return StatusCode(500, new ErrorResponse
-            {
-                Error = "Failed to set PostgreSQL password",
-                StageKey = "errors.setup.setPasswordFailed"
-            });
-        }
-
-        // Save credentials only after ALTER USER succeeds.
-        var config = new Dictionary<string, string>
-        {
-            ["username"] = username,
-            ["password"] = request.Password
-        };
-
-        var json = JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true });
-
-        try
-        {
-            var directory = Path.GetDirectoryName(configPath);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
-            var tempPath = configPath + ".tmp";
-
-            await WriteOwnerOnlyFileAsync(tempPath, json);
-
-            System.IO.File.Move(tempPath, configPath, true);
-
-            // Restrict to owner read/write only on POSIX. On Windows, ACLs are managed separately
-            // and File.SetUnixFileMode is not supported.
-            if (!OperatingSystem.IsWindows())
-            {
-                try
+                string alterUserSql;
+                using (var buildSql = conn.CreateCommand())
                 {
-                    System.IO.File.SetUnixFileMode(configPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                    // ALTER USER is a PostgreSQL utility statement, so bind parameters can't be
+                    // used directly for PASSWORD. Build the statement server-side with format()
+                    // so both the identifier and literal are escaped safely. The raw value goes in:
+                    // %L quotes whatever it is handed, so doubling the quotes here as well would
+                    // store a password containing ' with two of them and leave the role's password
+                    // different from the one written to the credentials file below.
+                    buildSql.CommandText =
+                        "SELECT format('ALTER USER %I WITH PASSWORD %L', @username, @password)";
+                    buildSql.Parameters.AddWithValue("username", username);
+                    buildSql.Parameters.AddWithValue("password", request.Password);
+                    alterUserSql = (string?)await buildSql.ExecuteScalarAsync()
+                        ?? throw new InvalidOperationException("Failed to build ALTER USER statement.");
                 }
-                catch (Exception modeEx)
+
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = alterUserSql;
+                await cmd.ExecuteNonQueryAsync();
+                _logger.LogInformation("PostgreSQL password updated for user {Username}", username);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to set PostgreSQL password for user {Username}", username);
+                return StatusCode(500, new ErrorResponse
                 {
-                    // Non-fatal: the file is still written. Log and continue.
-                    _logger.LogWarning(modeEx, "Failed to set 0600 permissions on {ConfigPath}", configPath);
-                }
+                    Error = "Failed to set PostgreSQL password",
+                    StageKey = "errors.setup.setPasswordFailed"
+                });
             }
 
-            _logger.LogInformation("PostgreSQL credentials saved to {ConfigPath} for user {Username}", configPath, username);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to write credentials config file");
-            return StatusCode(500, new ErrorResponse
+            // Save credentials only after ALTER USER succeeds.
+            var config = new Dictionary<string, string>
             {
-                Error = "Failed to save credentials file",
-                StageKey = "initialization.databaseSetup.errors.saveFailed"
-            });
+                ["username"] = username,
+                ["password"] = request.Password
+            };
+
+            var json = JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true });
+
+            try
+            {
+                var directory = Path.GetDirectoryName(configPath);
+                if (!string.IsNullOrEmpty(directory))
+                {
+                    Directory.CreateDirectory(directory);
+                }
+
+                var tempPath = configPath + ".tmp";
+
+                OwnerOnlyFile.Write(tempPath, json);
+
+                System.IO.File.Move(tempPath, configPath, true);
+
+                // Restrict to owner read/write only on POSIX. On Windows, ACLs are managed separately
+                // and File.SetUnixFileMode is not supported.
+                if (!OperatingSystem.IsWindows())
+                {
+                    try
+                    {
+                        System.IO.File.SetUnixFileMode(configPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                    }
+                    catch (Exception modeEx)
+                    {
+                        // Non-fatal: the file is still written. Log and continue.
+                        _logger.LogWarning(modeEx, "Failed to set 0600 permissions on {ConfigPath}", configPath);
+                    }
+                }
+
+                _logger.LogInformation("PostgreSQL credentials saved to {ConfigPath} for user {Username}", configPath, username);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to write credentials config file");
+                return StatusCode(500, new ErrorResponse
+                {
+                    Error = "Failed to save credentials file",
+                    StageKey = "initialization.databaseSetup.errors.saveFailed"
+                });
+            }
+        }
+        finally
+        {
+            _credentialsWriteLock.Release();
         }
 
         return Ok(new SetupCredentialsResponse
@@ -470,6 +485,8 @@ public class SetupController : ControllerBase
 
         var json = JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true });
 
+        // The same temp file as the credentials endpoint, so the same lock.
+        await _credentialsWriteLock.WaitAsync();
         try
         {
             var directory = Path.GetDirectoryName(configPath);
@@ -480,7 +497,7 @@ public class SetupController : ControllerBase
 
             var tempPath = configPath + ".tmp";
 
-            await WriteOwnerOnlyFileAsync(tempPath, json);
+            OwnerOnlyFile.Write(tempPath, json);
 
             System.IO.File.Move(tempPath, configPath, true);
 
@@ -508,6 +525,10 @@ public class SetupController : ControllerBase
                 Error = "Failed to save credentials file",
                 StageKey = "initialization.externalDb.errors.saveFailed"
             });
+        }
+        finally
+        {
+            _credentialsWriteLock.Release();
         }
 
         return Ok(new SetExternalDbCredentialsResponse
@@ -629,32 +650,5 @@ public class SetupController : ControllerBase
             };
 
         return null;
-    }
-
-    /// <summary>
-    /// Writes <paramref name="contents"/> to <paramref name="path"/> with owner-only (0600)
-    /// permissions applied BEFORE the bytes are written, so a plaintext password never has a
-    /// world-readable window on POSIX. On Windows UnixCreateMode is unsupported (throws), so we
-    /// fall back to a plain write there - ACLs are managed separately. Callers are expected to
-    /// File.Move this into place and re-apply SetUnixFileMode(0600) post-move as defense-in-depth.
-    /// </summary>
-    private static async Task WriteOwnerOnlyFileAsync(string path, string contents)
-    {
-        if (!OperatingSystem.IsWindows())
-        {
-            var tempStreamOptions = new FileStreamOptions
-            {
-                Mode = FileMode.Create,
-                Access = FileAccess.Write,
-                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
-            };
-            await using var tempStream = new FileStream(path, tempStreamOptions);
-            await using var tempWriter = new StreamWriter(tempStream);
-            await tempWriter.WriteAsync(contents);
-        }
-        else
-        {
-            await System.IO.File.WriteAllTextAsync(path, contents);
-        }
     }
 }

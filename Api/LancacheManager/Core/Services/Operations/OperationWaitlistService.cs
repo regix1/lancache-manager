@@ -383,6 +383,19 @@ public sealed class OperationWaitlistService : IOperationWaitlist
         }
     }
 
+    public async Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            return await section();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     /// <summary>
     /// The blocker comes from the live tracker rather than the conflict response: the response
     /// carries neither the blocker's name nor its target. A blocker that already left the tracker

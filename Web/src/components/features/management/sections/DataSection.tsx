@@ -15,6 +15,8 @@ import { TabPanel } from '@components/features/management/TabPanel';
 import { type AuthMode } from '@services/auth.service';
 import ApiService from '@services/api.service';
 import { APP_EVENTS } from '@utils/constants';
+import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { type ManagementSection } from '../ManagementNav';
 import DataImporter from '../data/DataImporter';
 
@@ -151,6 +153,9 @@ const DataSection: React.FC<DataSectionProps> = ({
   // Database Manager State
   const [loading, setLoading] = useState(false);
   const [showClearModal, setShowClearModal] = useState(false);
+  const showClearModalRef = useRef(showClearModal);
+  showClearModalRef.current = showClearModal;
+  const [clearError, setClearError] = useState<FailureAttempt | null>(null);
   const [selectedTables, setSelectedTables] = useState<string[]>([]);
   const [databaseManagementExpanded, setDatabaseManagementExpanded] = useState(false);
   useAccordionGroupItem('data-database-management', databaseManagementExpanded, () =>
@@ -325,6 +330,7 @@ const DataSection: React.FC<DataSectionProps> = ({
       return;
     }
 
+    setClearError(null);
     setShowClearModal(true);
   };
 
@@ -339,11 +345,11 @@ const DataSection: React.FC<DataSectionProps> = ({
     }
 
     setLoading(true);
-    setShowClearModal(false);
 
     try {
       const result = await ApiService.resetSelectedTables(selectedTables);
       if (result) {
+        setShowClearModal(false);
         // Wait-queue model: a waiting/deduplicated response means this click didn't start a new
         // reset - say so instead of the generic "reset started" message.
         if (result.status === 'alreadyRunning') {
@@ -361,7 +367,12 @@ const DataSection: React.FC<DataSectionProps> = ({
         }
       }
     } catch (err: unknown) {
-      onError(t('management.database.errors.failedToClear'), err);
+      console.error('Failed to clear selected tables:', err);
+      if (showClearModalRef.current) {
+        setClearError(failedAttempt(getErrorMessage(err)));
+      } else {
+        onError(t('management.database.errors.failedToClear'), err);
+      }
     } finally {
       setLoading(false);
       clearInProgressRef.current = false;
@@ -431,7 +442,7 @@ const DataSection: React.FC<DataSectionProps> = ({
             onToggle={() => setDatabaseManagementExpanded((prev) => !prev)}
           >
             {/* Select All / Deselect All */}
-            <div className="mb-4 pb-4 border-b border-themed-primary">
+            <div className="mb-4">
               <Checkbox
                 checked={selectedTables.length === tables.length}
                 onChange={handleSelectAll}
@@ -502,7 +513,7 @@ const DataSection: React.FC<DataSectionProps> = ({
             </div>
 
             {/* Action Button */}
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-4 border-t border-themed-primary">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div className="text-sm text-themed-secondary">
                 {selectedTables.length > 0
                   ? t('management.sections.data.selectedTables', { count: selectedTables.length })
@@ -510,9 +521,7 @@ const DataSection: React.FC<DataSectionProps> = ({
               </div>
               <Button
                 onClick={handleClearSelected}
-                disabled={
-                  loading || mockMode || authMode !== 'authenticated' || selectedTables.length === 0
-                }
+                disabled={mockMode || authMode !== 'authenticated' || selectedTables.length === 0}
                 loading={loading}
                 variant="filled"
                 color="destructive"
@@ -583,6 +592,16 @@ const DataSection: React.FC<DataSectionProps> = ({
             ].join(' ')}
           </p>
         </Alert>
+
+        {clearError !== null && (
+          <Alert
+            color="error"
+            title={t('management.database.errors.failedToClear')}
+            key={clearError.attempt}
+          >
+            {clearError.text}
+          </Alert>
+        )}
       </ConfirmationModal>
     </TabPanel>
   );

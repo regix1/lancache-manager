@@ -86,12 +86,82 @@ public sealed class KeptRemovalCachedRecordTests
             EndTimeUtc = DateTime.UtcNow.AddMinutes(-9)
         };
 
+    [LinuxFact]
+    public async Task ARemovalCanceledAfterItsFilesWentStillDeletesThePrefillCachedRecordAsync()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        await using (var seed = database.Factory.CreateDbContext())
+        {
+            seed.Downloads.Add(Row("xbox", "Halo", "alpha", xboxAppId: "9N1"));
+            seed.Downloads.Add(Row("epicgames", "Fortnite", "alpha", epicAppId: "fn-app"));
+            seed.PrefillCachedApps.AddRange(
+                new PrefillCachedApp { Platform = PrefillPlatform.Xbox, AppId = "9N1", AppName = "Halo", TotalBytes = 100 },
+                new PrefillCachedApp { Platform = PrefillPlatform.Epic, AppId = "fn-app", AppName = "Fortnite", TotalBytes = 100 });
+            await seed.SaveChangesAsync();
+        }
+        var root = Path.Combine(Path.GetTempPath(), "lm-kept-removal-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        using var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
+        try
+        {
+            var manager = Manager(database, root, processManager, ["alpha"]);
+            var removals = new (string Name, PrefillPlatform Platform, string AppId,
+                Func<CancellationTokenSource, Task<CacheManagementService.GameCacheRemovalReport>> Run)[]
+            {
+                ("named Xbox game Halo (9N1)", PrefillPlatform.Xbox, "9N1",
+                    cancel => manager.RemoveNamedGameFromCacheAsync("xbox", "Halo", "9N1", cancel.Token,
+                        CancelAtTheLastDatasourceEnd(cancel))),
+                ("Epic game Fortnite (fn-app)", PrefillPlatform.Epic, "fn-app",
+                    cancel => manager.RemoveEpicGameFromCacheAsync("Fortnite", "fn-app", cancel.Token,
+                        CancelAtTheLastDatasourceEnd(cancel)))
+            };
+            var wrong = new List<string>();
+            foreach (var (name, platform, appId, run) in removals)
+            {
+                using var cancel = new CancellationTokenSource();
+                try
+                {
+                    await run(cancel);
+                }
+                catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+                {
+                    // Started without an operation, the removal refreshes the disk summary on the caller's token
+                    // after the record delete; only the record is under test here.
+                }
+                Assert.True(cancel.IsCancellationRequested, $"{name}: the Cancel never landed, so the test proves nothing");
+                await using var check = database.Factory.CreateDbContext();
+                if (await check.PrefillCachedApps.AnyAsync(app => app.Platform == platform && app.AppId == appId))
+                    wrong.Add($"{name}: canceled after its files were removed, but its prefill Cached record stayed");
+            }
+
+            Assert.True(wrong.Count == 0,
+                "a removal canceled after its work was done kept the prefill Cached record of files it removed: "
+                + string.Join("; ", wrong));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // The removal reports each datasource's end with an empty stage key; with one datasource that is its last
+    // report before the removal's own cleanup.
+    private static Func<double, string, Dictionary<string, object?>?, int, long, Task> CancelAtTheLastDatasourceEnd(
+        CancellationTokenSource cancel) =>
+        (_, stageKey, _, _, _) =>
+        {
+            if (stageKey.Length == 0) cancel.Cancel();
+            return Task.CompletedTask;
+        };
+
     /// <summary>
-    /// The cache manager over the datasources alpha and beta in <paramref name="root"/>. Its named and Epic removers
+    /// The cache manager over the datasources alpha and beta in <paramref name="root"/>, or over
+    /// <paramref name="datasources"/> when given. Its named and Epic removers
     /// are one script: it writes one deleted file to the output file its arguments name, or fails when the cache
     /// folder it is handed is beta's.
     /// </summary>
-    private static CacheManagementService Manager(TestDatabase database, string root, ProcessManager processManager)
+    private static CacheManagementService Manager(TestDatabase database, string root, ProcessManager processManager,
+        string[]? datasources = null)
     {
         var pathResolver = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
         ((PathResolverProxy)(object)pathResolver).Root = root;
@@ -116,7 +186,7 @@ public sealed class KeptRemovalCachedRecordTests
         }
 
         var settings = new Dictionary<string, string?>();
-        foreach (var (name, index) in new[] { ("alpha", 0), ("beta", 1) })
+        foreach (var (name, index) in (datasources ?? ["alpha", "beta"]).Select((name, index) => (name, index)))
         {
             var cachePath = Path.Combine(root, name, "cache");
             var logPath = Path.Combine(root, name, "logs");

@@ -577,6 +577,10 @@ public partial class GameCacheDetectionService : IDisposable
             var fullScanReports = 0;
             var emptyIndexFullScanReports = 0;
             long unreadableCacheItems = 0;
+            // The walk totals of the datasources already scanned, so a later walk's live count
+            // continues from them instead of starting again at zero.
+            long earlierWalkFiles = 0;
+            long earlierWalkBytes = 0;
 
             // Each datasource is scanned by its own process, which sizes only the files under the
             // root it was given, and the per-identity merge below ADDS those figures. Two
@@ -659,7 +663,10 @@ public partial class GameCacheDetectionService : IDisposable
                         var scaledPercent = ClampMonotonic(
                             MapDatasourceScanPercent(progress.PercentComplete, datasourceIndex, datasources.Count));
                         var accepted = false;
-                        var progressContext = progress.Context == null ? null : new Dictionary<string, object?>(progress.Context);
+                        var progressContext = AddEarlierDatasourceWalks(
+                            progress.Context == null ? null : new Dictionary<string, object?>(progress.Context),
+                            earlierWalkFiles,
+                            earlierWalkBytes);
                         _operationTracker.UpdateProgress(operationId, scaledPercent, progress.StageKey ?? string.Empty, onProgress: operation =>
                         {
                             var metrics = (GameDetectionMetrics)operation.Metadata!;
@@ -756,6 +763,8 @@ public partial class GameCacheDetectionService : IDisposable
                 }
 
                 unreadableCacheItems += detectionResult.UnreadableCacheItems ?? 0;
+                earlierWalkFiles += detectionResult.ScannedFiles ?? 0;
+                earlierWalkBytes += detectionResult.ScannedBytes ?? 0;
 
                 // Aggregate games (deduplicate by SteamAppId)
                 // Progress range for game aggregation: from current progress to next datasource's base
@@ -1601,6 +1610,27 @@ public partial class GameCacheDetectionService : IDisposable
         return sliceStart + (clampedRust * sliceWidth / 100.0);
     }
 
+    /// <summary>
+    /// Each datasource's Rust process counts only its own cache walk, so a walk tick's
+    /// <c>filesScanned</c> and <c>gbScanned</c> get the totals of the datasources walked before it
+    /// added, read from their reports. <c>gbScanned</c> is rounded once from the exact
+    /// <c>bytesScanned</c>, since adding to the tick's rounded GB could show less at the next
+    /// datasource. A context without a walk count is returned unchanged.
+    /// </summary>
+    internal static Dictionary<string, object?>? AddEarlierDatasourceWalks(
+        Dictionary<string, object?>? context, long earlierFiles, long earlierBytes)
+    {
+        if (context == null || !context.TryGetValue("filesScanned", out _))
+        {
+            return context;
+        }
+
+        var bytes = earlierBytes + CorruptionDetectionService.ReadContextCount(context, "bytesScanned");
+        context["filesScanned"] = earlierFiles + CorruptionDetectionService.ReadContextCount(context, "filesScanned");
+        context["gbScanned"] = Math.Round(bytes / 1_073_741_824.0, 1);
+        return context;
+    }
+
     private class GameDetectionResult
     {
         [System.Text.Json.Serialization.JsonPropertyName("total_games_detected")]
@@ -1616,6 +1646,21 @@ public partial class GameCacheDetectionService : IDisposable
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("indexed_cache_files")]
         public long? IndexedCacheFiles { get; set; }
+
+        /// <summary>
+        /// Full-scan only (null for incremental reports): every file entry the Rust walk counted,
+        /// the end value of its live <c>filesScanned</c>. Unlike <see cref="IndexedCacheFiles"/>
+        /// it keeps files without an md5 name, so the count does not drop between datasources.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("scanned_files")]
+        public long? ScannedFiles { get; set; }
+
+        /// <summary>
+        /// Full-scan only (null for incremental reports): bytes of the files the Rust walk
+        /// indexed, the end value behind its live <c>gbScanned</c>.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("scanned_bytes")]
+        public long? ScannedBytes { get; set; }
 
         /// <summary>
         /// Full-scan only (null for incremental reports): cache folders or files the Rust walk

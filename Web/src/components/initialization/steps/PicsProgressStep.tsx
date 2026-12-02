@@ -3,10 +3,12 @@ import { useTranslation } from 'react-i18next';
 import { Database, CheckCircle } from 'lucide-react';
 import { Button } from '@components/ui/Button';
 import { ProgressBar } from '@components/ui/ProgressBar';
-import LoadingSpinner from '@components/common/LoadingSpinner';
 import { usePicsProgress } from '@contexts/usePicsProgress';
+import type { PicsProgress } from '@contexts/PicsProgressContext.types';
 import ApiService from '@services/api.service';
+import { ApiError } from '@services/apiError';
 import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 
 interface PicsProgressStepProps {
   onComplete: () => void;
@@ -20,7 +22,7 @@ export const PicsProgressStep: React.FC<PicsProgressStepProps> = ({
   onCancel
 }) => {
   const { t } = useTranslation();
-  const { progress } = usePicsProgress();
+  const { progress, dropProgressReads, refreshProgress } = usePicsProgress();
   const [isComplete, setIsComplete] = useState(false);
   // cancelInFlight tracks the local HTTP round-trip for cancelSteamKitRebuild().
   // This is intentionally separate from progress?.canceling (the server-ack state
@@ -29,16 +31,22 @@ export const PicsProgressStep: React.FC<PicsProgressStepProps> = ({
   // the server-ack→completion window. UniversalNotificationBar is NOT mounted during
   // onboarding, so this component owns its own cancel-button spinner lifecycle.
   const [cancelInFlight, setCancelInFlight] = useState(false);
-  // The start time the progress held when Retry was pressed, and why that press started nothing.
-  // Both belong to that failure only: the next run's Started event writes a new start time, which
-  // ends the wait even when that run fails at once and its start and end land in the same update,
-  // so no render ever sees it running.
+  const [cancelFailure, setCancelFailure] = useState<FailureAttempt | null>(null);
+  // The progress Retry was pressed on, whether the server started a run for it, and why that press
+  // started nothing. Both belong to that failure only. A read of the same run hands back a new
+  // object with the same start time and status, so until the server says it started one, only a
+  // change of those is a new run. Once it has, any newer progress is that run (its Started event,
+  // its other events or a read), which ends the wait even when that run fails at once with the same
+  // start time and its start and end land in the same update, so no render ever sees it running.
   const [retry, setRetry] = useState<{
-    startTime: string | undefined;
+    run: PicsProgress | null;
+    started: boolean;
     error: string | null;
   } | null>(null);
   // Moves on every Retry, so a press that fails the same way again is read out.
   const [retryAttempt, setRetryAttempt] = useState(0);
+  // Every Retry start request still out, so a cancel waits for each crawl those requests may start.
+  const retryStartRef = React.useRef<Set<Promise<void>>>(new Set());
   const completeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -49,22 +57,6 @@ export const PicsProgressStep: React.FC<PicsProgressStepProps> = ({
     };
   }, []);
 
-  const handleCancel = async () => {
-    try {
-      setCancelInFlight(true);
-      await ApiService.cancelSteamKitRebuild();
-      onCancel?.();
-    } catch (error: unknown) {
-      // UniversalNotificationBar is not mounted during onboarding (see class comment above), so
-      // there is no notification surface to route this through - proceed optimistically like the
-      // success path; the technical detail still goes to the console for diagnosis.
-      console.error('Failed to cancel PICS rebuild:', getErrorMessage(error));
-      onCancel?.();
-    } finally {
-      setCancelInFlight(false);
-    }
-  };
-
   // A failed crawl reports `failed` on its completion event and `error` on the progress poll. A
   // canceled one reports `canceled` on both, also when the cancel came from another window, and it
   // offers the same way back as a failed one.
@@ -74,27 +66,72 @@ export const PicsProgressStep: React.FC<PicsProgressStepProps> = ({
     (progress.status === 'failed' || progress.status === 'error');
   const isCanceled = !!progress && !progress.isProcessing && progress.status === 'canceled';
   const hasEnded = isFailed || isCanceled;
-  const shownRetry = retry !== null && progress?.startTime === retry.startTime ? retry : null;
+  const sameRun =
+    retry !== null &&
+    (retry.started
+      ? progress === retry.run
+      : progress?.startTime === retry.run?.startTime && progress?.status === retry.run?.status);
+  const shownRetry = sameRun ? retry : null;
   const retrying = shownRetry !== null && shownRetry.error === null;
+
+  const handleCancel = async () => {
+    if (cancelInFlight) return;
+    if (hasEnded && !retrying) {
+      onCancel?.();
+      return;
+    }
+    setCancelInFlight(true);
+    try {
+      // Until a Retry's start answers, the server may have no crawl yet and answer 404 for one that
+      // is about to start, so the cancel goes out once every start has answered. With none out it
+      // goes out in the click itself.
+      if (retryStartRef.current.size > 0) await Promise.all(retryStartRef.current);
+      await ApiService.cancelSteamKitRebuild();
+      onCancel?.();
+    } catch (error: unknown) {
+      // No crawl running: it already ended, which is what the cancel asked for.
+      if (error instanceof ApiError && error.status === 404) {
+        onCancel?.();
+        return;
+      }
+      console.error('Failed to cancel PICS rebuild:', getErrorMessage(error));
+      setCancelFailure(failedAttempt(getErrorMessage(error)));
+    } finally {
+      setCancelInFlight(false);
+    }
+  };
 
   const handleRetry = async () => {
     if (retrying) return;
-    const startTime = progress?.startTime;
-    setRetry({ startTime, error: null });
+    const run = progress;
+    // A read sent before this press can answer after the new crawl started, with the old failure.
+    dropProgressReads();
+    setRetry({ run, started: false, error: null });
     setRetryAttempt((attempt) => attempt + 1);
-    try {
-      const response = await ApiService.triggerSteamKitRebuild(false);
-      if (!response.started) {
-        setRetry({
-          startTime,
-          error: response.rebuildInProgress
-            ? t('initialization.depotInit.operationInProgress')
-            : t('initialization.depotInit.failedToGenerate')
-        });
+    const start = ApiService.triggerSteamKitRebuild(false).then(
+      (response) => {
+        if (response.started) {
+          // A cancel failure belonged to the crawl the new one replaces.
+          setCancelFailure(null);
+          setRetry({ run, started: true, error: null });
+        } else {
+          setRetry({
+            run,
+            started: false,
+            error: response.rebuildInProgress
+              ? t('initialization.depotInit.operationInProgress')
+              : t('initialization.depotInit.failedToGenerate')
+          });
+        }
+      },
+      (error: unknown) => {
+        setRetry({ run, started: false, error: getErrorMessage(error) });
       }
-    } catch (error: unknown) {
-      setRetry({ startTime, error: getErrorMessage(error) });
-    }
+    );
+    retryStartRef.current.add(start);
+    await start;
+    retryStartRef.current.delete(start);
+    await refreshProgress();
   };
 
   useEffect(() => {
@@ -264,18 +301,26 @@ export const PicsProgressStep: React.FC<PicsProgressStepProps> = ({
             {t('initialization.picsProgress.continue')}
           </Button>
         ) : onCancel ? (
-          <Button
-            variant="filled"
-            color="stop"
-            onClick={handleCancel}
-            disabled={cancelInFlight}
-            fullWidth
-          >
-            {cancelInFlight && <LoadingSpinner inline size="sm" className="mr-2" />}
-            {cancelInFlight
-              ? t('initialization.picsProgress.canceling')
-              : t('initialization.picsProgress.cancelUseGithub')}
-          </Button>
+          <>
+            <Button
+              variant="filled"
+              color="stop"
+              onClick={handleCancel}
+              loading={cancelInFlight}
+              fullWidth
+            >
+              {t('initialization.picsProgress.cancelUseGithub')}
+            </Button>
+            {cancelFailure && (
+              <p
+                key={cancelFailure.attempt}
+                className="text-sm text-themed-error text-center"
+                role="alert"
+              >
+                {cancelFailure.text}
+              </p>
+            )}
+          </>
         ) : null}
       </div>
     </div>

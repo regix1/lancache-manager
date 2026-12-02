@@ -242,7 +242,7 @@ public sealed class FirstAdminCreationTests : IDisposable
     /// <summary>
     /// Two people submitting the form at the same moment: exactly one account, and the other caller is
     /// answered 409 rather than 500. The names differ, so the unique username index would let both of
-    /// these through and IX_UserAccounts_IsMainAdmin (AppDbContext.cs:222-226) is what does not -
+    /// these through and IX_UserAccounts_IsMainAdmin (AppDbContext.OnModelCreating) is what does not -
     /// UserAccountConstraintTests.SecondMainAdmin_IsRefusedByTheStore is that index on its own. Which
     /// of the two refusals the loser gets, the read or the index, depends on how far it got before the
     /// winner committed; both are a clean 409, which is why this asserts the outcome rather than the
@@ -322,7 +322,7 @@ public sealed class FirstAdminCreationTests : IDisposable
     /// <summary>
     /// And an installation running with authentication off is left alone. It never creates an account,
     /// so the account count on its own would clear its sessions on every start, and the preferences
-    /// cascade off the session row (AppDbContext.cs:298-303) - the theme, the clock and the refresh
+    /// cascade off the session row (UserSession.Preferences in AppDbContext.OnModelCreating) - the theme, the clock and the refresh
     /// rate would go back to their defaults every restart.
     /// </summary>
     [Fact]
@@ -462,7 +462,7 @@ public sealed class FirstAdminCreationTests : IDisposable
     /// <summary>
     /// Puts the account in the table between the count that found none and the insert that runs into
     /// it, on the one connection both share. IX_UserAccounts_IsMainAdmin is what the insert then
-    /// breaks (AppDbContext.cs:222-226), which is the shape a request that lost the race sees.
+    /// breaks (AppDbContext.OnModelCreating), which is the shape a request that lost the race sees.
     /// </summary>
     private sealed class AccountArrivesDuringSave(DbContextOptions<AppDbContext> options) : SaveChangesInterceptor
     {

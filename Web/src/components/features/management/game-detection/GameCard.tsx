@@ -13,6 +13,7 @@ import Badge from '@components/ui/Badge';
 import { useIsEntityBusy } from '@hooks/useIsEntityBusy';
 import { getNginxReopenGate } from '@utils/nginxReopenAvailability';
 import { detectionGameKey } from '@utils/gameDetection';
+import { normalizeBannerService } from '@utils/gameBannerKey';
 import { formatServiceLabel, getServiceFilterKey } from '@utils/serviceDisplayName';
 
 interface GameCardProps {
@@ -84,16 +85,15 @@ const GameCard: React.FC<GameCardProps> = ({
     });
   }
 
-  // Xbox games arrive under `xbox` and `xboxlive`; the fold gives both the one Xbox badge.
-  const namedService = isNamed ? getServiceFilterKey(entity.service) : '';
+  // Blizzard, Riot and Xbox each arrive under several cache-domains names (`blizzard-eu`,
+  // `battlenet`, `riotgames`, `xboxlive`); the fold gives each name its service's one badge.
+  const namedService = isNamed ? normalizeBannerService(entity.service) : null;
 
-  // Service badge: Epic and Steam have dedicated styling; named (Blizzard/Riot and any future
-  // keyed service) get a per-service modifier when one exists, falling back to a neutral
-  // named modifier so they never masquerade as Steam.
-  const namedBadgeModifier =
-    namedService === 'blizzard' || namedService === 'riot' || namedService === 'xbox'
-      ? `game-card-service-badge--${namedService}`
-      : 'game-card-service-badge--named';
+  // Service badge: Epic and Steam have dedicated styling; Blizzard, Riot and Xbox get their own
+  // modifier, and any other named service the neutral one, so it never masquerades as Steam.
+  const namedBadgeModifier = namedService
+    ? `game-card-service-badge--${namedService}`
+    : 'game-card-service-badge--named';
   const serviceBadgeClass = isEpic
     ? 'themed-badge game-card-service-badge game-card-service-badge--epic'
     : isNamed
@@ -103,7 +103,7 @@ const GameCard: React.FC<GameCardProps> = ({
   const serviceBadgeLabel = isEpic
     ? t('management.gameDetection.serviceEpicGames')
     : isNamed
-      ? formatServiceLabel(namedService)
+      ? formatServiceLabel(namedService ?? getServiceFilterKey(entity.service))
       : t('management.gameDetection.serviceSteam');
 
   const isEvicted = game.is_evicted === true;

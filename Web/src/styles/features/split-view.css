@@ -54,12 +54,6 @@
   }
 }
 
-/* Lists and pickers keep a 12 px gutter for the 8 px scroll rail, so no row's fill runs under it. */
-.split-view-list-scroll > .csb-viewport,
-.clientgroup-ip-picker .csb-viewport {
-  padding-right: 0.75rem;
-}
-
 /* Painted above the pane below it, which is a positioned scroll root, so the back button's 44px
    touch overlay reaches into the pane head's top padding instead of being covered by it. */
 .split-view-back {
@@ -119,6 +113,12 @@
     flex: 1 1 auto;
     min-height: 0;
   }
+}
+
+/* The pane's own padding keeps its text clear of the rail, and its Save bar runs to the edge on
+   purpose, so the detail scroller takes no rail gutter at any width. */
+.split-view-detail-scroll > .csb-viewport {
+  padding-right: 0;
 }
 
 /* ---- List rows ---- */
@@ -302,6 +302,15 @@ li:has(> .list-row-check) {
   }
 }
 
+/* A word that is still loading: a bar drawn inside the element that will hold the word, so that
+   element keeps the line height its text will have and nothing around it moves when it lands. */
+.text-skeleton {
+  display: inline-block;
+  height: 0.75em;
+  vertical-align: middle;
+  border-radius: var(--theme-border-radius-sm);
+}
+
 .split-view-list-foot {
   display: flex;
 }
@@ -462,22 +471,6 @@ li:has(> .list-row-check) {
     height: 2.75rem;
   }
 
-  /* HelpPopover takes no class for its small button, so the help trigger gets the
-     .pointer-target-44 overlay here. */
-  .split-view-card .help-popover-trigger {
-    position: relative;
-  }
-
-  .split-view-card .help-popover-trigger::before {
-    content: '';
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: 44px;
-    height: 44px;
-    transform: translate(-50%, -50%);
-  }
-
   /* A header text button beside the row menu takes the rest of the header's width. */
   .pane-head .mgmt-row__actions:has(.pane-btn) {
     flex: 1 1 100%;
@@ -544,6 +537,12 @@ li:has(> .list-row-check) {
   margin-bottom: -1rem;
 }
 
+/* Whatever focus or a scroll brings into view stops 6rem above the pane's foot, clear of the bar
+   (77px tall on a phone). At rest, with the page at its top, a row can still sit under the bar. */
+.pane-body:has(> .save-bar:last-child) :not(.save-bar, .save-bar *) {
+  scroll-margin-bottom: 6rem;
+}
+
 @media (min-width: 1024px) {
   .save-bar {
     padding-inline: 1.5rem;
@@ -566,6 +565,52 @@ li:has(> .list-row-check) {
   .split-view-detail-scroll > .csb-viewport {
     overflow-x: clip;
     overflow-y: visible;
+  }
+
+  /* A short pane's card reaches down to the page's foot, so it and its Save bar end as far above
+     the footer as a long pane's do. Each box from main down to the pane body is a column that
+     grows into the room; only a page whose split card shows a pane takes these rules. A session
+     pane sits in one more box, kept hidden while its reads run, so that box joins the chain once
+     it shows. */
+  main:has(.split-view[data-phone-view='detail']),
+  main :has(.split-view[data-phone-view='detail']),
+  .split-view[data-phone-view='detail'],
+  .split-view[data-phone-view='detail'] > .split-view-detail,
+  .split-view[data-phone-view='detail'] .split-view-detail-scroll,
+  .split-view[data-phone-view='detail'] .split-view-detail-scroll > .csb-viewport,
+  .split-view[data-phone-view='detail'] .split-view-detail-scroll > .csb-viewport > *,
+  .split-view[data-phone-view='detail']
+    .split-view-detail-scroll
+    > .csb-viewport
+    > *
+    > .session-pane:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+  }
+
+  main :has(.split-view[data-phone-view='detail']),
+  .split-view[data-phone-view='detail'],
+  .split-view[data-phone-view='detail'] > .split-view-detail,
+  .split-view[data-phone-view='detail'] .split-view-detail-scroll,
+  .split-view[data-phone-view='detail'] .split-view-detail-scroll > .csb-viewport,
+  .split-view[data-phone-view='detail'] .split-view-detail-scroll > .csb-viewport > *,
+  .split-view[data-phone-view='detail'] .split-view-detail-scroll > .csb-viewport > * > .pane-body,
+  .split-view[data-phone-view='detail']
+    .split-view-detail-scroll
+    > .csb-viewport
+    > *
+    > .session-pane:not([hidden]),
+  .split-view[data-phone-view='detail']
+    .split-view-detail-scroll
+    > .csb-viewport
+    > *
+    > .session-pane
+    > .pane-body {
+    flex: 1 0 auto;
+  }
+
+  .split-view[data-phone-view='detail'] .pane-body > .save-bar:last-child {
+    margin-top: auto;
   }
 }
 

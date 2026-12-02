@@ -110,6 +110,9 @@ public class StartPrefillRequest
     public bool Force { get; set; }
     public List<string>? OperatingSystems { get; set; }
     public int? MaxConcurrency { get; set; }
+
+    /// <summary>The Steam download mode, <c>full</c> or <c>incremental</c>; null runs in the stored mode.</summary>
+    public string? Mode { get; set; }
 }
 
 #endregion
@@ -165,6 +168,25 @@ public class SetPrefillDefaultsRequest
 {
     public List<string>? OperatingSystems { get; set; }
     public string? MaxConcurrency { get; set; }
+
+    /// <summary>The Steam download mode, <c>full</c> or <c>incremental</c>; null leaves it unchanged.</summary>
+    public string? Mode { get; set; }
+}
+
+/// <summary>The Steam download modes a prefill takes, checked where a request names one.</summary>
+internal static class PrefillDownloadMode
+{
+    /// <summary>Refuses a mode other than <c>full</c> or <c>incremental</c>; null names no mode.</summary>
+    internal static void RefuseUnknown(string? mode)
+    {
+        if (mode is not (null or "full" or "incremental"))
+        {
+            throw new LancacheManager.Middleware.ValidationException("The download mode must be Full or Incremental.")
+            {
+                StageKey = "errors.prefill.modeUnknown"
+            };
+        }
+    }
 }
 
 #endregion
@@ -208,6 +230,13 @@ public class CacheSliceSizeRequest
 public class SetRefreshRateRequest
 {
     public string RefreshRate { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The saving window's id for this save, copied into the push the save sends so that window can tell
+    /// its own announcement from another writer's.
+    /// </summary>
+    [StringLength(64, ErrorMessage = "SaveId cannot exceed 64 characters")]
+    public string? SaveId { get; set; }
 }
 
 public class GuestRefreshRateLockRequest
@@ -255,6 +284,11 @@ public class UpdateStatsExclusionsRequest
     /// Mode-aware exclusion rules (hide or exclude). Preferred over <see cref="Ips"/>.
     /// </summary>
     public List<ClientExclusionRule>? Rules { get; set; }
+
+    /// <summary>
+    /// The version of the exclusions the sender last read, so a save over a newer change can be refused.
+    /// </summary>
+    public string? Version { get; set; }
 }
 
 public class UpdateEvictionSettingsRequest
@@ -283,7 +317,7 @@ public class ThemePreferenceRequest
 /// <summary>
 /// The username and password submitted when an account's password is set. Bound as the request body
 /// so that AccountCredentialsRequestValidator runs against it: ValidationFilter resolves the
-/// validator from the runtime type of the action argument (ValidationFilter.cs:23), so an endpoint
+/// validator from the runtime type of the action argument (ValidationFilter.OnActionExecutionAsync), so an endpoint
 /// that binds its own request type gets no password rules.
 /// </summary>
 public class AccountCredentialsRequest

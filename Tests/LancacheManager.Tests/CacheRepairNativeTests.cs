@@ -629,6 +629,8 @@ public sealed class CacheRepairNativeTests
                 new InvalidOperationException("The native repair fixture does not start work through the queue."));
         }
 
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct) => section();
+
         public Task<OperationConflictResponse?> StartUnlessBusyAsync(
             OperationType type,
             ConflictScope scope,

@@ -1,7 +1,7 @@
 import React from 'react';
 
 interface PaneHeaderProps {
-  title: string;
+  title: React.ReactNode;
   /** The first line reads as the summary, the rest as muted detail. Empty renders no line block. */
   lines: React.ReactNode[];
   actions?: React.ReactNode;

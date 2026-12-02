@@ -101,8 +101,8 @@ test('SSO over plain HTTP is blocked only for the services that need HTTPS there
   );
   assert.ok(accessSource.includes('if (busy || modeBlocked) return;'));
   assert.ok(accessSource.includes('if (busy || testBlocked) return;'));
-  assert.ok(accessSource.includes('disabled={busy || testBlocked || !apiKey.trim()}'));
-  assert.ok(accessSource.includes('disabled={busy || modeBlocked || !apiKey.trim()}'));
+  assert.ok(accessSource.includes('disabled={testBlocked || !apiKey.trim()}'));
+  assert.ok(accessSource.includes('disabled={modeBlocked || !apiKey.trim()}'));
   assert.ok(!accessSource.includes("group.id === 'sso' && !https"));
   assert.ok(
     accessSource.includes("t('accessSetup.ssoRequiresHttps', { name: serviceLabel(kind) })")

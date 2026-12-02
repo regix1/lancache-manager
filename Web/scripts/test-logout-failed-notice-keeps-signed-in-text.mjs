@@ -18,24 +18,21 @@ const FAILED = [
   { answer: '504 from a proxy', respond: () => bareAnswer(504) }
 ];
 
-/** The notices one sign-out raises in `language` when its request gets `respond`. */
+/** The notices one sign-out builds in `language` when its request gets `respond`. */
 const noticesAfterFailedSignOut = async (language, respond) => {
   const raised = [];
-  globalThis.window = {
-    dispatchEvent: (event) => {
-      raised.push(event.detail);
-      return true;
-    }
-  };
   globalThis.fetch = async () => respond();
   const originalError = console.error;
   console.error = () => undefined;
   try {
     const authService = await loadAuthService(language);
-    assert.equal(await authService.logout(), 'unchanged');
+    const result = await authService.logout();
+    assert.equal(result.outcome, 'unchanged');
+    if (result.message !== null) {
+      raised.push({ type: 'error', message: result.message });
+    }
   } finally {
     console.error = originalError;
-    delete globalThis.window;
     delete globalThis.fetch;
   }
   return raised;

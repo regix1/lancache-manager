@@ -23,6 +23,9 @@ public class PrefillCacheService
     private readonly ILogger<PrefillCacheService> _logger;
     // Bounds the background mapping loops to one pooled connection while an import holds the advisory lock.
     private readonly SemaphoreSlim _depotMappingLoopGate = new(1, 1);
+    // The upgrade stamped evictions from before it with the database clock, which can run ahead of the app clock
+    // that stamps a record, so an eviction proves a record gone only when it is later by more than this.
+    private static readonly TimeSpan _evictionClockMargin = TimeSpan.FromMinutes(1);
 
     public PrefillCacheService(
         IDbContextFactory<AppDbContext> contextFactory,
@@ -37,29 +40,30 @@ public class PrefillCacheService
     /// This is called when prefill records a cached depot, capturing mappings that PICS may not provide.
     /// Returns true when it inserted the mapping or made it the depot's owner; throws when the write fails.
     /// </summary>
-    internal async Task<bool> EnsureDepotMappingExistsAsync(AppDbContext context, long appId, long depotId, string? appName)
+    internal async Task<bool> EnsureDepotMappingExistsAsync(
+        AppDbContext context, long appId, long depotId, string? appName, CancellationToken cancellationToken = default)
     {
         var execution = context.Database.CreateExecutionStrategy();
-        return await execution.ExecuteAsync(async () =>
+        return await execution.ExecuteAsync(async attemptToken =>
         {
             // A retried attempt must not save an entity a failed attempt left in the Added state.
             context.ChangeTracker.Clear();
             var relational = context.Database.IsRelational();
             // A restore inside a GitHub import runs in the import's transaction, so its rows commit with it.
             await using var transaction = relational && context.Database.CurrentTransaction == null
-                ? await context.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted)
+                ? await context.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, attemptToken)
                 : null;
             if (relational)
             {
                 // The PICS import takes this key too before it reads or writes any mapping row, so a
                 // prefill insert queues behind the import instead of deadlocking on its row locks.
                 await context.Database.TakeAdvisoryLockAsync(
-                    $"SELECT pg_advisory_xact_lock({DepotOwnerLockKey})", CancellationToken.None);
+                    $"SELECT pg_advisory_xact_lock({DepotOwnerLockKey})", attemptToken);
             }
 
             var depotMappings = await context.SteamDepotMappings
                 .Where(m => m.DepotId == depotId)
-                .ToListAsync();
+                .ToListAsync(attemptToken);
             var existingMapping = depotMappings.FirstOrDefault(m => m.AppId == appId);
 
             if (existingMapping != null)
@@ -97,10 +101,10 @@ public class PrefillCacheService
 
                 if (changed)
                 {
-                    await context.SaveChangesAsync();
+                    await context.SaveChangesAsync(attemptToken);
                     _logger.LogDebug("Updated depot mapping for {DepotId} -> {AppName}", depotId, appName);
                 }
-                if (transaction != null) await transaction.CommitAsync();
+                if (transaction != null) await transaction.CommitAsync(attemptToken);
                 return promoted;
             }
 
@@ -116,12 +120,12 @@ public class PrefillCacheService
             };
 
             context.SteamDepotMappings.Add(mapping);
-            await context.SaveChangesAsync();
-            if (transaction != null) await transaction.CommitAsync();
+            await context.SaveChangesAsync(attemptToken);
+            if (transaction != null) await transaction.CommitAsync(attemptToken);
             _logger.LogInformation("Created depot mapping from prefill: depot {DepotId} -> app {AppId} ({AppName})",
                 depotId, appId, appName);
             return true;
-        });
+        }, cancellationToken);
     }
 
     /// <summary>
@@ -157,9 +161,10 @@ public class PrefillCacheService
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                await EnsureDepotMappingExistsAsync(context, depot.AppId, depot.DepotId, depot.AppName);
+                await EnsureDepotMappingExistsAsync(context, depot.AppId, depot.DepotId, depot.AppName, cancellationToken);
             }
-            catch (Exception ex)
+            // A cancel while a row waits for the mapping key ends the restore instead of counting a failed row.
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "Failed to update depot mapping for depot {DepotId} app {AppId}", depot.DepotId, depot.AppId);
                 failed++;
@@ -236,7 +241,7 @@ public class PrefillCacheService
         if (appId is <= 0 or > uint.MaxValue || totalBytes < 0 || depots is not { Count: > 0 })
             return false;
         // The steam prefill daemon still sends "App {appId}" for an app it has no name for
-        // (steam-prefill-daemon DownloadHandler.cs:219), so that exact form is no name.
+        // (steam-prefill-daemon DownloadHandler.AttemptDownloadAsync), so that exact form is no name.
         if (appName == $"App {appId}") appName = null;
 
         var accepted = new List<DepotManifestProgressInfo>();
@@ -418,10 +423,12 @@ public class PrefillCacheService
         var existing = await context.PrefillCachedApps
             .FirstOrDefaultAsync(a => a.Platform == platform && a.AppId == appId);
         var app = existing ?? new PrefillCachedApp { Platform = platform, AppId = appId };
-        var changed = existing == null || !StringComparer.Ordinal.Equals(existing.CacheRevision, cacheRevision);
+        // A blank revision names no revision, so the record stores none.
+        var revision = string.IsNullOrWhiteSpace(cacheRevision) ? null : cacheRevision;
+        var changed = existing == null || !StringComparer.Ordinal.Equals(existing.CacheRevision, revision);
         app.CachedAtUtc = DateTime.UtcNow;
         app.TotalBytes = totalBytes;
-        app.CacheRevision = cacheRevision;
+        app.CacheRevision = revision;
         if (!string.IsNullOrWhiteSpace(appName)) app.AppName = appName;
         if (!string.IsNullOrWhiteSpace(cachedBy)) app.CachedBy = cachedBy;
         if (existing == null) context.PrefillCachedApps.Add(app);
@@ -477,7 +484,7 @@ public class PrefillCacheService
         var battleNet = PrefillPlatform.BattleNet.ToService();
         var riot = PrefillPlatform.Riot.ToService();
         return context.PrefillCachedApps.Where(a => downloads.Any(d =>
-            (!evictedAfterRecorded || (d.IsEvicted && d.EvictedAtUtc > a.CachedAtUtc))
+            (!evictedAfterRecorded || (d.IsEvicted && d.EvictedAtUtc > a.CachedAtUtc + _evictionClockMargin))
             && ((a.Platform == PrefillPlatform.Steam && d.Service == steam && d.SteamAppId.ToString() == a.AppId)
             || (a.Platform == PrefillPlatform.Epic && d.Service == epic
                 && !string.IsNullOrWhiteSpace(d.EpicAppId) && d.EpicAppId == a.AppId)
@@ -515,7 +522,7 @@ public class PrefillCacheService
         return context.PrefillCachedDepots.Where(depot =>
             !context.Downloads.Any(d => d.Service == steam && d.SteamAppId == depot.AppId && !d.IsEvicted)
             && context.Downloads.Any(d => d.Service == steam && d.SteamAppId == depot.AppId
-                && d.IsEvicted && d.EvictedAtUtc > depot.CachedAtUtc));
+                && d.IsEvicted && d.EvictedAtUtc > depot.CachedAtUtc + _evictionClockMargin));
     }
 
     /// <summary>

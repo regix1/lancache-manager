@@ -4,6 +4,7 @@ import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import { compileToUrl, compileTree, moduleUrl } from './transpile-module.mjs';
+import { USERS, sessionRow } from './users-page.mjs';
 
 /**
  * The Users page draws what the server will do. A guest session with no refresh-rate lock of its own
@@ -16,7 +17,6 @@ import { compileToUrl, compileTree, moduleUrl } from './transpile-module.mjs';
  * `test-session-preference-rows-save-and-refresh-lock.mjs` and `test-user-role-hides-install-controls.mjs`.
  */
 
-const USERS = 'src/components/features/user/UserTab.tsx';
 const PREFERENCES_SECTION = 'user.panes.sections.prefs';
 const CREATE_ACCOUNT = 'user.accounts.actions.create';
 const USE_DEFAULT = 'actions.useDefault';
@@ -70,23 +70,6 @@ const handlerHub = () => {
     isConnected: true
   };
 };
-
-/** A session row as the sessions list sends it. */
-const sessionRow = (changes) => ({
-  accountDeleted: false,
-  ipAddress: '192.168.1.20',
-  userAgent: null,
-  createdAt: '2026-11-15T08:00:00Z',
-  lastSeenAt: '2026-11-15T09:00:00Z',
-  expiresAt: '2026-11-15T20:00:00Z',
-  isExpired: false,
-  isRevoked: false,
-  isCurrentSession: false,
-  isSharedSession: false,
-  signedOut: false,
-  ...Object.fromEntries(PREFILL_SERVICES.map((service) => [service.sessionEnabledField, false])),
-  ...changes
-});
 
 /** A stored preferences row as the server sends it, with every admin-only column empty. */
 const storedRow = (changes = {}) => ({

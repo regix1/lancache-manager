@@ -240,7 +240,7 @@ public sealed class RepeatedMissCorruptionEvidenceResponse
 
     public static RepeatedMissCorruptionEvidenceResponse From(RepeatedMissCorruptionEvidence evidence) => new()
     {
-        RawUrl = evidence.RawUrl,
+        RawUrl = CandidateObservationResponse.WithoutQuery(evidence.RawUrl),
         NormalizedUri = evidence.NormalizedUri,
         ObservedRange = ByteRangeResponse.From(evidence.ObservedRange),
         CacheSlice = ByteRangeResponse.From(evidence.CacheSlice),
@@ -340,9 +340,15 @@ public sealed class CandidateObservationResponse
     public string? RawRange { get; set; }
     public long BytesServed { get; set; }
 
+    /// <summary>
+    /// The URL as the browser gets it: CDN request queries carry account tokens, so they stay
+    /// server-side with the stored evidence, which keeps the full URL for exact log-line removal.
+    /// </summary>
+    internal static string WithoutQuery(string rawUrl) => rawUrl.Split('?', 2)[0];
+
     public static CandidateObservationResponse From(CandidateObservation observation) => new()
     {
-        RawUrl = observation.RawUrl,
+        RawUrl = WithoutQuery(observation.RawUrl),
         Timestamp = observation.Timestamp,
         ClientIp = observation.ClientIp,
         Method = observation.Method,

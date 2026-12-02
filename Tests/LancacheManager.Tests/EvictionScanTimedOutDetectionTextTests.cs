@@ -21,7 +21,7 @@ public sealed class EvictionScanTimedOutDetectionTextTests
     [Fact]
     public async Task AScanWhoseDetectionTimedOutDoesNotPrintTheTimeoutKeyAsItsErrorAsync()
     {
-        // The detection-phase harness is private to CacheScanDetectionPhaseTests.cs:4745, so it is
+        // The detection-phase harness is private to CacheScanDetectionPhaseTests.PhaseContext, so it is
         // driven here through reflection rather than copied.
         var phaseType = typeof(CacheScanDetectionPhaseTests).GetNestedType("PhaseContext", BindingFlags.NonPublic)!;
         using var phaseContext = (IDisposable)Activator.CreateInstance(phaseType)!;
@@ -47,8 +47,8 @@ public sealed class EvictionScanTimedOutDetectionTextTests
         var phase = (Task)Call("RunPhaseAsync", scanId, CancellationToken.None)!;
         var detection = await tracker.WaitForOperationAsync(OperationType.GameDetection);
 
-        // The detection ends the way GameCacheDetectionService.cs:1076-1079 and its finalize at
-        // :1149-1158 end one that timed out.
+        // The detection ends the way the timeout branch of GameCacheDetectionService.RunDetectionAsync and
+        // its FinalizeDetectionAsync end one that timed out.
         var metrics = (GameDetectionMetrics)detection.Metadata!;
         metrics.CompletionStageKey = TimedOutKey;
         metrics.CompletionContext = new Dictionary<string, object?> { ["errorDetail"] = TimedOutKey };
@@ -62,7 +62,8 @@ public sealed class EvictionScanTimedOutDetectionTextTests
         var context = progress.Context ?? new Dictionary<string, object?>();
 
         // The browser prints this value inside "Game cache detection failed: {{errorDetail}}"
-        // (detailMessageFormatters.ts:37-43), as the server's own warning does (UnifiedOperationTracker.cs:1168-1176).
+        // (detectionErrorDetail in detailMessageFormatters.ts), as the server's own warning does
+        // (UnifiedOperationTracker.ReadWarnings).
         var printed = context.GetValueOrDefault("detectionError") as string;
         Assert.False(
             printed is not null && LocaleKeys.TranslatedInBothLocales(printed),

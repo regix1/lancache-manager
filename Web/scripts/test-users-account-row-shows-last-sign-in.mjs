@@ -201,14 +201,14 @@ const signOutNewAccount = (answers) => {
   };
 };
 
-// The live events the server sends for the sign-in: the session it made (AuthController.cs:411)
-// and the preferences the new browser stores (UserPreferencesController.cs:102).
+// The live events the server sends for the sign-in: the session it made (AuthController.LoginAsync)
+// and the preferences the new browser stores (UserPreferencesController.UpdateUserPreferences).
 const signInEvents = {
   sessionCreated: ['UserSessionCreated', { sessionId: newSessionId, sessionType: 'user' }],
   preferencesStored: ['UserPreferencesUpdated', { sessionId: newSessionId, preferences }]
 };
 
-// The live event the server sends for the sign-out (AuthController.cs:772).
+// The live event the server sends for the sign-out (AuthController.LogoutAsync).
 const signOutEvent = ['UserSessionRevoked', { sessionId: newSessionId, sessionType: 'user' }];
 
 /** Sends `events` over the hub and waits for the page's next read of the session list. */

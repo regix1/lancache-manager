@@ -106,27 +106,39 @@ public class LiveLogMonitorService : ScheduledBackgroundService
         // Initialize per-source watermarks for each datasource
         foreach (var ds in datasources)
         {
-            // Validate log directory exists before monitoring
-            if (!Directory.Exists(ds.LogPath))
+            // Validate log directory exists before monitoring. The folder check, the listing and the sizes are one
+            // read of the log mount, which waits no longer than the mount answers. Null: no log directory.
+            var initialSizes = await LogMount.AskAsync<List<(string FilePath, long Size)>?>(() =>
             {
-                _logger.LogWarning("Datasource '{Name}': Log directory does not exist at '{LogPath}', skipping monitoring for this datasource", ds.Name, ds.LogPath);
-            }
-            else
-            {
+                if (!Directory.Exists(ds.LogPath))
+                {
+                    return null;
+                }
+
                 ds.RefreshLogSources();
+                var sizes = new List<(string FilePath, long Size)>();
                 foreach (var filePath in ds.LogFilePaths)
                 {
-                    long size;
                     try
                     {
-                        size = new FileInfo(filePath).Length;
+                        sizes.Add((filePath, new FileInfo(filePath).Length));
                     }
                     catch (IOException)
                     {
                         // logrotate renamed or removed the file since the listing; the main loop reads its
                         // size on its first tick, and the seed below still counts the whole series.
-                        continue;
                     }
+                }
+                return sizes;
+            }, ds.LogPath, stoppingToken);
+            if (initialSizes is null)
+            {
+                _logger.LogWarning("Datasource '{Name}': Log directory does not exist at '{LogPath}', skipping monitoring for this datasource", ds.Name, ds.LogPath);
+            }
+            else
+            {
+                foreach (var (filePath, size) in initialSizes)
+                {
                     _lastFileSizes[WatermarkKey(ds.Name, Path.GetFileName(filePath))] = size;
                     _logger.LogInformation("Datasource '{Name}': Initial {Stem} size: {Size:N0} bytes",
                         ds.Name, Path.GetFileName(filePath), size);
@@ -209,7 +221,7 @@ public class LiveLogMonitorService : ScheduledBackgroundService
         foreach (var ds in datasources)
         {
             if (!ds.Enabled) continue;
-            await ProcessDatasourceAsync(ds);
+            await ProcessDatasourceAsync(ds, stoppingToken);
         }
     }
 
@@ -273,7 +285,7 @@ public class LiveLogMonitorService : ScheduledBackgroundService
         return false;
     }
 
-    private async Task ProcessDatasourceAsync(ResolvedDatasource datasource)
+    private async Task ProcessDatasourceAsync(ResolvedDatasource datasource, CancellationToken cancellationToken)
     {
         // Skip if already processing
         if (_isProcessing)
@@ -281,7 +293,8 @@ public class LiveLogMonitorService : ScheduledBackgroundService
             return;
         }
 
-        if (!CheckDatasourceSources(datasource))
+        // The listing waits no longer than the log mount answers, so a stalled mount ends the run.
+        if (!await LogMount.AskAsync(() => CheckDatasourceSources(datasource), datasource.LogPath, cancellationToken))
         {
             return;
         }
@@ -304,14 +317,15 @@ public class LiveLogMonitorService : ScheduledBackgroundService
             // A shrunken current file means a rename rotation happened: its whole new
             // content is pending. Growth on ANY source triggers one processing pass.
             long sizeIncrease = 0;
-            var currentSizes = new Dictionary<string, long>();
-            foreach (var filePath in datasource.LogFilePaths)
+            // The sizes are read in one wait on the log mount.
+            var currentSizes = await LogMount.AskAsync(
+                () => datasource.LogFilePaths.ToDictionary(
+                    filePath => WatermarkKey(datasource.Name, Path.GetFileName(filePath)),
+                    filePath => new FileInfo(filePath).Length),
+                datasource.LogPath,
+                cancellationToken);
+            foreach (var (key, currentFileSize) in currentSizes)
             {
-                var stem = Path.GetFileName(filePath);
-                var key = WatermarkKey(datasource.Name, stem);
-                var currentFileSize = new FileInfo(filePath).Length;
-                currentSizes[key] = currentFileSize;
-
                 var lastFileSize = _lastFileSizes.GetValueOrDefault(key, 0);
                 sizeIncrease += currentFileSize >= lastFileSize
                     ? currentFileSize - lastFileSize

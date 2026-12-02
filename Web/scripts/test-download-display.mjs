@@ -155,6 +155,40 @@ test('service options keep every service, fold aliases once, and never add a div
   }
 });
 
+test('every Blizzard service name, a region suffix included, is Blizzard and no other is', () => {
+  for (const service of ['blizzard', 'Blizzard', 'blizzard-eu', 'battlenet', 'battle.net']) {
+    assert.equal(serviceNames.isBlizzardService(service), true, service);
+  }
+  for (const service of ['steam', 'riot', 'wsus', 'epicgames', 'xboxlive']) {
+    assert.equal(serviceNames.isBlizzardService(service), false, service);
+  }
+});
+
+test('every Blizzard check of the normal view draws a blizzard-eu group as Blizzard', () => {
+  const normalViewPath = 'src/components/features/downloads/NormalView.tsx';
+  const normalView = parseSource(normalViewPath, typescript.ScriptKind.TSX);
+  const initializers = [];
+  const visit = (node) => {
+    if (
+      typescript.isVariableDeclaration(node) &&
+      node.name.getText(normalView) === 'isBlizzard' &&
+      node.initializer !== undefined
+    ) {
+      initializers.push(node.initializer.getText(normalView));
+    }
+    typescript.forEachChild(node, visit);
+  };
+  visit(normalView);
+  assert.equal(initializers.length, 3, 'the normal view has three Blizzard checks');
+  for (const initializer of initializers) {
+    const isBlizzard = bindLifted(`() => (${initializer})`, {
+      serviceLower: 'blizzard-eu',
+      isBlizzardService: serviceNames.isBlizzardService
+    })();
+    assert.equal(isBlizzard, true, initializer);
+  }
+});
+
 test('hide-small-files storage keeps current and legacy semantics', () => {
   const load = (entries) =>
     bindLifted(loadHideSmallFilesSource, {
@@ -282,7 +316,7 @@ test('single-download grouping changes only the visible title', () => {
   const before = structuredClone(source);
   const group = downloadGrouping.toGroup(source);
 
-  assert.equal(group.name, 'wsus');
+  assert.equal(group.name, 'Wsus');
   assert.equal(group.service, 'wsus');
   assert.equal(group.hasRealGameName, false);
   assert.deepEqual(group.downloadIds, [71]);
@@ -316,7 +350,8 @@ test('DownloadsTab conversion corrects ordinary titles and preserves special bra
   const toDownloadGroupSource = liftHookCallback(DOWNLOADS_TAB, 'useCallback', 'let name: string');
   const toDownloadGroup = bindLifted(toDownloadGroupSource, {
     t: translate,
-    getServiceDisplayName: serviceNames.getServiceDisplayName,
+    formatDownloadTitle: serviceNames.formatDownloadTitle,
+    formatServiceLabel: serviceNames.formatServiceLabel,
     getServiceFilterKey: serviceNames.getServiceFilterKey,
     getGameDisplayName: liveNames.getGameDisplayName
   });
@@ -338,7 +373,7 @@ test('DownloadsTab conversion corrects ordinary titles and preserves special bra
     isPartiallyEvicted: false,
     hasRealGameName: false
   };
-  assert.equal(toDownloadGroup(baseRow, []).name, 'wsus');
+  assert.equal(toDownloadGroup(baseRow, []).name, 'Wsus');
   assert.equal(toDownloadGroup({ ...baseRow, id: 'unknown-other' }, []).name, 'Unknown/Other');
   assert.equal(
     toDownloadGroup({ ...baseRow, id: 'service-wsus', appName: 'wsus' }, []).name,
@@ -385,7 +420,8 @@ test('dashboard title expressions execute the shared decision for active, recent
       {
         game,
         getLiveGameDisplayName: liveNames.getLiveGameDisplayName,
-        getServiceDisplayName: serviceNames.getServiceDisplayName,
+        formatServiceLabel: serviceNames.formatServiceLabel,
+        formatDownloadTitle: serviceNames.formatDownloadTitle,
         t: translate
       },
       'getLiveGameDisplayName'
@@ -397,7 +433,7 @@ test('dashboard title expressions execute the shared decision for active, recent
       service: 'wsus',
       depotId: 0
     }),
-    'wsus'
+    'Wsus'
   );
 
   // A game whose title is its service's label keeps that title when the tracker resolved it.
@@ -428,10 +464,10 @@ test('dashboard title expressions execute the shared decision for active, recent
     item: singleItem,
     t: translate,
     getGameDisplayName: liveNames.getGameDisplayName,
-    getServiceDisplayName: serviceNames.getServiceDisplayName,
-    formatServiceLabel: serviceNames.formatServiceLabel
+    formatServiceLabel: serviceNames.formatServiceLabel,
+    formatDownloadTitle: serviceNames.formatDownloadTitle
   });
-  assert.equal(singleDisplay.name, 'wsus');
+  assert.equal(singleDisplay.name, 'Wsus');
 
   const groupedDisplay = runInitializer(recentSource, 'display', {
     isGroup: true,
@@ -448,11 +484,11 @@ test('dashboard title expressions execute the shared decision for active, recent
     },
     t: translate,
     getGameDisplayName: liveNames.getGameDisplayName,
-    getServiceDisplayName: serviceNames.getServiceDisplayName,
     formatServiceLabel: serviceNames.formatServiceLabel,
+    formatDownloadTitle: serviceNames.formatDownloadTitle,
     downloadGameKey: gameDetection.downloadGameKey
   });
-  assert.equal(groupedDisplay.name, 'wsus');
+  assert.equal(groupedDisplay.name, 'Wsus');
 });
 
 test('Retro rendered, alt, and measurement expressions produce the same title', () => {
@@ -463,13 +499,14 @@ test('Retro rendered, alt, and measurement expressions produce the same title', 
   const bindings = {
     data: { gameName: 'Windows Update', service: 'wsus' },
     getGameDisplayName: liveNames.getGameDisplayName,
-    getServiceDisplayName: serviceNames.getServiceDisplayName,
+    formatDownloadTitle: serviceNames.formatDownloadTitle,
+    formatServiceLabel: serviceNames.formatServiceLabel,
     t: translate
   };
   const title = runInitializer(rowSource, 'title', bindings, 'getGameDisplayName');
   const imageTitle = runInitializer(rowSource, 'imageTitle', bindings, 'getGameDisplayName');
-  assert.equal(title, 'wsus');
-  assert.equal(imageTitle, 'wsus');
+  assert.equal(title, 'Wsus');
+  assert.equal(imageTitle, 'Wsus');
 
   const altUses = [];
   const visit = (node) => {

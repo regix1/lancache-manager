@@ -1,10 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CheckCircle2, XCircle, AlertTriangle, Wifi, Info, ChevronDown } from 'lucide-react';
+import { CheckCircle2, XCircle, AlertTriangle, Info, ChevronDown } from 'lucide-react';
 import { Alert } from '../../ui/Alert';
 import { Button } from '../../ui/Button';
-import { Card } from '../../ui/Card';
 import { CollapsibleRegion } from '../../ui/CollapsibleRegion';
+import { HelpPopover } from '../../ui/HelpPopover';
 import type { NetworkDiagnostics } from '@services/api.service';
 
 interface NetworkStatusSectionProps {
@@ -74,7 +74,6 @@ function hasIpv6Resolution(result: NetworkDiagnostics['dnsResults'][number]) {
 
 export function NetworkStatusSection({ diagnostics }: NetworkStatusSectionProps) {
   const { t } = useTranslation();
-  const [isExpanded, setIsExpanded] = useState(false);
 
   // With host networking, public DNS IPs are expected - prefill daemon detects lancache via localhost/gateway
   const hasPublicDnsWithHostNetworking =
@@ -111,11 +110,11 @@ export function NetworkStatusSection({ diagnostics }: NetworkStatusSectionProps)
   // Show info state (not warning) when public DNS but host networking is in use
   const showInfoState = hasPublicDnsWithHostNetworking && !hasRealIssue;
 
-  const statusBoxClass = hasRealIssue
-    ? 'prefill-network-status-box--warning'
+  const statusTone = hasRealIssue
+    ? 'warning'
     : checksNotRun || dnsStopped || showInfoState
-      ? 'prefill-network-status-box--info'
-      : 'prefill-network-status-box--success';
+      ? 'info'
+      : 'running';
 
   // When the shared locator auto-detected (and heartbeat-verified) a cache the user did not configure
   // by hand, report the source positively instead of the generic "resolution failed" warning.
@@ -131,45 +130,22 @@ export function NetworkStatusSection({ diagnostics }: NetworkStatusSectionProps)
           ? t('prefill.network.lancacheSourceEnvFile')
           : t('prefill.network.lancacheSourceDetected');
 
+  // One status line for the page header; the checks behind it open from its help button.
   return (
-    <Card padding="md">
-      <div className="space-y-3">
-        {/* Clickable Header */}
-        <button
-          onClick={() => setIsExpanded(!isExpanded)}
-          className="flex items-center gap-3 w-full p-2 min-h-[44px] text-left rounded-lg transition-[background-color] duration-150 hover:bg-[var(--theme-bg-hover)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border-focus)]"
-        >
-          <div
-            className={`w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0 ${statusBoxClass}`}
-          >
-            <Wifi className="h-5 w-5 prefill-network-status-icon" />
-          </div>
-          <div className="flex-1 min-w-0">
-            <p className="font-medium text-themed-primary">{t('prefill.network.title')}</p>
-            <p className="text-sm text-themed-muted">
-              {hasRealIssue
-                ? t('prefill.network.issuesDetected')
-                : checksNotRun
-                  ? t('prefill.network.notTested')
-                  : dnsStopped
-                    ? t('prefill.network.checksDidNotFinish')
-                    : showInfoState
-                      ? t('prefill.network.hostNetworking')
-                      : t('prefill.network.allChecksPassed')}
-            </p>
-          </div>
-          <ChevronDown
-            className={`h-5 w-5 text-themed-muted transition-transform duration-200 flex-shrink-0 ${
-              isExpanded ? 'rotate-180' : ''
-            }`}
-          />
-        </button>
-
-        {/* Collapsible Status Items */}
-        <CollapsibleRegion
-          open={isExpanded}
-          contentClassName="space-y-3 pt-2 border-t border-themed-secondary"
-        >
+    <div className="flex items-center gap-2 text-sm text-themed-muted">
+      <span className={`status-dot ${statusTone}`} aria-hidden="true" />
+      {hasRealIssue
+        ? t('prefill.network.issuesDetected')
+        : checksNotRun
+          ? t('prefill.network.notTested')
+          : dnsStopped
+            ? t('prefill.network.checksDidNotFinish')
+            : showInfoState
+              ? t('prefill.network.hostNetworking')
+              : t('prefill.network.allChecksPassed')}
+      <HelpPopover aria-label={t('prefill.network.title')} width={400}>
+        <div className="space-y-3">
+          <p className="font-medium text-themed-primary">{t('prefill.network.title')}</p>
           {/* Cache Routing */}
           <div className="well-surface prefill-network-well">
             <p className="caps-label prefill-network-well-title">
@@ -309,7 +285,7 @@ export function NetworkStatusSection({ diagnostics }: NetworkStatusSectionProps)
           {/* DNS Resolution */}
           <div className="well-surface prefill-network-well">
             <p className="caps-label prefill-network-well-title">{t('prefill.network.groupDns')}</p>
-            <div className="divided-list">
+            <div className="flex flex-col gap-3">
               {diagnostics.dnsResults.map((result, index) => {
                 const isPrimaryDomain = result.domain === primaryDomain;
                 // For secondary domains, show info style if primary domain is configured
@@ -318,7 +294,7 @@ export function NetworkStatusSection({ diagnostics }: NetworkStatusSectionProps)
                   diagnostics.useHostNetworking || (!isPrimaryDomain && hasPrimaryConfigured);
 
                 return (
-                  <div key={index} className="space-y-1 py-1.5 first:pt-0 last:pb-0">
+                  <div key={index} className="space-y-1">
                     {/* Domain row */}
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-2 min-w-0">
@@ -396,8 +372,8 @@ export function NetworkStatusSection({ diagnostics }: NetworkStatusSectionProps)
               hasDnsFailure &&
               !diagnostics.useHostNetworking && <NetworkTroubleshooting />}
           </div>
-        </CollapsibleRegion>
-      </div>
-    </Card>
+        </div>
+      </HelpPopover>
+    </div>
   );
 }

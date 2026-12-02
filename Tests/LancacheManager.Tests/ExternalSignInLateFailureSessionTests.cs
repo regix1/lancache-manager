@@ -11,7 +11,6 @@ using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace LancacheManager.Tests;
@@ -22,7 +21,7 @@ namespace LancacheManager.Tests;
 /// the session it held. A setup whose sessions-the-mode-refuses step fails still drops the cached handler options of the
 /// login it saved, so the next sign-in uses that login.
 /// </summary>
-// The first sign-in retires the shared session, which is process-wide (SessionService.cs:44).
+// The first sign-in retires the shared session, which is process-wide (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class ExternalSignInLateFailureSessionTests : IDisposable
 {
@@ -44,7 +43,7 @@ public sealed class ExternalSignInLateFailureSessionTests : IDisposable
             access.Apply(ExternalSignInDatabaseOutageTests.SetupRequest(kind, clientId: $"{kind}-client"), null);
             var pending = Assert.IsType<OidcSettings>(access.GetLoginSettings(loginId, setup: true));
             var setup = await ExternalSignInDatabaseOutageTests.CallbackAsync(kind, access,
-                SignIns(access, database.Factory, state, notifications),
+                ExternalSignInLateCleanupFailurePageTests.SignIns(access, database.Factory, state, notifications),
                 ExternalSignInDatabaseOutageTests.Transaction(loginId, pending.Revision, setup: true), app, cookie: null);
             var cookie = setup.Response.Headers.SetCookie.ToString().Split(';')[0];
             var heldHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(cookie[(cookie.IndexOf('=') + 1)..])));
@@ -58,7 +57,7 @@ public sealed class ExternalSignInLateFailureSessionTests : IDisposable
                     entry.State == EntityState.Modified && entry.Entity.Id == heldId && entry.Entity.IsRevoked),
                 reading: _ => false);
             var (callback, thrown) = await ExternalSignInDatabaseOutageTests.CallbackCatchingAsync(kind, access,
-                SignIns(access, ExternalSignInLateCleanupFailurePageTests.Failing(database, refusal), state, notifications),
+                ExternalSignInLateCleanupFailurePageTests.SignIns(access, ExternalSignInLateCleanupFailurePageTests.Failing(database, refusal), state, notifications),
                 ExternalSignInDatabaseOutageTests.Transaction(loginId, active.Revision, setup: false), app, cookie);
 
             await using var check = await database.Factory.CreateDbContextAsync();
@@ -133,7 +132,7 @@ public sealed class ExternalSignInLateFailureSessionTests : IDisposable
                     entry.State == EntityState.Modified && entry.Entity.Id == refused.Id && entry.Entity.IsRevoked),
                 reading: _ => false);
             var (callback, thrown) = await ExternalSignInDatabaseOutageTests.CallbackCatchingAsync(kind, access,
-                SignIns(access, ExternalSignInLateCleanupFailurePageTests.Failing(database, refusal), state, notifications),
+                ExternalSignInLateCleanupFailurePageTests.SignIns(access, ExternalSignInLateCleanupFailurePageTests.Failing(database, refusal), state, notifications),
                 ExternalSignInDatabaseOutageTests.Transaction(loginId, pending.Revision, setup: true), app, cookie: null, oauth, oidc);
 
             await using var check = await database.Factory.CreateDbContextAsync();
@@ -165,16 +164,6 @@ public sealed class ExternalSignInLateFailureSessionTests : IDisposable
 
         Assert.True(wrong.Count == 0, string.Join("; ", wrong));
     }
-
-    private static ExternalSignInService SignIns(AccessService access, IDbContextFactory<AppDbContext> contexts,
-        StateService state, ISignalRNotificationService notifications)
-        => new(
-            access,
-            contexts,
-            new SessionService(contexts, apiKeyService: null!, NullLogger<SessionService>.Instance, state, notifications,
-                new ConfigurationBuilder().Build()),
-            notifications,
-            NullLogger<ExternalSignInService>.Instance);
 
     public void Dispose()
     {

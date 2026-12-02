@@ -70,13 +70,17 @@ public sealed class ContentPathCheckService : IContentPathCheckService
             // Refresh each datasource's sources so the bare-metal logs/ -> logs/http descent is
             // resolved, then scan the RESOLVED log directory (not the legacy access.log path): the
             // Rust scan reuses the shared discovery to read both the monolithic and per-service
-            // sources under it.
-            var logDirectories = datasources
-                .Select(datasource =>
+            // sources under it. Each listing waits no longer than the log mount answers.
+            var resolved = new List<string>();
+            foreach (var datasource in datasources)
+            {
+                resolved.Add(await LogMount.AskAsync(() =>
                 {
                     datasource.RefreshLogSources();
                     return datasource.LogPath;
-                })
+                }, datasource.LogPath, cancellationToken));
+            }
+            var logDirectories = resolved
                 .Where(directory => !string.IsNullOrWhiteSpace(directory))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();

@@ -153,13 +153,13 @@ public sealed class ForceStoppedRemovalRequestWaitsTests
     }
 
     /// <summary>A removal's work: it waits for <see cref="Release"/> and does not see the stop.</summary>
-    private sealed class HeldWork
+    internal sealed class HeldWork
     {
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private sealed record RemovalKind(
+    internal sealed record RemovalKind(
         OperationType Type, string Label, string TargetKind, string TargetKey, string TargetName, CacheRepairTarget Target,
         string StartedEvent, string ProgressEvent, string CompleteEvent);
 
@@ -167,7 +167,7 @@ public sealed class ForceStoppedRemovalRequestWaitsTests
     /// Starts a removal through the runner the controllers use, with the real repair calls of
     /// <see cref="CacheManagementService"/>; only the deleting work is the test's.
     /// </summary>
-    private sealed class Removals(ForceStoppedOwnerHost host)
+    internal sealed class Removals(ForceStoppedOwnerHost host)
     {
         public static readonly RemovalKind GameRemoval = new(
             OperationType.GameRemoval, $"Game Removal ({Game})", "steam", AppId.ToString(), Game,

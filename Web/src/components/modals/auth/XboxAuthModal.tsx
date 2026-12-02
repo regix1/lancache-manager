@@ -318,7 +318,8 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
                 variant="filled"
                 color="primary"
                 onClick={handleSubmit}
-                disabled={shown.canAuthenticate === false || shown.loading || isSubmitting}
+                loading={shown.loading || isSubmitting}
+                disabled={shown.canAuthenticate === false}
                 className="min-h-[44px] sm:min-h-10"
               >
                 {t('modals.xboxAuth.actions.continue')}

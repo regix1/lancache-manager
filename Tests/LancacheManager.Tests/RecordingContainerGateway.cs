@@ -672,8 +672,6 @@ internal sealed class FakeReconnectDaemonClient : IDaemonClient
         => throw new NotSupportedException();
     public Task ProvideCredentialAsync(CredentialChallenge challenge, string credential, CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
-    public Task<CredentialChallenge?> GetAutoLoginChallengeAsync(string sessionId, CancellationToken cancellationToken = default)
-        => throw new NotSupportedException();
     public Task<bool> ProvideAutoLoginAsync(string sessionId, string username, string refreshToken, CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
     public Task<bool> ProvideEpicAutoLoginAsync(string sessionId, string refreshToken, CancellationToken cancellationToken = default)
@@ -694,8 +692,6 @@ internal sealed class FakeReconnectDaemonClient : IDaemonClient
         return SelectionHandler is null ? throw new NotSupportedException() : SelectionHandler(appIds, cancellationToken);
     }
     public Task<ClearCacheResult> ClearCacheAsync(CancellationToken cancellationToken = default)
-        => throw new NotSupportedException();
-    public Task<ClearCacheResult> GetCacheInfoAsync(CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
     public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
@@ -979,7 +975,7 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
         }
 
         // The daemons announce the ended sign-in before they answer an acknowledged cancel-login
-        // (epic-prefill-daemon SocketCommandInterface.cs:607 before :609); a refused cancel announces nothing.
+        // (epic-prefill-daemon SocketCommandInterface.HandleCancelLoginAsync); a refused cancel announces nothing.
         if (CancelAcknowledged && !LoginFinished)
         {
             await DaemonEventDispatch.InvokeAllAsync(OnStatusUpdate, new DaemonStatus
@@ -1008,8 +1004,6 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
         => throw new NotSupportedException();
     public Task ProvideCredentialAsync(CredentialChallenge challenge, string credential, CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
-    public Task<CredentialChallenge?> GetAutoLoginChallengeAsync(string sessionId, CancellationToken cancellationToken = default)
-        => throw new NotSupportedException();
     public Task<bool> ProvideAutoLoginAsync(string sessionId, string username, string refreshToken, CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
     public Task<bool> ProvideEpicAutoLoginAsync(string sessionId, string refreshToken, CancellationToken cancellationToken = default)
@@ -1029,8 +1023,6 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
         List<CachedDepotInput>? cachedDepots = null, CancellationToken cancellationToken = default)
         => PrefillHandler is null ? throw new NotSupportedException() : PrefillHandler(cancellationToken);
     public Task<ClearCacheResult> ClearCacheAsync(CancellationToken cancellationToken = default)
-        => throw new NotSupportedException();
-    public Task<ClearCacheResult> GetCacheInfoAsync(CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
     public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
@@ -1066,11 +1058,6 @@ internal abstract class TestDaemonClientBase : IDaemonClient
     public Task ProvideCredentialAsync(
         CredentialChallenge challenge,
         string credential,
-        CancellationToken cancellationToken = default)
-        => throw new NotSupportedException();
-
-    public Task<CredentialChallenge?> GetAutoLoginChallengeAsync(
-        string sessionId,
         CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
 
@@ -1119,9 +1106,6 @@ internal abstract class TestDaemonClientBase : IDaemonClient
         => throw new NotSupportedException();
 
     public Task<ClearCacheResult> ClearCacheAsync(CancellationToken cancellationToken = default)
-        => throw new NotSupportedException();
-
-    public Task<ClearCacheResult> GetCacheInfoAsync(CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
 
     public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(

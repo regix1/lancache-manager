@@ -74,6 +74,7 @@ const StatusCheckSection: React.FC = () => {
   // round-trip if a sweep really is in flight, so seeding from a possibly-stale cache would
   // only risk a phantom scan-replay on reopen (and a stuck one if that GET fails).
   const [isRunning, setIsRunning] = useState(false);
+  const [canceling, setCanceling] = useState(false);
   const [progress, setProgress] = useState<StatusCheckProgressEvent | null>(null);
   const [runError, setRunError] = useState<StatusCheckRunError | null>(null);
   const [problemsOnly, setProblemsOnly] = useState(false);
@@ -89,6 +90,8 @@ const StatusCheckSection: React.FC = () => {
   // Starts empty rather than from the cached status: that sweep may have ended while the page was
   // closed, and its id would then hide the ending of the next sweep. The mount read sets it.
   const currentOperationRef = useRef<string | null>(null);
+  // The run a cancel was sent for; a second click on that run sends nothing.
+  const canceledOperationRef = useRef<string | null>(null);
   const lastFinishedOperationRef = useRef<string | null>(null);
   const finishedOperationIdsRef = useRef<Set<string>>(new Set());
   // Counts the newer states the page applied (a run, a completion, a domain reload, a mode change).
@@ -107,6 +110,14 @@ const StatusCheckSection: React.FC = () => {
     } catch (error) {
       setReloadError(getErrorMessage(error));
     }
+  }, []);
+
+  // The canceled run itself keeps Cancel busy until its result arrives; any other run, or no
+  // argument (the shown run ended), ends the cancel.
+  const clearCancel = useCallback((operationId?: string | null) => {
+    if (operationId === canceledOperationRef.current) return;
+    canceledOperationRef.current = null;
+    setCanceling(false);
   }, []);
 
   const loadAll = useCallback(
@@ -140,6 +151,7 @@ const StatusCheckSection: React.FC = () => {
           setStatus(statusResult.value);
           setIsRunning(statusResult.value.isRunning);
           currentOperationRef.current = statusResult.value.operationId;
+          clearCancel(statusResult.value.operationId);
         }
         setStatusError(null);
       } else if (!isAbortError(statusResult.reason)) {
@@ -152,7 +164,7 @@ const StatusCheckSection: React.FC = () => {
       }
       setIsLoading(false);
     },
-    [mockMode]
+    [mockMode, clearCancel]
   );
 
   useEffect(() => {
@@ -175,6 +187,7 @@ const StatusCheckSection: React.FC = () => {
     const handleProgress = (event: StatusCheckProgressEvent): void => {
       if (finishedOperationIdsRef.current.has(event.operationId)) return;
       currentOperationRef.current = event.operationId;
+      clearCancel(event.operationId);
       setIsRunning(true);
       setProgress(event);
     };
@@ -216,11 +229,12 @@ const StatusCheckSection: React.FC = () => {
       off('StatusCheckComplete', handleComplete);
       off('CacheDomainsRefreshed', handleDomainsRefreshed);
     };
-  }, [on, off, reloadDomains]);
+  }, [on, off, reloadDomains, clearCancel]);
 
   // A reconnect can swallow the completion event of a sweep that finished while
   // the socket was down - resync from the server whenever the connection returns.
   useReconnectRefetch(isConnected, loadAll);
+  useReconnectRefetch(!isRunning, clearCancel);
 
   const handleRun = useCallback(async () => {
     const finishedAtClick = lastFinishedOperationRef.current;
@@ -231,6 +245,7 @@ const StatusCheckSection: React.FC = () => {
       if (finishedOperationIdsRef.current.has(run.operationId)) return;
       setRunError(null);
       currentOperationRef.current = run.operationId;
+      clearCancel(run.operationId);
       setIsRunning(true);
       setProgress(null);
     } catch (error) {
@@ -249,6 +264,7 @@ const StatusCheckSection: React.FC = () => {
         setStatus(current);
         setIsRunning(current.isRunning);
         currentOperationRef.current = current.operationId;
+        clearCancel(current.operationId);
         // The other sweep ended while this request was out, and its completion drew its own ending.
         if (conflict && !current.isRunning && lastFinishedOperationRef.current !== finishedAtClick)
           return;
@@ -259,7 +275,40 @@ const StatusCheckSection: React.FC = () => {
         setRunError({ stageKey: `${keys}.sweepFailed`, error });
       }
     }
-  }, []);
+  }, [clearCancel]);
+
+  const handleCancel = useCallback(async () => {
+    const operationId = currentOperationRef.current;
+    if (!operationId || canceledOperationRef.current === operationId) return;
+    canceledOperationRef.current = operationId;
+    setCanceling(true);
+    // The answer ends only this run's cancel: a newer run canceled meanwhile keeps its own.
+    const endCancel = (): void => {
+      if (canceledOperationRef.current === operationId) clearCancel();
+    };
+    try {
+      const result = await ApiService.cancelOperation(operationId);
+      // The run had already ended, so no canceled result follows: read its outcome instead.
+      if (result.alreadyFinished === true) {
+        endCancel();
+        void loadAll();
+      }
+    } catch (error) {
+      endCancel();
+      // The tracker no longer holds the run, so it has ended: read its outcome, as above.
+      if (error instanceof ApiError && error.status === 404) {
+        void loadAll();
+        return;
+      }
+      // A canceled result that already arrived stays on screen.
+      if (
+        !finishedOperationIdsRef.current.has(operationId) &&
+        currentOperationRef.current === operationId
+      ) {
+        setRunError({ stageKey: 'common.notifications.cancelOperationFailed', error });
+      }
+    }
+  }, [clearCancel, loadAll]);
 
   const resolverMode: StatusCheckResolverMode = status?.resolverMode ?? 'auto';
 
@@ -440,6 +489,8 @@ const StatusCheckSection: React.FC = () => {
             ribbonInteractive={!isRunning && sortedServices.length > 0}
             onRibbonSegmentClick={handleRibbonSegmentClick}
             onRun={() => void handleRun()}
+            canceling={canceling}
+            onCancel={() => void handleCancel()}
             resolverControl={resolverControl}
           />
         </section>

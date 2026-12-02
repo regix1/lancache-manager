@@ -10,7 +10,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Logging.Abstractions;
-using Npgsql;
 using Xunit.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -340,6 +339,49 @@ public class NamedGameKeyTests
             await context.CachedGameDetections.Select(row => row.Service + "/" + row.GameName).ToListAsync());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EvictedRemoval_KeepsTheLogLinesOfAUrlAStillCachedGameOfTheServiceAlsoRequestedAsync(bool bulk)
+    {
+        await using var run = await EvictionRun.CreateAsync();
+        var evicted = Row("blizzard", "Overwatch 2", "pro", bytes: 100, isEvicted: true);
+        var cached = Row("blizzard", "World of Warcraft", "wow", bytes: 100);
+        await SeedWithLogEntriesAsync(run.Database, evicted, cached);
+        await using (var seed = run.Database.Factory.CreateDbContext())
+        {
+            // Both games requested one archive file, which stays on disk for the cached game.
+            seed.LogEntries.AddRange(new[] { evicted, cached }.Select(download => new LogEntryRecord
+            {
+                Timestamp = DateTime.UtcNow,
+                ClientIp = download.ClientIp,
+                Service = download.Service,
+                Method = "GET",
+                Url = "/blizzard/shared/index",
+                StatusCode = 200,
+                Datasource = download.Datasource,
+                DownloadId = download.Id
+            }));
+            await seed.SaveChangesAsync();
+        }
+
+        var removalId = bulk
+            ? await run.Scan.StartBulkEvictionRemovalAsync(CancellationToken.None)
+            : await run.Scan.StartScopedEvictionRemovalAsync(
+                EvictionScope.Named,
+                "blizzard",
+                resolvedGameName: "Overwatch 2",
+                resolvedGameAppId: "0",
+                CancellationToken.None,
+                namedGameName: "Overwatch 2",
+                namedGameKey: "pro");
+
+        Assert.Equal(OperationStatus.Completed, (await run.WaitForCompletedRepairAsync(removalId)).Outcome);
+        var purged = Assert.Single(run.PurgeRuns).Input;
+        Assert.Contains("/blizzard/Overwatch 2/pro", purged, StringComparison.Ordinal);
+        Assert.DoesNotContain("/blizzard/shared/index", purged, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task RestoredEvictedRemoval_SelectsByTheStoredKeyAsync()
     {
@@ -582,18 +624,7 @@ public class NamedGameKeyTests
     public async Task Upgrade_GivesAnOldNamedRowTheOneKeyOfItsDownloadsAndClearsATwoEditionRowAsync()
     {
         await using var fixture = await TestDatabase.CreateAsync();
-        await using var existing = new AppDbContext(fixture.Options);
-        // A scratch database, as the other migration tests use: CREATE DATABASE waits for a checkpoint.
-        var connection = new NpgsqlConnectionStringBuilder(existing.Database.GetConnectionString())
-        {
-            Database = $"lancache_migration_tests_{Guid.NewGuid():N}",
-            SearchPath = "public",
-            Pooling = false,
-            CommandTimeout = 120
-        };
-        await using var context = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
-            .UseNpgsql(connection.ConnectionString, options =>
-                options.EnableRetryOnFailure(3, TimeSpan.FromSeconds(5), null)).Options);
+        await using var context = new AppDbContext(fixture.ScratchOptions());
         try
         {
             await context.GetService<IMigrator>().MigrateAsync("20261117082023_AddDownloadsEvictedAtUtc");
@@ -635,7 +666,7 @@ public class NamedGameKeyTests
     public async Task Upgrade_KeysANamedDownloadFromItsNameOrClearsTheNameForTheMappingAsync()
     {
         await using var fixture = await TestDatabase.CreateAsync();
-        var options = ScratchDatabaseOptions(fixture);
+        var options = fixture.ScratchOptions();
         await using var context = new AppDbContext(options);
         try
         {
@@ -710,7 +741,7 @@ public class NamedGameKeyTests
     public async Task Upgrade_CountsOnlyTheNamedRowsItClearsAsync()
     {
         await using var fixture = await TestDatabase.CreateAsync();
-        await using var context = new AppDbContext(ScratchDatabaseOptions(fixture));
+        await using var context = new AppDbContext(fixture.ScratchOptions());
         try
         {
             await context.GetService<IMigrator>().MigrateAsync("20261117081936_AddPrefillAddressProbes");
@@ -790,23 +821,6 @@ public class NamedGameKeyTests
         "'Call of Duty: Vanguard', 'Crash Bandicoot 4', 'Tony Hawk''s Pro Skater 3 + 4', 'Avowed', 'DOOM: The Dark Ages', " +
         "'The Outer Worlds 2', 'Sea of Thieves', 'The Witcher 3: Wild Hunt — Remastered', 'Cyberpunk 2077', " +
         "'Battle.net (shared)'";
-
-    /// <summary>Options on a scratch database of its own, as the other migration tests use: CREATE DATABASE waits for a checkpoint.</summary>
-    private static DbContextOptions<AppDbContext> ScratchDatabaseOptions(TestDatabase fixture)
-    {
-        using var existing = new AppDbContext(fixture.Options);
-        var connection = new NpgsqlConnectionStringBuilder(existing.Database.GetConnectionString())
-        {
-            Database = $"lancache_migration_tests_{Guid.NewGuid():N}",
-            SearchPath = "public",
-            Pooling = false,
-            CommandTimeout = 120
-        };
-        return new DbContextOptionsBuilder<AppDbContext>()
-            .UseNpgsql(connection.ConnectionString, npgsql =>
-                npgsql.EnableRetryOnFailure(3, TimeSpan.FromSeconds(5), null))
-            .Options;
-    }
 
     private static async Task<List<DownloadKeys>> ReadDownloadKeysAsync(AppDbContext context) =>
         await context.Downloads
@@ -970,7 +984,7 @@ public class NamedGameKeyTests
     /// The eviction removal fixture of <see cref="CacheScanDetectionPhaseTests"/> with one datasource,
     /// reached by reflection because it is private there.
     /// </summary>
-    private sealed class EvictionRun : IAsyncDisposable
+    internal sealed class EvictionRun : IAsyncDisposable
     {
         private static readonly Type RunType = typeof(CacheScanDetectionPhaseTests)
             .GetNestedType("RepairRun", BindingFlags.NonPublic)!;
@@ -1004,6 +1018,23 @@ public class NamedGameKeyTests
 
         public Task<OperationRepair> WaitForCompletedRepairAsync(Guid operationId) =>
             (Task<OperationRepair>)RunType.GetMethod("WaitForCompletedRepairAsync")!.Invoke(_run, [operationId])!;
+
+        /// <summary>The startup recovery's save of an Evicted Items row for a game it found without one.</summary>
+        public async Task SaveRecoveredRowAsync(long steamAppId)
+        {
+            await using var save = Database.Factory.CreateDbContext();
+            var savedAt = DateTime.UtcNow;
+            save.CachedGameDetections.Add(new CachedGameDetection
+            {
+                SteamAppId = steamAppId,
+                GameName = "Dota 2",
+                Service = "steam",
+                IsEvicted = true,
+                LastDetectedUtc = savedAt,
+                CreatedAtUtc = savedAt
+            });
+            await save.SaveChangesAsync();
+        }
 
         public ValueTask DisposeAsync() => _run.DisposeAsync();
 

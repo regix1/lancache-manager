@@ -20,7 +20,7 @@ namespace LancacheManager.Tests;
 /// account wipe, at the wipe's accounts broadcast, so the callback can run between the wipe and the mode save. The
 /// setup is the one of ExternalSignInAfterSignInOffTests.cs.
 /// </summary>
-// Ending every session touches the process-wide shared session (SessionService.cs:45).
+// Ending every session touches the process-wide shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class ExternalSignInDuringSignInOffSwitchTests
 {
@@ -68,7 +68,7 @@ public sealed class ExternalSignInDuringSignInOffSwitchTests
 
             async Task<ExternalSignInResult?> CallbackAsync()
             {
-                // The callback re-reads the login and compares only its revision (GitHubEvents.cs:113-121).
+                // The callback re-reads the login and compares only its revision (GitHubEvents.TicketReceived).
                 var current = installation.Access.GetLoginSettings("github", setup: false) ?? started;
                 try
                 {
@@ -81,7 +81,7 @@ public sealed class ExternalSignInDuringSignInOffSwitchTests
                 }
                 catch (ValidationException)
                 {
-                    // The callbacks turn this refusal into the sign-in-expired redirect (OidcEvents.cs:141).
+                    // The callbacks turn this refusal into the sign-in-expired redirect (OidcEvents.CompleteSignInAsync, GitHubEvents.TicketReceived).
                     return null;
                 }
             }

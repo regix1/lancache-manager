@@ -15,6 +15,11 @@ pub const MANAGER_PROBE_USER_AGENT: &str = "lancache-manager-status-check";
 /// LancacheIpResolver.
 pub const PREFILL_RUN_USER_AGENT_PREFIX: &str = "lancache-prefill-run/";
 
+/// User-Agent prefix of every CDN request the Battle.net prefill daemon sends; the TACT product
+/// code it fetches follows it. Several products share one CDN path, so this names the product.
+/// Must stay in sync with ProductUserAgentPrefix in the Battle.net daemon's CdnRequestManager.
+pub const BATTLENET_PRODUCT_USER_AGENT_PREFIX: &str = "lancache-prefill-battlenet/";
+
 /// Check if a URL should be skipped from processing
 /// Returns true for health check/heartbeat endpoints that legitimately have no cache status.
 /// Deliberately NO URL-shape heuristics beyond these fixed endpoints: the manager must never
@@ -78,6 +83,21 @@ pub fn normalize_service_name(service: &str) -> String {
     service_lower
 }
 
+/// True when a lowercased service name is Blizzard's, so its requests name a TACT product. A
+/// cache-domains setup can name it `blizzard-eu`, `battlenet` or `battle.net`, not only `blizzard`.
+/// Must stay in sync with BannerSource.NormalizeService on the C# side and isBlizzardService in
+/// the web client.
+pub fn is_blizzard_service(service_lower: &str) -> bool {
+    service_lower.contains("blizzard") || service_lower.contains("battle")
+}
+
+/// True when a lowercased service name is Riot's, so its CDN host names the game. A cache-domains
+/// setup can name it `riotgames`, not only `riot`. Must stay in sync with BannerSource.NormalizeService
+/// on the C# side.
+pub fn is_riot_service(service_lower: &str) -> bool {
+    matches!(service_lower, "riot" | "riotgames")
+}
+
 /// Extract and normalize service name from a log line
 /// Format: [service] ...
 #[allow(dead_code)]
@@ -126,6 +146,26 @@ pub fn line_matches_service(raw_line: &[u8], service_lower: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_blizzard_service_name_is_blizzard_and_no_other_is() {
+        for service in ["blizzard", "blizzard-eu", "battlenet", "battle.net"] {
+            assert!(is_blizzard_service(service), "{service}");
+        }
+        for service in ["steam", "riot", "wsus", "epicgames", "bsg"] {
+            assert!(!is_blizzard_service(service), "{service}");
+        }
+    }
+
+    #[test]
+    fn every_riot_service_name_is_riot_and_no_other_is() {
+        for service in ["riot", "riotgames"] {
+            assert!(is_riot_service(service), "{service}");
+        }
+        for service in ["steam", "blizzard", "wsus", "epicgames", "riotgamesx"] {
+            assert!(!is_riot_service(service), "{service}");
+        }
+    }
 
     fn json_line(service: &str) -> String {
         serde_json::json!({

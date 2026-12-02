@@ -64,9 +64,19 @@ public partial class CacheManagementService
             {
                 // Remove this game from cached game detection results so page reload shows correct data
                 // Direct DbContext delete is deliberate: removal drops the detection row outright instead of the load/upsert flow GameCacheDetectionDataService owns.
-                await dbContext.CachedGameDetections
-                    .Where(CachedGameDetection => CachedGameDetection.SteamAppId == steamAppId)
-                    .ExecuteDeleteAsync();
+                // The evicted-game recovery holds this lock from its read of the history deleted above to its save, so
+                // the delete waits for a row that read is still to save.
+                await GameCacheDetectionDataService.DetectionRowWriteLock.WaitAsync();
+                try
+                {
+                    await dbContext.CachedGameDetections
+                        .Where(CachedGameDetection => CachedGameDetection.SteamAppId == steamAppId)
+                        .ExecuteDeleteAsync();
+                }
+                finally
+                {
+                    GameCacheDetectionDataService.DetectionRowWriteLock.Release();
+                }
                 _logger.LogInformation("[GameRemoval] Removed cached game detection entry for AppID: {AppId}", steamAppId);
 
                 // The prefill "Cached" badges are a record of what prefill put on disk for this app, so

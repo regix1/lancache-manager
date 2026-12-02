@@ -1,5 +1,5 @@
-/* The Users detail panes' own setting pieces: the fixed-width dropdown wrapper, the spinner over
-   it and the metrics note. The section and setting-row layout is in split-view.css. */
+/* The Users detail panes' own setting pieces: the fixed-width dropdown wrapper and the metrics
+   note. The section and setting-row layout is in split-view.css. */
 
 .user-settings-dropdown {
   position: relative;
@@ -11,15 +11,6 @@
      field column, the width of the Clients panes' controls, and the pane's width on a phone. */
   width: 28rem;
   max-width: 100%;
-}
-
-.user-settings-inline-spinner {
-  position: absolute;
-  right: 2.5rem;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--theme-accent);
-  pointer-events: none;
 }
 
 /* The metrics row's "Source: UI override" note follows its switch, so on a phone, where the note

@@ -783,7 +783,7 @@ public sealed class ClientHostnameService : IClientHostnameService
     /// the LAN router, which is where DHCP reverse records usually live; inside a bridge-networked
     /// container it is the Docker bridge, which is harmless to ask and answers nothing.
     /// </summary>
-    private static List<string> ReadLocalGatewayIps()
+    internal static List<string> ReadLocalGatewayIps()
         => ReadInterfaceAddresses(properties =>
             properties.GatewayAddresses.Select(gateway => gateway.Address));
 

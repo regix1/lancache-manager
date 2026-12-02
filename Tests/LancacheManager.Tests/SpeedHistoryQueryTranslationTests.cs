@@ -27,7 +27,7 @@ public class SpeedHistoryQueryTranslationTests
 
         var controller = new SpeedsController(
             null!,
-            new SpeedHistoryDbContextFactory(options),
+            new TestDbContextFactory(options),
             DispatchProxy.Create<IStateService, RetroStateProxy>(),
             null!);
 
@@ -42,11 +42,5 @@ public class SpeedHistoryQueryTranslationTests
         }
 
         Assert.True(reachedTheDatabase, $"Expected a connection failure, got: {failure}");
-    }
-
-    private sealed class SpeedHistoryDbContextFactory(DbContextOptions<AppDbContext> options)
-        : IDbContextFactory<AppDbContext>
-    {
-        public AppDbContext CreateDbContext() => new(options);
     }
 }

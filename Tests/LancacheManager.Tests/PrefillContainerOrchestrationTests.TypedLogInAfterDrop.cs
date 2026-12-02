@@ -14,7 +14,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     // A dropped connection ends the Xbox saved-login sign-in while the daemon, which kept running, still runs it. A person's
     // typed Log in after that must not end with that earlier sign-in's late failure, in whichever order the failure push and
     // the Log in's steps come. The daemon pushes that failure only while the earlier sign-in still runs there: a cancel-login
-    // ends it without one (xbox-prefill-daemon SocketCommandInterface.cs:313-317).
+    // ends it without one (xbox-prefill-daemon SocketCommandInterface.HandleCancelLoginAsync).
     [Fact]
     public async Task ATypedXboxLogInAfterADroppedSavedSignInIsNotEndedByThatSignInsLateFailureAsync()
     {

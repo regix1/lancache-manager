@@ -13,7 +13,7 @@ namespace LancacheManager.Tests;
 /// account is deleted is run: the switch to unauthenticated mode, the delete-every-account action, and a
 /// start that finds <c>Security__SignInMode</c> forcing unauthenticated mode.
 /// </summary>
-// Ending every session touches the process-wide shared session (SessionService.cs:45).
+// Ending every session touches the process-wide shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class AccountWipeClearsGameLoginsTests
 {

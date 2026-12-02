@@ -5,7 +5,8 @@ namespace LancacheManager.Validators;
 
 /// <summary>
 /// The rules an account's username and password have to pass. Discovered by
-/// AddValidatorsFromAssemblyContaining (Program.cs:83) and run by ValidationFilter (Program.cs:66),
+/// AddValidatorsFromAssemblyContaining (in Program.cs) and run by ValidationFilter (added to
+/// AddControllers' filters in Program.cs),
 /// so binding <see cref="AccountCredentialsRequest"/> is the whole wiring.
 /// </summary>
 public class AccountCredentialsRequestValidator : AbstractValidator<AccountCredentialsRequest>

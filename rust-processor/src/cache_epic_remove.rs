@@ -63,10 +63,15 @@ struct Args {
     #[arg(long = "count-only")]
     count_only: bool,
 
-    /// Accepted from the shared launch; this remover never deletes rows.
-    #[allow(dead_code)] // clap rejects an unknown flag, and every launch passes it
+    /// The datasource whose cache this run sweeps: only a download of that datasource holds a file
+    /// there, since no two datasources share a cache root.
     #[arg(long)]
-    datasource: Option<String>,
+    datasource: String,
+
+    /// The host's newest log row id before this removal began; a download logged after it keeps
+    /// the files it requested. A launch without it reads the newest row when the run starts.
+    #[arg(long = "newest-log-entry-id")]
+    newest_log_entry_id: Option<i64>,
 
     /// Accepted from the shared launch; this remover never deletes rows.
     #[allow(dead_code)] // clap rejects an unknown flag, and every launch passes it
@@ -191,6 +196,11 @@ async fn main() -> Result<()> {
 
     // Query database for URLs
     removal_core::write_progress(&progress_path, &reporter, "querying_database", "signalr.epicRemove.db.querying", json!({}), 5.0, 0, 0)?;
+    let keep_set_boundary = if args.count_only {
+        0
+    } else {
+        removal_core::keep_set_boundary(&pool, args.newest_log_entry_id).await?
+    };
     let url_data = get_epic_game_urls_from_db(&pool, &args.epic_app_id, game_name).await?;
 
     // A count run stops here. It walks the same list a removal would walk, reports how many of
@@ -240,6 +250,7 @@ async fn main() -> Result<()> {
         RemovalReport::from_tail(game_name, tail).write(&output_json)
     };
     cache_repair::prepare_receipt(&cache_dir, args.operation_id.as_deref())?;
+    let late_holders = removal_core::late_holder_reader(&pool, &args.datasource, keep_set_boundary);
     let Some(tail) = removal_core::run_url_removal_steps(
         &cache_dir,
         &url_data,
@@ -251,6 +262,7 @@ async fn main() -> Result<()> {
         &slice_sizes,
         // An Epic chunk object is at most two slices, which a walk from slice 0 always reaches.
         removal_core::SliceReach::ForwardWalkIsComplete,
+        Some(&late_holders),
         &write_failure_report,
     )?
     else {
@@ -292,17 +304,24 @@ mod tests {
             "report.json",
             "progress.json",
             "--epic-app-id=A1",
+            "--datasource",
+            "default",
         ];
-        assert!(Args::try_parse_from(base).unwrap().operation_id.is_none());
+        let parsed = Args::try_parse_from(base).unwrap();
+        assert!(parsed.operation_id.is_none());
+        assert!(parsed.newest_log_entry_id.is_none());
         let mut supplied = base.to_vec();
-        supplied.extend(["--operation-id", "123e4567-e89b-12d3-a456-426614174000"]);
+        supplied.extend([
+            "--operation-id",
+            "123e4567-e89b-12d3-a456-426614174000",
+            "--newest-log-entry-id=42",
+        ]);
+        let parsed_supplied = Args::try_parse_from(supplied).unwrap();
         assert_eq!(
-            Args::try_parse_from(supplied)
-                .unwrap()
-                .operation_id
-                .as_deref(),
+            parsed_supplied.operation_id.as_deref(),
             Some("123e4567-e89b-12d3-a456-426614174000")
         );
+        assert_eq!(parsed_supplied.newest_log_entry_id, Some(42));
     }
 
     #[test]
@@ -321,6 +340,8 @@ mod tests {
             "Fortnite",
             "report.json",
             "progress.json",
+            "--datasource",
+            "default",
         ])
         .is_err());
     }

@@ -106,7 +106,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
   // From the moment a code is sent, so the mapping's first event, which arrives before the answer, is not missed.
   const [mappingArmed, setMappingArmed] = useState(false);
   const [retryRequested, setRetryRequested] = useState(false);
-  const { run: mapping, clear: clearMapping } = useEpicMappingRun(mappingArmed);
+  const { run: mapping, clear: clearMapping } = useEpicMappingRun(mappingArmed, codeAccepted);
   const [needsAuthorizationCode, setNeedsAuthorizationCode] = useState(false);
   const [authorizationUrl, setAuthorizationUrl] = useState('');
   const [authorizationCode, setAuthorizationCode] = useState('');

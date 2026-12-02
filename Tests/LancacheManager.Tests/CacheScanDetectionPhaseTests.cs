@@ -670,6 +670,105 @@ public sealed class CacheScanDetectionPhaseTests
     }
 
     [Fact]
+    public async Task TheScanCardCarriesTheDetectionWalkCountFromAContextReadOffTheProgressFile()
+    {
+        using var ctx = new PhaseContext();
+        var scanId = ctx.RegisterScan();
+        var phase = ctx.RunPhaseAsync(scanId, CancellationToken.None);
+        var detection = await ctx.Tracker.WaitForOperationAsync(OperationType.GameDetection);
+        var metrics = Assert.IsType<GameDetectionMetrics>(detection.Metadata);
+
+        metrics.CurrentContext = GameCacheDetectionService.AddEarlierDatasourceWalks(
+            ProgressContext("{\"filesScanned\":1234,\"gbScanned\":5.6,\"bytesScanned\":6012954214}"), 0, 0);
+
+        var progress = Assert.IsType<EvictionScanProgress>(await ctx.Notifications.WaitForAsync(
+            SignalREvents.EvictionScanProgress,
+            sent => sent is EvictionScanProgress { StageKey: "signalr.evictionScan.detectingGamesScanned" })
+            .WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(scanId, progress.OperationId);
+        Assert.Equal("1234", JsonSerializer.Serialize(progress.Context!["filesScanned"]));
+        Assert.Equal("5.6", JsonSerializer.Serialize(progress.Context["gbScanned"]));
+
+        await ctx.CompleteDetectionAsync(detection.Id);
+        await phase.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Theory]
+    [InlineData("{\"filesScanned\":1500,\"gbScanned\":3.0,\"bytesScanned\":3221225472}", 2400, 5.0)]
+    [InlineData("{\"filesScanned\":100,\"gbScanned\":0.1,\"bytesScanned\":107374182}", 1000, 2.1)]
+    public void TheNextDatasourcesLiveCountAddsToTheWalksBeforeIt(
+        string liveContext, long expectedFiles, double expectedGigabytes)
+    {
+        // Datasource 1's report, read the way the detection reads it after its process exits.
+        var reportType = typeof(GameCacheDetectionService).GetNestedType("GameDetectionResult", BindingFlags.NonPublic)!;
+        var report = JsonSerializer.Deserialize(
+            "{\"games\":[],\"services\":[],\"scanned_files\":900,\"scanned_bytes\":2147483648}", reportType)!;
+        var earlierFiles = Assert.IsType<long>(reportType.GetProperty("ScannedFiles")!.GetValue(report));
+        var earlierBytes = Assert.IsType<long>(reportType.GetProperty("ScannedBytes")!.GetValue(report));
+
+        // Datasource 2's first walk tick, with no poll of the scan in between.
+        var stored = GameCacheDetectionService.AddEarlierDatasourceWalks(
+            ProgressContext(liveContext), earlierFiles, earlierBytes)!;
+
+        Assert.Equal(expectedFiles, Assert.IsType<long>(stored["filesScanned"]));
+        Assert.Equal(expectedGigabytes, Assert.IsType<double>(stored["gbScanned"]));
+        Assert.Empty(GameCacheDetectionService.AddEarlierDatasourceWalks(
+            ProgressContext("{}"), earlierFiles, earlierBytes)!);
+    }
+
+    [Fact]
+    public async Task TheScanCardHoldsTheLastWalkCountThroughATickWithNoCount()
+    {
+        using var ctx = new PhaseContext();
+        var scanId = ctx.RegisterScan();
+        var phase = ctx.RunPhaseAsync(scanId, CancellationToken.None);
+        var detection = await ctx.Tracker.WaitForOperationAsync(OperationType.GameDetection);
+        var metrics = Assert.IsType<GameDetectionMetrics>(detection.Metadata);
+        int Sent() => ctx.Notifications.Count(SignalREvents.EvictionScanProgress);
+        int SentWithout(string files) => ctx.Notifications.Count(
+            SignalREvents.EvictionScanProgress, sent => WalkCount(sent) != files);
+
+        metrics.CurrentContext = GameCacheDetectionService.AddEarlierDatasourceWalks(
+            ProgressContext("{\"filesScanned\":900,\"gbScanned\":2.0,\"bytesScanned\":2147483648}"), 0, 0);
+        await ctx.Notifications.WaitForAsync(SignalREvents.EvictionScanProgress, sent => WalkCount(sent) == "900")
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        // The walk's complete tick carries no count. The scan polls every 500 ms, so the second
+        // event sent after this comes from a poll that read it.
+        var beforeGap = SentWithout("900");
+        metrics.CurrentContext = GameCacheDetectionService.AddEarlierDatasourceWalks(ProgressContext("{}"), 0, 0);
+        var sentBeforeGap = Sent();
+        await ctx.Notifications.WaitForAsync(SignalREvents.EvictionScanProgress, _ => Sent() >= sentBeforeGap + 2);
+        Assert.Equal(beforeGap, SentWithout("900"));
+
+        metrics.CurrentContext = GameCacheDetectionService.AddEarlierDatasourceWalks(
+            ProgressContext("{\"filesScanned\":1200,\"gbScanned\":2.4,\"bytesScanned\":2576980378}"), 0, 0);
+        await ctx.Notifications.WaitForAsync(SignalREvents.EvictionScanProgress, sent => WalkCount(sent) == "1200")
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        await ctx.CompleteDetectionAsync(detection.Id);
+        await phase.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    /// <summary>A Rust progress line's context, deserialized and copied the way the detection's progress callback does.</summary>
+    internal static Dictionary<string, object?> ProgressContext(string contextJson)
+    {
+        var progressType = typeof(GameCacheDetectionService).GetNestedType("GameDetectionProgressData", BindingFlags.NonPublic)!;
+        var progress = JsonSerializer.Deserialize(
+            $"{{\"status\":\"scanning\",\"stageKey\":\"signalr.gameDetect.scan.counting\",\"context\":{contextJson},\"percentComplete\":5.0}}",
+            progressType,
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        return new Dictionary<string, object?>(
+            (Dictionary<string, object?>)progressType.GetProperty("Context")!.GetValue(progress)!);
+    }
+
+    /// <summary>The walk count a scan progress event shows, as JSON text; null when it shows none.</summary>
+    private static string? WalkCount(object? sent) =>
+        sent is EvictionScanProgress { StageKey: "signalr.evictionScan.detectingGamesScanned" } progress
+            ? JsonSerializer.Serialize(progress.Context!["filesScanned"])
+            : null;
+
+    [Fact]
     public async Task PromotedScanReusesTheCompletedFullDetectionThatBlockedIt()
     {
         using var ctx = new PhaseContext();
@@ -1139,7 +1238,7 @@ public sealed class CacheScanDetectionPhaseTests
         var saved = await stats.UpdateEvictionSettingsAsync(
             new UpdateEvictionSettingsRequest { EvictedDataMode = EvictedDataMode.Remove.ToWireString() });
         var scanned = await stats.ReconcileAsync(CancellationToken.None);
-        var guarded = CacheRouteGuards.DenyIfKeyDependentUnavailable(capability);
+        var guarded = await CacheRouteGuards.DenyIfKeyDependentUnavailable(capability, CancellationToken.None);
 
         // The page words a 400 by its stage key, so each answer names the refusal by key beside the English sentence.
         foreach (var answer in new[] { saved.Result, scanned.Result, guarded })
@@ -1472,6 +1571,33 @@ public sealed class CacheScanDetectionPhaseTests
         await phase.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Contains(detection.Id, ctx.Tracker.Canceled);
         Assert.Empty(ctx.Tracker.Waiting);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheLogSaysWhetherTheDetectionAheadOfTheScanFinishedOrWasCanceled(bool canceled)
+    {
+        using var ctx = new PhaseContext();
+        var log = new CapturingLogger<CacheReconciliationService>();
+        typeof(LancacheManager.Infrastructure.Services.Base.ScheduledServiceBase)
+            .GetField("_logger", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(ctx.Scan, log);
+        var scanId = ctx.RegisterScan();
+        var phase = ctx.RunPhaseAsync(scanId, CancellationToken.None);
+        var detection = await ctx.Tracker.WaitForOperationAsync(OperationType.GameDetection);
+
+        if (canceled)
+        {
+            ((IUnifiedOperationTracker)(object)ctx.Tracker).CancelOperation(detection.Id);
+        }
+        await ctx.CompleteDetectionAsync(detection.Id);
+        await phase.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var ended = Assert.Single(log.Entries,
+            entry => entry.Message.StartsWith("[EvictionScan] Full detection ahead of the scan", StringComparison.Ordinal));
+        Assert.Contains(canceled ? "canceled" : "finished", ended.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(canceled ? "finished" : "canceled", ended.Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -2093,10 +2219,14 @@ public sealed class CacheScanDetectionPhaseTests
         var firstAccepted = Assert.IsType<AcceptedResult>((await first.WaitAsync(TimeSpan.FromSeconds(10))).Result);
         var secondAccepted = Assert.IsType<AcceptedResult>(await second.WaitAsync(TimeSpan.FromSeconds(10)));
 
+        // Both requests run their key-scheme check on the thread pool, so either one can reach the queue first.
         var running = Assert.Single(tracker.GetActiveOperations(OperationType.EvictionRemoval));
-        Assert.Equal(running.Id, AnswerField<Guid>(firstAccepted.Value, "operationId"));
-        Assert.Equal(OperationStartStatus.Started, AnswerField<OperationStartStatus>(firstAccepted.Value, "status"));
-        Assert.Equal(OperationStartStatus.Waiting, AnswerField<OperationStartStatus>(secondAccepted.Value, "status"));
+        var (started, waiting) = AnswerField<OperationStartStatus>(firstAccepted.Value, "status") == OperationStartStatus.Started
+            ? (firstAccepted, secondAccepted)
+            : (secondAccepted, firstAccepted);
+        Assert.Equal(running.Id, AnswerField<Guid>(started.Value, "operationId"));
+        Assert.Equal(OperationStartStatus.Started, AnswerField<OperationStartStatus>(started.Value, "status"));
+        Assert.Equal(OperationStartStatus.Waiting, AnswerField<OperationStartStatus>(waiting.Value, "status"));
     }
 
     private static T AnswerField<T>(object? accepted, string name) =>
@@ -2412,6 +2542,39 @@ public sealed class CacheScanDetectionPhaseTests
         Assert.Single(await verify.PrefillCachedDepots.ToListAsync());
         Assert.Single(await verify.PrefillCachedApps.ToListAsync());
         Assert.Equal(0, harness.Notifications.Count(SignalREvents.PrefillCacheChanged));
+    }
+
+    [Fact]
+    public async Task AClearEvictStoppedAfterItsCommitStillEvictsTheDetectionRowsAsync()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var clearStartedAt = DateTime.UtcNow.AddMinutes(-10);
+        await using (var seed = new AppDbContext(database.Options))
+        {
+            seed.Downloads.Add(ClearedDownload("before", "default", clearStartedAt.AddMinutes(-1), steamAppId: 10));
+            seed.CachedGameDetections.Add(CachedGame(10, totalSizeBytes: 1024));
+            await seed.SaveChangesAsync();
+        }
+        // The app stops while the evict's commit answer is still on the wire, after the server committed it.
+        using var stop = new CancellationTokenSource();
+        var options = new DbContextOptionsBuilder<AppDbContext>(database.Options)
+            .AddInterceptors(new ResetCommitFault(1, after: true, stop))
+            .Options;
+        using var harness = new DatabaseReconciliation(database, options);
+        var source = ClearSource("default", keyScheme: null, receiptPath: null);
+        source.NativeCompletionAccepted = true;
+        var repair = ClearRepair(clearStartedAt, OperationStatus.Completed, source);
+
+        var stopped = await Record.ExceptionAsync(() =>
+            harness.Scan.EvictClearedSourcesAsync(repair, skipsCacheScan: true, stop.Token));
+
+        Assert.True(stop.IsCancellationRequested, "the stop never landed, so the test proves nothing");
+        await using var verify = new AppDbContext(database.Options);
+        Assert.True((await verify.Downloads.SingleAsync()).IsEvicted);
+        // The repair run again after the restart evicts no row and ends before this step, so it must run now.
+        Assert.True((await verify.CachedGameDetections.SingleAsync()).IsEvicted,
+            $"the evict committed, but a stop after it skipped the detection rows for good ({stopped?.GetType().Name})");
+        Assert.Null(stopped);
     }
 
     [Fact]
@@ -3923,7 +4086,9 @@ public sealed class CacheScanDetectionPhaseTests
         foreach (var (field, value) in new (string, object)[]
                  {
                      ("_logger", NullLogger<CacheManagementService>.Instance),
-                     ("_cachedScanFilePath", Path.Combine(harness.Root, "cached_cache_scan.json"))
+                     ("_cachedScanFilePath", Path.Combine(harness.Root, "cached_cache_scan.json")),
+                     // A clear's or removal's end changes the cache generation.
+                     ("_stateService", DispatchProxy.Create<IStateService, NullReturningProxy>())
                  })
         {
             typeof(CacheManagementService)
@@ -4079,7 +4244,7 @@ public sealed class CacheScanDetectionPhaseTests
         return scanId;
     }
 
-    private static async Task SeedEvictedDownloadAsync(
+    internal static async Task SeedEvictedDownloadAsync(
         TestDatabase database,
         string datasource,
         string url,
@@ -4104,7 +4269,7 @@ public sealed class CacheScanDetectionPhaseTests
         await seed.SaveChangesAsync();
     }
 
-    private static Download ClearedDownload(
+    internal static Download ClearedDownload(
         string identity,
         string datasource,
         DateTime endTimeUtc,
@@ -4191,7 +4356,7 @@ public sealed class CacheScanDetectionPhaseTests
         InvalidateCorruption = true
     };
 
-    private static async Task<OperationInfo> WaitForTerminalAsync(
+    internal static async Task<OperationInfo> WaitForTerminalAsync(
         UnifiedOperationTracker tracker,
         Guid operationId,
         Func<string>? diagnostic = null)
@@ -4335,7 +4500,7 @@ public sealed class CacheScanDetectionPhaseTests
     /// every reopen succeeds at once; with them each reopen takes the next answer, and the second
     /// reopen first waits for <see cref="ReleaseSecondReopen"/>.
     /// </summary>
-    private sealed class SaveNginxLogRotationService : NginxLogRotationService
+    internal sealed class SaveNginxLogRotationService : NginxLogRotationService
     {
         private readonly string _logs;
         private readonly Action? _onReopen;
@@ -4419,7 +4584,7 @@ public sealed class CacheScanDetectionPhaseTests
     /// run, publishes every checked file as unchanged, and writes a report. A <c>cache_cleaner</c>
     /// run ends at once as done.
     /// </summary>
-    private sealed class CapturingPurgeRust(IPathResolver paths) : RustProcessHelper(
+    internal sealed class CapturingPurgeRust(IPathResolver paths) : RustProcessHelper(
         NullLogger<RustProcessHelper>.Instance,
         new ProcessManager(NullLogger<ProcessManager>.Instance),
         paths,
@@ -4601,7 +4766,7 @@ public sealed class CacheScanDetectionPhaseTests
     /// temporary folder holding one log folder and one cache root per datasource, so a cache clear,
     /// an eviction removal and their repairs run end to end. Only the native children stand in.
     /// </summary>
-    private sealed class RepairRun : IAsyncDisposable
+    internal sealed class RepairRun : IAsyncDisposable
     {
         private readonly ServiceProvider _services;
         private readonly TestHostApplicationLifetime _lifetime;
@@ -4838,7 +5003,7 @@ public sealed class CacheScanDetectionPhaseTests
         }
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition)
+    internal static async Task WaitUntilAsync(Func<bool> condition)
     {
         var deadline = DateTime.UtcNow.AddSeconds(10);
         while (!condition())
@@ -5046,7 +5211,7 @@ public sealed class CacheScanDetectionPhaseTests
 
         public Task ReportProgressAsync(Guid id) => (Task)typeof(CacheReconciliationService)
             .GetMethod("ReportScanProgressAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(_scan, [id, 0d, "signalr.evictionScan.scanning", new EvictionScanResult()])!;
+            .Invoke(_scan, [id, 0d, "signalr.evictionScan.scanning", new EvictionScanResult(), null])!;
 
         public Task RunPhaseAsync(Guid scanOperationId, CancellationToken token)
         {
@@ -5344,7 +5509,7 @@ public sealed class CacheScanDetectionPhaseTests
         }
     }
 
-    private sealed class TempDirPathResolver : PathResolverBase
+    internal sealed class TempDirPathResolver : PathResolverBase
     {
         private readonly string _basePath;
 

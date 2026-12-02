@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openUsers, showList } from './tab-page.mjs';
+import { contrastRatio, flatten } from './contrast.mjs';
+import { listRow, openUsers, showList } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, signed
@@ -254,12 +255,7 @@ const pickFilter = async (page, filterKey) => {
 /** Picks the list row whose title is `title` and waits for its pane. */
 const pickRow = async (page, title, filterKey = 'user.panes.list.filters.signedIn') => {
   await pickFilter(page, filterKey);
-  await page
-    .locator('.split-view li > button', {
-      has: page.getByText(title, { exact: true })
-    })
-    .first()
-    .click();
+  await listRow(page, title).click();
   await page.evaluate(settle);
 };
 
@@ -406,63 +402,39 @@ const openEditAccount = async (page) => {
   return page.evaluate(measureDialog, translate('common.cancel'));
 };
 
-/** The list row whose title is `title`. */
-const listRow = (page, title) =>
-  page.locator('.split-view li > button', { has: page.getByText(title, { exact: true }) }).first();
-
 /**
- * Runs in the page. The WCAG contrast of the list row title `name` against the row's background,
- * every see-through fill under it blended down to the first solid one, and the colors of the title
- * and of the row's status line.
+ * The WCAG contrast of the list row title `name` against the row's background, every see-through
+ * fill under it blended down to the first solid one, and the colors of the title and of the row's
+ * status line. The page reads the computed colors; the math runs here through `contrast.mjs`.
  */
-const nameContrast = (name) => {
-  const document = globalThis.document;
-  const title = [...document.querySelectorAll('.split-view li > button *')].find(
-    (element) => element.children.length === 0 && element.textContent.trim() === name
-  );
-  if (!title) return { found: false };
-  const parse = (value) => {
-    const parts = value
-      .match(/rgba?\(([^)]+)\)/)[1]
-      .split(/[\s,/]+/)
-      .filter(Boolean)
-      .map(Number);
-    return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 };
-  };
-  const fills = [];
-  for (let element = title; element; element = element.parentElement) {
-    const fill = parse(globalThis.getComputedStyle(element).backgroundColor);
-    if (fill.a > 0) fills.push(fill);
-    if (fill.a === 1) break;
-  }
-  const over = (top, under) => ({
-    r: top.r * top.a + under.r * (1 - top.a),
-    g: top.g * top.a + under.g * (1 - top.a),
-    b: top.b * top.a + under.b * (1 - top.a),
-    a: 1
-  });
-  const background = fills
-    .reverse()
-    .reduce((under, fill) => over(fill, under), { r: 255, g: 255, b: 255, a: 1 });
-  const textColor = globalThis.getComputedStyle(title).color;
-  const text = over(parse(textColor), background);
-  const luminance = ({ r, g, b }) => {
-    const channel = (value) => {
-      const scaled = value / 255;
-      return scaled <= 0.03928 ? scaled / 12.92 : ((scaled + 0.055) / 1.055) ** 2.4;
+const nameContrast = async (page, name) => {
+  const drawn = await page.evaluate((title) => {
+    const document = globalThis.document;
+    const element = [...document.querySelectorAll('.split-view li > button *')].find(
+      (candidate) => candidate.children.length === 0 && candidate.textContent.trim() === title
+    );
+    if (!element) return { found: false };
+    const fills = [];
+    for (let under = element; under; under = under.parentElement) {
+      const fill = globalThis.getComputedStyle(under).backgroundColor;
+      if (fill !== 'rgba(0, 0, 0, 0)') fills.push(fill);
+      if (/^rgb\(/.test(fill)) break;
+    }
+    const row = element.closest('button');
+    const lineElement = [...row.querySelectorAll('*')]
+      .filter((part) => part.children.length === 0 && part.textContent.trim().length > 0)
+      .find((part) => part !== element && !element.parentElement.contains(part));
+    return {
+      found: true,
+      fills,
+      nameColor: globalThis.getComputedStyle(element).color,
+      lineColor: lineElement ? globalThis.getComputedStyle(lineElement).color : null
     };
-    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
-  };
-  const [light, dark] = [luminance(text), luminance(background)].sort((a, b) => b - a);
-  const row = title.closest('button');
-  const lineElement = [...row.querySelectorAll('*')]
-    .filter((element) => element.children.length === 0 && element.textContent.trim().length > 0)
-    .find((element) => element !== title && !title.parentElement.contains(element));
+  }, name);
+  if (!drawn.found) return drawn;
   return {
-    found: true,
-    ratio: Math.round(((light + 0.05) / (dark + 0.05)) * 100) / 100,
-    nameColor: textColor,
-    lineColor: lineElement ? globalThis.getComputedStyle(lineElement).color : null
+    ...drawn,
+    ratio: contrastRatio(flatten([drawn.nameColor, ...drawn.fills]), flatten(drawn.fills))
   };
 };
 
@@ -688,7 +660,7 @@ test(
           await pickFilter(page, 'activeSessions.accountFilter');
           await listRow(page, disabledName).hover();
           await page.evaluate(settle);
-          const hovered = await page.evaluate(nameContrast, disabledName);
+          const hovered = await nameContrast(page, disabledName);
           assert.ok(hovered.found, `the ${disabledName} row shows at ${width} wide`);
 
           await listRow(page, disabledName).click();
@@ -696,7 +668,7 @@ test(
           await showList(page, translate);
           await page.mouse.move(0, 0);
           await page.evaluate(settle);
-          const selected = await page.evaluate(nameContrast, disabledName);
+          const selected = await nameContrast(page, disabledName);
           assert.ok(selected.found, `the selected ${disabledName} row shows at ${width} wide`);
 
           for (const [state, measured] of [

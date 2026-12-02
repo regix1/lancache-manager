@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React from 'react';
-import { inert as stub, withStubs } from './component-tree.mjs';
-import { compileTree, make, moduleUrl } from './transpile-module.mjs';
+import { hookStore } from './component-hooks.mjs';
+import { buttonLabeled, elementsIn, inert as stub } from './component-tree.mjs';
+import { guestPane, guestProps } from './guest-pane.mjs';
+import { translator } from './transpile-module.mjs';
 
 /**
  * On an install where nobody set a guest session length in the config file or an environment
@@ -16,135 +17,12 @@ import { compileTree, make, moduleUrl } from './transpile-module.mjs';
  * locale file, and the test reads the text drawn in the Session length row's help.
  */
 
-const COMPONENT = 'src/components/features/user/GuestConfiguration.tsx';
-
-const localeTexts = (language) =>
-  JSON.parse(
-    readFileSync(new URL(`../src/i18n/locales/${language}.json`, import.meta.url), 'utf8')
-  );
-
-/** A translator over the shipped `language` file. */
-const translatorFor = (language) => {
-  const texts = localeTexts(language);
-  return (key) => {
-    const text = key.split('.').reduce((node, part) => node?.[part], texts);
-    return typeof text === 'string' ? text : `no ${language} text for ${key}`;
-  };
-};
-
-/** The service icons are drawings; the pane only passes them on. */
-const serviceIcons = Object.fromEntries(
-  ['SteamIcon', 'EpicIcon', 'BlizzardIcon', 'RiotIcon', 'XboxIcon'].map((name) => [
-    `@components/ui/${name}`,
-    moduleUrl(`export const ${name} = () => null;`)
-  ])
-);
-
-const [onOff, threads, timeFormats, userTypes, guestPrefill, prefillServices, timezone, pending] =
-  await Promise.all(
-    [
-      '../src/components/features/user/onOffOptions.ts',
-      '../src/components/features/user/threadOptions.ts',
-      '../src/components/features/user/timeFormatOptions.ts',
-      '../src/components/features/user/types.ts',
-      '../src/components/features/user/guestPrefillConfig.ts',
-      '../src/components/features/prefill/hooks/prefillServiceConfig.ts',
-      '../src/contexts/TimezoneContext.types.ts',
-      '../src/utils/pendingPreferences.ts'
-    ].map(async (path) => import(await compileTree(path, serviceIcons)))
-  );
-
 const PaneSettingRow = stub('PaneSettingRow');
 
-/** The text drawn in the Session length row's help in `language` for `guestDuration`. */
-const sessionLengthHelpIn = (language, guestDuration) => {
-  const translate = translatorFor(language);
-  const slots = [];
-  let cursor = 0;
-  const hooks = {
-    useState: (initial) => {
-      const index = cursor++;
-      const slot = (slots[index] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => {
-      const index = cursor++;
-      return (slots[index] ??= { current: initial });
-    },
-    useMemo: (build) => {
-      const index = cursor++;
-      return (slots[index] ??= { value: build() }).value;
-    },
-    useCallback: (callback) => {
-      cursor++;
-      return callback;
-    },
-    useEffect: () => {
-      cursor++;
-    },
-    useLayoutEffect: () => {
-      cursor++;
-    }
-  };
-  const Pane = make(COMPONENT, 'GuestConfiguration', {
-    ...withStubs(COMPONENT, {}),
-    React: { ...React, ...hooks },
-    ...hooks,
-    useTranslation: () => ({ t: translate }),
-    useErrorHandler: () => ({ notifyError: () => undefined }),
-    useReconnectRefetch: () => undefined,
-    useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
-    useAuth: () => ({ authMode: 'authenticated', isAdmin: true }),
-    PaneSettingRow,
-    ApiService: {
-      getFetchOptions: (options) => ({ ...options }),
-      getJsonFetchOptions: (body, options) => ({ ...options, body: JSON.stringify(body) })
-    },
-    assertOk: async (response) => response,
-    getErrorMessage: (error) => String(error),
-    PREFILL_SERVICES: prefillServices.PREFILL_SERVICES,
-    prefillServiceRecord: prefillServices.prefillServiceRecord,
-    TIME_SETTING_VALUES: timezone.TIME_SETTING_VALUES,
-    clockFromTimeSetting: pending.clockFromTimeSetting,
-    timeSettingFromClock: pending.timeSettingFromClock,
-    durationOptions: userTypes.durationOptions,
-    refreshRateOptions: userTypes.refreshRateOptions,
-    showToast: () => undefined,
-    getOnOffOptions: onOff.getOnOffOptions,
-    getTimeFormatOptions: timeFormats.getTimeFormatOptions,
-    guestTimeFormatKeys: timeFormats.guestTimeFormatKeys,
-    toGuestPrefillConfig: guestPrefill.toGuestPrefillConfig,
-    getThreadOptions: threads.getThreadOptions
-  });
-  const props = {
-    guestDuration,
-    onDurationChange: async () => undefined,
-    updatingDuration: false,
-    guestDefaultsError: null,
-    guestModeLocked: false,
-    updatingGuestLock: false,
-    onToggleGuestLock: async () => undefined,
-    guestCount: 0,
-    onGuestsChanged: () => undefined,
-    defaultGuestTheme: 'dark-default',
-    onGuestThemeChange: () => undefined,
-    updatingGuestTheme: false,
-    defaultGuestRefreshRate: 'STANDARD',
-    onGuestRefreshRateChange: () => undefined,
-    updatingGuestRefreshRate: false,
-    guestRefreshRateLocked: false,
-    onGuestRefreshRateLockChange: () => undefined,
-    updatingGuestRefreshRateLock: false,
-    availableThemes: []
-  };
-
+/** The props of the Session length row the pane draws in `language` for `guestDuration`. */
+const sessionLengthRowIn = (language, guestDuration) => {
+  const translate = translator(language);
+  const Pane = guestPane(hookStore({ effects: false }).hooks, translate, { PaneSettingRow });
   const rows = [];
   const findRows = (node) => {
     if (Array.isArray(node)) {
@@ -159,16 +37,20 @@ const sessionLengthHelpIn = (language, guestDuration) => {
       rows.push(node.props);
     Object.values(node.props).forEach(findRows);
   };
-  findRows(Pane(props));
+  findRows(Pane(guestProps(guestDuration)));
   assert.equal(rows.length, 1, `the ${language} pane does not draw one Session length row`);
+  return rows[0];
+};
 
+/** The text drawn in the Session length row's help in `language` for `guestDuration`. */
+const sessionLengthHelpIn = (language, guestDuration) => {
   const texts = [];
   const collectText = (node) => {
     if (Array.isArray(node)) node.forEach(collectText);
     else if (typeof node === 'string') texts.push(node);
     else if (React.isValidElement(node)) Object.values(node.props).forEach(collectText);
   };
-  collectText(rows[0].help);
+  collectText(sessionLengthRowIn(language, guestDuration).help);
   return texts.join(' ');
 };
 
@@ -206,3 +88,16 @@ for (const { language, namesTheConfigFile, namesTheDefault } of LANGUAGES) {
     );
   });
 }
+
+test('the Session length row draws the length first and Reset after it', () => {
+  const row = sessionLengthRowIn('en', SET_ON_THE_PAGE_WITH_NOTHING_CONFIGURED);
+  const drawn = elementsIn(row.children);
+  const reset = buttonLabeled(row.children, translator('en')('common.reset'));
+  assert.ok(reset, 'a length set on this page draws no Reset beside it');
+  const length = drawn.find((element) => element.type.name === 'EnhancedDropdown');
+  assert.ok(length, 'the Session length row draws no length dropdown');
+  assert.ok(
+    drawn.indexOf(length) < drawn.indexOf(reset),
+    'the Session length row draws Reset before the length it resets'
+  );
+});

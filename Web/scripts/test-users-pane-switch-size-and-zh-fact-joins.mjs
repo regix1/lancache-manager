@@ -235,7 +235,9 @@ const measureControls = () =>
         .map((style) => Math.min(parseFloat(style.width), parseFloat(style.height)))
         .filter((side) => Number.isFinite(side));
       return {
-        isSwitch: button.matches('button.rounded-full.w-fit'),
+        isSwitch:
+          button.matches('button.rounded-full.bg-themed-secondary') &&
+          button.querySelectorAll(':scope > span').length === 2,
         label: (button.textContent ?? '').trim() || (button.getAttribute('aria-label') ?? ''),
         height: box.height,
         touch: Math.max(Math.min(box.width, box.height), ...overlays)

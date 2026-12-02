@@ -312,7 +312,10 @@ public sealed partial class PrefillContainerOrchestrationTests
         var controller = new PrefillAdminController(history, (SteamDaemonService)daemons[0], (EpicPrefillDaemonService)daemons[1],
             (BattleNetDaemonService)daemons[3], (RiotDaemonService)daemons[4], (XboxPrefillDaemonService)daemons[2],
             deps.CacheService, deps.Notifications, NullLogger<PrefillAdminController>.Instance);
-        var http = new DefaultHttpContext();
+        var http = new DefaultHttpContext
+        {
+            RequestServices = new DaemonLookup { Daemons = { daemons[0], daemons[1], daemons[2], daemons[3], daemons[4] } }
+        };
         http.Items["Session"] = new UserSession { Id = Guid.NewGuid(), SessionType = SessionType.Admin };
         controller.ControllerContext = new ControllerContext { HttpContext = http };
         gateways[0].FailNextRemoveContainer(new InvalidOperationException("Injected removal failure"));

@@ -959,9 +959,10 @@ public abstract partial class PrefillDaemonServiceBase
     {
         lock (session.PrefillLock)
         {
-            if (!_sessions.TryGetValue(session.Id, out var current)
-                || !ReferenceEquals(current, session)
-                || session.AdmissionClosed)
+            var live = _sessions.TryGetValue(session.Id, out var current) && ReferenceEquals(current, session);
+            if (live && session.LoggingOut)
+                throw LogoutInProgressRefusal();
+            if (!live || session.AdmissionClosed)
             {
                 throw new ConflictException($"Persistent session {session.Id} was replaced.")
                 {
@@ -971,6 +972,15 @@ public abstract partial class PrefillDaemonServiceBase
             }
         }
     }
+
+    /// <summary>
+    /// The refusal for work that arrives while this platform's persistent session is logging out.
+    /// </summary>
+    private ConflictException LogoutInProgressRefusal() => new($"The persistent {Platform} container is busy.")
+    {
+        StageKey = "errors.prefill.persistentContainerBusy",
+        Context = new() { ["service"] = Platform }
+    };
 
     /// <summary>
     /// Raises the tracked operation behind a login's notification card, so the card carries a real id
@@ -1090,7 +1100,7 @@ public abstract partial class PrefillDaemonServiceBase
         }
 
         // Refused before its request is recorded, so a later cancel of it finds nothing it could stop.
-        if (session.Runs.Values.Any(run => run.TerminalCompletedFlag != 2))
+        if (session.Runs.Values.Any(run => run.IsActive))
             throw new ConflictException("Wait for active prefill runs to finish before signing in.")
             { StageKey = "errors.prefill.prefillRunning" };
 
@@ -1471,6 +1481,7 @@ public abstract partial class PrefillDaemonServiceBase
             session.LastLoginFailureMessage = null;
             session.LastLoginFailureKey = null;
             session.LastConsumedLoginChallengeId = null;
+            session.LastConsumedPhoneApproval = false;
             ClearPendingLoginChallenge(session);
         }
 
@@ -1749,8 +1760,11 @@ public abstract partial class PrefillDaemonServiceBase
             await NotifyAuthStateChangeAsync(session);
             throw;
         }
-        catch
+        catch (Exception ex)
         {
+            // A refusal for a known reason ends on that reason's key rather than the refused sign-in.
+            if (ex is DaemonCommandException { ErrorCode: not null } refusal)
+                session.LastLoginFailureKey = refusal.StageKey;
             await FailLoginFastAsync(session, session.Id, "Integration login failed.");
             throw;
         }
@@ -1862,6 +1876,7 @@ public abstract partial class PrefillDaemonServiceBase
             session.LastLoginFailureMessage = null;
             session.LastLoginFailureKey = null;
             session.LastConsumedLoginChallengeId = null;
+            session.LastConsumedPhoneApproval = false;
             session.LoginAttempt++;
             loginAttempt = session.LoginAttempt;
             session.LoginCancelTask = null;
@@ -2059,6 +2074,13 @@ public abstract partial class PrefillDaemonServiceBase
                 "Session {SessionId} login started but no challenge was received from the daemon",
                 sessionId);
             return LoginAttemptResult.NoResponse;
+        }
+        catch (DaemonCommandException ex) when (ex.ErrorCode is not null)
+        {
+            // The daemon refused the login for a known reason, so the sign-in ends now on that reason's key.
+            session.LastLoginFailureKey = ex.StageKey;
+            await FailLoginFastAsync(session, sessionId, ex.Message);
+            return LoginAttemptResult.LoginFailed;
         }
         finally
         {
@@ -2262,37 +2284,42 @@ public abstract partial class PrefillDaemonServiceBase
 
         EnsureCurrentSession(session);
 
-        // A page that reloads during the phone wait reads that wait back and confirms it again. Once that confirm has
-        // reached the daemon it is not sent twice; one whose send failed is still undelivered and goes out again.
-        if (challenge.CredentialType == "device-confirmation"
-            && string.Equals(challenge.ChallengeId, session.LastConsumedLoginChallengeId, StringComparison.Ordinal)
-            && !string.Equals(challenge.ChallengeId, session.UndeliveredPhoneWait?.ChallengeId, StringComparison.Ordinal))
+        bool resend;
+        lock (session.PrefillLock)
         {
-            return;
-        }
+            // A page that reloads during the phone wait reads that wait back and confirms it again. Once that confirm has
+            // reached the daemon it is not sent twice; one whose send failed is still undelivered and goes out again.
+            if (challenge.CredentialType == "device-confirmation"
+                && string.Equals(challenge.ChallengeId, session.LastConsumedLoginChallengeId, StringComparison.Ordinal)
+                && !string.Equals(challenge.ChallengeId, session.UndeliveredPhoneWait?.ChallengeId, StringComparison.Ordinal))
+            {
+                return;
+            }
 
-        // The caller is answering the session's current pending challenge - drop the cache here so
-        // no concurrent resume/poll (GET /challenge, the reopen reconcile, a SignalR-down poll
-        // fallback) can serve this now-consumed challenge as if it were still live. If the daemon
-        // needs another step, OnCredentialChallengeAsync re-populates the cache with that follow-on
-        // challenge; if not, WaitForChallengeAsync correctly falls through to a live daemon wait
-        // instead of replaying stale data.
-        var consumed = ClearPendingLoginChallenge(session);
-        var resend = string.Equals(session.UndeliveredPhoneWait?.ChallengeId, challenge.ChallengeId, StringComparison.Ordinal);
-        if (challenge.CredentialType == "device-confirmation"
-            && string.Equals(consumed?.ChallengeId, challenge.ChallengeId, StringComparison.Ordinal))
-        {
-            session.UndeliveredPhoneWait = consumed;
-        }
+            // The caller is answering the session's current pending challenge - drop the cache here so
+            // no concurrent resume/poll (GET /challenge, the reopen reconcile, a SignalR-down poll
+            // fallback) can serve this now-consumed challenge as if it were still live. If the daemon
+            // needs another step, OnCredentialChallengeAsync re-populates the cache with that follow-on
+            // challenge; if not, WaitForChallengeAsync correctly falls through to a live daemon wait
+            // instead of replaying stale data.
+            var consumed = ClearPendingLoginChallenge(session);
+            resend = string.Equals(session.UndeliveredPhoneWait?.ChallengeId, challenge.ChallengeId, StringComparison.Ordinal);
+            if (challenge.CredentialType == "device-confirmation"
+                && string.Equals(consumed?.ChallengeId, challenge.ChallengeId, StringComparison.Ordinal))
+            {
+                session.UndeliveredPhoneWait = consumed;
+            }
 
-        // Record the id of the challenge we are answering so a concurrent stale re-delivery of this
-        // SAME challenge over the daemon's OTHER delivery channel (the OnCredentialChallenge event,
-        // handled by OnCredentialChallengeAsync) cannot re-cache the now-consumed challenge after this
-        // clear - that late duplicate would otherwise be replayed to the next WaitForChallengeAsync/GET
-        // poll (the "challenge:password twice" race). Only a genuinely NEW follow-on challenge (a
-        // different ChallengeId) is allowed to repopulate the cache; a matching id is dropped as the
-        // stale second copy of the challenge just answered. Reset on the next fresh login attempt.
-        session.LastConsumedLoginChallengeId = challenge.ChallengeId;
+            // Record the id of the challenge we are answering so a concurrent stale re-delivery of this
+            // SAME challenge over the daemon's OTHER delivery channel (the OnCredentialChallenge event,
+            // handled by OnCredentialChallengeAsync) cannot re-cache the now-consumed challenge after this
+            // clear - that late duplicate would otherwise be replayed to the next WaitForChallengeAsync/GET
+            // poll (the "challenge:password twice" race). Only a genuinely NEW follow-on challenge (a
+            // different ChallengeId) is allowed to repopulate the cache; a matching id is dropped as the
+            // stale second copy of the challenge just answered. Reset on the next fresh login attempt.
+            session.LastConsumedLoginChallengeId = challenge.ChallengeId;
+            session.LastConsumedPhoneApproval = challenge.CredentialType == "device-confirmation" || challenge.DuringPhoneApproval;
+        }
 
         // If this is the username credential, capture it
         if (challenge.CredentialType.Equals("username", StringComparison.OrdinalIgnoreCase))
@@ -2323,9 +2350,12 @@ public abstract partial class PrefillDaemonServiceBase
         catch (DaemonCredentialRejectedException) when (!resend)
         {
             // The daemon answered, so this confirm is never sent again; only a refusal of its first send is reported.
-            if (string.Equals(session.UndeliveredPhoneWait?.ChallengeId, challenge.ChallengeId, StringComparison.Ordinal))
+            lock (session.PrefillLock)
             {
-                session.UndeliveredPhoneWait = null;
+                if (string.Equals(session.UndeliveredPhoneWait?.ChallengeId, challenge.ChallengeId, StringComparison.Ordinal))
+                {
+                    session.UndeliveredPhoneWait = null;
+                }
             }
             throw;
         }
@@ -2338,9 +2368,12 @@ public abstract partial class PrefillDaemonServiceBase
                 challenge.CredentialType, sessionId);
         }
 
-        if (string.Equals(session.UndeliveredPhoneWait?.ChallengeId, challenge.ChallengeId, StringComparison.Ordinal))
+        lock (session.PrefillLock)
         {
-            session.UndeliveredPhoneWait = null;
+            if (string.Equals(session.UndeliveredPhoneWait?.ChallengeId, challenge.ChallengeId, StringComparison.Ordinal))
+            {
+                session.UndeliveredPhoneWait = null;
+            }
         }
     }
 
@@ -2632,7 +2665,9 @@ public abstract partial class PrefillDaemonServiceBase
                     DaemonStatus? live = null;
                     try
                     {
-                        live = await session.Client.GetStatusAsync(cancellationToken);
+                        // 30 s connect + 10 s send + 10 s reply on the status clock rather than the caller's request token.
+                        using var statusBound = new CancellationTokenSource(TimeSpan.FromSeconds(50), CacheStatusClock);
+                        live = await session.Client.GetStatusAsync(statusBound.Token);
                     }
                     catch (Exception ex)
                     {
@@ -2709,7 +2744,9 @@ public abstract partial class PrefillDaemonServiceBase
                     var signOutCount = session.SignOutCount;
                     try
                     {
-                        daemonStatus = await session.Client.GetStatusAsync(cancellationToken);
+                        // 30 s connect + 10 s send + 10 s reply on the status clock rather than the caller's request token.
+                        using var statusBound = new CancellationTokenSource(TimeSpan.FromSeconds(50), CacheStatusClock);
+                        daemonStatus = await session.Client.GetStatusAsync(statusBound.Token);
                     }
                     catch (Exception ex)
                     {
@@ -2814,14 +2851,28 @@ public abstract partial class PrefillDaemonServiceBase
         {
             EnsureCurrentSession(session);
             session.LoginSettled = false;
+            session.AdmissionClosed = true;
+            session.LoggingOut = true;
+        }
+
+        // A logout that did not finish reopens what it closed, under the lock its readers hold, so none of them
+        // sees admission closed without the logout that closed it.
+        void ReopenAdmission()
+        {
+            lock (session.PrefillLock)
+            {
+                if (!IsSessionLive(session) || !ReferenceEquals(session.Client, client)) return;
+                session.AdmissionClosed = false;
+                session.LoggingOut = false;
+                session.LoginSettled = true;
+            }
         }
 
         if (!session.Runs.IsEmpty)
         {
-            lock (session.PrefillLock) session.AdmissionClosed = true;
             try
             {
-                foreach (var run in session.Runs.Values.Where(run => run.TerminalCompletedFlag != 2))
+                foreach (var run in session.Runs.Values.Where(run => run.IsActive))
                 {
                     try { await CancelPrefillRunAsync(session.Id, run.PrefillRunId, true, cancellationToken); }
                     // A reset removes only finished runs, so a listed run that is gone has ended.
@@ -2839,7 +2890,7 @@ public abstract partial class PrefillDaemonServiceBase
                 // throws to the second catch below, which answers "not confirmed" at once. The container keeps
                 // running on that path.
                 var startedUtc = DateTime.UtcNow;
-                var waited = session.Runs.Values.Where(run => run.TerminalCompletedFlag != 2)
+                var waited = session.Runs.Values.Where(run => run.IsActive)
                     .Select(run => (Run: run, StallTimeout: GetRunStallTimeout(run)))
                     .ToArray();
                 var all = Task.WhenAll(waited.Select(entry => entry.Run.Completion.Task));
@@ -2872,11 +2923,7 @@ public abstract partial class PrefillDaemonServiceBase
                         _logger.LogInformation(
                             "Daemon did not confirm the prefill cancel before logout for persistent session {SessionId}; the container remains running",
                             sessionId);
-                        if (IsSessionLive(session) && ReferenceEquals(session.Client, client))
-                        {
-                            session.AdmissionClosed = false;
-                            session.LoginSettled = true;
-                        }
+                        ReopenAdmission();
                         return new PersistentLogoutResult(false);
                     }
                     await Task.WhenAny(all, Task.Delay(_logoutRecoveryCheckSlice, cancellationToken));
@@ -2885,11 +2932,7 @@ public abstract partial class PrefillDaemonServiceBase
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                if (IsSessionLive(session) && ReferenceEquals(session.Client, client))
-                {
-                    session.AdmissionClosed = false;
-                    session.LoginSettled = true;
-                }
+                ReopenAdmission();
                 throw;
             }
             catch (Exception ex)
@@ -2898,11 +2941,7 @@ public abstract partial class PrefillDaemonServiceBase
                 _logger.LogInformation(ex,
                     "Daemon did not confirm the prefill cancel before logout for persistent session {SessionId}; the container remains running",
                     sessionId);
-                if (IsSessionLive(session) && ReferenceEquals(session.Client, client))
-                {
-                    session.AdmissionClosed = false;
-                    session.LoginSettled = true;
-                }
+                ReopenAdmission();
                 return new PersistentLogoutResult(false);
             }
         }
@@ -2917,11 +2956,7 @@ public abstract partial class PrefillDaemonServiceBase
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            if (IsSessionLive(session) && ReferenceEquals(session.Client, client))
-            {
-                session.AdmissionClosed = false;
-                session.LoginSettled = true;
-            }
+            ReopenAdmission();
             throw;
         }
         catch (Exception ex)
@@ -2929,21 +2964,13 @@ public abstract partial class PrefillDaemonServiceBase
             _logger.LogInformation(ex,
                 "Daemon logout command failed for persistent session {SessionId}; the container remains running",
                 sessionId);
-            if (IsSessionLive(session) && ReferenceEquals(session.Client, client))
-            {
-                session.AdmissionClosed = false;
-                session.LoginSettled = true;
-            }
+            ReopenAdmission();
             return new PersistentLogoutResult(false);
         }
 
         if (!outcome.Success)
         {
-            if (IsSessionLive(session) && ReferenceEquals(session.Client, client))
-            {
-                session.AdmissionClosed = false;
-                session.LoginSettled = true;
-            }
+            ReopenAdmission();
             if (outcome.RequiresLogin)
             {
                 // Older daemon image's pre-login command gate rejected "logout" outright because this
@@ -2963,9 +2990,16 @@ public abstract partial class PrefillDaemonServiceBase
             return new PersistentLogoutResult(false);
         }
 
-        // Only this logout's own run cancel closed admission: an image replacement needs LoginSettled,
-        // which this logout cleared first, so reopening it leaves EnsureCurrentSession testing replacement.
-        lock (session.PrefillLock) session.AdmissionClosed = false;
+        // Logout closed admission up front before checking runs, so no run could start during the logout.
+        // An image replacement needs LoginSettled, which this logout cleared first and clears again here, since a
+        // daemon status applied during the logout may have set it, so reopening admission leaves
+        // EnsureCurrentSession testing replacement.
+        lock (session.PrefillLock)
+        {
+            session.LoginSettled = false;
+            session.AdmissionClosed = false;
+            session.LoggingOut = false;
+        }
         EnsureCurrentSession(session);
         if (!ReferenceEquals(session.Client, client))
         {

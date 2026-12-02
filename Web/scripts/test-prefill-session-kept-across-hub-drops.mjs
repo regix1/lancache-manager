@@ -23,7 +23,7 @@ import {
  * against a stand-in hub whose connections the test drops, reconnects and closes the way
  * `@microsoft/signalr` does. The Activity Log stands in for `PrefillContext`: `addLog` appends a
  * line and saves the log under `prefill_activity_log`, and `clearAllPrefillStorage` removes the
- * stored keys and empties the log (`PrefillContext.tsx:148-155`). The 10 s rebuild after a close
+ * stored keys and empties the log (`clearAllPrefillStorage` in `PrefillContext.tsx`). The 10 s rebuild after a close
  * runs on a mocked `setTimeout`.
  */
 

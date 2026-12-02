@@ -4,7 +4,7 @@ import * as TOML from 'toml';
 
 /**
  * Every theme file a user uploads is read by the TOML parser in the browser
- * (`Web/src/services/theme.service.ts:4`, `:839`). A file whose arrays or inline tables nest
+ * (the `toml` import and `parseTomlTheme` in `Web/src/services/theme.service.ts`). A file whose arrays or inline tables nest
  * thousands of levels deep must be refused as a malformed theme, with the parser's own error,
  * rather than recursing until the page's call stack runs out. The parser the app ships is the one
  * imported here, the same way the theme service imports it.

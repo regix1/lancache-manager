@@ -17,7 +17,7 @@ namespace LancacheManager.Tests;
 
 /// <summary>
 /// Clear guests tells every window which guest sessions it ended, and each window signs out only when
-/// its own session is named (<c>Web/src/contexts/AuthContext.tsx:304-308</c>). A guest who signs in while
+/// its own session is named (<c>handleSessionsCleared</c> in <c>Web/src/contexts/AuthContext.tsx</c>). A guest who signs in while
 /// the clear runs holds a session the clear never read, so its window stays signed in; a guest who signed
 /// in before the clear read its list is ended with the rest. Both orders are run: the new guest's sign-in
 /// lands before the clear reads the guest list, or after it, while the clear is revoking the old guest.

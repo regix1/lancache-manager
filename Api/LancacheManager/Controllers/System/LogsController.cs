@@ -33,6 +33,10 @@ public class LogsController : ControllerBase
     private readonly OperationStateService _operationStateService;
     private readonly CacheManagementService _cacheManagementService;
 
+    // A page read stops a count child that prints nothing and uses no CPU time for this long, as one blocked
+    // on a stalled log mount does; a long count of a healthy log keeps going.
+    private static readonly TimeSpan _countSilenceLimit = TimeSpan.FromMinutes(1);
+
     public LogsController(
         RustLogProcessorService rustLogProcessorService,
         RustLogRemovalService rustLogRemovalService,
@@ -66,13 +70,14 @@ public class LogsController : ControllerBase
     /// </summary>
     [HttpGet]
     [ProducesResponseType(typeof(LogInfoResponse), StatusCodes.Status200OK)]
-    public ActionResult<LogInfoResponse> GetLogInfo()
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
+    public async Task<ActionResult<LogInfoResponse>> GetLogInfo(CancellationToken cancellationToken)
     {
         var logsPath = _pathResolver.GetLogsDirectory();
         return Ok(new LogInfoResponse
         {
             Path = logsPath,
-            Exists = Directory.Exists(logsPath)
+            Exists = await LogMount.AskAsync(() => Directory.Exists(logsPath), logsPath, cancellationToken)
         });
     }
 
@@ -81,15 +86,21 @@ public class LogsController : ControllerBase
     /// </summary>
     [HttpGet("service-counts")]
     [ProducesResponseType(typeof(Dictionary<string, ulong>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<Dictionary<string, ulong>>> GetServiceCountsAsync()
+    public async Task<ActionResult<Dictionary<string, ulong>>> GetServiceCountsAsync(CancellationToken cancellationToken)
     {
         var datasources = _datasourceService.GetDatasources();
         var aggregatedCounts = new Dictionary<string, ulong>();
 
         foreach (var ds in datasources)
         {
-            var counts = await GetServiceCountsForDatasourceAsync(ds);
-            if (counts == null) continue;
+            // A total that leaves out a datasource it could not count would read as complete.
+            var counts = await GetServiceCountsForDatasourceAsync(ds, cancellationToken)
+                ?? throw new ServiceUnavailableException(
+                    $"The log count for datasource '{ds.Name}' could not be read.")
+                {
+                    StageKey = "errors.logs.countFailed",
+                    Context = new Dictionary<string, object?> { ["datasource"] = ds.Name }
+                };
 
             foreach (var kvp in counts)
             {
@@ -108,20 +119,40 @@ public class LogsController : ControllerBase
     /// </summary>
     [HttpGet("service-counts/by-datasource")]
     [ProducesResponseType(typeof(List<DatasourceServiceCountsResponse>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<List<DatasourceServiceCountsResponse>>> GetServiceCountsByDatasourceAsync()
+    public async Task<ActionResult<List<DatasourceServiceCountsResponse>>> GetServiceCountsByDatasourceAsync(
+        CancellationToken cancellationToken)
     {
         var datasources = _datasourceService.GetDatasources();
         var result = new List<DatasourceServiceCountsResponse>();
 
         foreach (var ds in datasources)
         {
-            var counts = await GetServiceCountsForDatasourceAsync(ds);
+            var counts = await GetServiceCountsForDatasourceAsync(ds, cancellationToken);
+            // Asked only of a mount that answered the count; one that stops answering here is a row
+            // that could not be read, not a read-only one.
+            bool? writable = null;
+            if (counts != null)
+            {
+                try
+                {
+                    writable = await LogMount.AskAsync(
+                        () => _pathResolver.IsDirectoryWritable(ds.LogPath),
+                        ds.LogPath,
+                        cancellationToken);
+                }
+                catch (ServiceUnavailableException error)
+                {
+                    _logger.LogWarning("Log directory for datasource '{Name}' did not answer: {Error}", ds.Name, error.Message);
+                }
+            }
+
             result.Add(new DatasourceServiceCountsResponse
             {
                 Datasource = ds.Name,
                 LogsPath = ds.LogPath,
-                LogsWritable = _pathResolver.IsDirectoryWritable(ds.LogPath),
+                LogsWritable = writable == true,
                 Enabled = ds.Enabled,
+                CountFailed = writable == null,
                 ServiceCounts = counts ?? new Dictionary<string, ulong>()
             });
         }
@@ -133,18 +164,23 @@ public class LogsController : ControllerBase
     /// Runs the log-manager count command for a single datasource and returns the deserialized
     /// service_counts dictionary, or null if the directory is missing or the command fails.
     /// </summary>
-    private async Task<Dictionary<string, ulong>?> GetServiceCountsForDatasourceAsync(ResolvedDatasource datasource)
+    private async Task<Dictionary<string, ulong>?> GetServiceCountsForDatasourceAsync(
+        ResolvedDatasource datasource,
+        CancellationToken cancellationToken)
     {
-        if (!Directory.Exists(datasource.LogPath))
+        if (!await AskLogMountAsync(() => Directory.Exists(datasource.LogPath), datasource.LogPath, cancellationToken))
         {
             _logger.LogWarning("Log directory not found for datasource '{Name}': {Path}", datasource.Name, datasource.LogPath);
             return null;
         }
 
+        // Set inside this method, so only this count's child sees the limit.
+        RustProcessHelper.ChildSilenceLimit.Value = _countSilenceLimit;
         var result = await _rustProcessHelper.RunLogManagerAsync(
             "count",
             datasource.LogPath,
-            progressFile: null
+            progressFile: null,
+            cancellationToken: cancellationToken
         );
 
         if (!result.Success)
@@ -160,6 +196,26 @@ public class LogsController : ControllerBase
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Runs a call on the log mount through <see cref="LogMount.AskAsync"/>: on a stalled mount the page
+    /// read answers with false (the directory as missing) instead of waiting.
+    /// </summary>
+    private async Task<bool> AskLogMountAsync(Func<bool> check, string path, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await LogMount.AskAsync(check, path, cancellationToken);
+        }
+        catch (ServiceUnavailableException)
+        {
+            _logger.LogWarning(
+                "Log directory {Path} did not answer within {Seconds:0} s",
+                path,
+                LogMount.AnswerLimit.TotalSeconds);
+            return false;
+        }
     }
 
     /// <summary>
@@ -193,18 +249,32 @@ public class LogsController : ControllerBase
     public async Task<IActionResult> GetLogPositionsAsync(
         CancellationToken cancellationToken = default)
     {
+        // Set inside this action, so only its first-run line counts see the limit.
+        RustProcessHelper.ChildSilenceLimit.Value = _countSilenceLimit;
         var datasources = _datasourceService.GetDatasources();
         var positions = new List<DatasourceLogPositionResponse>();
 
-        foreach (var ds in datasources)
+        // The listing reads the log mount; on a stalled one the row keeps the sources listed last time. The
+        // listings wait side by side, so stalled datasources cost one mount limit between them.
+        var listed = await Task.WhenAll(datasources.Select(ds => AskLogMountAsync(
+            () =>
+            {
+                ds.RefreshLogSources();
+                return true;
+            },
+            ds.LogPath,
+            cancellationToken)));
+
+        foreach (var (ds, listingAnswered) in datasources.Zip(listed))
         {
             var position = _stateRepository.GetLogPosition(ds.Name);
 
             // Use saved totalLines from Rust processor (avoids recounting). On the first run,
             // use the same focused Rust line-count command as reset-to-end; failures propagate
-            // instead of masquerading as a required zero value.
+            // instead of masquerading as a required zero value. A mount that did not answer the
+            // listing is not counted: the count would wait on it past the page's time limit.
             var totalLines = _stateRepository.GetLogTotalLines(ds.Name);
-            if (totalLines == 0 && position == 0)
+            if (totalLines == 0 && position == 0 && listingAnswered)
             {
                 var countResult = await _rustProcessHelper.CountLogLinesAsync(
                     ds.LogPath,
@@ -212,7 +282,6 @@ public class LogsController : ControllerBase
                 totalLines = countResult.LinesProcessed;
             }
 
-            ds.RefreshLogSources();
             var diagnostics = _stateRepository.GetLogIngestDiagnostics(ds.Name);
             var sourcePositions = _stateRepository.GetLogSourcePositions(ds.Name);
 
@@ -420,12 +489,12 @@ public class LogsController : ControllerBase
                 {
                     if (isSingleDatasource)
                     {
-                        _rustLogProcessorService.ResetLogPosition(datasourceName!);
+                        await _rustLogProcessorService.ResetLogPosition(datasourceName!);
                         _logger.LogInformation("Datasource '{Name}': Log position reset to beginning", datasourceName);
                     }
                     else
                     {
-                        _rustLogProcessorService.ResetLogPosition();
+                        await _rustLogProcessorService.ResetLogPosition();
                         _logger.LogInformation("Log position reset to beginning for all datasources");
                     }
                 }
@@ -479,6 +548,16 @@ public class LogsController : ControllerBase
                     counts.Add((ds, await _rustProcessHelper.CountLogLinesAsync(
                         ds.LogPath,
                         cancellationToken)));
+                    // Listed here, still before any position is written, so a mount that stops
+                    // answering ends the request with every datasource where it was.
+                    await LogMount.AskAsync(
+                        () =>
+                        {
+                            ds.RefreshLogSources();
+                            return true;
+                        },
+                        ds.LogPath,
+                        cancellationToken);
                 }
 
                 long totalLines = 0;
@@ -489,7 +568,6 @@ public class LogsController : ControllerBase
                     _rustLogProcessorService.ClearResume(ds.Name);
                     // A series saved before and missing now keeps its position, including one stored
                     // at 0, so a removal still sees that the series is missing.
-                    ds.RefreshLogSources();
                     var positions = RustLogProcessorService.MissingSeriesPositions(
                         _stateRepository.GetLogSourcePositions(ds.Name), ds.LogSourceStems);
                     foreach (var (stem, lines) in countResult.SourceLineCounts)
@@ -623,7 +701,15 @@ public class LogsController : ControllerBase
             return BadRequest(LogsReadOnly(datasourceName));
         }
 
-        datasource.RefreshLogSources();
+        // The listing can move LogPath, so access.log is looked for in the directory it lists.
+        var accessLogExists = await LogMount.AskAsync(
+            () =>
+            {
+                datasource.RefreshLogSources();
+                return System.IO.File.Exists(Path.Combine(datasource.LogPath, "access.log"));
+            },
+            datasource.LogPath,
+            cancellationToken);
 
         // A monolithic-only datasource keeps the original single-file delete. When
         // per-service sources exist (bare-metal / mixed layouts), the whole source SET is
@@ -632,7 +718,7 @@ public class LogsController : ControllerBase
         var hasPerServiceSources = datasource.LogSourceStems.Any(LogSourceLayout.IsPerServiceStem);
         var accessLogPath = Path.Combine(datasource.LogPath, "access.log");
         var deleteTarget = hasPerServiceSources ? datasource.LogPath : accessLogPath;
-        if (!hasPerServiceSources && !System.IO.File.Exists(accessLogPath))
+        if (!hasPerServiceSources && !accessLogExists)
         {
             return NotFound(new NotFoundResponse
             {
@@ -651,30 +737,38 @@ public class LogsController : ControllerBase
             cancellationToken,
             personLogAction: true);
         // Listed after the lock: a logrotate run during the wait renames and removes files.
-        var logFiles = NginxLogRotationService.GetAffectedLogPaths(datasource);
-        var affectedPaths = hasPerServiceSources ? logFiles : new[] { accessLogPath };
-        // The delete proves no writer holds a file before it removes it, and a file this app cannot open
-        // cannot be checked, so the delete is refused with that file's name rather than removing it unchecked.
-        foreach (var path in affectedPaths)
-        {
-            try
+        var logFiles = await LogMount.AskAsync(
+            () =>
             {
-                NginxWriterProbe.ReadIdentity(path);
-            }
-            catch (UnauthorizedAccessException)
-            {
-                throw new ConflictException(
-                    $"This app cannot open the log file {path}, so it cannot check that nothing is writing to it. Nothing was deleted.")
+                var listed = NginxLogRotationService.GetAffectedLogPaths(datasource);
+                // The delete proves no writer holds a file before it removes it, and a file this app cannot
+                // open cannot be checked, so the delete is refused with that file's name rather than removing
+                // it unchecked.
+                foreach (var path in hasPerServiceSources ? listed : new[] { accessLogPath })
                 {
-                    StageKey = "errors.logs.fileUnreadable",
-                    Context = new Dictionary<string, object?> { ["path"] = path }
-                };
-            }
-            catch (IOException)
-            {
-                // Removed by logrotate since the listing; the reopen check below skips a missing file too.
-            }
-        }
+                    try
+                    {
+                        NginxWriterProbe.ReadIdentity(path);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        throw new ConflictException(
+                            $"This app cannot open the log file {path}, so it cannot check that nothing is writing to it. Nothing was deleted.")
+                        {
+                            StageKey = "errors.logs.fileUnreadable",
+                            Context = new Dictionary<string, object?> { ["path"] = path }
+                        };
+                    }
+                    catch (IOException)
+                    {
+                        // Removed by logrotate since the listing; the reopen check below skips a missing file too.
+                    }
+                }
+                return listed;
+            },
+            datasource.LogPath,
+            cancellationToken);
+        var affectedPaths = hasPerServiceSources ? logFiles : new[] { accessLogPath };
         // The delete removes only files it proved no other program writes to. When that proof cannot be
         // made (logrotate compressing or copying a log, a file logrotate moved or replaced with one this app
         // cannot open during the check, or an nginx writer this app cannot confirm), nothing is deleted and
@@ -701,12 +795,20 @@ public class LogsController : ControllerBase
 
         // logrotate moved or replaced a chosen file since the check was prepared, moved it between the check's
         // existence test and its identity read, or left a file this app cannot open: the delete is refused
-        // before anything is deleted, with the reason.
-        void RefuseIfFilesChanged()
+        // before anything is deleted, with the reason. A mount that does not answer ends the delete with
+        // its reason, still before anything is deleted.
+        async Task RefuseIfFilesChanged()
         {
             try
             {
-                _nginxLogRotationService.ValidateReopenCheck(reopenCheck);
+                await LogMount.AskAsync(
+                    () =>
+                    {
+                        _nginxLogRotationService.ValidateReopenCheck(reopenCheck);
+                        return true;
+                    },
+                    datasource.LogPath,
+                    cancellationToken);
             }
             catch (Exception changed) when (changed is InvalidOperationException or IOException or UnauthorizedAccessException)
             {
@@ -719,7 +821,7 @@ public class LogsController : ControllerBase
             }
         }
 
-        RefuseIfFilesChanged();
+        await RefuseIfFilesChanged();
         var positions = _stateRepository.GetLogSourcePositions(datasourceName);
         if (positions.Count == 0 && _stateRepository.GetLogPosition(datasourceName) is > 0 and var legacyPosition)
         {
@@ -730,28 +832,36 @@ public class LogsController : ControllerBase
         // Counted before anything is deleted, so a count that fails leaves every file and position as
         // it was. Each file is remembered by identity and length: after the delete, a file that is gone,
         // or a current file nginx re-created on a reopen, holds none of the lines read before.
-        var filesBefore = new Dictionary<string, (NginxFileIdentity Identity, long Length)>();
-        foreach (var path in logFiles)
-        {
-            try
+        var filesBefore = await LogMount.AskAsync(
+            () =>
             {
-                var identity = NginxWriterProbe.ReadIdentity(path);
-                filesBefore[path] = (identity, new FileInfo(path).Length);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                // Removed by logrotate since the listing, or a file this app cannot open. Neither is
-                // remembered, so neither counts as surviving, which lowers its series' position: rows the
-                // importer already has are skipped, and lines skipped on purpose in that file are read again.
-            }
-        }
+                var remembered = new Dictionary<string, (NginxFileIdentity Identity, long Length)>();
+                foreach (var path in logFiles)
+                {
+                    try
+                    {
+                        var identity = NginxWriterProbe.ReadIdentity(path);
+                        remembered[path] = (identity, new FileInfo(path).Length);
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    {
+                        // Removed by logrotate since the listing, or a file this app cannot open. Neither is
+                        // remembered, so neither counts as surviving, which lowers its series' position: rows
+                        // the importer already has are skipped, and lines skipped on purpose in that file are
+                        // read again.
+                    }
+                }
+                return remembered;
+            },
+            datasource.LogPath,
+            cancellationToken);
         var counted = await _rustProcessHelper.CountLogLinesAsync(
             datasource.LogPath,
             cancellationToken,
             RustLogProcessorService.ResumePath(_pathResolver, datasourceName));
         // Checked again after the count: a logrotate run during a long count moves the files the user
         // chose, and the delete must not remove the new file nginx opened in their place.
-        RefuseIfFilesChanged();
+        await RefuseIfFilesChanged();
 
         LogFileDeletionResult? deletion = null;
         ExceptionDispatchInfo? deleteFailure = null;
@@ -786,19 +896,42 @@ public class LogsController : ControllerBase
             // each needing logrotate to run during the delete: a copytruncate copy that takes the inode of
             // the rotation logrotate dropped, and is at least as long, keeps that rotation's lines; a
             // rotation compressed during the delete loses them.
-            var identitiesNow = new HashSet<(NginxFileIdentity Identity, long Length)>();
-            foreach (var path in NginxLogRotationService.GetAffectedLogPaths(datasource))
+            HashSet<(NginxFileIdentity Identity, long Length)> identitiesNow;
+            try
             {
-                try
-                {
-                    var identity = NginxWriterProbe.ReadIdentity(path);
-                    identitiesNow.Add((identity, new FileInfo(path).Length));
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    // Removed between the listing and this read, or a file this app cannot open and so
-                    // never remembered above.
-                }
+                // No request token: the delete already ran, so its positions are written whatever the
+                // request does.
+                identitiesNow = await LogMount.AskAsync(
+                    () =>
+                    {
+                        var found = new HashSet<(NginxFileIdentity Identity, long Length)>();
+                        foreach (var path in NginxLogRotationService.GetAffectedLogPaths(datasource))
+                        {
+                            try
+                            {
+                                var identity = NginxWriterProbe.ReadIdentity(path);
+                                found.Add((identity, new FileInfo(path).Length));
+                            }
+                            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                            {
+                                // Removed between the listing and this read, or a file this app cannot open
+                                // and so never remembered above.
+                            }
+                        }
+                        return found;
+                    },
+                    datasource.LogPath,
+                    CancellationToken.None);
+            }
+            catch (ServiceUnavailableException error)
+            {
+                // A mount that stops answering after the delete counts no file as surviving, as a file this
+                // app cannot read does above: read lines are read again, and rows the importer has are skipped.
+                _logger.LogWarning(
+                    "Log directory for datasource '{Datasource}' did not answer after the delete: {Error}",
+                    datasourceName,
+                    error.Message);
+                identitiesNow = new HashSet<(NginxFileIdentity Identity, long Length)>();
             }
             var surviving = filesBefore
                 .Where(pair => identitiesNow.Any(now =>

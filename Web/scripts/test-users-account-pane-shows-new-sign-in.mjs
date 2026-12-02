@@ -193,8 +193,8 @@ const signInNewAccount = (answers) => {
   answers[`/api/user-preferences/session/${newSessionId}`] = preferences;
 };
 
-// The live events the server sends for the sign-in: the session it made (AuthController.cs:411)
-// and the preferences the new browser stores (UserPreferencesController.cs:102).
+// The live events the server sends for the sign-in: the session it made (AuthController.LoginAsync)
+// and the preferences the new browser stores (UserPreferencesController.UpdateUserPreferences).
 const signInEvents = {
   sessionCreated: ['UserSessionCreated', { sessionId: newSessionId, sessionType: 'user' }],
   preferencesStored: ['UserPreferencesUpdated', { sessionId: newSessionId, preferences }]

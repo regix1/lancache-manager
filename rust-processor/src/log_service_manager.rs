@@ -225,11 +225,6 @@ fn write_progress(
     Ok(())
 }
 
-// Use the shared service extraction utility for consistency
-fn extract_service_from_line(line: &str) -> Option<String> {
-    service_utils::extract_service_from_line(line)
-}
-
 #[derive(Debug, PartialEq, Eq)]
 struct LineCountOutcome {
     lines_processed: u64,
@@ -962,7 +957,9 @@ fn count_services(
                             bytes_processed += line.len() as u64;
                             lines_processed += 1;
 
-                            if let Some(service) = extract_service_from_line(line.trim()) {
+                            if let Some(service) =
+                                service_utils::extract_service_from_line(line.trim())
+                            {
                                 // Use the service name directly - auto-discover all services
                                 *service_counts.entry(service).or_insert(0) += 1;
                             }
@@ -1446,7 +1443,13 @@ fn remove_service_from_logs(
         ds_name,
     )
     .with_lines_removed_by_stem(removed_by_stem, removed_before_by_stem)
-    .with_stage_key("signalr.logRemoval.complete");
+    // Nothing deleted and nothing rewritten: the user is told nothing matched instead of a removal.
+    // A deleted file counts as a removal even when it held no complete record.
+    .with_stage_key(if total_lines_removed == 0 && deleted_files == 0 {
+        "signalr.logRemoval.nothingMatched"
+    } else {
+        "signalr.logRemoval.complete"
+    });
     write_progress(progress_path, reporter, &progress)?;
 
     Ok(())
@@ -2550,6 +2553,109 @@ mod tests {
         assert_eq!(progress["status"], "completed");
         // 3 lines from the deleted steam series + 1 tagged line from access.log
         assert_eq!(progress["lines_removed"], 4);
+    }
+
+    #[test]
+    fn removing_each_counted_service_removes_the_lines_its_count_shows() {
+        let _env = PUBLICATION_ENV
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fixture = concat!(
+            "[blizzard] tagged line\n",
+            "[riot] tagged line\n",
+            "[xboxlive] tagged line\n",
+            "[wsus] tagged line\n",
+            "[epicgames] tagged line\n",
+            "[192.168.1.5:8080] tagged line\n",
+            "[Steam] tagged line\n",
+            "[127.0.0.2] tagged line\n",
+            "[10.0.0.9] tagged line\n",
+            "[2001:db8::1] tagged line\n",
+        );
+        let directory = tempfile::tempdir().expect("create fixture directory");
+        fs::write(directory.path().join("access.log"), fixture).expect("write access log");
+        let progress_path = directory.path().join("progress.json");
+        let reporter = ProgressReporter::new(false);
+
+        let counts = count_services(
+            directory.path().to_str().expect("UTF-8 fixture path"),
+            &progress_path,
+            &reporter,
+            None,
+        )
+        .expect("count services");
+
+        assert_eq!(counts.get("ip-address"), Some(&2));
+        assert_eq!(counts.len(), 9);
+
+        let removed: HashMap<String, u64> = counts
+            .keys()
+            .map(|service| {
+                let directory = tempfile::tempdir().expect("create fixture directory");
+                fs::write(directory.path().join("access.log"), fixture).expect("write access log");
+                let outcome = log_purge::remove_all_log_entries_for_service(
+                    directory.path(),
+                    service,
+                    None,
+                    None,
+                )
+                .expect("remove service");
+                (service.clone(), outcome.lines_removed)
+            })
+            .collect();
+
+        assert_eq!(removed, counts);
+    }
+
+    #[test]
+    fn remove_service_ends_on_different_keys_for_no_files_and_nothing_matched() {
+        let _env = PUBLICATION_ENV
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let reporter = ProgressReporter::new(false);
+
+        let empty = tempfile::tempdir().expect("create fixture directory");
+        let empty_progress = empty.path().join("progress.json");
+        remove_service_from_logs(
+            empty.path().to_str().expect("UTF-8 fixture path"),
+            "steam",
+            &empty_progress,
+            &reporter,
+            None,
+            None,
+            None,
+        )
+        .expect("remove steam");
+
+        let directory = tempfile::tempdir().expect("create fixture directory");
+        let original = "[blizzard] tagged blizzard line\n";
+        fs::write(directory.path().join("access.log"), original).expect("write");
+        let progress_path = directory.path().join("progress.json");
+        remove_service_from_logs(
+            directory.path().to_str().expect("UTF-8 fixture path"),
+            "steam",
+            &progress_path,
+            &reporter,
+            None,
+            None,
+            None,
+        )
+        .expect("remove steam");
+
+        // The two endings say different things to the user, so they keep different keys.
+        let no_files = read_progress(&empty_progress);
+        assert_eq!(no_files["stage_key"], "signalr.logRemoval.completeNoFiles");
+        let nothing_matched = read_progress(&progress_path);
+        assert_eq!(nothing_matched["status"], "completed");
+        assert_eq!(nothing_matched["lines_removed"], 0);
+        assert_eq!(
+            nothing_matched["stage_key"],
+            "signalr.logRemoval.nothingMatched"
+        );
+        assert_eq!(
+            fs::read_to_string(directory.path().join("access.log")).expect("read access.log"),
+            original
+        );
     }
 
     #[test]

@@ -62,7 +62,7 @@ const OrphanedDownloadsList: React.FC<OrphanedDownloadsListProps> = ({
         </label>
       )}
 
-      <div className="well-surface divided-list">
+      <div className="well-surface">
         {groups.map((group) => (
           <div key={group.key} className="flex items-center gap-3 px-3 py-2.5">
             {selection && isAdmin && (

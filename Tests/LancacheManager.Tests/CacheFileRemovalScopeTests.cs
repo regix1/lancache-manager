@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using LancacheManager.Controllers;
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -15,7 +16,7 @@ namespace LancacheManager.Tests;
 /// </summary>
 public sealed partial class CacheFileRemovalScopeTests
 {
-    private static CacheController NewCacheController() => new CacheController(
+    internal static CacheController NewCacheController(IUnifiedOperationTracker? operationTracker = null) => new CacheController(
         cacheService: null!,
         cacheClearingService: null!,
         corruptionDetectionService: null!,
@@ -24,7 +25,7 @@ public sealed partial class CacheFileRemovalScopeTests
         notifications: null!,
         rustProcessHelper: null!,
         nginxLogRotationService: null!,
-        operationTracker: null!,
+        operationTracker: operationTracker!,
         datasourceService: null!,
         dbContextFactory: null!,
         reconciliationService: null!,

@@ -82,7 +82,14 @@ test('with authentication on, a 500 with no code keeps the window signed in and 
         : harnessFetch(url);
     const postedBefore = tab.posted.length;
 
-    assert.equal(await tab.auth().logout(), false, 'a 500 sign-out was reported as ended');
+    const signingOut = tab.auth().logout();
+    for (let step = 0; step < 10 && tab.statusReads.length === 0; step += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    while (tab.statusReads.length > 0) {
+      tab.statusReads.shift()(signedInAnswer('live-session', true));
+    }
+    assert.equal(await signingOut, false, 'a 500 sign-out was reported as ended');
     const after = tab.auth();
     assert.deepEqual(
       tab.posted.slice(postedBefore),

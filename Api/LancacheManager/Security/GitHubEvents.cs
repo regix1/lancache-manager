@@ -146,7 +146,15 @@ public sealed class GitHubEvents : OAuthEvents
                     context.HttpContext,
                     setupStartedWithSignInOff);
         }
-        catch (Exception ex) when (ex is not ValidationException)
+        catch (ValidationException ex)
+        {
+            // The login's settings changed while this sign-in made its account, or no account name was free. The
+            // handler's own error handling has already run, so the refusal is answered here as an expired sign-in.
+            _logger.LogWarning(ex, "GitHub sign-in was refused while its account was made");
+            OidcEvents.RedirectFailure(context, "expired", setup || ownerOnly);
+            return;
+        }
+        catch (Exception ex)
         {
             // This runs after the authentication handler's own error handling, so a database that cannot be
             // reached would otherwise end on the raw error page. Nothing in the stack tells an unreachable
@@ -203,6 +211,7 @@ public sealed class GitHubEvents : OAuthEvents
             }
         }
 
+        var setupSavedLocation = $"/?accessSetup=1&loginTest=success&loginId={Uri.EscapeDataString(loginId)}";
         if (signIn is not null)
         {
             try
@@ -214,9 +223,16 @@ public sealed class GitHubEvents : OAuthEvents
             {
                 // The new session is already taken back out and its cookie is not set, so the browser keeps the
                 // session it held; this runs after the handler's own error handling, so the failure is answered here
-                // as the one at the session's creation is.
+                // as the one at the session's creation is. A setup's login is already saved, so the setup answers
+                // saved while the browser keeps the session it held.
                 _logger.LogWarning(ex, "GitHub sign-in could not end the session this browser held");
-                OidcEvents.RedirectFailure(context, "unavailable", setup || ownerOnly);
+                if (setup)
+                {
+                    context.HandleResponse();
+                    context.Response.Redirect(setupSavedLocation);
+                    return;
+                }
+                OidcEvents.RedirectFailure(context, "unavailable", ownerOnly);
                 return;
             }
             _signInService.SetSessionCookie(context.HttpContext, signIn);
@@ -224,7 +240,7 @@ public sealed class GitHubEvents : OAuthEvents
 
         context.HandleResponse();
         context.Response.Redirect(setup
-            ? $"/?accessSetup=1&loginTest=success&loginId={Uri.EscapeDataString(loginId)}"
+            ? setupSavedLocation
             : ownerOnly ? "/?accessSetup=1" : "/");
     }
 

@@ -211,7 +211,7 @@ public class PrefillSessionDto
                 : (liveSession.IsStopping && liveSession.Status == DaemonSessionStatus.Error
                     ? DaemonSessionStatus.Terminated : liveSession.Status).ToString(),
             IsAuthenticated = liveSession?.AuthState == DaemonAuthState.Authenticated || entity.IsAuthenticated,
-            IsPrefilling = liveSession is not null && liveSession.Runs.Values.Any(run => run.TerminalCompletedFlag != 2),
+            IsPrefilling = liveSession is not null && liveSession.Runs.Values.Any(run => run.IsActive),
             CreatedAtUtc = entity.CreatedAtUtc,
             EndedAtUtc = entity.EndedAtUtc,
             ExpiresAtUtc = entity.ExpiresAtUtc,

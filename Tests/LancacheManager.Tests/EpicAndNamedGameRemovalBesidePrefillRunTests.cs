@@ -117,6 +117,12 @@ public sealed class EpicAndNamedGameRemovalBesidePrefillRunTests : IDisposable
         sessions[session.Id] = session;
         PrefillRunTests.SetField(daemon, "_sessions", sessions);
         PrefillRunTests.SetField(daemon, "_terminationSync", new object());
+        // A removal's check counts the runs of sessions being stopped too, so it reads their list.
+        var terminations = typeof(PrefillDaemonServiceBase)
+            .GetField("_terminations", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        terminations.SetValue(daemon, Activator.CreateInstance(terminations.FieldType));
+        // A Start reads the stored download mode before its checks.
+        PrefillRunTests.SetField(daemon, "_stateService", DispatchProxy.Create<IStateService, NullReturningProxy>());
         if (tracker is not null) PrefillRunTests.SetField(daemon, "_operationTracker", tracker);
         return daemon;
     }

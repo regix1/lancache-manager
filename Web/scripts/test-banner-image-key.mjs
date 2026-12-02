@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
-import { compileToUrl, moduleUrl } from './transpile-module.mjs';
+import { compileTree, moduleUrl } from './transpile-module.mjs';
 
 /**
  * A Blizzard, Riot or Xbox banner is asked for by the game's key (product code, patchline, Store
@@ -10,7 +10,8 @@ import { compileToUrl, moduleUrl } from './transpile-module.mjs';
  * one gets its own banner.
  */
 
-const { bannerImageKey } = await import(await compileToUrl('../src/utils/gameBannerKey.ts'));
+const { bannerImageKey } = await import(await compileTree('../src/utils/gameBannerKey.ts'));
+const { getServiceColorVar } = await import(await compileTree('../src/utils/serviceColors.ts'));
 
 test('two editions that share a title get two banner keys', () => {
   const first = bannerImageKey('xbox', '9N1');
@@ -22,6 +23,14 @@ test('two editions that share a title get two banner keys', () => {
 
 test('a Blizzard banner is keyed by its product code', () => {
   assert.deepEqual(bannerImageKey('blizzard', 'wow'), { service: 'blizzard', key: 'wow' });
+});
+
+test('a Blizzard service with a region suffix gets the Blizzard banner key', () => {
+  assert.deepEqual(bannerImageKey('blizzard-eu', 'wow'), { service: 'blizzard', key: 'wow' });
+});
+
+test('a Blizzard service with a region suffix gets the Blizzard brand color', () => {
+  assert.equal(getServiceColorVar('blizzard-eu'), getServiceColorVar('blizzard'));
 });
 
 test('a service outside Blizzard, Riot and Xbox, or a missing key, has no banner key', () => {

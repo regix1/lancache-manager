@@ -27,6 +27,7 @@ import { formatLastSeen, formatTimeLeft } from './sessionTime';
 import type { useUserSessions } from './useUserSessions';
 import type { GuestThreadDefaults } from './useGuestThreadDefaults';
 import PaneHeader from '@components/common/PaneHeader';
+import PaneSkeleton from '@components/common/PaneSkeleton';
 import PaneSection from '@components/common/PaneSection';
 import ListRow from '@components/common/ListRow';
 import SessionPreferences from './SessionPreferences';
@@ -79,8 +80,7 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
   const { t } = useTranslation();
   const { accountId, authenticationEnabled, refreshAuth, logout, sessionType } = useAuth();
   const { notifyError } = useErrorHandler();
-  const { getSessionPreferences, loadSessionPreferences, isLoaded, isLoading } =
-    useSessionPreferences();
+  const { getSessionPreferences, loadSessionPreferences, isLoaded } = useSessionPreferences();
   const [loggingOut, setLoggingOut] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, markCopied] = useCopyFeedback(false);
@@ -94,11 +94,17 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
   const accountLastSignInText = useFormattedDateTime(account?.lastLoginAtUtc);
 
   // The clock the session reads by comes from its preferences, which ended sessions no longer load.
+  // A preferences reset drops the session's loaded mark, so the read runs again then too.
+  const loaded = isLoaded(session.id);
+  // Set once this pane's read of them has ended, answered, failed or skipped; the loaded mark is a
+  // ref that some of those ends set without a redraw, so the pane waits on this instead.
+  const [prefsReadEnded, setPrefsReadEnded] = useState(() => !active || loaded);
   useEffect(() => {
-    if (!active || isLoaded(session.id) || isLoading(session.id)) return;
-    void loadSessionPreferences(session.id);
+    if (!active || loaded) return;
+    // A read already on the wire is handed back, so this also waits for one started elsewhere.
+    void loadSessionPreferences(session.id).finally(() => setPrefsReadEnded(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, session.id]);
+  }, [active, session.id, loaded]);
   const clockPrefs = active ? getSessionPreferences(session.id) : null;
 
   const deviceLine = (target: Session): string => {
@@ -256,194 +262,207 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
     )
     .filter((group: DeviceFact[]) => group.length > 0);
 
+  // The pane is shown once the reads it draws from have ended (the session's preferences and the
+  // guest defaults its preference rows compare against; the host waits for the owner's account),
+  // so nothing in it grows or moves after it appears. Each only ever turns true. Until then it is
+  // mounted but hidden, and only its hidden attribute changes, so it is never mounted a second time.
+  const readsEnded =
+    (!active || prefsReadEnded) &&
+    (!active || !mayChange || guestDefaultsLoaded || guestDefaultsError !== null);
+
   return (
     <>
-      <PaneHeader
-        title={name}
-        lines={headerLines()}
-        actions={
-          <>
-            {/* With authentication off the server keeps the shared session on sign-out, so Log Out
-                would do nothing. */}
-            {authenticationEnabled && active && session.isCurrentSession && (
-              <Button
-                variant="default"
-                size="sm"
-                className="pane-btn pointer-target-44"
-                onClick={() => void handleLogout()}
-                loading={loggingOut}
-              >
-                {t('activeSessions.actions.logout')}
-              </Button>
-            )}
-            {canDeleteSession && (
-              <Button
-                variant="default"
-                size="sm"
-                className="pane-btn pointer-target-44"
-                onClick={() => onRevoke(session)}
-              >
-                {t('activeSessions.actions.revoke')}
-              </Button>
-            )}
-            {!active && mayChange && (
-              <Button
-                variant="default"
-                size="sm"
-                className="pane-btn pointer-target-44"
-                onClick={() => onDelete(session)}
-              >
-                {t('activeSessions.actions.delete')}
-              </Button>
-            )}
-            {(accountItems !== null || canDeleteSession) && (
-              <RowActionsMenu
-                open={menuOpen}
-                onOpenChange={setMenuOpen}
-                width="w-60"
-                aria-label={t('user.panes.menu.label', { name })}
-              >
-                {(close: () => void) => (
-                  <>
-                    {accountItems !== null && (
-                      <ActionMenuItem
-                        onClick={() => {
-                          close();
-                          accountActions.onEdit(accountItems);
-                        }}
-                      >
-                        {t('user.panes.menu.editAccount')}
-                      </ActionMenuItem>
-                    )}
-                    {canRemoveAccount && accountItems !== null && (
-                      <>
-                        <ActionMenuItem
-                          disabled={accountActions.disablingAccountId === accountItems.id}
-                          onClick={() => {
-                            close();
-                            accountActions.onSetDisabled(accountItems, !accountItems.isDisabled);
-                          }}
-                        >
-                          {accountItems.isDisabled
-                            ? t('user.panes.menu.enableAccount')
-                            : t('user.panes.menu.disableAccount')}
-                        </ActionMenuItem>
-                        <ActionMenuItem
-                          onClick={() => {
-                            close();
-                            accountActions.onDelete(accountItems);
-                          }}
-                        >
-                          {t('user.panes.menu.deleteAccount')}
-                        </ActionMenuItem>
-                      </>
-                    )}
-                    {accountItems !== null && canDeleteSession && <ActionMenuDivider />}
-                    {canDeleteSession && (
-                      <ActionMenuItem
-                        onClick={() => {
-                          close();
-                          onDelete(session);
-                        }}
-                      >
-                        {t('user.panes.menu.deleteSession')}
-                      </ActionMenuItem>
-                    )}
-                  </>
-                )}
-              </RowActionsMenu>
-            )}
-          </>
-        }
-      />
-
-      <div className="pane-body">
-        <PaneSection
-          title={
-            session.isCurrentSession
-              ? t('user.panes.sections.thisDevice')
-              : t('user.panes.sections.device')
-          }
-        >
-          {factGroups.map((group: DeviceFact[]) => (
-            <dl key={group[0].key} className="users-facts">
-              {group.map((fact: DeviceFact) => (
-                <div key={fact.key} className="users-facts__item">
-                  <dt>{fact.label}</dt>
-                  <dd>{fact.value}</dd>
-                </div>
-              ))}
-            </dl>
-          ))}
-          <dl className="users-facts">
-            <div className="users-facts__item users-facts__item--wide">
-              <dt>{t('user.panes.facts.labels.session')}</dt>
-              <dd className="users-copy-line">
-                <span className="users-copy-line__text users-facts__id">{session.id}</span>
+      {/* An account's header has two lines under its name; a guest's or an ended session's has one. */}
+      {!readsEnded && <PaneSkeleton lines={active && !guest ? 2 : 1} />}
+      <div className="session-pane" hidden={!readsEnded}>
+        <PaneHeader
+          title={name}
+          lines={headerLines()}
+          actions={
+            <>
+              {/* With authentication off the server keeps the shared session on sign-out, so Log Out
+                  would do nothing. */}
+              {authenticationEnabled && active && session.isCurrentSession && (
                 <Button
                   variant="default"
-                  size="xs"
-                  className="pointer-target-44"
-                  onClick={() => void handleCopyId()}
-                  aria-label={t('user.panes.facts.copyAria')}
+                  size="sm"
+                  className="pane-btn pointer-target-44"
+                  onClick={() => void handleLogout()}
+                  loading={loggingOut}
                 >
-                  <span className="copy-button-label">
-                    <span>{copied ? t('user.panes.facts.copied') : t('common.copy')}</span>
-                    <span aria-hidden="true">{t('user.panes.facts.copied')}</span>
-                  </span>
+                  {t('activeSessions.actions.logout')}
                 </Button>
-              </dd>
-            </div>
-          </dl>
-        </PaneSection>
+              )}
+              {canDeleteSession && (
+                <Button
+                  variant="default"
+                  size="sm"
+                  className="pane-btn pointer-target-44"
+                  onClick={() => onRevoke(session)}
+                >
+                  {t('activeSessions.actions.revoke')}
+                </Button>
+              )}
+              {!active && mayChange && (
+                <Button
+                  variant="default"
+                  size="sm"
+                  className="pane-btn pointer-target-44"
+                  onClick={() => onDelete(session)}
+                >
+                  {t('activeSessions.actions.delete')}
+                </Button>
+              )}
+              {(accountItems !== null || canDeleteSession) && (
+                <RowActionsMenu
+                  open={menuOpen}
+                  onOpenChange={setMenuOpen}
+                  width="w-60"
+                  aria-label={t('user.panes.menu.label', { name })}
+                >
+                  {(close: () => void) => (
+                    <>
+                      {accountItems !== null && (
+                        <ActionMenuItem
+                          onClick={() => {
+                            close();
+                            accountActions.onEdit(accountItems);
+                          }}
+                        >
+                          {t('user.panes.menu.editAccount')}
+                        </ActionMenuItem>
+                      )}
+                      {canRemoveAccount && accountItems !== null && (
+                        <>
+                          <ActionMenuItem
+                            disabled={accountActions.disablingAccountId === accountItems.id}
+                            onClick={() => {
+                              close();
+                              accountActions.onSetDisabled(accountItems, !accountItems.isDisabled);
+                            }}
+                          >
+                            {accountItems.isDisabled
+                              ? t('user.panes.menu.enableAccount')
+                              : t('user.panes.menu.disableAccount')}
+                          </ActionMenuItem>
+                          <ActionMenuItem
+                            onClick={() => {
+                              close();
+                              accountActions.onDelete(accountItems);
+                            }}
+                          >
+                            {t('user.panes.menu.deleteAccount')}
+                          </ActionMenuItem>
+                        </>
+                      )}
+                      {accountItems !== null && canDeleteSession && <ActionMenuDivider />}
+                      {canDeleteSession && (
+                        <ActionMenuItem
+                          onClick={() => {
+                            close();
+                            onDelete(session);
+                          }}
+                        >
+                          {t('user.panes.menu.deleteSession')}
+                        </ActionMenuItem>
+                      )}
+                    </>
+                  )}
+                </RowActionsMenu>
+              )}
+            </>
+          }
+        />
 
-        {active && mayChange && guestDefaultsError !== null && (
-          <ErrorBlock
-            title={t('user.guest.errors.loadDefaults')}
-            message={guestDefaultsError}
-            retryLabel={t('common.retry')}
-            onRetry={onRetryGuestDefaults}
-          />
-        )}
-
-        {active && mayChange && (
-          <SessionPreferences
-            key={session.id}
-            session={session}
-            availableThemes={availableThemes}
-            defaultGuestTheme={defaultGuestTheme}
-            defaultGuestRefreshRate={defaultGuestRefreshRate}
-            guestRefreshRateLocked={guestRefreshRateLocked}
-            guestDefaultsLoaded={guestDefaultsLoaded}
-            guestThreadDefaults={guestThreadDefaults}
-          />
-        )}
-
-        {/* Last, so a long list does not push the preferences below the fold. */}
-        {otherSessions.length > 0 && (
-          <PaneSection title={t('user.panes.sections.otherDevices')}>
-            <ul className="list-rows">
-              {otherSessions.map((other: Session) => {
-                const status = getSessionStatus(other);
-                const when = formatLastSeen(other.lastSeenAt, t);
-                return (
-                  <ListRow
-                    key={other.id}
-                    lead={<StatusDot state={status} label={t(`activeSessions.status.${status}`)} />}
-                    title={deviceTitle(other.userAgent, t)}
-                    line={
-                      other.city
-                        ? t('user.panes.facts.placeSeen', { place: other.city, when })
-                        : t('user.panes.facts.lastSeen', { when })
-                    }
-                    selected={false}
-                    onSelect={() => onPickSession(other.id)}
-                  />
-                );
-              })}
-            </ul>
+        <div className="pane-body">
+          <PaneSection
+            title={
+              session.isCurrentSession
+                ? t('user.panes.sections.thisDevice')
+                : t('user.panes.sections.device')
+            }
+          >
+            {factGroups.map((group: DeviceFact[]) => (
+              <dl key={group[0].key} className="users-facts">
+                {group.map((fact: DeviceFact) => (
+                  <div key={fact.key} className="users-facts__item">
+                    <dt>{fact.label}</dt>
+                    <dd>{fact.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            ))}
+            <dl className="users-facts">
+              <div className="users-facts__item users-facts__item--wide">
+                <dt>{t('user.panes.facts.labels.session')}</dt>
+                <dd className="users-copy-line">
+                  <span className="users-copy-line__text users-facts__id">{session.id}</span>
+                  <Button
+                    variant="default"
+                    size="xs"
+                    className="pointer-target-44"
+                    onClick={() => void handleCopyId()}
+                    aria-label={t('user.panes.facts.copyAria')}
+                  >
+                    <span className="copy-button-label">
+                      <span>{copied ? t('user.panes.facts.copied') : t('common.copy')}</span>
+                      <span aria-hidden="true">{t('user.panes.facts.copied')}</span>
+                    </span>
+                  </Button>
+                </dd>
+              </div>
+            </dl>
           </PaneSection>
-        )}
+
+          {active && mayChange && guestDefaultsError !== null && (
+            <ErrorBlock
+              title={t('user.guest.errors.loadDefaults')}
+              message={guestDefaultsError}
+              retryLabel={t('common.retry')}
+              onRetry={onRetryGuestDefaults}
+            />
+          )}
+
+          {active && mayChange && (
+            <SessionPreferences
+              key={session.id}
+              session={session}
+              availableThemes={availableThemes}
+              defaultGuestTheme={defaultGuestTheme}
+              defaultGuestRefreshRate={defaultGuestRefreshRate}
+              guestRefreshRateLocked={guestRefreshRateLocked}
+              guestDefaultsLoaded={guestDefaultsLoaded}
+              guestThreadDefaults={guestThreadDefaults}
+            />
+          )}
+
+          {/* Last, so a long list does not push the preferences below the fold. */}
+          {otherSessions.length > 0 && (
+            <PaneSection title={t('user.panes.sections.otherDevices')}>
+              <ul className="list-rows">
+                {otherSessions.map((other: Session) => {
+                  const status = getSessionStatus(other);
+                  const statusLabel = t(`activeSessions.status.${status}`);
+                  const when = formatLastSeen(other.lastSeenAt, t);
+                  return (
+                    <ListRow
+                      key={other.id}
+                      lead={<StatusDot state={status} label={statusLabel} />}
+                      title={deviceTitle(other.userAgent, t)}
+                      line={
+                        other.city
+                          ? t('user.panes.facts.placeSeen', { place: other.city, when })
+                          : t('user.panes.facts.lastSeen', { when })
+                      }
+                      selected={false}
+                      onSelect={() => onPickSession(other.id)}
+                    />
+                  );
+                })}
+              </ul>
+            </PaneSection>
+          )}
+        </div>
       </div>
     </>
   );

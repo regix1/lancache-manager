@@ -52,7 +52,10 @@ public static class BannerSource
         return lower switch
         {
             // Well-known aliases mapping an nginx/request service name to its game_banners.json key.
-            "blizzard" or "battle.net" or "battlenet" => BlizzardService,
+            // A cache-domains setup can name Blizzard `blizzard-eu`, `battlenet` or `battle.net`; this
+            // must stay in sync with is_blizzard_service in the log processor, which keys those
+            // downloads by product.
+            _ when lower.Contains("blizzard") || lower.Contains("battle") => BlizzardService,
             "riot" or "riotgames" => RiotService,
             // Xbox is keyed but its banners come from the DisplayCatalog at runtime (NOT the
             // curated game_banners.json / embedded JPEGs), so it is recognized by alias here even

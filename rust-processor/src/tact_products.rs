@@ -25,6 +25,8 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
+use crate::service_utils;
+
 /// Embedded single-source catalog JSON (sibling `tact_products.json`).
 const TACT_PRODUCTS_JSON: &str = include_str!("../tact_products.json");
 
@@ -111,8 +113,19 @@ fn catalog() -> &'static Catalog {
 /// Unlike the old implementation this does NOT special-case `configs`: the shared
 /// segments are now resolved (to the shared label) rather than dropped, so the
 /// segment must be returned for the resolver to classify it.
+///
+/// Several products publish one CDN path (every World of Warcraft product uses `tpr/wow`), so
+/// the URL cannot tell them apart. The Battle.net prefill daemon names the product in its
+/// User-Agent; when that names a catalog product, its code wins over the URL segment.
 #[allow(dead_code)] // Only used by the log_processor binary, not the cache_* binaries that share parser.rs
-pub fn extract_tact_product(url: &str) -> Option<String> {
+pub fn extract_tact_product(url: &str, user_agent: &str) -> Option<String> {
+    if let Some(TactResolution::Game { code, .. }) = user_agent
+        .strip_prefix(service_utils::BATTLENET_PRODUCT_USER_AGENT_PREFIX)
+        .map(resolve_tact_segment)
+    {
+        return Some(code);
+    }
+
     let segments: Vec<&str> = url.split('/').filter(|s| !s.is_empty()).collect();
     // Find the "tpr" segment and take the following segment as the CDN path / product code.
     if let Some(tpr_idx) = segments.iter().position(|&s| s == "tpr") {
@@ -169,7 +182,8 @@ mod tests {
     fn extract_tact_product_falls_back_to_catalog_known_path_root() {
         // btlr publishes a non-tpr CDN path (cortez/Cerberus-B-Live).
         assert_eq!(
-            extract_tact_product("/cortez/Cerberus-B-Live/data/81/1d/811de194873df83c").as_deref(),
+            extract_tact_product("/cortez/Cerberus-B-Live/data/81/1d/811de194873df83c", "")
+                .as_deref(),
             Some("cortez")
         );
         assert_eq!(
@@ -189,24 +203,24 @@ mod tests {
     fn extract_tact_product_rejects_unknown_path_roots() {
         // Arbitrary Blizzard-vhost paths must not invent product segments.
         assert_eq!(
-            extract_tact_product("/filestreamingservice/files/abc"),
+            extract_tact_product("/filestreamingservice/files/abc", ""),
             None
         );
         assert_eq!(
-            extract_tact_product("/Cerberus-B-Live/data/81/1d/abc"),
+            extract_tact_product("/Cerberus-B-Live/data/81/1d/abc", ""),
             None
         );
-        assert_eq!(extract_tact_product("/"), None);
+        assert_eq!(extract_tact_product("/", ""), None);
     }
 
     #[test]
     fn extract_tact_product_parses_product_segment() {
         assert_eq!(
-            extract_tact_product("/tpr/wow/data/ab/cd/abcdef").as_deref(),
+            extract_tact_product("/tpr/wow/data/ab/cd/abcdef", "").as_deref(),
             Some("wow")
         );
         assert_eq!(
-            extract_tact_product("/tpr/fenris/patch/00/11/0011aa").as_deref(),
+            extract_tact_product("/tpr/fenris/patch/00/11/0011aa", "").as_deref(),
             Some("fenris")
         );
     }
@@ -214,7 +228,7 @@ mod tests {
     #[test]
     fn extract_tact_product_lowercases() {
         assert_eq!(
-            extract_tact_product("/tpr/WoW/data/ab").as_deref(),
+            extract_tact_product("/tpr/WoW/data/ab", "").as_deref(),
             Some("wow")
         );
     }
@@ -224,16 +238,40 @@ mod tests {
         // configs is now returned (it is classified as shared by the resolver),
         // no longer dropped at extraction time.
         assert_eq!(
-            extract_tact_product("/tpr/configs/data/ab/cd/ef").as_deref(),
+            extract_tact_product("/tpr/configs/data/ab/cd/ef", "").as_deref(),
             Some("configs")
         );
     }
 
     #[test]
     fn extract_tact_product_none_when_no_tpr() {
-        assert_eq!(extract_tact_product("/depot/123456/chunk/abcdef"), None);
-        assert_eq!(extract_tact_product("/tpr"), None);
-        assert_eq!(extract_tact_product("/tpr/"), None);
+        assert_eq!(extract_tact_product("/depot/123456/chunk/abcdef", ""), None);
+        assert_eq!(extract_tact_product("/tpr", ""), None);
+        assert_eq!(extract_tact_product("/tpr/", ""), None);
+    }
+
+    /// Every World of Warcraft product publishes `tpr/wow`; the daemon's product User-Agent names
+    /// which one a request is for. A code the catalog does not hold falls back to the URL, and so
+    /// does any other User-Agent.
+    #[test]
+    fn extract_tact_product_takes_the_catalog_product_the_user_agent_names() {
+        let url = "/tpr/wow/data/ab/cd/abcdef";
+        assert_eq!(
+            extract_tact_product(url, "lancache-prefill-battlenet/wow_classic").as_deref(),
+            Some("wow_classic")
+        );
+        assert_eq!(
+            resolve_tact_segment("wow_classic"),
+            game("wow_classic", "WoW Mists of Pandaria Classic")
+        );
+        assert_eq!(
+            extract_tact_product(url, "lancache-prefill-battlenet/notarealcode").as_deref(),
+            Some("wow")
+        );
+        assert_eq!(
+            extract_tact_product(url, "Battle.net/1.0 wow_classic").as_deref(),
+            Some("wow")
+        );
     }
 
     #[test]

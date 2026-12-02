@@ -17,7 +17,7 @@ namespace LancacheManager.Tests;
 /// environment sets alike. Both callbacks (OidcEvents, GitHubEvents) save through
 /// <see cref="ExternalSignInService.TryCreateSessionAsync"/>, so the callback's last step is run there.
 /// </summary>
-// Ending every session touches the process-wide shared session (SessionService.cs:45).
+// Ending every session touches the process-wide shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class ExternalSignInAfterSignInOffTests
 {
@@ -76,7 +76,7 @@ public sealed class ExternalSignInAfterSignInOffTests
         Assert.False(installation.Sessions.IsAuthenticationEnabled(), "the switch did not turn sign-in off");
 
         // The person approves on GitHub. The callback re-reads the login and compares only its revision
-        // (OidcEvents.cs:118-121, GitHubEvents.cs:113-121), so it reaches the save.
+        // (OidcEvents.CompleteSignInAsync, GitHubEvents.TicketReceived), so it reaches the save.
         var current = installation.Access.GetLoginSettings("github", setup: false);
         Assert.True(
             current is not null && current.Revision == started.Revision,
@@ -100,7 +100,7 @@ public sealed class ExternalSignInAfterSignInOffTests
         }
         catch (ValidationException)
         {
-            // The callbacks turn this refusal into the sign-in-expired redirect (OidcEvents.cs:141).
+            // The callbacks turn this refusal into the sign-in-expired redirect (OidcEvents.CompleteSignInAsync, GitHubEvents.TicketReceived).
         }
         catch (Exception ex)
         {

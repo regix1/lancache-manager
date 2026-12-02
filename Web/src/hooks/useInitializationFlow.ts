@@ -436,7 +436,7 @@ export function useInitializationFlow({
         // An installation reopened only to create its first account has finished setup, so the
         // completion check below would close the wizard again before it rendered. It has no wizard
         // state to resume either, and no session: PATCH /api/system/setup requires one
-        // (SystemController.cs:341), so the last-persisted values are primed here to keep the
+        // (SystemController.UpdateSetupStateAsync), so the last-persisted values are primed here to keep the
         // persistence effects from retrying a write that can only 401. The step itself was already
         // chosen by resolveInitialStep.
         if (adminAccountRequired) {

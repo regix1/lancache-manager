@@ -439,16 +439,16 @@ const AuthenticationModal: React.FC<AuthenticationModalProps> = ({
               color="primary"
               loading={authenticating}
               type="submit"
-              disabled={authenticating || !credentialsFilled || resetStatus.isResetting}
+              disabled={!credentialsFilled || resetStatus.isResetting}
               fullWidth
             >
               {resetStatus.isResetting
                 ? t('modals.auth.actions.pleaseWait')
-                : authenticating
-                  ? t('modals.auth.actions.authenticating')
-                  : usesOidc(accountMode)
-                    ? t('accessSetup.signInSso', { name: oidcDisplayName || t('accessSetup.sso') })
-                    : t('modals.auth.actions.authenticate')}
+                : usesOidc(accountMode)
+                  ? t('accessSetup.signInSso', {
+                      name: oidcDisplayName === null ? t('accessSetup.sso') : oidcDisplayName
+                    })
+                  : t('modals.auth.actions.authenticate')}
             </Button>
           )}
 

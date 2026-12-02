@@ -123,12 +123,10 @@ export const SteamApiKeyStep: React.FC<SteamApiKeyStepProps> = ({ onComplete }) 
           variant="default"
           onClick={() => handleTest(t('initialization.steamWebApiKey.pleaseEnter'))}
           loading={testing}
-          disabled={!canManage || !apiKey.trim() || testing || saving}
+          disabled={!canManage || !apiKey.trim() || saving}
           className="flex-1"
         >
-          {testing
-            ? t('initialization.steamWebApiKey.testing')
-            : t('initialization.steamWebApiKey.testConnection')}
+          {t('initialization.steamWebApiKey.testConnection')}
         </Button>
 
         <Button
@@ -136,12 +134,10 @@ export const SteamApiKeyStep: React.FC<SteamApiKeyStepProps> = ({ onComplete }) 
           color="primary"
           onClick={() => handleSave(t('initialization.steamWebApiKey.pleaseEnter'))}
           loading={saving}
-          disabled={!canManage || !apiKey.trim() || testing || saving || !testResult?.valid}
+          disabled={!canManage || !apiKey.trim() || testing || !testResult?.valid}
           className="flex-1"
         >
-          {saving
-            ? t('initialization.steamWebApiKey.saving')
-            : t('initialization.steamWebApiKey.saveAndContinue')}
+          {t('initialization.steamWebApiKey.saveAndContinue')}
         </Button>
       </div>
     </div>

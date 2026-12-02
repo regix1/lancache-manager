@@ -518,6 +518,23 @@ impl FileResume {
     }
 }
 
+fn is_database_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<sqlx::Error>(),
+            Some(sqlx_error)
+                if !matches!(
+                    sqlx_error,
+                    sqlx::Error::RowNotFound
+                        | sqlx::Error::ColumnNotFound(_)
+                        | sqlx::Error::ColumnIndexOutOfBounds { .. }
+                        | sqlx::Error::ColumnDecode { .. }
+                        | sqlx::Error::Decode(_)
+                )
+        )
+    })
+}
+
 impl Processor {
     fn new(
         pool: PgPool,
@@ -1077,10 +1094,7 @@ impl Processor {
                         }
                         Err(error) => {
                             let message = format!("{error}");
-                            let database_error = message.contains("error returned from database")
-                                || message.contains("pool timed out")
-                                || message.contains("connection refused")
-                                || message.contains("operator does not exist");
+                            let database_error = is_database_error(&error);
                             self.files_with_errors.push(format!(
                                 "{}: {}",
                                 log_file.path.display(),
@@ -1676,18 +1690,21 @@ impl Processor {
             return Ok(());
         }
 
-        // Every statement in a batch waits at most 1 s for a lock. On a lock timeout the transaction
-        // rolls back and the batch runs again, so a stop request is seen while another session holds a
-        // conflicting table or row lock, and no backend is left waiting after this process ends.
+        // Every statement in a batch waits at most 1 s for a lock. On a lock timeout, or when Postgres
+        // picks this batch as a deadlock victim, the transaction rolls back and the batch runs again,
+        // so a stop request is seen while another session holds a conflicting table or row lock, and
+        // no backend is left waiting after this process ends.
         loop {
             match self.try_process_batch(entries).await {
                 Err(error)
-                    if error
-                        .downcast_ref::<sqlx::Error>()
-                        .and_then(|error| error.as_database_error())
-                        .and_then(|error| error.code())
-                        .as_deref()
-                        == Some("55P03") =>
+                    if matches!(
+                        error
+                            .downcast_ref::<sqlx::Error>()
+                            .and_then(|error| error.as_database_error())
+                            .and_then(|error| error.code())
+                            .as_deref(),
+                        Some("55P03" | "40P01")
+                    ) =>
                 {
                     #[cfg(test)]
                     {
@@ -2250,7 +2267,8 @@ impl Processor {
             } else {
                 (None, None)
             }
-        } else if self.auto_map_depots && service.to_lowercase() == "blizzard" {
+        } else if self.auto_map_depots && service_utils::is_blizzard_service(&service.to_lowercase())
+        {
             // Blizzard has no integer app id; resolve the TACT CDN-path / product
             // segment -> game name (products/aliases) or the shared label (shared
             // product-agnostic paths like configs/agent/catalogs). SteamAppId stays
@@ -2293,7 +2311,7 @@ impl Processor {
             } else {
                 (None, None)
             }
-        } else if self.auto_map_depots && service.to_lowercase() == "riot" {
+        } else if self.auto_map_depots && service_utils::is_riot_service(&service.to_lowercase()) {
             // Riot has no integer app id and no product slug in the URL path; resolve
             // the CDN host subdomain (lol/valorant/bacon) -> game name. SteamAppId stays
             // None (only GameName is set). Unknown hosts leave GameName NULL (mirroring
@@ -2450,7 +2468,7 @@ impl Processor {
                 .fetch_optional(&mut **tx)
                 .await?
                 .map(|row| row.get::<i64, _>("Id"))
-        } else if service.to_lowercase() == "riot" && primary_cdn_host.is_some() {
+        } else if service_utils::is_riot_service(&service.to_lowercase()) && primary_cdn_host.is_some() {
             sqlx::query("SELECT \"Id\" FROM \"Downloads\" WHERE \"ClientIp\" = $1 AND \"Service\" = $2 AND \"DepotId\" IS NULL AND \"GameName\" IS NULL AND \"StartTimeUtc\" <= $3 AND \"EndTimeUtc\" >= $4 AND \"IsEvicted\" = false AND \"Datasource\" = $5 ORDER BY \"StartTimeUtc\" DESC LIMIT 1")
                 .persistent(false)
                 .bind(client_ip)
@@ -3156,6 +3174,43 @@ mod classification_tests {
         );
     }
 
+    // A cache-domains service named `blizzard-eu` is Blizzard too, so its download is named.
+    #[sqlx::test(migrations = false)]
+    async fn blizzard_service_with_a_region_suffix_stores_its_product_code(pool: PgPool) {
+        let line = "[blizzard-eu] 10.0.0.7 / - - - [16/Nov/2026:10:00:00 +0000] \"GET /tpr/wow/data/ab/cd/abcdef HTTP/1.1\" 200 1024 \"-\" \"Battle.net\" \"HIT\" \"level3.blizzard.com\" \"-\"";
+        let stored = ingest_keyed_line(&pool, line).await;
+        assert_eq!(
+            stored,
+            (
+                Some("World of Warcraft".to_string()),
+                Some("wow".to_string()),
+                None
+            )
+        );
+    }
+
+    // The query of a Steam CDN request carries the account's auth token; no stored row keeps it.
+    #[sqlx::test(migrations = false)]
+    async fn steam_request_query_is_kept_out_of_the_stored_log_entry(pool: PgPool) {
+        create_test_schema(&pool).await;
+        let directory = tempfile::tempdir().expect("create fixture directory");
+        std::fs::write(
+            directory.path().join("access.log"),
+            "[steam] 10.0.3.9 / - - - [16/Nov/2026:10:00:00 +0000] \"GET /depot/1/chunk/ab?token=SECRET HTTP/1.1\" 200 1024 \"-\" \"Valve/Steam\" \"MISS\" \"-\" \"-\"\n",
+        )
+        .expect("write access log");
+        let mut processor = live_processor(&pool, directory.path(), HashMap::new(), "token");
+        assert_eq!(
+            processor.process().await.expect("process tokened log"),
+            ProcessingOutcome::Completed
+        );
+        let urls: Vec<String> = sqlx::query_scalar(r#"SELECT "Url" FROM "LogEntries""#)
+            .fetch_all(&pool)
+            .await
+            .expect("read log entry urls");
+        assert_eq!(urls, vec!["/depot/1/chunk/ab".to_string()]);
+    }
+
     #[sqlx::test(migrations = false)]
     async fn blizzard_alias_path_stores_the_product_code_it_names(pool: PgPool) {
         let stored = ingest_keyed_line(&pool, &blizzard_line("/tpr/hs/data/ab/cd/abcdef")).await;
@@ -3302,6 +3357,44 @@ mod classification_tests {
                     0
                 ),
                 (game, None, None, Some("valorant".to_string()), 1024),
+            ]
+        );
+    }
+
+    // A cache-domains list can name Riot `riotgames`; its downloads are keyed like `riot` ones.
+    #[sqlx::test(migrations = false)]
+    async fn riotgames_host_stores_its_patchline(pool: PgPool) {
+        let line = "[riotgames] 10.0.0.8 / - - - [16/Nov/2026:10:00:00 +0000] \"GET /channels/public/bundles/ABCDEF.bundle HTTP/1.1\" 200 1024 \"-\" \"RiotClient\" \"HIT\" \"lol.dyn.riotcdn.net\" \"-\"";
+        let stored = ingest_keyed_line(&pool, line).await;
+        assert_eq!(
+            stored,
+            (
+                Some("League of Legends".to_string()),
+                None,
+                Some("league_of_legends".to_string())
+            )
+        );
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn riotgames_line_of_an_unknown_host_never_joins_a_named_row(pool: PgPool) {
+        let seed = r#"
+            INSERT INTO "Downloads" ("Service", "ClientIp", "StartTimeUtc", "EndTimeUtc", "CacheHitBytes", "CacheMissBytes", "IsActive", "GameName", "RiotAppId", "Datasource") VALUES
+                ('riotgames', '10.0.0.8', '2026-11-16T10:00:00Z', '2026-11-16T10:00:00Z', 0, 0, true, 'Valorant', 'valorant', 'format-fixture');
+        "#;
+        let line = "[riotgames] 10.0.0.8 / - - - [16/Nov/2026:10:00:00 +0000] \"GET /channels/public/bundles/ABCDEF.bundle HTTP/1.1\" 200 1024 \"-\" \"RiotClient\" \"HIT\" \"unknown.riotcdn.example.test\" \"-\"";
+        let rows = ingest_beside_stored_rows(&pool, seed, line).await;
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    Some("Valorant".to_string()),
+                    None,
+                    None,
+                    Some("valorant".to_string()),
+                    0
+                ),
+                (None, None, None, None, 1024),
             ]
         );
     }
@@ -6219,6 +6312,48 @@ mod session_continuity_tests {
             "a 2.5 s row lock must cost at least two 1 s tries, got {}",
             processor.lock_retries
         );
+        drop_schema(pool, &schema, options).await;
+    }
+
+    #[tokio::test]
+    async fn a_batch_chosen_as_a_deadlock_victim_runs_again() {
+        let name = "a_batch_chosen_as_a_deadlock_victim_runs_again";
+        let Some((pool, schema, options)) = isolated_pool(name).await else {
+            return;
+        };
+        let directory = tempfile::tempdir().expect("create database fixture");
+        let mut processor = lock_test_processor(&pool, directory.path());
+        // A sequence keeps its value when the batch rolls back, so only the first try is the victim.
+        sqlx::raw_sql(
+            r#"CREATE SEQUENCE deadlock_tries;
+            CREATE FUNCTION fail_first_try() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF nextval('deadlock_tries') = 1 THEN
+                    RAISE EXCEPTION 'deadlock detected' USING ERRCODE = '40P01';
+                END IF;
+                RETURN NEW;
+            END $$;
+            CREATE TRIGGER fail_first_try BEFORE INSERT ON "LogEntries"
+                FOR EACH ROW EXECUTE FUNCTION fail_first_try();"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("make the first try a deadlock victim");
+        let entry = parsed_entry(&processor, "01/Jan/2026:12:00:00", "/depot/101/chunk/a");
+
+        processor
+            .process_batch(&[entry])
+            .await
+            .expect("the batch runs again after a deadlock");
+
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "LogEntries""#)
+                .fetch_one(&pool)
+                .await
+                .expect("count saved entries"),
+            1
+        );
+        assert_eq!(processor.lock_retries, 1);
         drop_schema(pool, &schema, options).await;
     }
 

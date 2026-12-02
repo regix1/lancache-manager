@@ -74,6 +74,8 @@ interface PicsProgressContextType {
   isLoading: boolean;
   refreshProgress: () => Promise<void>;
   updateProgress: (updater: (prev: PicsProgress | null) => PicsProgress | null) => void;
+  /** Drops every progress read still out, for a caller that reads again; that read ends the wait. */
+  dropProgressReads: () => void;
 }
 
 export const PicsProgressContext = createContext<PicsProgressContextType | undefined>(undefined);

@@ -896,28 +896,36 @@ public sealed partial class GameCacheDetectionDataService
         IReadOnlyList<UnmappedService>? unmappedServices,
         CancellationToken cancellationToken = default)
     {
-        await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-
-        var summary = await dbContext.CachedDetectionSummaries
-            .FirstOrDefaultAsync(s => s.Id == CachedDetectionSummary.SingletonId, cancellationToken);
-
-        if (summary == null)
+        await _summaryRefreshLock.WaitAsync(cancellationToken);
+        try
         {
-            // A full scan that matched nothing leaves no summary row (RefreshDiskSummaryCoreAsync
-            // clears it), and that scan is exactly the one with unmapped totals worth reporting.
-            if (unmappedServices == null)
+            await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+            var summary = await dbContext.CachedDetectionSummaries
+                .FirstOrDefaultAsync(s => s.Id == CachedDetectionSummary.SingletonId, cancellationToken);
+
+            if (summary == null)
             {
-                return;
+                // A full scan that matched nothing leaves no summary row (RefreshDiskSummaryCoreAsync
+                // clears it), and that scan is exactly the one with unmapped totals worth reporting.
+                if (unmappedServices == null)
+                {
+                    return;
+                }
+
+                summary = new CachedDetectionSummary { Id = CachedDetectionSummary.SingletonId };
+                dbContext.CachedDetectionSummaries.Add(summary);
             }
 
-            summary = new CachedDetectionSummary { Id = CachedDetectionSummary.SingletonId };
-            dbContext.CachedDetectionSummaries.Add(summary);
+            summary.UnmappedServicesJson = unmappedServices == null
+                ? null
+                : JsonSerializer.Serialize(unmappedServices);
+            await dbContext.SaveChangesAsync(cancellationToken);
         }
-
-        summary.UnmappedServicesJson = unmappedServices == null
-            ? null
-            : JsonSerializer.Serialize(unmappedServices);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        finally
+        {
+            _summaryRefreshLock.Release();
+        }
     }
 
     private async Task RefreshDiskSummaryCoreAsync(CancellationToken cancellationToken)

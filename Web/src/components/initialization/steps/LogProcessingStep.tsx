@@ -349,6 +349,11 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
           }
         }
       } catch (err) {
+        // A read refused because the session ended gets the same answer on every later tick.
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          clearInterval(watchdog);
+          return;
+        }
         // Background watchdog poll - retries on the next 5s tick, no user-visible action to take.
         console.error('[LogProcessing] Watchdog poll failed:', getErrorMessage(err));
       }
@@ -568,9 +573,7 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
               <p className="text-xs text-themed-muted">
                 {t('initialization.logProcessing.status')}
               </p>
-              <p className="text-sm font-medium text-themed-primary">
-                {progress.status || t('initialization.logProcessing.processing')}
-              </p>
+              <p className="text-sm font-medium text-themed-primary">{progress.status}</p>
             </div>
             {progress.linesProcessed !== undefined && (
               <div>
@@ -626,7 +629,7 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
             color="run"
             leftSection={<PlayCircle className="w-4 h-4" />}
             onClick={handleProcessAll}
-            disabled={actionLoading !== null || processing}
+            disabled={(actionLoading !== null && actionLoading !== 'all') || processing}
             loading={actionLoading === 'all'}
             fullWidth
           >
@@ -703,10 +706,7 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
                   </div>
 
                   {/* Expanded details */}
-                  <CollapsibleRegion
-                    open={isExpanded}
-                    contentClassName="px-3 pb-3 border-t border-themed-secondary"
-                  >
+                  <CollapsibleRegion open={isExpanded} contentClassName="px-3 pb-3">
                     <div className="py-2 space-y-1">
                       <div className="flex items-center gap-2 text-xs">
                         <FolderOpen className="w-3.5 h-3.5 text-themed-muted flex-shrink-0" />
@@ -739,7 +739,8 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
                           e.stopPropagation();
                           handleProcessDatasource(ds.name);
                         }}
-                        disabled={actionLoading !== null || processing || !ds.enabled}
+                        disabled={!ds.enabled}
+                        aria-disabled={actionLoading !== null || processing}
                         loading={actionLoading === ds.name}
                         fullWidth
                       >
@@ -804,12 +805,10 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
             variant="filled"
             color="stop"
             onClick={() => setForceStopConfirmOpen(true)}
-            disabled={isCanceling}
+            loading={isCanceling}
             fullWidth
           >
-            {isCanceling
-              ? t('initialization.logProcessing.canceling')
-              : t('initialization.logProcessing.cancel')}
+            {t('initialization.logProcessing.cancel')}
           </Button>
         )}
       </div>

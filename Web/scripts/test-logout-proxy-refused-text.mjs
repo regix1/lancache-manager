@@ -45,12 +45,6 @@ const loadSignOutService = (language) =>
 /** The notices one sign-out raises in `language` when the answer has `status` and no JSON body. */
 const noticesAfterRefusedSignOut = async (language, status) => {
   const raised = [];
-  globalThis.window = {
-    dispatchEvent: (event) => {
-      raised.push(event.detail);
-      return true;
-    }
-  };
   globalThis.fetch = async () => ({
     ok: false,
     status,
@@ -63,10 +57,12 @@ const noticesAfterRefusedSignOut = async (language, status) => {
   console.error = () => undefined;
   try {
     const authService = await loadSignOutService(language);
-    await authService.logout();
+    const result = await authService.logout();
+    if (result.message !== null) {
+      raised.push({ type: 'error', message: result.message });
+    }
   } finally {
     console.error = originalError;
-    delete globalThis.window;
     delete globalThis.fetch;
   }
   return raised;

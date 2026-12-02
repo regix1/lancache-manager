@@ -5,6 +5,8 @@
  * so the frontend requests the exact (service, game key) the GameImageFetchService stored under.
  */
 
+import { isBlizzardService } from './serviceDisplayName';
+
 type BannerService = 'blizzard' | 'riot' | 'xbox';
 
 /**
@@ -13,11 +15,8 @@ type BannerService = 'blizzard' | 'riot' | 'xbox';
  */
 export function normalizeBannerService(service: string | null | undefined): BannerService | null {
   if (!service) return null;
+  if (isBlizzardService(service)) return 'blizzard';
   switch (service.toLowerCase()) {
-    case 'blizzard':
-    case 'battle.net':
-    case 'battlenet':
-      return 'blizzard';
     case 'riot':
     case 'riotgames':
       return 'riot';

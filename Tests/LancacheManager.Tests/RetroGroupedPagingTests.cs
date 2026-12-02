@@ -1014,6 +1014,31 @@ public class RetroGroupedPagingTests
     }
 
     /// <summary>
+    /// A stored CDN URL can carry an account token in its query, so an expanded group's members go
+    /// out without their last URL.
+    /// </summary>
+    [Fact]
+    public async Task MembersGoOutWithoutTheirLastUrl()
+    {
+        var seeded = Seed();
+        foreach (var row in seeded) row.LastUrl = "/depot/620/chunk/ab?token=SECRET";
+        var controller = await NewControllerAsync(seeded);
+
+        var result = await controller.GetByIdsAsync(new BatchDownloadEventsRequest
+        {
+            DownloadIds = [1, 2]
+        });
+
+        var rows = Assert.IsType<List<Download>>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.NotEmpty(rows);
+        var json = System.Text.Json.JsonSerializer.Serialize(
+            rows,
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        Assert.DoesNotContain("lastUrl", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("SECRET", json);
+    }
+
+    /// <summary>
     /// An empty id set is a group with nothing to expand, not an error.
     /// </summary>
     [Fact]

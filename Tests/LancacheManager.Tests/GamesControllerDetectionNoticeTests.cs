@@ -228,6 +228,8 @@ public sealed class GamesControllerDetectionNoticeTests
             return Task.FromResult(Response);
         }
 
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct) => section();
+
         public Task<OperationConflictResponse?> StartUnlessBusyAsync(
             OperationType type, ConflictScope scope, Func<Task<Guid?>> start, CancellationToken ct, OperationRequestKey requestKey)
             => throw new NotSupportedException();

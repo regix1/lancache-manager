@@ -182,6 +182,7 @@ public abstract class ScheduledBackgroundService : ScheduledServiceBase
         if (startupNotice is not null)
         {
             string? startupError = null;
+            RunWarning? startupReason = null;
             using var startupCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, startupNotice.Token);
             try
             {
@@ -198,11 +199,12 @@ public abstract class ScheduledBackgroundService : ScheduledServiceBase
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 startupError = ex.Message;
+                startupReason = RefusalReason(ex);
                 _logger.LogError(ex, "{ServiceName} startup execution failed", ServiceName);
             }
             finally
             {
-                await EndRunAsync(startupNotice, ServiceKey, startupError, null, startupNotice.Canceled,
+                await EndRunAsync(startupNotice, ServiceKey, startupError, startupReason, startupNotice.Canceled,
                     report: !stoppingToken.IsCancellationRequested);
                 // Whether startup succeeded or failed, the next thing is the main loop's skip-first
                 // sleep, so set the countdown to that before the END broadcast rather than shipping a
@@ -341,12 +343,19 @@ public abstract class ScheduledBackgroundService : ScheduledServiceBase
                     {
                         // Broadcast the start so the Schedules status dot lights up for the whole run.
                         ServiceExecutionStateChanged?.Invoke(ServiceKey);
-                        await ExecuteWorkAsync(runToken);
-                        // Advance NextRunUtc now so the run-END broadcast carries the fresh next-run
-                        // instead of the just-elapsed one. The bottom-of-loop sleep re-sets this
-                        // authoritatively; this only keeps the END snapshot from shipping a stale
-                        // countdown.
-                        if (!extraRun) NextRunUtc = ComputeNextRun(ConfiguredCustomSchedule, EffectiveInterval);
+                        try
+                        {
+                            await ExecuteWorkAsync(runToken);
+                        }
+                        finally
+                        {
+                            // Advance NextRunUtc now so the run-END broadcast carries the fresh next-run
+                            // instead of the just-elapsed one, also for a run that was refused or canceled
+                            // and is not retried; a retried failure points it at the retry afterwards. The
+                            // bottom-of-loop sleep re-sets this authoritatively; this only keeps the END
+                            // snapshot from shipping a stale countdown.
+                            if (!extraRun) NextRunUtc = ComputeNextRun(ConfiguredCustomSchedule, EffectiveInterval);
+                        }
                     },
                     stoppingToken,
                     "{ServiceName} error in execution loop",

@@ -753,7 +753,7 @@ public class PersistentLoginChallengeResumeTests
         var dbOptions = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"login_challenge_resume_{Guid.NewGuid():N}")
             .Options;
-        var dbFactory = new InMemoryDbContextFactory(dbOptions);
+        var dbFactory = new TestDbContextFactory(dbOptions);
         var sessionService = new PrefillSessionService(dbFactory, NullLogger<PrefillSessionService>.Instance);
         var cacheService = new PrefillCacheService(dbFactory, NullLogger<PrefillCacheService>.Instance);
         notifications ??= DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>();
@@ -780,21 +780,6 @@ public class PersistentLoginChallengeResumeTests
         daemon.InjectSession(session);
 
         return (daemon, session);
-    }
-
-    private sealed class InMemoryDbContextFactory : IDbContextFactory<AppDbContext>
-    {
-        private readonly DbContextOptions<AppDbContext> _options;
-
-        public InMemoryDbContextFactory(DbContextOptions<AppDbContext> options)
-        {
-            _options = options;
-        }
-
-        public AppDbContext CreateDbContext() => new AppDbContext(_options);
-
-        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(new AppDbContext(_options));
     }
 
     private sealed class StaticOptionsMonitor<T> : IOptionsMonitor<T>
@@ -846,9 +831,6 @@ public class PersistentLoginChallengeResumeTests
         public virtual Task ProvideCredentialAsync(CredentialChallenge challenge, string credential, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public Task<CredentialChallenge?> GetAutoLoginChallengeAsync(string sessionId, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
         public Task<bool> ProvideAutoLoginAsync(string sessionId, string username, string refreshToken, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
@@ -876,9 +858,6 @@ public class PersistentLoginChallengeResumeTests
             => throw new NotSupportedException();
 
         public Task<ClearCacheResult> ClearCacheAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<ClearCacheResult> GetCacheInfoAsync(CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
         public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)

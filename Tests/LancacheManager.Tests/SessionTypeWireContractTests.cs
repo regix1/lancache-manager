@@ -7,8 +7,8 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// The wire spelling and the database spelling of <see cref="SessionType"/> are a contract with rows
 /// that are already stored in <c>UserSessions.SessionType</c> (a text column, converted by
-/// <see cref="LowercaseStringEnumConverter{TEnum}"/> at AppDbContext.cs:202-205) and with a frontend
-/// that compares the raw string (auth.service.ts:80,82). Adding a member must leave both spellings of
+/// <see cref="LowercaseStringEnumConverter{TEnum}"/> in AppDbContext.OnModelCreating) and with a frontend
+/// that compares the raw string (SessionType and isAccountHolder in auth.service.ts). Adding a member must leave both spellings of
 /// the existing members exactly where they are, or every stored session changes meaning.
 /// </summary>
 public class SessionTypeWireContractTests

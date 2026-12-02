@@ -52,6 +52,8 @@ import { SetupGate } from '@components/modals/SetupGate';
 import { resolveInitialStep } from '@hooks/useInitializationFlow';
 import { ImageCacheContext, ImageInvalidateContext } from '@components/common/ImageCacheContext';
 import ApiService from '@services/api.service';
+import type { DatabaseResetStatusResponse } from '@contexts/notifications/recoveryStatusResponses';
+import { API_BASE } from '@utils/constants';
 
 // Wrapper components that inject mockMode from context into providers that require it.
 // These must live here (inside MockModeProvider) so the useMockMode hook is available.
@@ -83,9 +85,13 @@ const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['GameImages'];
 // handled while the Downloads tab is unmounted, and every banner reads the same number.
 const ImageCacheProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { on, off, isConnected } = useSignalR();
+  const { authMode, isLoading: authLoading } = useAuth();
+  const accountHolder = !authLoading && authMode === 'authenticated';
   const [imageCacheVersion, setImageCacheVersion] = useState(0);
   /** Whether the reset running now has reported the artwork table cleared. */
   const gameImagesCleared = useRef(false);
+  /** Operation id of the last terminal reset push, matched when reset-status answers later. */
+  const endedResetIdRef = useRef<string | null>(null);
   const invalidateImageCache = useCallback(() => {
     setImageCacheVersion((prev) => prev + 1);
   }, []);
@@ -101,6 +107,26 @@ const ImageCacheProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
   }, []);
 
+  // A reset already running at page load sent its cleared report before this page listened, so
+  // its end reads the banners again; one that cleared no artwork costs one needless read. Only an
+  // account holder may ask, so the read waits until the sign-in check says this is one.
+  useEffect(() => {
+    if (!accountHolder) return;
+    fetch(`${API_BASE}/database/reset-status`, ApiService.getFetchOptions({}))
+      .then((response) => ApiService.handleResponse<DatabaseResetStatusResponse>(response))
+      .then((status) => {
+        if (!status.isProcessing) return;
+        if (status.operationId != null && status.operationId === endedResetIdRef.current) {
+          setImageCacheVersion((prev) => prev + 1);
+        } else {
+          gameImagesCleared.current = true;
+        }
+      })
+      .catch((err: unknown) => {
+        console.error('Failed to read the database reset status for the banners:', err);
+      });
+  }, [accountHolder]);
+
   useEffect(() => {
     const handleGameImagesUpdated = () => {
       setImageCacheVersion((prev) => prev + 1);
@@ -115,6 +141,7 @@ const ImageCacheProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       if (event.status !== 'completed' && event.status !== 'failed' && event.status !== 'canceled')
         return;
+      endedResetIdRef.current = event.operationId ?? null;
       const cleared = gameImagesCleared.current;
       gameImagesCleared.current = false;
       if ((event.status === 'completed' && cleared) || failedResetIncludes(event, SHOWN_TABLES)) {

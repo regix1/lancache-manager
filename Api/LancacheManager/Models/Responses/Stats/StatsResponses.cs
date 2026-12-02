@@ -233,8 +233,8 @@ public class CacheSnapshotResponse
 /// address, so prefill rules cannot cover that run's downloads; the save answer leaves it empty.
 /// <see cref="LastRunBeforeAddressesUtc"/> is the start of the newest run this install recorded before
 /// it began recording run addresses, null when it has none; the save answer leaves it null.
-/// <see cref="PrefillRunAddresses"/> is every address a prefill run was recorded under, the only
-/// addresses a prefill rule for one address can match; the save answer leaves it empty.
+/// <see cref="Version"/> is the hash of the stored <see cref="Rules"/>; a save that carries it is refused
+/// once the rules have changed since.
 /// </summary>
 public class StatsExclusionsResponse
 {
@@ -242,7 +242,7 @@ public class StatsExclusionsResponse
     public List<ClientExclusionRule> Rules { get; set; } = new();
     public List<PrefillPlatform> UnmeasuredPrefillPlatforms { get; set; } = new();
     public DateTime? LastRunBeforeAddressesUtc { get; set; }
-    public List<string> PrefillRunAddresses { get; set; } = new();
+    public string Version { get; set; } = "";
 }
 
 /// <summary>

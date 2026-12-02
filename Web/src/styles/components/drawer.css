@@ -72,6 +72,14 @@
   }
 }
 
+/* Both selectors: the left drawer's name rule outranks the panel's own. */
+@media (prefers-reduced-motion: reduce) {
+  .custom-drawer-panel,
+  .custom-drawer-left.custom-drawer-panel {
+    animation: none;
+  }
+}
+
 /* The first touch of a swipe retires the open animation for the rest of the panel's life, and it
    must never come back: dropping a class that carried `animation: none` restarts drawer-slide-in
    from translateX(100%), so the panel slid fully open again the moment the finger lifted and only

@@ -127,11 +127,11 @@ public sealed class DashboardBatchCacheContractTests
             ServiceBreakdown = breakdown
         };
         cached.RecentDownloads = recent;
-        const string cacheKey = "dashboard-batch::::show::UTC:0:0:False:::|";
+        const string cacheKey = "dashboard-batch::::show::UTC:0:0:False:True:::|";
         cache.Set(cacheKey, cached, new MemoryCacheEntryOptions().SetSize(1));
 
         var response = await service.GetBatchAsync(
-            null, null, null, "UTC", false, CancellationToken.None);
+            null, null, null, "UTC", false, includeClientNicknames: true,CancellationToken.None);
 
         Assert.NotSame(cached, response);
         Assert.NotSame(cached.Dashboard, response.Dashboard);
@@ -149,7 +149,7 @@ public sealed class DashboardBatchCacheContractTests
     }
 
     [Fact]
-    public async Task ChangingAPrefillRulesServicesMissesTheEntryCachedUnderTheOldRules()
+    public async Task ChangingThePrefillSettingMissesTheEntryCachedUnderTheOldSetting()
     {
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"dashboard-prefill-key-{Guid.NewGuid():N}")
@@ -159,30 +159,30 @@ public sealed class DashboardBatchCacheContractTests
         var service = BatchServiceWith(contexts, cache);
         var rules = new List<ClientExclusionRule>
         {
-            new() { Ip = "", Mode = ClientExclusionModes.Hide, Traffic = ClientExclusionTraffic.Prefill, Services = [PrefillPlatform.Steam] }
+            new() { Ip = "", Mode = ClientExclusionModes.Hide, Traffic = ClientExclusionTraffic.Prefill }
         };
         SetBatchField(service, "_stateRepository", CreateProxy<IStateService>((method, _) => method.Name switch
         {
             nameof(IStateService.GetHiddenClientIps) => new List<string>(),
             nameof(IStateService.GetStatsExcludedOnlyClientIps) => new List<string>(),
             nameof(IStateService.GetPrefillRules) => rules,
-            nameof(IStateService.GetHiddenPrefillRules) => rules,
+            nameof(IStateService.GetHiddenPrefillRules) => rules.Where(rule => rule.Mode == ClientExclusionModes.Hide).ToList(),
             _ when method.ReturnType == typeof(string) => "show",
             _ => DefaultReturn(method.ReturnType)
         }));
         cache.Set(
-            "dashboard-batch::::show:hide|prefill||Steam:UTC:0:0:False:::|",
+            "dashboard-batch::::show:hide|prefill||:UTC:0:0:False:True:::|",
             FullyPopulatedResponse(),
             new MemoryCacheEntryOptions().SetSize(1));
 
-        await service.GetBatchAsync(null, null, null, "UTC", false, CancellationToken.None);
+        await service.GetBatchAsync(null, null, null, "UTC", false, includeClientNicknames: true,CancellationToken.None);
         Assert.Equal(0, contexts.AsyncCreateCount);
 
-        rules = [new() { Ip = "", Mode = ClientExclusionModes.Hide, Traffic = ClientExclusionTraffic.Prefill, Services = [PrefillPlatform.Epic] }];
+        rules = [new() { Ip = "", Mode = ClientExclusionModes.Exclude, Traffic = ClientExclusionTraffic.Prefill }];
         using var cancel = new CancellationTokenSource();
-        var miss = service.GetBatchAsync(null, null, null, "UTC", false, cancel.Token);
+        var miss = service.GetBatchAsync(null, null, null, "UTC", false, includeClientNicknames: true,cancel.Token);
 
-        // A fresh build starts, so the entry cached under the Steam rule was not served.
+        // A fresh build starts, so the entry cached under the Hidden setting was not served.
         await contexts.FirstCreateStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => miss);
@@ -221,7 +221,7 @@ public sealed class DashboardBatchCacheContractTests
             _ => DefaultReturn(method.ReturnType)
         }));
 
-        var response = await service.GetBatchAsync(null, null, null, "UTC", false, CancellationToken.None);
+        var response = await service.GetBatchAsync(null, null, null, "UTC", false, includeClientNicknames: true,CancellationToken.None);
 
         // The key names the stats-only rule, so the cached download lists must keep the row.
         Assert.Equal(1, Assert.IsType<DownloadTotals>(response.DownloadTotals).Count);
@@ -374,12 +374,12 @@ public sealed class DashboardBatchCacheContractTests
         using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 500 * 1024 * 1024 });
         var service = BatchServiceWith(contexts, cache);
 
-        var first = service.GetBatchAsync(null, null, null, "UTC", false, CancellationToken.None);
+        var first = service.GetBatchAsync(null, null, null, "UTC", false, includeClientNicknames: true,CancellationToken.None);
         await contexts.FirstCreateStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var oneFanOut = contexts.AsyncCreateCount;
 
         service.InvalidateLiveCache();
-        var second = service.GetBatchAsync(null, null, null, "UTC", false, CancellationToken.None);
+        var second = service.GetBatchAsync(null, null, null, "UTC", false, includeClientNicknames: true,CancellationToken.None);
 
         try
         {
@@ -406,10 +406,10 @@ public sealed class DashboardBatchCacheContractTests
         using var firstCancellation = new CancellationTokenSource();
         using var secondCancellation = new CancellationTokenSource();
 
-        var first = service.GetBatchAsync(null, null, null, "UTC", false, firstCancellation.Token);
+        var first = service.GetBatchAsync(null, null, null, "UTC", false, includeClientNicknames: true,firstCancellation.Token);
         await contexts.FirstCreateStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var oneFanOut = contexts.AsyncCreateCount;
-        var second = service.GetBatchAsync(null, null, null, "UTC", false, secondCancellation.Token);
+        var second = service.GetBatchAsync(null, null, null, "UTC", false, includeClientNicknames: true,secondCancellation.Token);
 
         firstCancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await first);
@@ -433,7 +433,7 @@ public sealed class DashboardBatchCacheContractTests
         var service = BatchServiceWith(contexts, cache);
         using var cancellation = new CancellationTokenSource();
 
-        var request = service.GetBatchAsync(null, null, null, "UTC", false, cancellation.Token);
+        var request = service.GetBatchAsync(null, null, null, "UTC", false, includeClientNicknames: true,cancellation.Token);
         await contexts.FirstCreateStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var build = ActiveBuild(service);
 
@@ -443,6 +443,34 @@ public sealed class DashboardBatchCacheContractTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await build);
         Assert.False(contexts.ReleaseFirstCreate.Task.IsCompleted);
         Assert.Equal(0, ActiveFlightCount(service));
+    }
+
+    // A clear that fails or is canceled marks the saved scan outdated without expiring any
+    // dashboard batch, so a refetch can join a build that read the cache card before the mark.
+    [Fact]
+    public async Task AReaderJoiningABuildGetsTheCacheCardAsItIsNow()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "lm-dashboard-join-card-" + Guid.NewGuid().ToString("N"));
+        await using var harness = await RemovalRepairHarness.CreateProducerAsync(root, OperationType.ServiceRemoval);
+        Assert.Null(await StateTestMethods.SaveScanAtTodaysUsageAsync(harness.Manager));
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"dashboard-flight-join-card-{Guid.NewGuid():N}")
+            .Options;
+        var contexts = new BlockingDbContexts(options);
+        using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 500 * 1024 * 1024 });
+        var service = BatchServiceWith(contexts, cache);
+        SetBatchField(service, "_cacheService", harness.Manager);
+
+        var first = service.GetBatchAsync(null, null, null, "UTC", false, includeClientNicknames: true,CancellationToken.None);
+        await contexts.FirstCreateStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await harness.Manager.MarkCachedScanOutdatedAsync();
+        var joined = service.GetBatchAsync(null, null, null, "UTC", false, includeClientNicknames: true,CancellationToken.None);
+        contexts.ReleaseFirstCreate.TrySetResult(true);
+        await Task.WhenAll(first, joined).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False((await first).Cache!.ScanStale);
+        Assert.True((await joined).Cache!.ScanStale,
+            "a reader that joined the build after the scan was marked outdated was handed the card the build read before the mark");
     }
 
     [Fact]
@@ -747,7 +775,7 @@ public sealed class DashboardBatchCacheContractTests
         }
 
         // The filters change the body, so they have to change the key the body is stored under.
-        Assert.Contains(":{includeClientHostnames}:{service}:{client}", source, StringComparison.Ordinal);
+        Assert.Contains(":{includeClientNicknames}:{service}:{client}", source, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1279,7 +1307,7 @@ public sealed class DashboardBatchCacheContractTests
         var service = (DashboardBatchService)RuntimeHelpers.GetUninitializedObject(typeof(DashboardBatchService));
         typeof(DashboardBatchService)
             .GetField("_dbContextFactory", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(service, new TopServiceDbContextFactory(options));
+            .SetValue(service, new TestDbContextFactory(options));
         SetBatchField(service, "_readActivity", EmptyActivity);
         return service;
     }
@@ -1294,14 +1322,6 @@ public sealed class DashboardBatchCacheContractTests
         => (Task<object>)typeof(DashboardBatchService)
             .GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(service, arguments)!;
-
-    private sealed class TopServiceDbContextFactory(DbContextOptions<AppDbContext> options) : IDbContextFactory<AppDbContext>
-    {
-        public AppDbContext CreateDbContext() => new AppDbContext(options);
-
-        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(new AppDbContext(options));
-    }
 
     internal static T CreateProxy<T>(Func<MethodInfo, object?[]?, object?> handler) where T : class
     {

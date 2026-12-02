@@ -38,13 +38,21 @@ test('a download row named only by a title two editions share shows neither edit
     identified_cache_bytes: 1200,
     identified_service_bytes: 900
   };
-  const { byAppId, byName, byService } = buildDetectionLookupMaps(detection);
+  const { byAppId, byKey, byService } = buildDetectionLookupMaps(detection);
 
-  const shown = resolveGameDetection(null, 'Halo', byAppId, byName, 'xbox', byService);
+  const shown = resolveGameDetection(null, 'Halo', byAppId, byKey, 'xbox', byService);
 
   const editionSizes = detection.games.map((game) => game.total_size_bytes);
   assert.ok(
     !editionSizes.includes(shown?.total_size_bytes),
     `a Halo download row shows ${shown?.total_size_bytes} bytes, the size of one edition, for downloads of either edition`
+  );
+  assert.equal(
+    resolveGameDetection(null, '9N1', byAppId, byKey, 'xbox', byService)?.total_size_bytes,
+    100
+  );
+  assert.equal(
+    resolveGameDetection(null, '9N2', byAppId, byKey, 'xbox', byService)?.total_size_bytes,
+    200
   );
 });

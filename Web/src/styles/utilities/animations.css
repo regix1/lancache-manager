@@ -155,14 +155,19 @@
   animation: progressBarEnter 0.45s ease-out backwards;
 }
 
-/* Downloads page animations */
+/* Section and placeholder entrances inside a page. Every fade in the app runs the same 150 ms, so
+   no part of a page lags behind the rest; pages themselves swap without a fade. */
 .animate-fade-in {
-  animation: fadeIn 0.5s ease-out;
+  animation: fadeIn 0.15s ease-out;
 }
 
-/* Smooth data transition animations (shares the fadeIn keyframes above). */
 .animate-fadeIn {
-  animation: fadeIn 0.4s ease-out;
+  animation: fadeIn 0.15s ease-out;
+}
+
+/* A list-detail pick swapping its detail pane in place: opacity only, short enough to read as one. */
+.animate-fade-in-fast {
+  animation: fadeIn 0.15s ease-out;
 }
 
 /* Respect reduced-motion: skip the tab/section fade-in entrance animations. */
@@ -179,7 +184,8 @@
   }
 
   .animate-fade-in,
-  .animate-fadeIn {
+  .animate-fadeIn,
+  .animate-fade-in-fast {
     animation: none;
   }
 

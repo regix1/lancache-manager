@@ -75,13 +75,6 @@ const Header: React.FC<HeaderProps> = ({ title, subtitle }) => {
                   <h1 className="text-lg sm:text-xl font-bold text-themed-primary truncate">
                     {resolvedTitle}
                   </h1>
-                  {connectionStatus === 'connected' && !showStaleData && (
-                    <Tooltip content={t('status.connectedTooltip')}>
-                      <div className="flex items-center">
-                        <div className="w-2 h-2 rounded-full flex-shrink-0 bg-[var(--theme-success-indicator)]"></div>
-                      </div>
-                    </Tooltip>
-                  )}
                   {showStaleData && (
                     <Tooltip content={t('status.staleDataTooltip')}>
                       <div className="flex items-center">
@@ -99,7 +92,7 @@ const Header: React.FC<HeaderProps> = ({ title, subtitle }) => {
                   {connectionStatus === 'reconnecting' && (
                     <Tooltip content={t('status.reconnectingTooltip')}>
                       <div className="flex items-center">
-                        <div className="w-2 h-2 rounded-full animate-pulse flex-shrink-0 bg-[var(--theme-warning-indicator)]"></div>
+                        <div className="w-2 h-2 rounded-full flex-shrink-0 bg-[var(--theme-warning-indicator)]"></div>
                       </div>
                     </Tooltip>
                   )}
@@ -141,10 +134,12 @@ const Header: React.FC<HeaderProps> = ({ title, subtitle }) => {
                     <div className="absolute bottom-0 left-1 w-7 h-1.5 rounded-full pointer-events-none z-0 header-icon-shadow header-shadow-pulse" />
                   </div>
                 </div>
-                {/* Status indicator */}
-                <div
-                  className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full connection-dot connection-dot--${connectionStatus} ${showStaleData ? 'connection-dot--stale' : ''} z-10 ${connectionStatus === 'reconnecting' ? 'animate-pulse' : ''}`}
-                />
+                {/* Status indicator: only when the connection or its data needs attention */}
+                {(connectionStatus !== 'connected' || showStaleData) && (
+                  <div
+                    className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full connection-dot connection-dot--${connectionStatus} ${showStaleData ? 'connection-dot--stale' : ''} z-10`}
+                  />
+                )}
               </div>
 
               {/* Right: Controls in a row - constrained width to prevent overflow */}

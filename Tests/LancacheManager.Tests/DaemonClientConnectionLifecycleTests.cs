@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -1978,6 +1979,61 @@ public sealed class DaemonClientConnectionLifecycleTests
                 {
                 }
             }
+        }
+    }
+
+    internal sealed record Reply(bool Success, string? ErrorCode = null, JsonElement? Result = null);
+
+    /// <summary>
+    /// A loopback daemon that answers each command with <c>answer</c> and records the requests in the order they
+    /// arrived.
+    /// </summary>
+    internal sealed class ScriptedDaemon : IDisposable
+    {
+        private readonly LoopbackEndpoint _endpoint = LoopbackEndpoint.Create(true);
+        private readonly CancellationTokenSource _stop = new();
+        private readonly ConcurrentQueue<JsonElement> _requests = new();
+
+        public ScriptedDaemon(Func<string, Reply> answer)
+        {
+            Client = _endpoint.CreateClient();
+            _ = ServeAsync(answer);
+        }
+
+        public IDaemonClient Client { get; }
+
+        public IReadOnlyList<JsonElement> Requests => _requests.ToList();
+
+        public IReadOnlyList<string> Commands
+            => _requests.Select(request => request.GetProperty("type").GetString()!).ToList();
+
+        private async Task ServeAsync(Func<string, Reply> answer)
+        {
+            using var connection = await _endpoint.AcceptAsync(_stop.Token);
+            using var stream = new NetworkStream(connection, ownsSocket: false);
+            while (!_stop.IsCancellationRequested)
+            {
+                var request = await ReadRequestWithBodyAsync(stream, _stop.Token);
+                _requests.Enqueue(request);
+                var reply = answer(request.GetProperty("type").GetString()!);
+                await WriteResponseAsync(
+                    stream,
+                    request.GetProperty("id").GetString()!,
+                    reply.Success,
+                    null,
+                    reply.Success ? null : "Refused",
+                    _stop.Token,
+                    errorCode: reply.ErrorCode,
+                    result: reply.Result);
+            }
+        }
+
+        public void Dispose()
+        {
+            Client.Dispose();
+            _stop.Cancel();
+            _endpoint.Dispose();
+            _stop.Dispose();
         }
     }
 }

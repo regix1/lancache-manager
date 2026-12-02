@@ -27,6 +27,7 @@ import type { StageContext } from './types';
 import i18n from '@/i18n';
 import { classifyRemovalKind, removalStageKey, withRemovalIdentity } from './removalKind';
 import { formatBytes, formatCount, formatPercent } from '@/utils/formatters';
+import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { formatCorruptionProgress, structuralStartingKey } from './corruptionProgress';
 import {
   GENERIC_COMPLETION_I18N_KEY,
@@ -162,14 +163,14 @@ export const formatLogRemovalProgressMessage = (event: LogRemovalProgressEvent):
   const linesRemoved = event.linesRemoved || 0;
   if (linesRemoved > 0) {
     return i18n.t('signalr.logRemoval.progressWithCount', {
-      service: event.service,
+      service: formatServiceLabel(event.service),
       linesRemoved: linesRemoved.toLocaleString()
     });
   }
   return event.stageKey
-    ? i18n.t(event.stageKey, event.context ?? {})
+    ? i18n.t(event.stageKey, labelService(event.context ?? {}))
     : i18n.t('signalr.logRemoval.processingDatasource', {
-        service: event.service,
+        service: formatServiceLabel(event.service),
         datasourceName: event.datasource ?? ''
       });
 };
@@ -181,7 +182,7 @@ export const formatLogRemovalProgressMessage = (event: LogRemovalProgressEvent):
  */
 export const formatLogRemovalCompleteMessage = (event: LogRemovalCompleteEvent): string => {
   return event.stageKey
-    ? i18n.t(event.stageKey, event.context ?? {})
+    ? i18n.t(event.stageKey, labelService(event.context ?? {}))
     : i18n.t(GENERIC_COMPLETION_I18N_KEY);
 };
 
@@ -220,9 +221,23 @@ export const formatGameRemovalProgressMessage = (event: GameRemovalProgressEvent
  */
 export const formatServiceRemovalProgressMessage = (event: ServiceRemovalProgressEvent): string => {
   return event.stageKey
-    ? i18n.t(event.stageKey, event.context ?? {})
-    : i18n.t('signalr.serviceRemove.starting.default', { service: event.serviceName });
+    ? i18n.t(event.stageKey, serviceRemovalContext(event))
+    : i18n.t('signalr.serviceRemove.starting.default', {
+        service: formatServiceLabel(event.serviceName)
+      });
 };
+
+/**
+ * A service removal's stage context for its sentence. The server names the removed service by its key, under
+ * `name` for the by-name keys and `service` for the rest; both are drawn as the service's label.
+ */
+export const serviceRemovalContext = (event: {
+  serviceName: string;
+  context?: StageContext | null;
+}): Record<string, unknown> => ({
+  ...labelService(event.context ?? {}),
+  name: formatServiceLabel(event.serviceName)
+});
 
 // ============================================================================
 // Corruption Removal
@@ -237,12 +252,12 @@ export const formatCorruptionRemovalStartedMessage = (
   event: CorruptionRemovalStartedEvent
 ): string => {
   return event.stageKey && event.stageKey !== 'signalr.corruptionRemove.starting'
-    ? i18n.t(event.stageKey, event.context ?? {})
+    ? i18n.t(event.stageKey, labelService(event.context ?? {}))
     : i18n.t(
         event.detectionMethod === 'structural'
           ? 'signalr.corruptionRemove.startingStructural'
           : 'signalr.corruptionRemove.starting',
-        { service: event.service }
+        labelService({ service: event.service })
       );
 };
 
@@ -255,12 +270,12 @@ export const formatCorruptionRemovalCompleteMessage = (
   event: CorruptionRemovalCompleteEvent
 ): string => {
   return event.stageKey && event.stageKey !== 'signalr.corruptionRemove.success'
-    ? i18n.t(event.stageKey, event.context ?? {})
+    ? i18n.t(event.stageKey, labelService(event.context ?? {}))
     : i18n.t(
         event.detectionMethod === 'structural'
           ? 'signalr.corruptionRemove.successStructural'
           : 'signalr.corruptionRemove.success',
-        { service: event.service }
+        labelService({ service: event.service })
       );
 };
 
@@ -459,6 +474,21 @@ export const labelClearedTable = (
 };
 
 /**
+ * The server sends service keys (`service`, or the `services` list of a bulk run's warning); the reader's
+ * language names them here. A bulk run's own `all` is a scope, not a service, and stays as sent.
+ */
+export const labelService = (
+  context: Readonly<Record<string, unknown>>
+): Record<string, unknown> => ({
+  ...context,
+  ...(typeof context.service === 'string' &&
+    context.service !== 'all' && { service: formatServiceLabel(context.service) }),
+  ...(Array.isArray(context.services) && {
+    services: (context.services as readonly string[]).map(formatServiceLabel).join(', ')
+  })
+});
+
+/**
  * Formats the message for database reset progress.
  * @param event - The database reset progress event from SignalR
  * @returns Formatted message string
@@ -501,9 +531,10 @@ export const formatDatabaseResetCompleteMessage = (
  * @returns Formatted message string
  */
 export const formatCacheClearProgressMessage = (event: CacheClearProgressEvent): string => {
+  // The progress event names no stage until the clear has set its first one.
   const base = event.stageKey
     ? i18n.t(event.stageKey, event.context ?? {})
-    : (event.statusMessage ?? i18n.t('signalr.cacheClear.starting'));
+    : i18n.t('signalr.cacheClear.starting');
   const scoped = event.datasourceName
     ? i18n.t('signalr.cacheClear.forDatasource', {
         datasource: event.datasourceName,
@@ -537,11 +568,8 @@ export const formatCacheClearCompleteMessage = (event: CacheClearCompleteEvent):
  * @returns Formatted failure message string
  */
 export const formatCacheClearFailureMessage = (event: CacheClearCompleteEvent): string => {
-  return (
-    event.error ??
-    (event.stageKey ? i18n.t(event.stageKey, event.context ?? {}) : undefined) ??
-    i18n.t(GENERIC_FAILURE_I18N_KEY)
-  );
+  // Every ending carries its stage key, so a failure with no error text reads that sentence.
+  return event.error === undefined ? i18n.t(event.stageKey, event.context ?? {}) : event.error;
 };
 
 // ============================================================================

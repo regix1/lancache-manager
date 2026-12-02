@@ -38,9 +38,8 @@ public partial class XboxCatalogMappingService
     // Serializes device requests after admission; an incumbent attempt must be canceled explicitly.
     private readonly SemaphoreSlim _loginStartLock = new(1, 1);
 
-    // The in-flight sign-in's cancellation owner, so a logout and the modal's cancel can stop it. Held
-    // apart from _currentMappingReporter because a scheduled refresh writes that field too
-    // (Scheduling.cs:50), and canceling a sign-in must never stop a catalog refresh. Non-null for the
+    // The in-flight sign-in's cancellation owner, so a logout and the modal's cancel can stop it. A
+    // scheduled refresh keeps its own reporter, so canceling a sign-in never stops a catalog refresh. Non-null for the
     // WHOLE attempt (approval wait plus the catalog stretch after it), which is what GetAuthStatus
     // reports. Volatile because the poll task clears it and a request thread reads it.
     private volatile MappingOperationReporter? _loginReporter;
@@ -218,9 +217,10 @@ public partial class XboxCatalogMappingService
         (OperationStatus Status, string StageKey, string? Message, string? Error, Dictionary<string, object?>? Context)? ending = null;
         try
         {
-            // The sign-in holds the gate from the approval wait until its catalog is merged and named, so a scheduled
-            // refresh cannot enter while the sign-in is preparing the catalog it will merge. The wait is bounded: the
-            // device code carries its own expiry and PollForTokenAsync stops at that deadline.
+            // The sign-in holds the gate from the approval wait until its account is saved, a hold the device code bounds:
+            // PollForTokenAsync stops at the code's expiry. The title read, merge and naming after the save run without it,
+            // since nothing bounds a slow title read and the merge is a union under its own gate, so a refresh may run
+            // beside them.
             await _refreshGate.WaitAsync(attempt.Token);
             refreshGateHeld = true;
 
@@ -252,8 +252,6 @@ public partial class XboxCatalogMappingService
 
             attempt.Token.ThrowIfCancellationRequested();
             if (!_authStorage.IsIntegrationLoginCurrent(login)) throw new OperationCanceledException();
-            if (!_authStorage.RunIntegrationLogin(login, () => _currentMappingReporter = reporter))
-                throw new OperationCanceledException();
             await reporter.StartAsync(CreateXboxMappingContext(), login: login);
 
             long releaseVersion = 0;
@@ -302,6 +300,8 @@ public partial class XboxCatalogMappingService
                 _authSessionLock.Release();
             }
             saved = true;
+            _refreshGate.Release();
+            refreshGateHeld = false;
             await EmitAuthStateAsync(reporter.OperationId, OperationStatus.Completed, "signalr.xbox.mapping.completed",
                 "Xbox login complete");
 
@@ -352,10 +352,6 @@ public partial class XboxCatalogMappingService
                 namingFailed = true;
                 _logger.LogWarning(ex, "Xbox download naming failed during login");
             }
-
-            // The catalog is merged and named, so a refresh or another sign-in no longer waits for the banner pass below.
-            _refreshGate.Release();
-            refreshGateHeld = false;
 
             await reporter.ReportAsync(
                 90,
@@ -468,10 +464,6 @@ public partial class XboxCatalogMappingService
             try
             {
                 await reporter.DisposeAsync();
-                if (ReferenceEquals(_currentMappingReporter, reporter))
-                {
-                    _currentMappingReporter = null;
-                }
             }
             finally
             {

@@ -12,9 +12,11 @@ import { CustomScrollbar } from '@components/ui/CustomScrollbar';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
 import { SearchInput } from '@components/ui/SearchInput';
 import { SegmentedControl } from '@components/ui/SegmentedControl';
-import { LoadingState, EmptyState } from '@components/ui/ManagerCard';
+import { EmptyState } from '@components/ui/ManagerCard';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import ListRow from '@components/common/ListRow';
+import ListRowSkeleton from '@components/common/ListRowSkeleton';
+import PaneSkeleton from '@components/common/PaneSkeleton';
 import { useIsDesktop } from '@hooks/useMediaQuery';
 import { useHeldValue } from '@hooks/useHeldValue';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
@@ -30,11 +32,11 @@ import { useKnownClientIps } from '@/hooks/useKnownClientIps';
 import ClientPane from './ClientPane';
 import HostnameLookupPane from './HostnameLookupPane';
 import PrefillTrafficPane from './PrefillTrafficPane';
-import { MODE_LABEL_KEYS, buildRuleList, servicesLabel } from './clientsSave';
+import { MODE_LABEL_KEYS, buildRuleList } from './clientsSave';
 import type { SignalREventName } from '@contexts/SignalRContext/types';
 import type { PersistentPrefillServiceId } from '@components/features/prefill/persistentPrefillTypes';
 import type { ClientEntry, ClientsFilter, ClientsPick, RuleChange, SaveRules } from './types';
-import type { ClientExclusionRule, ClientExclusionTraffic, ClientGroup } from '../../../../types';
+import type { ClientExclusionRule, ClientGroup } from '../../../../types';
 import '../managementSectionContent.css';
 import './ClientsSection.css';
 
@@ -97,18 +99,20 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
   // filters - kept current as client groups change.
   const { clientIps: allClientIps, loading: loadingClients } = useKnownClientIps();
 
-  // The rule list as the server last answered it. Every pane's PUT is built from this plus only
-  // that pane's change, never from another pane's draft.
+  // The rule list as the server last answered it, with the version naming it. Every pane's PUT is
+  // built from this plus only that pane's change, never from another pane's draft, and sends this
+  // version so a list another session saved since is refused rather than overwritten.
   const [savedExcludedRules, setSavedExcludedRules] = useState<ClientExclusionRule[]>([]);
-  const savedRulesRef = useRef<ClientExclusionRule[]>([]);
+  const savedRulesRef = useRef<{ rules: ClientExclusionRule[]; version: string }>({
+    rules: [],
+    version: ''
+  });
   // Only a read carries it; a save's answer leaves it empty, so a save never replaces it.
   const [unmeasuredPrefillPlatforms, setUnmeasuredPrefillPlatforms] = useState<
     PersistentPrefillServiceId[]
   >([]);
   // Only a read carries it, like the list above.
   const [lastRunBeforeAddressesUtc, setLastRunBeforeAddressesUtc] = useState<string>();
-  // Only a read carries it, like the list above.
-  const [prefillRunAddresses, setPrefillRunAddresses] = useState<string[]>([]);
   // Starts raised where a load will run, so the card never draws a list without the rules.
   const [loadingExcluded, setLoadingExcluded] = useState(isAdmin && !mockMode);
   const [excludedLoadError, setExcludedLoadError] = useState<string | null>(null);
@@ -118,8 +122,8 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
   // save's answer, so it never replaces it.
   const savingExcludedRef = useRef(false);
   const savesStartedRef = useRef(0);
-  // The server replaces the whole list and checks no version, so the panes' PUTs run one at a
-  // time, each built from the list the previous answer left.
+  // The server replaces the whole list and refuses a version older than its own, so the panes'
+  // PUTs run one at a time, each built from the list and version the previous answer left.
   const ruleChainRef = useRef<Promise<void>>(Promise.resolve());
 
   const loadExcludedIps = useCallback(
@@ -138,11 +142,10 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
         // No save writes this list, so a save in flight does not make it older.
         setUnmeasuredPrefillPlatforms(response.unmeasuredPrefillPlatforms);
         setLastRunBeforeAddressesUtc(response.lastRunBeforeAddressesUtc);
-        setPrefillRunAddresses(response.prefillRunAddresses);
         if (savingExcludedRef.current || savesStartedRef.current !== savesAtStart) return;
         // Replaces the list even while a pane holds a draft: the panes keep their own edits, and a
         // Save built from an older list would erase what another session saved since.
-        savedRulesRef.current = response.rules;
+        savedRulesRef.current = { rules: response.rules, version: response.version };
         setSavedExcludedRules(response.rules);
       } catch (err) {
         if (request !== excludedRequestRef.current) return;
@@ -191,9 +194,12 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
         ++savesStartedRef.current;
         try {
           const response = await ApiService.updateStatsExclusionRules(
-            buildRuleList(savedRulesRef.current, changes)
+            buildRuleList(savedRulesRef.current.rules, changes),
+            savedRulesRef.current.version
           );
-          savedRulesRef.current = response.rules;
+          // The answer's version, not the last load's: a save queued behind this one starts before
+          // the reload below can answer, so only this answer names the list it is built from.
+          savedRulesRef.current = { rules: response.rules, version: response.version };
           setSavedExcludedRules(response.rules);
           void refreshStats(true);
           void refreshDownloads();
@@ -261,34 +267,20 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
     [clientGroups, unnamedIps]
   );
 
-  // The right-hand word of a row: what its rules do, all traffic first, then prefill only. A
-  // prefill download is marked only at one of its run's recorded addresses, so a prefill rule acts
-  // only when the address it is on is a run address, the same test its pane uses.
+  // The right-hand word of a row: what its all-traffic rules do. Prefill traffic is one setting for
+  // every address, on its own pinned row, so no client row speaks for it.
   const ruleWord = (ips: string[]): string | undefined => {
-    const traffics: ClientExclusionTraffic[] = ['all', 'prefill'];
-    for (const traffic of traffics) {
-      const ruled = savedExcludedRules.filter(
-        (rule: ClientExclusionRule) => rule.traffic === traffic && ips.includes(rule.ip)
-      );
-      if (ruled.length === 0) continue;
-      if (
-        traffic === 'prefill' &&
-        !ruled.some((rule: ClientExclusionRule) => prefillRunAddresses.includes(rule.ip))
-      )
-        return t('management.sections.clients.list.prefillNoRun');
-      const modes = [...new Set(ruled.map((rule: ClientExclusionRule) => rule.mode))];
-      const everyAddress = ips.every((ip: string) =>
-        ruled.some((rule: ClientExclusionRule) => rule.ip === ip)
-      );
-      const word =
-        modes.length === 1 && everyAddress
-          ? t(MODE_LABEL_KEYS[modes[0]])
-          : t('management.sections.clients.list.mixed');
-      return traffic === 'all'
-        ? word
-        : t('management.sections.clients.list.prefillOnlyRule', { mode: word });
-    }
-    return undefined;
+    const ruled = savedExcludedRules.filter(
+      (rule: ClientExclusionRule) => rule.traffic === 'all' && ips.includes(rule.ip)
+    );
+    if (ruled.length === 0) return undefined;
+    const modes = [...new Set(ruled.map((rule: ClientExclusionRule) => rule.mode))];
+    const everyAddress = ips.every((ip: string) =>
+      ruled.some((rule: ClientExclusionRule) => rule.ip === ip)
+    );
+    return modes.length === 1 && everyAddress
+      ? t(MODE_LABEL_KEYS[modes[0]])
+      : t('management.sections.clients.list.mixed');
   };
 
   const matchesFilter = (entry: ClientEntry, filter: ClientsFilter): boolean => {
@@ -301,9 +293,7 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
         return entry.group === null;
       case 'notCounted':
         return savedExcludedRules.some(
-          (rule: ClientExclusionRule) =>
-            entry.ips.includes(rule.ip) &&
-            (rule.traffic === 'all' || prefillRunAddresses.includes(rule.ip))
+          (rule: ClientExclusionRule) => rule.traffic === 'all' && entry.ips.includes(rule.ip)
         );
     }
   };
@@ -334,11 +324,12 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
   const [pick, setPick] = useState<ClientsPick | null>(null);
   const [phoneView, setPhoneView] = useState<'list' | 'detail'>('list');
   const newEntriesRef = useRef(0);
+  const loadingLists = loading || loadingClients || loadingExcluded;
   // Desktop opens on the first client, or on the Prefill traffic pane when there is none; a phone
-  // opens on the list with nothing picked.
-  const defaultPick: ClientsPick | null = isDesktop
-    ? (entries[0]?.pick ?? { kind: 'prefill' })
-    : null;
+  // opens on the list with nothing picked. Unknown while the lists load, so no row is drawn
+  // selected and then moved when they land.
+  const defaultPick: ClientsPick | null =
+    isDesktop && !loadingLists ? (entries[0]?.pick ?? { kind: 'prefill' }) : null;
   const shownPick = pick ?? defaultPick;
   const shownKey = shownPick === null ? null : pickKey(shownPick);
 
@@ -398,15 +389,13 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
 
   // ---- Pinned rows ----
 
-  const prefillRules = savedExcludedRules.filter(
+  const prefillRule = savedExcludedRules.find(
     (rule: ClientExclusionRule) => rule.ip === '' && rule.traffic === 'prefill'
   );
-  const prefillSummary =
-    prefillRules.length === 0
-      ? t(MODE_LABEL_KEYS.count)
-      : prefillRules.length === 1
-        ? `${t(MODE_LABEL_KEYS[prefillRules[0].mode])}, ${servicesLabel(prefillRules[0].services, t)}`
-        : t('management.sections.clients.list.ruleCount', { count: prefillRules.length });
+  // No stored rule is Count.
+  const prefillSummary = t(
+    prefillRule === undefined ? MODE_LABEL_KEYS.count : MODE_LABEL_KEYS[prefillRule.mode]
+  );
   const namedByLookup = unnamedIps.filter((ip: string) => getHostnameForIp(ip) !== null).length;
 
   // ---- Rows ----
@@ -472,7 +461,6 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
             isNew={shownPick.kind === 'new'}
             rules={savedExcludedRules}
             knownIps={allKnownIps}
-            prefillRunAddresses={prefillRunAddresses}
             mockMode={mockMode}
             saveRules={sendRuleChanges}
             onSaved={movePick}
@@ -507,7 +495,7 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
       );
     }
     // A rule PUT replaces the whole list, so no pane may save on top of a list that never loaded.
-    if (excludedLoadError !== null && savedRulesRef.current.length === 0) {
+    if (excludedLoadError !== null && savedRulesRef.current.rules.length === 0) {
       return (
         <div className="pane-body">
           <ErrorBlock
@@ -520,17 +508,9 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
         </div>
       );
     }
-    if (loading || loadingClients || loadingExcluded) {
-      return (
-        <div className="pane-body">
-          <LoadingState
-            message={t('management.sections.clients.loadingClients')}
-            shape="list"
-            rows={6}
-          />
-        </div>
-      );
-    }
+    // While the lists are read the split view is drawn as it will be, with placeholders where the
+    // words, counts, rows and pane go, so the card and its controls hold still when they land.
+    const paneKey = loadingLists ? 'loading' : (shownKey ?? 'none');
     return (
       <div className="split-view clients-split" data-phone-view={phoneView}>
         <section className="split-view-list" aria-label={t('management.sections.clients.title')}>
@@ -541,7 +521,7 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
                 quiet
                 lead={<Download className="list-row__icon" aria-hidden="true" />}
                 title={t('management.sections.clients.list.prefillTraffic')}
-                trailing={prefillSummary}
+                trailing={loadingLists ? undefined : prefillSummary}
                 line={null}
                 selected={shownKey === 'prefill'}
                 onSelect={() => choose({ kind: 'prefill' })}
@@ -551,11 +531,13 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
                 lead={<Network className="list-row__icon" aria-hidden="true" />}
                 title={t('management.sections.clients.list.hostnameLookup')}
                 trailing={
-                  hostnamesEnabled
-                    ? t('management.sections.clients.list.hostnameSummary', {
-                        count: namedByLookup
-                      })
-                    : t('management.sections.clients.hostnames.disabled')
+                  loadingLists
+                    ? undefined
+                    : hostnamesEnabled
+                      ? t('management.sections.clients.list.hostnameSummary', {
+                          count: namedByLookup
+                        })
+                      : t('management.sections.clients.hostnames.disabled')
                 }
                 line={null}
                 selected={shownKey === 'hostnames'}
@@ -587,7 +569,13 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
                     <>
                       {t(`management.sections.clients.filters.${key}`)}
                       <Badge variant="neutral" className="badge-count">
-                        {counts[key]}
+                        {loadingLists ? (
+                          <span>
+                            <span className="text-skeleton skeleton-shimmer w-[1ch]" />
+                          </span>
+                        ) : (
+                          counts[key]
+                        )}
                       </Badge>
                     </>
                   )
@@ -600,7 +588,11 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
               paddingMode="none"
               radius="none"
             >
-              {shownEntries.length === 0 ? (
+              {loadingLists ? (
+                <ul className="list-rows list-rows--items">
+                  <ListRowSkeleton />
+                </ul>
+              ) : shownEntries.length === 0 ? (
                 <EmptyState
                   variant="text"
                   title={
@@ -669,15 +661,20 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
               </Button>
             </div>
           )}
+          {/* One scroller for every pick, so its rail stays drawn; only the pane inside it is
+              keyed by the pick. */}
           <CustomScrollbar
-            key={shownKey ?? 'none'}
+            scrollKey={paneKey}
             className="split-view-detail-scroll"
             contentClassName="clients-pane-flow"
             maxHeight="100%"
             paddingMode="none"
             radius="none"
           >
-            {detailContent()}
+            <div key={paneKey} className="clients-shown-pane animate-fade-in-fast">
+              {/* Every Clients pane's header shows one line under its name. */}
+              {loadingLists ? <PaneSkeleton lines={1} /> : detailContent()}
+            </div>
           </CustomScrollbar>
         </div>
       </div>

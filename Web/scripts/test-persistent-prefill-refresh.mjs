@@ -320,10 +320,15 @@ test('a refresh asked while a slow list request is out still shows that answer',
 
 test('a Stop settles while every slow list answer queues the next read', async () => {
   const actSource = liftConstArrow(path, 'act');
+  const throttleSource = liftHookCallback(
+    'src/hooks/useRefreshThrottle.ts',
+    'useCallback',
+    'MIN_REFRESH_INTERVAL_MS'
+  );
   const pushSource = liftHookCallback(
     'src/components/features/management/schedules/scheduled-prefill/usePersistentPrefillContainerSignalR.ts',
     'useEffect',
-    'scheduleRefresh'
+    'throttleRefresh'
   );
   // Live refresh interval 500 ms, list answers 600 ms, and each read makes the server push a session
   // update 10 ms in, so the list loop never runs dry.
@@ -381,18 +386,23 @@ test('a Stop settles while every slow list answer queues the next read', async (
     loadPersistentContainers: load,
     getErrorMessage: String
   });
-  bindLifted(pushSource, {
-    enabled: true,
-    getRefreshIntervalRef: { current: () => interval },
-    lastRefreshRef: { current: 0 },
-    debounceTimerRef: { current: null },
-    onRefreshRef: { current: () => void load() },
-    PERSISTENT_PREFILL_CONTAINER_SIGNALR_EVENTS: ['SteamDaemonSessionUpdated'],
-    on: (_name, handler) => handlers.push(handler),
-    off: () => undefined,
+  const throttleRefresh = bindLifted(throttleSource, {
+    getIntervalRef: { current: () => interval },
+    MIN_REFRESH_INTERVAL_MS: 500,
+    timerRef: { current: null },
+    lastRunAtRef: { current: 0 },
     Date: { now: () => clock },
     setTimeout: setTimer,
     clearTimeout: clearTimer
+  });
+  bindLifted(pushSource, {
+    enabled: true,
+    enabledRef: { current: true },
+    throttleRefresh,
+    onRefreshRef: { current: () => void load() },
+    PERSISTENT_PREFILL_CONTAINER_SIGNALR_EVENTS: ['SteamDaemonSessionUpdated'],
+    on: (_name, handler) => handlers.push(handler),
+    off: () => undefined
   })();
   const runUntil = async (until) => {
     while (timers.length > 0) {

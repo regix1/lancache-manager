@@ -40,6 +40,12 @@ public class DaemonSession
     public bool AdmissionClosed { get; set; }
 
     /// <summary>
+    /// A persistent logout closed <see cref="AdmissionClosed"/>. Its refusals name the logout, and the daemon's
+    /// status pushes still apply, since a daemon that signed out before the logout failed has still signed out.
+    /// </summary>
+    public bool LoggingOut { get; set; }
+
+    /// <summary>
     /// A stop of this session is in progress. <see cref="Status"/> reads Error meanwhile so every guard refuses
     /// new work; the session's wire status reads Terminated instead.
     /// </summary>
@@ -158,6 +164,14 @@ public class DaemonSession
     /// suppress a legitimate future challenge. Transient - not persisted, not part of <see cref="DaemonSessionDto"/>.
     /// </summary>
     public string? LastConsumedLoginChallengeId { get; set; }
+
+    /// <summary>
+    /// Whether the challenge <see cref="LastConsumedLoginChallengeId"/> names belongs to Steam's phone wait: the phone
+    /// approval itself (<c>device-confirmation</c>) or a code asked beside it
+    /// (<see cref="CredentialChallenge.DuringPhoneApproval"/>). Written with that id, so a reread rebuilds the phone wait
+    /// only from a challenge of the wait, never from another credential answered while it runs.
+    /// </summary>
+    public bool LastConsumedPhoneApproval { get; set; }
 
     /// <summary>
     /// The phone-approval (<c>device-confirmation</c>) challenge whose confirm was answered but has not reached the

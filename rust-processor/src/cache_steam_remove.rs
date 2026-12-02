@@ -62,10 +62,15 @@ struct Args {
     #[arg(long = "count-only")]
     count_only: bool,
 
-    /// Accepted from the shared launch; this remover never deletes rows.
-    #[allow(dead_code)] // clap rejects an unknown flag, and every launch passes it
+    /// The datasource whose cache this run sweeps; a download of that datasource logged during the
+    /// sweep keeps the files it requested.
     #[arg(long)]
-    datasource: Option<String>,
+    datasource: String,
+
+    /// The host's newest log row id before this removal began; a download logged after it keeps
+    /// the files it requested. A launch without it reads the newest row when the run starts.
+    #[arg(long = "newest-log-entry-id")]
+    newest_log_entry_id: Option<i64>,
 
     /// Accepted from the shared launch; this remover never deletes rows.
     #[allow(dead_code)] // clap rejects an unknown flag, and every launch passes it
@@ -393,6 +398,9 @@ async fn main() -> Result<()> {
 
     // Get valid depot IDs for this game from database
     removal_core::write_progress(&progress_path, &reporter, "querying_database", "signalr.gameRemove.db.querying", json!({}), 5.0, 0, 0)?;
+    // Read before the shared depots, so a download logged after this id is reread during the sweep.
+    let keep_set_boundary = removal_core::keep_set_boundary(&pool, args.newest_log_entry_id).await?;
+    let late_holders = removal_core::late_holder_reader(&pool, &args.datasource, keep_set_boundary);
     let valid_depot_ids = get_game_depot_ids(&pool, steam_app_id).await?;
     eprintln!("Valid depot IDs for this game: {:?}", valid_depot_ids);
 
@@ -522,6 +530,9 @@ async fn main() -> Result<()> {
             // A Steam depot chunk is one or two slices, so the forward walk cannot miss one,
             // and a game's millions of URLs make a per-file header sweep the wrong trade.
             removal_core::SliceReach::ForwardWalkIsComplete,
+            // Another app's download of a shared depot, or this game's downloaded again, can start
+            // using a chunk while the sweep runs; its files stay.
+            Some(&late_holders),
         )?;
 
         // If cancellation arrived during cache removal, finish directory cleanup of dirs
@@ -589,6 +600,8 @@ async fn main() -> Result<()> {
         all_depot_ids.extend(depot_ids.iter());
     }
 
+    // A URL a download logged during the sweep requested keeps its lines for that download.
+    let kept_urls = late_holders()?;
     let report = RemovalReport {
         steam_app_id,
         game_name: game_name.clone(),
@@ -598,7 +611,9 @@ async fn main() -> Result<()> {
         depot_ids: all_depot_ids.into_iter().collect(),
         purge_urls: url_data
             .iter()
-            .filter(|(_url, (_service, _bytes, depot_ids))| depot_ids.is_disjoint(&safe_depot_ids))
+            .filter(|(url, (_service, _bytes, depot_ids))| {
+                depot_ids.is_disjoint(&safe_depot_ids) && !kept_urls.contains(*url)
+            })
             .map(|(url, _)| url.clone())
             .collect(),
         purge_depot_ids: safe_depot_ids.into_iter().collect(),
@@ -635,6 +650,8 @@ mod tests {
             "440",
             "report.json",
             "progress.json",
+            "--datasource",
+            "default",
         ];
         assert!(Args::try_parse_from(base).unwrap().operation_id.is_none());
         let mut supplied = base.to_vec();

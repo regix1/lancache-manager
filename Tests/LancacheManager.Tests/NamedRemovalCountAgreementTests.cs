@@ -191,7 +191,10 @@ public sealed class NamedRemovalCountAgreementTests
         var operationTracker = new UnifiedOperationTracker(processManager, NullLogger<UnifiedOperationTracker>.Instance);
         var stateService = DispatchProxy.Create<IStateService, NullReturningProxy>();
         // The removal endpoint records a repair for its run, so the run survives a restart; that needs a real store.
+        // The repair's start resolves the cache manager from a scope to mark the Cache Size figure, as in production.
+        CacheManagementService? manager = null;
         var scopes = new ServiceCollection()
+            .AddSingleton(_ => manager!)
             .AddSingleton(notifications)
             .AddSingleton(datasourceService)
             .AddSingleton(capabilityService)
@@ -233,7 +236,7 @@ public sealed class NamedRemovalCountAgreementTests
                     operationTracker,
                     NullLogger<LancacheManager.Core.Services.BattleNet.BattleNetMappingService>.Instance),
                 NullLogger<BattleNetMappingStartupResolveService>.Instance));
-        var manager = new CacheManagementService(
+        manager = new CacheManagementService(
             configuration,
             NullLogger<CacheManagementService>.Instance,
             pathResolver,
@@ -344,6 +347,11 @@ internal class StartsAtOnce : NullReturningProxy
             && args?.OfType<Func<Task<Guid?>>>().FirstOrDefault() is { } start)
         {
             return StartAsync(start);
+        }
+        // Nothing else holds the queue, so the section runs at once.
+        if (targetMethod?.Name == nameof(IOperationWaitlist.RunLockedAsync))
+        {
+            return ((Delegate)args![0]!).DynamicInvoke();
         }
         return base.Invoke(targetMethod, args);
     }

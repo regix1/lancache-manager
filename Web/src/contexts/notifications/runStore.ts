@@ -52,6 +52,7 @@ import {
   scheduleTitleKey
 } from './notificationTitleKeys';
 import { waitingCardMessage } from './handlers';
+import { labelService } from './detailMessageFormatters';
 
 /** The text, detail line and percent that per-type events or detail recovery supplied for a run. */
 export interface RunDetail {
@@ -1221,7 +1222,9 @@ function drawRun(entry: RunEntry): UnifiedNotification {
   const warningLine =
     !live && !repairing && !repairFailed && run.warnings && run.warnings.length > 0
       ? run.warnings
-          .map((warning) => i18n.t(warning.stageKey, formatWarningCounts(warning.context)))
+          .map((warning) =>
+            i18n.t(warning.stageKey, labelService(formatWarningCounts(warning.context)))
+          )
           .join(' ')
       : undefined;
   const amber = warningLine !== undefined && run.status !== 'failed';
@@ -1272,7 +1275,9 @@ function drawRun(entry: RunEntry): UnifiedNotification {
                 : status === 'canceling'
                   ? // The last progress line no longer describes a run being stopped, nor does the
                     // line of the work this card took over; a parked run keeps its waiting sentence.
-                    (entry.parkedMessage ?? i18n.t('common.notifications.canceling'))
+                    entry.parkedMessage === undefined
+                    ? i18n.t('common.notifications.canceling')
+                    : entry.parkedMessage
                   : (detail.message ??
                     (run.status === 'skipped'
                       ? // A skip's row message is the reason the server kept, which the live card prints as is.

@@ -124,7 +124,7 @@ public sealed class SpeedSnapshotVisibilityTests
     }
 
     [Fact]
-    public void LiveSpeedsLeaveOutAPrefillSessionOnlyWhenAHidePrefillRuleMatchesItsPlatformAndAddress()
+    public void LiveSpeedsLeaveOutEveryRunningPrefillSessionWhenPrefillTrafficIsHidden()
     {
         var raw = new DownloadSpeedSnapshot
         {
@@ -139,15 +139,13 @@ public sealed class SpeedSnapshotVisibilityTests
         };
         var services = new ServiceCollection()
             .AddSingleton(DaemonWith<SteamDaemonService>(
-                WithActiveRun(new DaemonSession { Id = "steam-a", Platform = "Steam", PrefillAddresses = ["172.17.0.2"] }, ["172.17.0.2"]),
-                WithActiveRun(new DaemonSession { Id = "steam-b", Platform = "Steam", PrefillAddresses = ["172.17.0.3"] }, ["172.17.0.3"])))
+                WithActiveRun(new DaemonSession { Id = "steam-a", Platform = "Steam", PrefillAddresses = ["172.17.0.2"] }, ["172.17.0.2"])))
             .AddSingleton(DaemonWith<EpicPrefillDaemonService>(
                 WithActiveRun(new DaemonSession { Id = "epic-a", Platform = "Epic", PrefillAddresses = ["172.17.0.4"] }, ["172.17.0.4"])))
             .BuildServiceProvider();
         var tracker = TrackerWithPrefillRules(raw, services,
         [
-            new() { Ip = "172.17.0.2", Mode = ClientExclusionModes.Hide, Traffic = ClientExclusionTraffic.Prefill },
-            new() { Ip = "", Mode = ClientExclusionModes.Hide, Traffic = ClientExclusionTraffic.Prefill, Services = [PrefillPlatform.Epic] }
+            new() { Ip = "", Mode = ClientExclusionModes.Hide, Traffic = ClientExclusionTraffic.Prefill }
         ]);
 
         var visible = tracker.GetCurrentSnapshot();

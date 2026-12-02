@@ -6,6 +6,7 @@ using LancacheManager.Hubs;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 
 namespace LancacheManager.Core.Services;
 
@@ -684,9 +685,18 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
             return sources;
         }
 
-        sources = _datasourceService.GetDatasources()
-            .Where(source => source.Enabled && _capabilityService.GetCapabilities(source).CanTrackLiveSpeed)
-            .ToDictionary(source => source.Name, source => source.LogPath, StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            sources = _datasourceService.GetDatasources()
+                .Where(source => source.Enabled && _capabilityService.GetCapabilities(source).CanTrackLiveSpeed)
+                .ToDictionary(source => source.Name, source => source.LogPath, StringComparer.OrdinalIgnoreCase);
+        }
+        catch (ServiceUnavailableException)
+        {
+            // A log mount that does not answer keeps the sources last built until the next rebuild is due, so
+            // every snapshot read does not wait on the mount again.
+            sources = _currentSources ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
         _currentSourcesBuiltUtc = nowUtc;
         _currentSources = sources;
         return sources;

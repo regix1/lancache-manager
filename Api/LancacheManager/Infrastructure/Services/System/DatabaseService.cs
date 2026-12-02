@@ -1,3 +1,4 @@
+using LancacheManager.Controllers;
 using LancacheManager.Core.Services;
 using LancacheManager.Models;
 using LancacheManager.Infrastructure.Data;
@@ -521,6 +522,10 @@ public class DatabaseService
                 deletedRunIds.Clear();
 
                 using var deleteTransaction = await context.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+                // The evicted-game and evicted-service recoveries hold this lock from their read of the Downloads
+                // to their save, so a reset of the Downloads and detection rows commits either after a row that
+                // read saved, which it then deletes, or before the read.
+                await GameCacheDetectionDataService.DetectionRowWriteLock.WaitAsync(cancellationToken);
                 try
                 {
                     // The PICS import and prefill mapping writes take this key before they write a mapping, so
@@ -1158,9 +1163,11 @@ public class DatabaseService
 
                 _logger.LogInformation($"Selective database reset completed successfully. Cleared {tablesToClear.Count} table(s)");
 
-                // Final cancellation check before committing - don't commit if user canceled
+                // Final cancellation check before committing - don't commit if user canceled. The commit
+                // itself takes no token: a cancel while its answer is out cannot tell whether the server
+                // committed, and a committed delete has to be reported as done.
                 cancellationToken.ThrowIfCancellationRequested();
-                await deleteTransaction.CommitAsync(cancellationToken);
+                await deleteTransaction.CommitAsync(CancellationToken.None);
 
             }
             catch
@@ -1169,6 +1176,10 @@ public class DatabaseService
                 _logger.LogWarning("Error during deletion operations, rolling back transaction");
                 await deleteTransaction.RollbackAsync();
                 throw;
+            }
+            finally
+            {
+                GameCacheDetectionDataService.DetectionRowWriteLock.Release();
             }
             }); // end deleteStrategy.ExecuteAsync
 
@@ -1204,13 +1215,23 @@ public class DatabaseService
                     });
                 }
 
+                // Started under the group write lock, so a group write stored before the delete has started its
+                // push first and every window ends on the cleared list.
                 if (tablesToClear.Contains("ClientGroups"))
                 {
-                    await _notifications.NotifyAllAsync(SignalREvents.ClientGroupsCleared, new
+                    await ClientGroupsController._stampedWriteLock.WaitAsync();
+                    try
                     {
-                        message = "All client groups have been cleared",
-                        timestamp = DateTime.UtcNow
-                    });
+                        PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.ClientGroupsCleared, new
+                        {
+                            message = "All client groups have been cleared",
+                            timestamp = DateTime.UtcNow
+                        }));
+                    }
+                    finally
+                    {
+                        ClientGroupsController._stampedWriteLock.Release();
+                    }
                 }
 
                 // Open game pickers are holding the cached app ids these tables produced.
@@ -1264,15 +1285,24 @@ public class DatabaseService
                         PrefillDaemonServiceBase.GuestGate.ExitStop(guestId);
                 }
 
-                // Broadcast preference reset event AFTER all database operations complete
+                // Broadcast preference reset event AFTER all database operations complete, under the preference
+                // lock, so a save stored before the delete has started its push first.
                 if (shouldBroadcastPreferencesReset)
                 {
                     _logger.LogInformation("Broadcasting UserPreferencesReset event to all clients");
-                    await _notifications.NotifyAllAsync(SignalREvents.UserPreferencesReset, new
+                    await UserPreferencesController.PreferencesWriteLock.WaitAsync();
+                    try
                     {
-                        message = "User preferences have been reset to defaults",
-                        timestamp = DateTime.UtcNow
-                    });
+                        PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.UserPreferencesReset, new
+                        {
+                            message = "User preferences have been reset to defaults",
+                            timestamp = DateTime.UtcNow
+                        }));
+                    }
+                    finally
+                    {
+                        UserPreferencesController.PreferencesWriteLock.Release();
+                    }
                 }
             }
 

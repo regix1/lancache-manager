@@ -286,7 +286,7 @@ const DateTimePicker: React.FC<DateTimePickerProps> = ({
         </div>
 
         {/* Time Selection */}
-        <div className="mt-4 pt-4 border-t border-[var(--theme-border-primary)]">
+        <div className="mt-4">
           <div className="flex flex-wrap items-center justify-center gap-2">
             <Clock className="w-4 h-4 text-[var(--theme-text-secondary)]" />
             <span className="text-sm text-[var(--theme-text-secondary)]">
@@ -335,7 +335,7 @@ const DateTimePicker: React.FC<DateTimePickerProps> = ({
         </div>
 
         {/* Selected Value Display */}
-        <div className="mt-4 pt-4 border-t border-[var(--theme-border-primary)]">
+        <div className="mt-4">
           <div className="text-center">
             <span className="text-sm text-[var(--theme-text-secondary)]">
               {t('common.dateTimePicker.selectedLabel')}

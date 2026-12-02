@@ -356,8 +356,8 @@ public partial class CacheManagementService
 
     /// <summary>
     /// One datasource's log step under the Rewrite log lock: removes the target's access.log lines
-    /// (the binary's URLs, the URLs of the rows still there and the stored Steam depots), then
-    /// deletes those rows, and keeps the positions with the count in one save. Rows the live import
+    /// (the binary's URLs, the URLs of the rows still there and the stored Steam depots no kept
+    /// download carries), then deletes those rows, and keeps the positions with the count in one save. Rows the live import
     /// added while the cache step ran are read under the same lock, so their lines go with them.
     /// Only lines the importer has already read are removed; a line past its saved position stays
     /// and is imported as usual, so a download it has not seen yet is not lost.
@@ -383,8 +383,13 @@ public partial class CacheManagementService
             // A saved series that is missing now keeps lines the purge cannot reach, including
             // one a reset left at 0 while another series remains. A folder with no log hides
             // every saved series, so any saved series refuses it. A folder with no log and no
-            // saved series has nothing to purge, so the step goes on.
-            datasource.RefreshLogSources();
+            // saved series has nothing to purge, so the step goes on. The listing waits no longer
+            // than the log mount answers, so a stalled mount does not hold the log lock.
+            await LogMount.AskAsync(() =>
+            {
+                datasource.RefreshLogSources();
+                return true;
+            }, datasource.LogPath, cancellationToken);
             var savedPositions = _stateService.GetLogSourcePositions(datasource.Name);
             if (RustLogProcessorService.MissingSeriesPositions(savedPositions, datasource.LogSourceStems).Count > 0
                 || (datasource.LogSourceStems.Count == 0 && savedPositions.Count > 0))
@@ -410,20 +415,53 @@ public partial class CacheManagementService
         // A Steam line's depot is parsed from its own URL, so a stored depot already covers the
         // lines of its rows and their URLs are left out of the input.
         var depotIds = repair.Target!.SteamDepotIds.Select(depotId => (long)depotId).ToList();
+        var datasourceName = datasource.Name.ToLowerInvariant();
         List<string> rowUrls;
+        List<string> lateUrls = [];
         await using (var context = await _dbContextFactory.CreateDbContextAsync(cancellationToken))
         {
             var downloadIds = SelectRemovalDownloads(context, selection).Select(download => download.Id);
+
+            // A download this removal keeps (another game's, or this game's logged after the cut) still
+            // owns the lines of its depot, so that depot is left out and the removed rows' lines of it
+            // go by URL through the filter below.
+            var keptDepotIds = await context.Downloads
+                .Where(download => download.Datasource.ToLower() == datasourceName
+                    && download.DepotId != null
+                    && depotIds.Contains(download.DepotId.Value)
+                    && !downloadIds.Contains(download.Id))
+                .Select(download => download.DepotId!.Value)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+            depotIds = CacheReconciliationService.NarrowDepotsToExclusivelyEvicted(depotIds, keptDepotIds).Safe;
+
+            // Every removal keeps the lines of a URL another download of the service in this datasource
+            // still holds; a whole-service removal keeps the downloads logged after the cut.
             rowUrls = await context.LogEntries
                 .Where(logEntry => logEntry.DownloadId != null && downloadIds.Contains(logEntry.DownloadId.Value))
                 .Where(logEntry => logEntry.Download!.DepotId == null || !depotIds.Contains(logEntry.Download.DepotId.Value))
+                .WhereUrlNoOtherDownloadHolds(context.LogEntries, downloadIds, datasourceName)
                 .Select(logEntry => logEntry.Url)
                 .Where(url => url != string.Empty)
                 .Distinct()
                 .ToListAsync(cancellationToken);
+
+            // The removal binary read its keep set before the cut's later downloads were logged, so a URL
+            // one of them requested leaves the binary's list too.
+            if (selection.NewestLogEntryIdBefore is { } newestLogEntryIdBefore)
+            {
+                lateUrls = await context.LogEntries
+                    .Where(logEntry => logEntry.Id > newestLogEntryIdBefore
+                        && logEntry.Datasource.ToLower() == datasourceName
+                        && logEntry.DownloadId != null
+                        && !downloadIds.Contains(logEntry.DownloadId.Value))
+                    .Select(logEntry => logEntry.Url)
+                    .Distinct()
+                    .ToListAsync(cancellationToken);
+            }
         }
         var targets = new LogPurgeTargets(
-            reportUrls.Union(rowUrls, StringComparer.Ordinal).ToList(),
+            reportUrls.Except(lateUrls, StringComparer.Ordinal).Union(rowUrls, StringComparer.Ordinal).ToList(),
             depotIds,
             selection.Kind == RemovalKind.Service ? selection.Service : null);
 
@@ -457,7 +495,9 @@ public partial class CacheManagementService
                     new Dictionary<string, object?> { ["datasources"] = kept is null ? datasource.Name : $"{kept}, {datasource.Name}" }));
             }
         }
-        await CleanupRemovalAsync(selection, cancellationToken);
+        // No token: the purge already removed these rows' log lines, so a cancel that reaches here no longer
+        // stops the history delete.
+        await CleanupRemovalAsync(selection, CancellationToken.None);
 
         await _operationStateService.SaveRepairAsync(
             operationId,
@@ -569,7 +609,8 @@ public partial class CacheManagementService
                     downloadIds.Contains(logEntry.DownloadId.Value))
                 .ExecuteDeleteAsync(cancellationToken);
             var downloadsDeleted = await downloads.ExecuteDeleteAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            // No token: a cancel while the commit's answer is out cannot tell whether the rows are gone.
+            await transaction.CommitAsync(CancellationToken.None);
             return new RemovalCleanupResult(downloadsDeleted, logEntriesDeleted);
         });
     }

@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Encodings.Web;
+using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Data;
@@ -104,6 +105,14 @@ internal sealed class SignInModeScene : IAsyncDisposable
         return scene;
     }
 
+    /// <summary>An installation with sign-in on and a finished setup.</summary>
+    internal static Task<SignInModeScene> SignedInInstallationAsync()
+        => SignInModeScene.CreateAsync(new Dictionary<string, string?>(), access =>
+        {
+            access.Mode = AccountMode.ApiKeyPassword;
+            access.SetupVersion = AccessSettings.RequiredSetupVersion;
+        });
+
     /// <summary>
     /// The same installation after the container restarts with <paramref name="settings"/>: the process
     /// memory is new, the database, the state file and the login files are kept.
@@ -165,6 +174,31 @@ internal sealed class SignInModeScene : IAsyncDisposable
             request.Items["Session"] = caller;
         controller.ControllerContext = new ControllerContext { HttpContext = request };
         return controller;
+    }
+
+    internal ApiKeysController Rotation(UserSession caller)
+    {
+        var request = new DefaultHttpContext { RequestServices = App };
+        request.Items["Session"] = caller;
+        return new ApiKeysController(
+            Database.Factory,
+            ApiKey,
+            steamKit2Service: null!,
+            xboxCatalogMappingService: null!,
+            epicMappingService: null!,
+            Logins.Storage,
+            Logins.Xbox,
+            Logins.Epic,
+            State,
+            Sessions,
+            App.GetRequiredService<IdentityAuditService>(),
+            App.GetRequiredService<IConfiguration>(),
+            new AuthenticationHelper(ApiKey, NullLogger<AuthenticationHelper>.Instance),
+            NullLogger<ApiKeysController>.Instance,
+            Access)
+        {
+            ControllerContext = new ControllerContext { HttpContext = request }
+        };
     }
 
     /// <summary>The shipped cookie check on a request that carries <paramref name="cookie"/>.</summary>

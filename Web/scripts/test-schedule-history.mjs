@@ -992,5 +992,6 @@ test('the component binds the same refetch to schedule pushes and reconnects', (
   assert.match(source, /useReconnectRefetch\(isConnected, fetchHistory\)/);
   assert.match(source, /confirmed && confirmed\.items\.length > 0/);
   assert.match(source, /!loaded && <LoadingState/);
-  assert.match(source, /schedule-history-list mgmt-list divided-list/);
+  assert.match(source, /className="schedule-history-list mgmt-list"/);
+  assert.doesNotMatch(source, /\bdivided-list\b/);
 });

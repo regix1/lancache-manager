@@ -1,4 +1,11 @@
-import { declaredValue } from './transpile-module.mjs';
+import { compileTree, declaredValue, moduleUrl } from './transpile-module.mjs';
+
+/** The shipped `ApiError`, so a handler's `instanceof ApiError` and `kind` checks read the real class. */
+export const { ApiError } = await import(
+  await compileTree('../src/services/apiError.ts', {
+    '@/i18n': moduleUrl('export default { t: (key) => key };')
+  })
+);
 
 /** The shipped `failedWith`, for a lifted handler that shows a failure of several fields. */
 export const failedWith = declaredValue('src/utils/failureAttempt.ts', 'failedWith');

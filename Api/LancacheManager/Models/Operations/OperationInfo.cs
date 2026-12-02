@@ -80,6 +80,10 @@ public class OperationInfo
     [System.Text.Json.Serialization.JsonIgnore]
     public bool OwnerCompletes { get; internal set; }
 
+    /// <summary>True once irreversible deletes or log rewrites committed, so a force stop acts as a soft cancel.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool WorkCommitted { get; internal set; }
+
     /// <summary>Revision of the last row sent for this operation.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public long Revision { get; set; }

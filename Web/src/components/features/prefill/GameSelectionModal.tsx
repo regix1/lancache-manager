@@ -1,4 +1,5 @@
 import { noAutofill } from '@utils/autofill';
+import { formatBytes } from '@utils/formatters';
 import { useState, useMemo, useCallback, useEffect, useRef, type ChangeEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Modal } from '../../ui/Modal';
@@ -98,6 +99,10 @@ export function GameSelectionModal({
   );
   const cacheReasonByAppId = useMemo(
     () => new Map(cacheApps.map((app) => [app.appId.toLowerCase(), app.reason])),
+    [cacheApps]
+  );
+  const updateSizeByAppId = useMemo(
+    () => new Map(cacheApps.map((app) => [app.appId.toLowerCase(), app.downloadSize])),
     [cacheApps]
   );
   const gameIdSet = useMemo(() => new Set(games.map((g) => g.appId)), [games]);
@@ -408,11 +413,20 @@ export function GameSelectionModal({
       : undefined;
     // The Cached pane already says a game is cached, so the word only appears once the game has
     // moved into Selected. States that still need a download show in every pane.
+    const updateSize = updateSizeByAppId.get(appKey);
     const cacheStatus =
       cacheState === 'cached' && selected
         ? { className: 'cache-hit', label: t('prefill.gameSelection.cachedBadge') }
         : cacheState === 'outdated'
-          ? { className: 'cache-miss', label: t('prefill.gameSelection.updateAvailable') }
+          ? {
+              className: 'cache-miss',
+              label:
+                updateSize !== undefined && updateSize > 0
+                  ? t('prefill.gameSelection.updateAvailableWithSize', {
+                      size: formatBytes(updateSize)
+                    })
+                  : t('prefill.gameSelection.updateAvailable')
+            }
           : cacheState === 'unknown'
             ? { className: 'cache-miss', label: t('prefill.gameSelection.statusUnknown') }
             : null;
@@ -423,7 +437,7 @@ export function GameSelectionModal({
         className={`game-selection-modal__row w-full flex items-center min-h-[44px] transition-[background-color] duration-150 ease-out ${
           selected
             ? 'bg-[var(--theme-selected-bg)] hover:bg-[var(--theme-selected-bg-hover)]'
-            : 'bg-transparent hover:bg-[var(--theme-bg-hover)]'
+            : 'bg-transparent hover:bg-[var(--theme-bg-tertiary)]'
         }`}
       >
         <Button
@@ -456,7 +470,7 @@ export function GameSelectionModal({
               </span>
               {cacheStatus && <span className={cacheStatus.className}>{cacheStatus.label}</span>}
               {cacheReason && (
-                <span id={cacheReasonId} className="sr-only">
+                <span id={cacheReasonId} className="w-full whitespace-normal">
                   {t(CACHE_REASON_KEYS[cacheReason])}
                 </span>
               )}
@@ -553,7 +567,7 @@ export function GameSelectionModal({
                   color="run"
                   size="sm"
                   onClick={onRescan}
-                  disabled={isLoading}
+                  loading={isLoading}
                   className="flex-1 basis-[calc(50%-0.25rem)] min-[560px]:basis-0 min-[560px]:min-w-[6rem] min-h-[44px] sm:min-h-8"
                 >
                   {t('prefill.gameSelection.rescan')}
@@ -663,7 +677,12 @@ export function GameSelectionModal({
                 {t('prefill.gameSelection.usingCached')}
               </span>
             )}
-            {shownGamesCount !== games.length ? (
+            {isLoading && games.length === 0 ? (
+              <span className="inline-flex items-center gap-2" role="status">
+                <LoadingSpinner inline size="xs" />
+                {t('prefill.gameSelection.loadingLibrary')}
+              </span>
+            ) : shownGamesCount !== games.length ? (
               <span className="tabular-nums">
                 {t('prefill.gameSelection.showingOfTotal', {
                   count: shownGamesCount,
@@ -835,7 +854,12 @@ export function GameSelectionModal({
           <Button variant="default" onClick={handleDismiss}>
             {t('common.cancel')}
           </Button>
-          <Button variant="filled" color="primary" onClick={handleSave} disabled={isSaving}>
+          <Button
+            variant="filled"
+            color="primary"
+            onClick={handleSave}
+            aria-disabled={isSaving || undefined}
+          >
             {t('prefill.gameSelection.saveSelection')}
           </Button>
         </div>

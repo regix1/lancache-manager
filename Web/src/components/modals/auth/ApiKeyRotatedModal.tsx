@@ -15,7 +15,7 @@ interface ApiKeyRotatedModalProps {
    * dialog is the only place the new key ever appears.
    */
   apiKey: string;
-  /** i18n key from the rotation's answer when the other accounts could not be removed, else null. */
+  /** i18n key from the rotation's answer when saved logins or other accounts were kept, else null. */
   stageKey: string | null;
   onClose: () => void;
 }

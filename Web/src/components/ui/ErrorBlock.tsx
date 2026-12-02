@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
 import { useConnectionLost } from '@hooks/useConnectionLost';
+import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 
 interface ErrorBlockProps {
   title: string;
@@ -27,17 +28,30 @@ export const ErrorBlock: React.FC<ErrorBlockProps> = ({
   const connectionLost = useConnectionLost();
   const runningRef = useRef(false);
   const [running, setRunning] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const retryClickedRef = useRef(false);
+
+  // The alert announces a node added to it, never a text that did not change, so the end of this
+  // block's own Retry draws the message as a new node. A refresh with no click announces nothing.
+  useReconnectRefetch(!(retrying || running), () => {
+    if (retryClickedRef.current) {
+      retryClickedRef.current = false;
+      setAttempt((count) => count + 1);
+    }
+  });
 
   const retry = () => {
     if (runningRef.current) return;
+    retryClickedRef.current = true;
     const read = onRetry();
     if (read instanceof Promise) {
       runningRef.current = true;
       setRunning(true);
-      void read.finally(() => {
+      const done = () => {
         runningRef.current = false;
         setRunning(false);
-      });
+      };
+      read.then(done, done);
     }
   };
 
@@ -65,7 +79,9 @@ export const ErrorBlock: React.FC<ErrorBlockProps> = ({
         </Button>
       }
     >
-      <p className="text-sm">{message}</p>
+      <p key={attempt} className="text-sm">
+        {message}
+      </p>
     </Alert>
   );
 };

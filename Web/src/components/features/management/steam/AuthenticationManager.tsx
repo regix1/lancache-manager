@@ -514,7 +514,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
             </Alert>
           )}
 
-          <div className="flex flex-col sm:flex-row justify-between gap-3 pt-4 border-t border-themed-secondary">
+          <div className="flex flex-col sm:flex-row justify-between gap-3 pt-2">
             <div className="flex gap-3">
               <Button
                 variant="default"
@@ -556,7 +556,9 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
                 disabled={!credentialsFilled}
               >
                 {usesOidc(accountMode)
-                  ? t('accessSetup.signInSso', { name: oidcDisplayName || t('accessSetup.sso') })
+                  ? t('accessSetup.signInSso', {
+                      name: oidcDisplayName === null ? t('accessSetup.sso') : oidcDisplayName
+                    })
                   : authMode === 'guest'
                     ? t('management.auth.modal.upgradeToFullAccess')
                     : t('management.auth.authenticate')}

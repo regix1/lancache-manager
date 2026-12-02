@@ -23,21 +23,6 @@ namespace LancacheManager.Tests;
 /// </summary>
 public class XboxNamedDetectionEvictionTests
 {
-    private sealed class InMemoryDbContextFactory : IDbContextFactory<AppDbContext>
-    {
-        private readonly DbContextOptions<AppDbContext> _options;
-
-        public InMemoryDbContextFactory(DbContextOptions<AppDbContext> options)
-        {
-            _options = options;
-        }
-
-        public AppDbContext CreateDbContext() => new AppDbContext(_options);
-
-        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(new AppDbContext(_options));
-    }
-
     private static DbContextOptions<AppDbContext> NewInMemoryOptions()
         => new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"xbox_named_{Guid.NewGuid():N}")
@@ -45,7 +30,7 @@ public class XboxNamedDetectionEvictionTests
 
     private static GameCacheDetectionDataService NewDataService(DbContextOptions<AppDbContext> options)
         => new GameCacheDetectionDataService(
-            new InMemoryDbContextFactory(options),
+            new TestDbContextFactory(options),
             NullLogger<GameCacheDetectionDataService>.Instance);
 
     /// <summary>
@@ -555,7 +540,7 @@ public class XboxNamedDetectionEvictionTests
     /// </summary>
     private static GameCacheDetectionService NewDetectionService(DbContextOptions<AppDbContext> options, string root)
     {
-        var dbContextFactory = new InMemoryDbContextFactory(options);
+        var dbContextFactory = new TestDbContextFactory(options);
         var pathResolver = new TempDirPathResolver(root);
         var configuration = new ConfigurationBuilder().Build();
         var datasourceService = new DatasourceService(

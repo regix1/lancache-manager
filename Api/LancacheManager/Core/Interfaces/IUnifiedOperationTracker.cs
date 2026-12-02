@@ -87,8 +87,10 @@ public interface IUnifiedOperationTracker
 
     /// <summary>
     /// Aggressively cancels an operation: terminates any associated process tree immediately,
-    /// then cancels the operation's <see cref="CancellationTokenSource"/>.
-    /// Idempotent — repeated calls re-attempt process termination.
+    /// then cancels the operation's <see cref="CancellationTokenSource"/>. An operation marked
+    /// with <see cref="MarkWorkCommitted"/> keeps its child, which its own token stops, so a log
+    /// child that has published its rewrite is left to finish.
+    /// Idempotent — repeated calls re-attempt the termination of an uncommitted operation's process.
     /// The result says whether anything was actually stopped, so a caller can tell a live
     /// operation being canceled from a request that arrived after it finished.
     /// A cancel aimed at an operation that has handed its work on (see
@@ -231,6 +233,12 @@ public interface IUnifiedOperationTracker
     /// repairing again. Does nothing for an unknown operation.
     /// </summary>
     void BeginRepair(Guid operationId);
+
+    /// <summary>
+    /// Marks that the operation's irreversible database or log work has committed, so a later force stop
+    /// degrades to a soft cancel instead of ending a finished removal as canceled.
+    /// </summary>
+    void MarkWorkCommitted(Guid operationId);
 
     /// <summary>
     /// Ends the repair <see cref="BeginRepair"/> started and sends the row: a null

@@ -103,7 +103,9 @@ public class CorruptionDetectionService
             throw downloadRefusal;
         }
 
-        var capabilityDenial = _capabilityService.CheckAllCanMapLogicalObjects();
+        // The check lists every datasource's sources on the log mount, which a stalled mount never answers.
+        var capabilityDenial = await LogMount.AskAsync(
+            _capabilityService.CheckAllCanMapLogicalObjects, _capabilityService.EnabledLogPaths(), cancellationToken);
         if (capabilityDenial != null)
         {
             throw new ValidationException(capabilityDenial) { StageKey = "errors.corruption.keySchemeUnavailable" };
@@ -1143,11 +1145,12 @@ public class CorruptionDetectionService
                         .ExecuteDeleteAsync(cancellationToken);
                 }
 
-                await transaction.CommitAsync(cancellationToken);
+                // No token: a cancel while the commit's answer is out cannot tell whether the scan was saved.
+                await transaction.CommitAsync(CancellationToken.None);
             }
             catch (Exception ex)
             {
-                await transaction.RollbackAsync(cancellationToken);
+                await transaction.RollbackAsync(CancellationToken.None);
                 _logger.LogError(ex, "[CorruptionDetection] Failed to persist scan {ScanId}; rolling back", scanId);
                 throw;
             }
@@ -1719,7 +1722,7 @@ public class CorruptionDetectionService
             }
             catch (DbUpdateConcurrencyException)
             {
-                await transaction.RollbackAsync(cancellationToken);
+                await transaction.RollbackAsync(CancellationToken.None);
                 throw new ConflictException("The corruption scan changed. Reload results and try again")
                 {
                     StageKey = "errors.corruption.scanChanged"
@@ -1727,7 +1730,7 @@ public class CorruptionDetectionService
             }
             catch
             {
-                await transaction.RollbackAsync(cancellationToken);
+                await transaction.RollbackAsync(CancellationToken.None);
                 throw;
             }
         });
@@ -1827,13 +1830,25 @@ public class CorruptionDetectionService
         {
             // Prepared under the lock, so it binds the log files as they are after any step that ran first.
             // With no log file left the check binds none: the child still deletes the rows and refuses a log
-            // file that appears before it scans the folder.
+            // file that appears before it scans the folder. Its reads of the log mount have the mount limit and
+            // end on cancel, so a stalled mount does not hold the lock.
+            var affectedPaths = await LogMount.AskAsync(
+                () => NginxLogRotationService.GetAffectedLogPaths(datasource),
+                datasource.LogPath,
+                cancellationToken);
             await using var reopenCheck = await _nginxLogRotationService.PrepareReopenCheckAsync(
                 new[] { datasource },
-                NginxLogRotationService.GetAffectedLogPaths(datasource),
+                affectedPaths,
                 expectsPublication: true,
                 cancellationToken);
-            _nginxLogRotationService.ValidateReopenCheck(reopenCheck);
+            await LogMount.AskAsync(
+                () =>
+                {
+                    _nginxLogRotationService.ValidateReopenCheck(reopenCheck);
+                    return true;
+                },
+                datasource.LogPath,
+                cancellationToken);
             stemPositionsPath = await _stateService.WriteStemPositionsTempFileAsync(datasource.Name);
 
             // A cancel before this line leaves the log untouched; one after it is finished by the repair.
@@ -2106,11 +2121,12 @@ public class CorruptionDetectionService
                 }
 
                 await dbContext.SaveChangesAsync(cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
+                // No token: a cancel while the commit's answer is out cannot tell whether the rows were saved.
+                await transaction.CommitAsync(CancellationToken.None);
             }
             catch
             {
-                await transaction.RollbackAsync(cancellationToken);
+                await transaction.RollbackAsync(CancellationToken.None);
                 throw;
             }
         });

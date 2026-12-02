@@ -77,7 +77,8 @@ export function ScheduledPrefillPlatformSection({
               <Button
                 className="scheduled-prefill-record-games__select"
                 onClick={openGameSelection}
-                disabled={fieldsDisabled || gameSelectionLoading || gameSelectionBlocked !== null}
+                loading={gameSelectionLoading}
+                disabled={fieldsDisabled || gameSelectionBlocked !== null}
               >
                 {t(`${baseKey}.actions.selectGames`)}
                 <Badge variant="neutral" className="badge-count">

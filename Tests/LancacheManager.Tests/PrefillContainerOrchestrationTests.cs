@@ -821,7 +821,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
     public async Task StopPersistentSession_RemovalFails_StillEndsTheRunningDownloads()
     {
         // Ending a run saves it inside a transaction, which the in-memory store only warns about.
-        var database = new PooledDbFactory(new DbContextOptionsBuilder<AppDbContext>()
+        var database = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"prefill_orchestration_{Guid.NewGuid():N}")
             .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning))
             .Options);
@@ -4123,7 +4123,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning))
             .AddInterceptors(interceptors)
             .Options;
-        return (options, new PooledDbFactory(options));
+        return (options, new TestDbContextFactory(options));
     }
 
     private static async Task<PrefillSession?> GetRowAsync(DbContextOptions<AppDbContext> options, string sessionId)
@@ -4529,14 +4529,6 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             : base(NullLogger<RiotDaemonService>.Instance, d.Notifications, d.Configuration, d.PathResolver, d.StateService, d.SessionService, d.CacheService, d.NetworkOptions, d.Locator, new SingleContainerGatewayFactory(g)) { }
         protected override IDaemonClient CreateDaemonClient(bool useTcpMode, int? tcpHostPort, string socketPath, string socketSecret)
             => new FakeReconnectDaemonClient();
-    }
-
-    private sealed class PooledDbFactory : IDbContextFactory<AppDbContext>
-    {
-        private readonly DbContextOptions<AppDbContext> _options;
-        public PooledDbFactory(DbContextOptions<AppDbContext> options) => _options = options;
-        public AppDbContext CreateDbContext() => new(_options);
-        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) => Task.FromResult(new AppDbContext(_options));
     }
 
     private sealed class SingleDaemonServiceProvider : IServiceProvider

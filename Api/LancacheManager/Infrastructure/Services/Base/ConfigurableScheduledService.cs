@@ -207,13 +207,20 @@ public abstract class ConfigurableScheduledService : ScheduledServiceBase
                         {
                             ServiceExecutionStateChanged?.Invoke(ServiceName);
                         }
-                        await ExecuteWorkAsync(runToken);
-                        // Advance NextRunUtc now so the run-END broadcast carries the fresh next-run
-                        // instead of the just-elapsed one. The bottom-of-loop sleep re-sets this
-                        // authoritatively; this only keeps the END snapshot from shipping a stale
-                        // countdown. (Ignored by services like ScheduledPrefill whose card derives
-                        // timing elsewhere.)
-                        NextRunUtc = ComputeNextRun(ConfiguredCustomSchedule, ConfiguredInterval);
+                        try
+                        {
+                            await ExecuteWorkAsync(runToken);
+                        }
+                        finally
+                        {
+                            // Advance NextRunUtc now so the run-END broadcast carries the fresh next-run
+                            // instead of the just-elapsed one, also for a run that was canceled or failed and
+                            // is not retried; a retried failure points it at the retry afterwards. The
+                            // bottom-of-loop sleep re-sets this authoritatively; this only keeps the END
+                            // snapshot from shipping a stale countdown. (Ignored by services like
+                            // ScheduledPrefill whose card derives timing elsewhere.)
+                            NextRunUtc = ComputeNextRun(ConfiguredCustomSchedule, ConfiguredInterval);
+                        }
                     },
                     stoppingToken,
                     "{ServiceName} error in scheduled work",

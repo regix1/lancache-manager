@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { hookStore } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
 import { make } from './transpile-module.mjs';
 
@@ -63,24 +64,7 @@ const sessionOf = (accountId, overrides = {}) => ({
  *   the name of every stubbed component in the tree.
  */
 const drawSessionDetail = (session, account, viewer) => {
-  const slots = [];
-  let cursor = 0;
-  const hooks = {
-    useState: (initial) => {
-      const slot = (slots[cursor++] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useEffect: () => {
-      cursor++;
-    }
-  };
+  const { hooks, draw } = hookStore({ effects: false });
   const Button = stub('Button');
   const ActionMenuItem = stub('ActionMenuItem');
   const RowActionsMenu = stub('RowActionsMenu');
@@ -135,27 +119,29 @@ const drawSessionDetail = (session, account, viewer) => {
     Object.values(node.props).forEach(walk);
   };
   walk(
-    Detail({
-      session,
-      account,
-      otherSessions: [],
-      availableThemes: [],
-      defaultGuestTheme: 'dark-default',
-      defaultGuestRefreshRate: 'STANDARD',
-      guestDefaultsLoaded: true,
-      guestDefaultsError: 'failed',
-      onRetryGuestDefaults: async () => undefined,
-      accountActions: {
-        onEdit: () => undefined,
-        onSetDisabled: () => undefined,
-        onDelete: () => undefined,
-        disablingAccountId: null
-      },
-      getSessionStatus: () => 'online',
-      onPickSession: () => undefined,
-      onRevoke: () => undefined,
-      onDelete: () => undefined
-    })
+    draw(() =>
+      Detail({
+        session,
+        account,
+        otherSessions: [],
+        availableThemes: [],
+        defaultGuestTheme: 'dark-default',
+        defaultGuestRefreshRate: 'STANDARD',
+        guestDefaultsLoaded: true,
+        guestDefaultsError: 'failed',
+        onRetryGuestDefaults: async () => undefined,
+        accountActions: {
+          onEdit: () => undefined,
+          onSetDisabled: () => undefined,
+          onDelete: () => undefined,
+          disablingAccountId: null
+        },
+        getSessionStatus: () => 'online',
+        onPickSession: () => undefined,
+        onRevoke: () => undefined,
+        onDelete: () => undefined
+      })
+    )
   );
   return { controls, components };
 };

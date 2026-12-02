@@ -19,7 +19,7 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// Covers who GET /api/auth/status hands a session cookie to. It rotates the token of the session it
 /// resolves and writes the new one back as a cookie, which is what keeps a browser's cookie fresh. An
-/// X-Api-Key caller resolves the one session every key caller shares (SessionService.cs:50) and holds no
+/// X-Api-Key caller resolves the one session every key caller shares (SessionService._apiKeySession) and holds no
 /// token to it, so the same rotation would hand it a cookie for a session it shares with the others and
 /// invalidate the cookie an earlier key caller was given.
 /// </summary>
@@ -54,7 +54,7 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
         Directory.CreateDirectory(_root);
 
         var pathResolver = new TempDirPathResolver(_root);
-        var configuration = Configuration(authenticationEnabled: true);
+        var configuration = StateTestMethods.Configuration(_root, authenticationEnabled: true);
         _apiKeyService = new ApiKeyService(NullLogger<ApiKeyService>.Instance, configuration, pathResolver);
         var encryption = new SecureStateEncryptionService(
             DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(_root, "dp-keys"))),
@@ -172,7 +172,8 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
 
     /// <summary>
     /// A request carrying both a cookie and the key runs as its cookie session, because the request handler
-    /// reads the key only once the cookie has produced nothing (SessionAuthenticationHandler.cs:65). The
+    /// reads the key only once the cookie has produced nothing (the X-Api-Key branch of
+    /// SessionAuthenticationHandler.HandleAuthenticateAsync). The
     /// call site cannot tell those two apart without revalidating the cookie, so it treats the header as the
     /// answer and leaves the session alone. The caller keeps the cookie and the token it arrived with.
     /// </summary>
@@ -198,7 +199,7 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
     /// <summary>
     /// With authentication disabled the shared admin session's cookie is the credential every browser
     /// runs on: the hubs and the preferences routes read it, and the request handler sets it on every
-    /// response (SessionAuthenticationHandler.cs:122). A request arriving before the browser has the
+    /// response (the SetSessionCookie call in SessionAuthenticationHandler.HandleAuthenticateAsync). A request arriving before the browser has the
     /// cookie still has to be handed one, so this path keeps rotating and keeps writing the cookie.
     /// </summary>
     [Fact]
@@ -340,16 +341,7 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
             NullLogger<SessionService>.Instance,
             _stateService,
             signalR: null!,
-            Configuration(authenticationEnabled));
-
-    private IConfiguration Configuration(bool authenticationEnabled) =>
-        new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Security:ApiKeyPath"] = Path.Combine(_root, "api_key.txt"),
-                ["Security:EnableAuthentication"] = authenticationEnabled ? "true" : "false"
-            })
-            .Build();
+            StateTestMethods.Configuration(_root, authenticationEnabled));
 
     /// <summary>
     /// Both shared sessions are held in process-wide statics, so each test starts from the state a freshly

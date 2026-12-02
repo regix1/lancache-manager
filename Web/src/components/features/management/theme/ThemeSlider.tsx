@@ -70,6 +70,7 @@ export const ThemeSlider: React.FC<ThemeSliderProps> = ({
   // flight keeps the later two from starting a second one, now that committedId no longer moves
   // until the save comes back
   const committing = useRef<string | null>(null);
+  const commitSeqRef = useRef(0);
   const appliedIndex = useRef(activeIndex);
   const positionRef = useRef<number | null>(null);
   const settleFrame = useRef<number | null>(null);
@@ -79,10 +80,26 @@ export const ThemeSlider: React.FC<ThemeSliderProps> = ({
     scrubRef.current = onScrub;
   }, [onScrub]);
 
+  // The thumb is put back on the active theme when it changes with none of this slider's saves out:
+  // a save of an older stop that landed after this slider's newer one failed, or a theme applied
+  // elsewhere, must not leave the thumb naming a theme that is not on screen
+  const rest = (): void => {
+    stopSettle();
+    positionRef.current = null;
+    setPosition(null);
+  };
+  // Set from a pointer or key press until its release commits: the thumb under a moving pointer is
+  // the person's, so a theme applied meanwhile leaves the thumb and its stop alone, and the release
+  // still saves the stop under it
+  const moving = useRef(false);
+
   useEffect(() => {
     committedId.current = activeThemeId;
-    appliedIndex.current = activeIndex;
     pendingRestore.current = null;
+    if (moving.current) return;
+    appliedIndex.current = activeIndex;
+    if (committing.current === null) rest();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeThemeId, activeIndex]);
 
   useEffect(
@@ -124,7 +141,8 @@ export const ThemeSlider: React.FC<ThemeSliderProps> = ({
     const startedAt = performance.now();
     const advance = (now: number): void => {
       const elapsed = (now - startedAt) / SETTLE_MS;
-      if (elapsed >= 1) {
+      // Reduced motion turned on during the travel lands the thumb at once
+      if (elapsed >= 1 || prefersReducedMotion()) {
         settleFrame.current = null;
         moveTo(target);
         return;
@@ -174,14 +192,39 @@ export const ThemeSlider: React.FC<ThemeSliderProps> = ({
       return;
     }
     event.preventDefault();
+    moving.current = true;
     const next = clampIndex(target);
     applyStop(next);
     settleTo(next);
   };
 
+  const handlePointerDown = (): void => {
+    moving.current = true;
+    stopSettle();
+  };
+
+  // A touch the browser turned into a page scroll ends with this instead of a release. It was never
+  // a choice, so nothing is saved: the slider goes back to the stop a save still out is writing,
+  // so a later blur repeats that save rather than starting one, or else to the theme in force
+  const handlePointerCancel = (): void => {
+    moving.current = false;
+    if (committing.current !== null) {
+      const saving = stops.findIndex((entry: Theme) => entry.meta.id === committing.current);
+      applyStop(saving);
+      settleTo(saving);
+      return;
+    }
+    const restore = pendingRestore.current;
+    pendingRestore.current = null;
+    if (restore) onScrub(restore);
+    appliedIndex.current = activeIndex;
+    rest();
+  };
+
   // Pointer release, key release and blur all land here; the committed-id check keeps the extra
   // events from writing the same choice twice
   const handleCommit = (): void => {
+    moving.current = false;
     if (positionRef.current === null) return;
     // The stop that is already on screen, not the thumb's live position: a key release arrives
     // while the thumb is still traveling, and rounding that would commit the stop it just left
@@ -194,12 +237,26 @@ export const ThemeSlider: React.FC<ThemeSliderProps> = ({
     const theme = stops[chosen];
     if (theme.meta.id === committedId.current || theme.meta.id === committing.current) return;
     committing.current = theme.meta.id;
+    const seq = ++commitSeqRef.current;
     // A save that fails leaves the committed id and the rollback snapshot where they were, so
     // releasing this same stop again is a retry rather than a no-op, and walking away from the
     // page still puts the old theme back
     const finishCommit = (saved: boolean): void => {
+      if (seq !== commitSeqRef.current) return;
       committing.current = null;
-      if (!saved) return;
+      if (!saved) {
+        // An older choice that saved meanwhile repainted its own theme over this stop, and the
+        // effect above moved appliedIndex to it; the thumb follows, so it never names a theme that
+        // is not on screen. A custom theme has no stop, so the thumb goes back to rest.
+        const painted = appliedIndex.current;
+        if (painted === chosen) return;
+        if (painted >= 0) {
+          settleTo(painted);
+          return;
+        }
+        rest();
+        return;
+      }
       committedId.current = theme.meta.id;
       pendingRestore.current = null;
     };
@@ -258,8 +315,9 @@ export const ThemeSlider: React.FC<ThemeSliderProps> = ({
         aria-valuetext={stop.meta.name}
         onChange={handleChange}
         onKeyDown={handleKeyDown}
-        onPointerDown={stopSettle}
+        onPointerDown={handlePointerDown}
         onPointerUp={handleCommit}
+        onPointerCancel={handlePointerCancel}
         onKeyUp={handleCommit}
         onBlur={handleCommit}
       />
@@ -282,7 +340,7 @@ export const ThemeSlider: React.FC<ThemeSliderProps> = ({
       </div>
 
       <p className="theme-slider-hint">
-        {(hasSelection && stop.meta.description) || t('management.themes.slider.hint')}
+        {hasSelection ? stop.meta.description : t('management.themes.slider.hint')}
       </p>
     </div>
   );

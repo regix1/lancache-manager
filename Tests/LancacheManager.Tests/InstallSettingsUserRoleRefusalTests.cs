@@ -15,7 +15,7 @@ namespace LancacheManager.Tests;
 /// user-role account 403, even when the request is sent by hand, and the setting the admin reads
 /// afterwards is the one it was before.
 /// </summary>
-// The host boots the app on the suite's shared database and shared session (SessionService.cs:45).
+// The host boots the app on the suite's shared database and shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class InstallSettingsUserRoleRefusalTests
 {
@@ -88,7 +88,7 @@ public sealed class InstallSettingsUserRoleRefusalTests
     }
 
     /// <summary>A client signed in with the account's password, the way the sign-in form does it.</summary>
-    // The same sign-in is private to UserRoleRefusalTests.cs:127 and MemberChangesOnlyOwnSettingsTests.cs:72.
+    // The same sign-in is private to UserRoleRefusalTests.SignInAsync and MemberChangesOnlyOwnSettingsTests.SignInAsync.
     private static async Task<HttpClient> SignInAsync(EndpointAuthorizationHost host, (string Username, string Password) account)
     {
         var client = host.Application.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });

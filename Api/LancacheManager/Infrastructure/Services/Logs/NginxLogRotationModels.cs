@@ -140,6 +140,17 @@ public sealed class NginxReopenCheck : IAsyncDisposable
     internal string? ResultPath { get; }
     internal bool ExpectsPublication { get; }
 
+    /// <summary>
+    /// How long a stopped log child that already published its rewrite is left to finish before it is killed.
+    /// </summary>
+    public static readonly TimeSpan PublishedTailLimit = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// Whether the log child has published its rewrite: it writes the result file in one rename when it does,
+    /// and each check names a result file of its own.
+    /// </summary>
+    public bool Published => ResultPath is { } path && File.Exists(path);
+
     public ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)

@@ -23,6 +23,10 @@ public interface IDashboardBatchService
     /// every reader, and a name arrives in the same field as a nickname, so a reader who may not
     /// see names has to be served a body that never carried any.
     /// </param>
+    /// <param name="includeClientNicknames">
+    /// Whether this reader may be shown client nicknames: an account holder, or a guest while the
+    /// guest switch allows it. Part of the cache key for the same reason as the host names.
+    /// </param>
     /// <param name="service">
     /// Narrows the filtered download totals and the recent slice to one service, named by the
     /// folded key the dropdown uses, so an "xbox" selection covers every raw alias behind it. Null
@@ -40,6 +44,7 @@ public interface IDashboardBatchService
         long? eventId,
         string? timeZoneId,
         bool includeClientHostnames,
+        bool includeClientNicknames,
         CancellationToken ct,
         string? service = null,
         string? client = null);

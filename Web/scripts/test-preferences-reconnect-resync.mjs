@@ -48,6 +48,16 @@ const callbackNamed = (name) => {
   return fn.getText(contextFile);
 };
 
+/** The context's one `useReconnectRefetch(...)` call. */
+const reconnectCall = () => {
+  const calls = collect(
+    (node) =>
+      ts.isCallExpression(node) && node.expression.getText(contextFile) === 'useReconnectRefetch'
+  );
+  assert.equal(calls.length, 1, 'one resync, through the hook every other context uses');
+  return calls[0];
+};
+
 /** Compiles one lifted function against named values supplied in place of its closure. */
 const lift = (source, bindings) => {
   const names = Object.keys(bindings);
@@ -205,6 +215,18 @@ const mountPreferences = ({
     loadSessionPreferences
   });
 
+  const readAgain = lift(callbackNamed('readAgain'), {
+    ...shared,
+    nextLoadGeneration,
+    loadSessionPreferences
+  });
+
+  // The callback the context hands `useReconnectRefetch`, as it ships.
+  const reconnect = lift(reconnectCall().arguments[1].getText(contextFile), {
+    ...shared,
+    readAgain
+  });
+
   const applyOptimisticPreferences = lift(callbackNamed('applyOptimisticPreferences'), {
     ...shared,
     nextLoadGeneration,
@@ -238,6 +260,7 @@ const mountPreferences = ({
     dispatched,
     loadSessionPreferences,
     resyncPreferences,
+    reconnect,
     applyOptimisticPreferences,
     handleUserPreferencesUpdated,
     handleGuestRefreshRateUpdated,
@@ -598,7 +621,7 @@ const mountWithConnection = async (connectedAtMount) => {
       useEffect(() => {
         context.loadSessionPreferences(SESSION);
       }, [SESSION]);
-      useReconnectRefetch(isConnected, context.resyncPreferences);
+      useReconnectRefetch(isConnected, context.reconnect);
     });
 
   render(connectedAtMount);
@@ -636,22 +659,29 @@ test('a connection that comes up after the mount fetch replaces it', async () =>
 });
 
 test('the resync hangs off the shared hook and nothing else', () => {
-  const calls = collect(
-    (node) => ts.isCallExpression(node) && node.expression.getText(contextFile)
-  ).map((node) => node.expression.getText(contextFile));
-
-  assert.equal(
-    calls.filter((name) => name === 'useReconnectRefetch').length,
-    1,
-    'one resync, through the hook every other context uses'
-  );
+  reconnectCall();
   assert.ok(
     !contextSource.includes('connectionState'),
     'a second shape watching the same connection is the duplication this replaces'
   );
-  assert.ok(
-    contextSource.indexOf('useReconnectRefetch(isConnected, resyncPreferences)') >
-      contextSource.indexOf('if (sessionId && !initialLoadDone.current)'),
-    'declared after the load effect, so a session and a connection in one commit load once'
+});
+
+test('a reconnect during a running load reads again once it settles, while Retry folds into it', async () => {
+  atRest();
+  let release;
+  const context = mountPreferences({ gate: new Promise((resolve) => (release = resolve)) });
+  const running = context.loadSessionPreferences(SESSION);
+  context.reconnect();
+  void context.resyncPreferences();
+  assert.equal(context.requests.length, 1, 'nothing more goes out while the load is on the wire');
+
+  release();
+  await running;
+  for (let step = 0; step < 4; step += 1) await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(
+    context.requests.length,
+    2,
+    'the reconnect is newer than the running load, so it asks again; Retry asks nothing more'
   );
 });

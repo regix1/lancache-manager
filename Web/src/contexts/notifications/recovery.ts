@@ -14,6 +14,8 @@ import { REMOVING_GAME_I18N_KEY } from './constants';
 import { NOTIFICATION_REGISTRY } from './notificationRegistry';
 import { classifyRemovalKind, removalStageKey, withRemovalIdentity } from './removalKind';
 import i18n from '@/i18n';
+import { formatServiceLabel } from '@utils/serviceDisplayName';
+import { labelService } from './detailMessageFormatters';
 import type { CorruptionDetectionMethod } from '@/types';
 
 export type FetchWithAuth = (url: string) => Promise<Response>;
@@ -117,8 +119,8 @@ interface EvictionRemovalOperation {
 interface CacheRemovalsData {
   isProcessing: boolean;
   gameRemovals?: CacheRemovalOperation[];
-  serviceRemovals?: CacheRemovalOperation[];
-  corruptionRemovals?: CacheRemovalOperation[];
+  serviceRemovals?: (CacheRemovalOperation & { serviceName: string })[];
+  corruptionRemovals?: (CacheRemovalOperation & { service: string })[];
   evictionRemovals?: EvictionRemovalOperation[];
 }
 
@@ -185,7 +187,7 @@ function createCacheRemovalsRecoveryFunction(
       'service_removal',
       (op) => ({
         message: i18n.t('signalr.serviceRemove.starting.default', {
-          service: op.serviceName ?? ''
+          service: formatServiceLabel(op.serviceName)
         }),
         details: {
           operationId: op.operationId,
@@ -206,7 +208,7 @@ function createCacheRemovalsRecoveryFunction(
           op.detectionMethod === 'structural'
             ? 'signalr.corruptionRemove.startingStructural'
             : 'signalr.corruptionRemove.starting',
-          { service: op.service ?? '' }
+          labelService({ service: op.service })
         ),
         details: {
           operationId: op.operationId,
@@ -264,10 +266,10 @@ function recoverEvictionRemovals(
   }
 }
 
-function recoverOperations(
-  operations: CacheRemovalOperation[] | undefined,
+function recoverOperations<TOperation extends CacheRemovalOperation>(
+  operations: TOperation[] | undefined,
   type: NotificationType,
-  createData: (op: CacheRemovalOperation) => RecoveredCard,
+  createData: (op: TOperation) => RecoveredCard,
   apply: ApplyRecovered
 ): void {
   for (const op of operations ?? []) apply(type, op.operationId, recoveredDetail(createData(op)));

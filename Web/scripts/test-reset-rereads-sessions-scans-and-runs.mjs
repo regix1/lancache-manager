@@ -87,7 +87,7 @@ test('an open Corruption card reads its scan results again after a reset', async
           shows: 'scan results',
           // The cached-results read, its start mark, or emptying the shown results.
           rereads: ['loadCachedData', 'beginLoad', 'clearLoadedResults', 'resyncSnapshot'],
-          // A corruption pick always resolves to both tables (`DatabaseService.cs:1521-1532`).
+          // A corruption pick always resolves to both tables (`DatabaseService.ResolveResetTables`).
           tables: ['CachedCorruptionDetections', 'CachedCorruptionScans']
         }
       ],

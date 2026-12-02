@@ -4,6 +4,7 @@ import React from 'react';
 import typescript from 'typescript';
 import { hookStore } from './component-hooks.mjs';
 import { featureTree } from './component-tree.mjs';
+import { estimateText } from './prefill-panel.mjs';
 import {
   bindLifted,
   compileTree,
@@ -47,12 +48,15 @@ const panelState = (sessionType) => ({
   maxConcurrency: 'auto',
   maxThreadLimit: null,
   autoMaxConcurrency: null,
+  serviceId: 'steam',
+  mode: 'full',
   serviceConfig: { prefillCommands: ['prefill'], supportedOperatingSystems: [] },
   cachedAppIds: [],
   estimatedSize: { bytes: 0, loading: false },
   handleCommandClick: () => undefined,
   handleOSChange: () => undefined,
-  handleConcurrencyChange: () => undefined
+  handleConcurrencyChange: () => undefined,
+  handleModeChange: () => undefined
 });
 
 /**
@@ -136,6 +140,7 @@ test('the prefill Utilities menu offers Clear Database to an admin and not to a 
         React: { ...React, ...hooks },
         ...hooks,
         ...commandCatalog,
+        ...estimateText,
         useTranslation: () => ({ t: translate }),
         formatBytes: (bytes) => `${bytes} B`
       }

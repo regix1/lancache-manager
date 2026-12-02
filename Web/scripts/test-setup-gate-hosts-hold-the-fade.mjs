@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { turn } from './component-hooks.mjs';
+import { hookStore as baseHookStore, turn } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
 import { make } from './transpile-module.mjs';
 
@@ -19,62 +19,20 @@ import { make } from './transpile-module.mjs';
  */
 
 /** A hook store for one component, with a fade hook whose closed gates stay until `endFades`. */
-const hookStore = () => {
-  const slots = [];
+const hookStore = (options) => {
+  const store = baseHookStore(options);
   const fades = [];
-  let cursor = 0;
-  let effects = [];
-  const hooks = {
-    useState: (initial) => {
-      const index = cursor++;
-      const slot = (slots[index] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => {
-      const index = cursor++;
-      return (slots[index] ??= { current: initial });
-    },
-    useMemo: (build) => {
-      const index = cursor++;
-      return (slots[index] ??= { value: build() }).value;
-    },
-    useCallback: (callback) => {
-      cursor++;
-      return callback;
-    },
-    useEffect: (effect) => {
-      cursor++;
-      effects.push(effect);
-    },
-    useLayoutEffect: (effect) => {
-      cursor++;
-      effects.push(effect);
-    }
-  };
   const useExitPresence = (open) => {
-    const index = cursor++;
-    const slot = (slots[index] ??= { present: open, open });
+    const slot = store.hooks.useRef({ present: open, open }).current;
     slot.open = open;
     if (open) slot.present = true;
     if (!fades.includes(slot)) fades.push(slot);
     return { present: slot.present, closing: !open && slot.present };
   };
   return {
-    hooks,
+    hooks: store.hooks,
     useExitPresence,
-    /** Starts one draw. */
-    begin: () => {
-      cursor = 0;
-      effects = [];
-    },
-    runEffects: () => effects.forEach((effect) => effect()),
+    draw: store.draw,
     /** Lets every running fade-out finish, as its timer would. */
     endFades: () => fades.forEach((slot) => (slot.present = slot.open))
   };
@@ -163,14 +121,10 @@ const mountApp = async (auth, setupStatus) => {
     AuthenticationModal
   });
 
-  const render = () => {
-    store.begin();
-    return AppContent({});
-  };
+  const render = () => store.draw(() => AppContent({}));
   /** Draws, runs the effects (the depot status check among them) and lets them answer. */
   const settle = async () => {
     render();
-    store.runEffects();
     await turn();
     await turn();
   };
@@ -286,7 +240,7 @@ const TheApp = stub('TheApp');
 
 /** Runs the shipped setup gate component with sign-in state `auth` and setup state `setup`. */
 const mountSetupGates = (auth, setup) => {
-  const store = hookStore();
+  const store = hookStore({ effects: false });
   const useHeldValue = make('src/hooks/useHeldValue.ts', 'useHeldValue', {
     useState: store.hooks.useState
   });
@@ -306,10 +260,7 @@ const mountSetupGates = (auth, setup) => {
     AdminAccountStep
   });
   const children = React.createElement(TheApp);
-  const render = () => {
-    store.begin();
-    return AppSetup({ children });
-  };
+  const render = () => store.draw(() => AppSetup({ children }));
   return {
     drawn: (type) => propsOf(render(), type),
     endFades: store.endFades

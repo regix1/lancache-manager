@@ -583,17 +583,7 @@ public sealed class RemovalLogStepTests
             AddRow(seed, "alpha", "steam", SteamAppId, depotId: 2, "/old/alpha");
             await seed.SaveChangesAsync();
         }
-        rust.OnRemoverRun = async run =>
-        {
-            if (run != 1)
-            {
-                return;
-            }
-
-            await using var live = rust.Contexts.CreateDbContext();
-            AddRow(live, "alpha", "steam", SteamAppId, depotId: null, "/late/alpha");
-            await live.SaveChangesAsync();
-        };
+        LogDuringAlphasCacheStep(rust, depotId: null, "/late/alpha");
         var config = harness.CreateConfig(
             OperationType.GameRemoval,
             Metrics(OperationType.GameRemoval),
@@ -1175,7 +1165,7 @@ public sealed class RemovalLogStepTests
         }
         if (alphaLogs is "reset" or "resetTwice" or "ended" or "zeroBeside")
         {
-            harness.CreateLogProcessor().ResetLogPosition("alpha");
+            await harness.CreateLogProcessor().ResetLogPosition("alpha");
         }
         if (alphaLogs is "reset" or "resetTwice")
         {
@@ -1186,7 +1176,7 @@ public sealed class RemovalLogStepTests
         }
         if (alphaLogs == "resetAll")
         {
-            harness.CreateLogProcessor().ResetLogPosition();
+            await harness.CreateLogProcessor().ResetLogPosition();
         }
         if (alphaLogs is not ("behind" or "fault" or "zeroBeside"))
         {
@@ -1198,7 +1188,7 @@ public sealed class RemovalLogStepTests
         }
         if (alphaLogs is "resetTwice" or "goneAtReset")
         {
-            harness.CreateLogProcessor().ResetLogPosition("alpha");
+            await harness.CreateLogProcessor().ResetLogPosition("alpha");
         }
         if (alphaLogs == "ended")
         {
@@ -1378,15 +1368,15 @@ public sealed class RemovalLogStepTests
     private static string Root() =>
         Path.Combine(Path.GetTempPath(), "lm-removal-log-step-" + Guid.NewGuid().ToString("N"));
 
-    private static RemovalMetrics Metrics(OperationType type) => type == OperationType.ServiceRemoval
+    internal static RemovalMetrics Metrics(OperationType type) => type == OperationType.ServiceRemoval
         ? new RemovalMetrics { EntityKey = "steam", EntityName = "steam", EntityKind = "service" }
         : new RemovalMetrics { EntityKey = SteamAppId.ToString(), EntityName = "Dota 2", EntityKind = "steam" };
 
-    private static Func<double, string, Dictionary<string, object?>?, int, long, Task> Progress(
+    internal static Func<double, string, Dictionary<string, object?>?, int, long, Task> Progress(
         Func<RemovalProgressUpdate, Task> report) =>
         (percent, stage, context, files, bytes) => report(new RemovalProgressUpdate(percent, stage, context, files, bytes));
 
-    private static void AddRow(
+    internal static void AddRow(
         AppDbContext context,
         string datasource,
         string service,
@@ -1415,6 +1405,24 @@ public sealed class RemovalLogStepTests
             Timestamp = now,
             CreatedAt = now
         });
+    }
+
+    /// <summary>The live import logs a Steam download of the app while alpha's cache step runs.</summary>
+    internal static void LogDuringAlphasCacheStep(
+        RemovalRepairHarness.RemovalRustProcessHelper rust,
+        long? depotId,
+        string url)
+    {
+        rust.OnRemoverRun = async run =>
+        {
+            if (run != 1)
+            {
+                return;
+            }
+            await using var live = rust.Contexts.CreateDbContext();
+            AddRow(live, "alpha", "steam", SteamAppId, depotId, url);
+            await live.SaveChangesAsync();
+        };
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition)

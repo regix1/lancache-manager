@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
 import { Tooltip } from '@components/ui/Tooltip';
 import {
@@ -51,6 +52,7 @@ import type {
   ScheduledPrefillEditTarget
 } from './types';
 import { getErrorMessage, isAbortError } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import { ScheduledPrefillContainerModal } from './ScheduledPrefillContainerModal';
 import { ScheduledPrefillActivityModal } from './ScheduledPrefillActivityModal';
@@ -155,9 +157,6 @@ function ScheduledPrefillServiceRow({
       >
         <span className="scheduled-prefill-schedule-table__fact">
           {accountFact.busy && <LoadingSpinner inline size="xs" />}
-          {accountFact.tone !== null && (
-            <StatusDot tone={accountFact.tone} label={accountFact.label} />
-          )}
           {accountFact.label}
           {status.account === 'loggedIn' && container && (
             <span className="scheduled-prefill-schedule-table__relogin text-themed-muted tabular-nums">
@@ -355,14 +354,6 @@ function ScheduledPrefillServiceScheduleRow({
           {/* Phones show the service name here, on the status line, instead of under the name. */}
           <span className="hidden max-md:inline">{serviceName}</span>
           <span className="scheduled-prefill-schedule-table__fact">
-            <StatusDot
-              tone={enabled ? 'running' : 'idle'}
-              label={
-                enabled
-                  ? t(`${baseKey}.platforms.status.enabled`)
-                  : t(`${baseKey}.platforms.status.disabled`)
-              }
-            />
             {enabled
               ? t(`${baseKey}.platforms.status.enabled`)
               : t(`${baseKey}.platforms.status.disabled`)}
@@ -510,6 +501,10 @@ export function ScheduledPrefillScheduleDetail({
     scheduleId: string;
     name: string;
   } | null>(null);
+  const shownDeleteTarget = useHeldValue(deleteTarget);
+  const deleteTargetRef = useRef(deleteTarget);
+  deleteTargetRef.current = deleteTarget;
+  const [deleteFailure, setDeleteFailure] = useState<FailureAttempt | null>(null);
   const opening = useRef(0);
   const actionsRef = useRef<HTMLButtonElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -879,8 +874,15 @@ export function ScheduledPrefillScheduleDetail({
         250
       );
     } catch (failure: unknown) {
-      notifyError(t(`${baseKey}.deleteFailed`), failure);
-      setDeleteTarget(null);
+      console.error('[ScheduledPrefillScheduleDetail] Failed to delete schedule:', failure);
+      if (
+        deleteTargetRef.current?.serviceKey === target.serviceKey &&
+        deleteTargetRef.current?.scheduleId === target.scheduleId
+      ) {
+        setDeleteFailure(failedAttempt(getErrorMessage(failure)));
+      } else {
+        notifyError(t(`${baseKey}.deleteFailed`), failure);
+      }
     } finally {
       pending.current.delete(key);
       setPendingKeys([...pending.current]);
@@ -974,7 +976,8 @@ export function ScheduledPrefillScheduleDetail({
                   color="run"
                   size="md"
                   onClick={onRunNow}
-                  disabled={runNowDisabled || backendUpdateRequired || runNowLoading}
+                  loading={runNowLoading}
+                  disabled={runNowDisabled || backendUpdateRequired}
                 >
                   {t(`${baseKey}.runAll`)}
                 </Button>
@@ -1187,9 +1190,10 @@ export function ScheduledPrefillScheduleDetail({
                       onRun={onRunService}
                       onOpen={handleOpenSchedule}
                       onDuplicate={(key, id) => void createDraft(key, id)}
-                      onDelete={(key, id) =>
-                        setDeleteTarget({ serviceKey: key, scheduleId: id, name: row.name })
-                      }
+                      onDelete={(key, id) => {
+                        setDeleteFailure(null);
+                        setDeleteTarget({ serviceKey: key, scheduleId: id, name: row.name });
+                      }}
                       triggerRef={(node) => {
                         if (node) rowRefs.current.set(rowId, node);
                         else rowRefs.current.delete(rowId);
@@ -1286,18 +1290,23 @@ export function ScheduledPrefillScheduleDetail({
         onClose={() => setDeleteTarget(null)}
         onConfirm={() => void remove()}
         title={t(`${baseKey}.records.deleteTitle`, {
-          service: deleteTarget && t(`${baseKey}.services.${deleteTarget.serviceKey}`),
-          name: deleteTarget?.name
+          service: shownDeleteTarget && t(`${baseKey}.services.${shownDeleteTarget.serviceKey}`),
+          name: shownDeleteTarget?.name
         })}
         confirmLabel={t(`${baseKey}.records.delete`)}
         confirmColor="red"
         loading={
-          deleteTarget !== null &&
-          pendingKeys.includes(`${deleteTarget.serviceKey}:${deleteTarget.scheduleId}`)
+          shownDeleteTarget !== null &&
+          pendingKeys.includes(`${shownDeleteTarget.serviceKey}:${shownDeleteTarget.scheduleId}`)
         }
         busyLabel={t(`${baseKey}.records.deleting`)}
       >
         <p>{t(`${baseKey}.records.deleteBody`)}</p>
+        {deleteFailure !== null && (
+          <Alert color="error" title={t(`${baseKey}.deleteFailed`)} key={deleteFailure.attempt}>
+            {deleteFailure.text}
+          </Alert>
+        )}
       </ConfirmationModal>
     </>
   );

@@ -338,7 +338,14 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
 
         _logger.LogInformation("Clearing cache for {Hub} session {SessionId}", HubDisplayName, sessionId);
 
-        return await _daemonService.ClearCacheAsync(sessionId);
+        try
+        {
+            return await _daemonService.ClearCacheAsync(sessionId);
+        }
+        catch (DaemonCommandException ex)
+        {
+            return new ClearCacheResult { Success = false, StageKey = ex.StageKey };
+        }
     }
 
     /// <summary>

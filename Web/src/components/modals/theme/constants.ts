@@ -55,7 +55,7 @@ export const THEME_BASE_COLORS: ColorDefinition[] = BASE_COLOR_KEYS.map((key) =>
 export const THEME_PREVIEW_SETTLE_MS = 200;
 
 /** Identifies the draft while it is on screen; nothing persists under it. */
-const PREVIEW_THEME_ID = 'theme-draft-preview';
+export const PREVIEW_THEME_ID = 'theme-draft-preview';
 
 /**
  * The draft as a theme the theme service can apply. The editor holds metadata and colors in one

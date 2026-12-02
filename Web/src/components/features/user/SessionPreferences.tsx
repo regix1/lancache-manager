@@ -13,6 +13,7 @@ import { isAccountHolder } from '@services/auth.service';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useAuth } from '@contexts/useAuth';
 import { useRefreshRate } from '@contexts/useRefreshRate';
+import { useSessionPreferences } from '@contexts/useSessionPreferences';
 import {
   failedResetIncludes,
   type DatabaseResetProgressEvent,
@@ -20,7 +21,6 @@ import {
   type GuestRefreshRateUpdatedEvent,
   type UserPreferencesUpdatedEvent
 } from '@contexts/SignalRContext/types';
-import { useErrorHandler } from '@hooks/useErrorHandler';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useDefaultGuestPreferences } from '@hooks/useDefaultGuestPreferences';
 import { getErrorMessage } from '@utils/error';
@@ -34,6 +34,7 @@ import type { GameServiceId } from '@/types/gameService';
 import { type Session, type ThemeOption, refreshRateOptions } from './types';
 import type { GuestThreadDefaults } from './useGuestThreadDefaults';
 import { withoutSent } from './draftEdits';
+import { sameStoredValue } from './preferenceDraftUtils';
 import { getOnOffOptions } from './onOffOptions';
 import { getThreadOptions } from './threadOptions';
 import { MAX_THREAD_VALUE } from '@components/features/prefill/hooks/prefillConstants';
@@ -59,8 +60,8 @@ interface SessionPreferencesProps {
 type ThreadedService = Extract<PrefillServiceConfig, { supportsMaxThreads: true }>;
 
 // The prefill access section and the preference rows each save with their own Save button. The values
-// are read from the server here rather than from the shared preferences cache, which drops the thread
-// overrides and skips guest resets for an admin.
+// are read from the server here. A session the shared preferences cache already holds is drawn from it
+// until that read answers, so picking it again shows its rows at once instead of a loading state.
 const SessionPreferences: React.FC<SessionPreferencesProps> = ({
   session,
   availableThemes,
@@ -71,12 +72,25 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
   guestThreadDefaults
 }) => {
   const { t } = useTranslation();
-  const { notifyError } = useErrorHandler();
   const { on, off, isConnected } = useSignalR();
   const { prefs: defaultGuestPrefs } = useDefaultGuestPreferences();
   const { sessionType: viewerSessionType } = useAuth();
   const { systemRate } = useRefreshRate();
+  const { getSessionPreferences } = useSessionPreferences();
   const guest = session.sessionType === 'guest';
+  // Seeds the rows and the confirmed values below on the first draw; later draws ignore it. A guest's
+  // rows draw its thread caps, which the cache holds only from a read of the session, so a guest held
+  // without them waits for this pane's read.
+  const held = getSessionPreferences(session.id);
+  const cached =
+    held !== null &&
+    (!guest ||
+      PREFILL_SERVICES.every(
+        (service: PrefillServiceConfig): boolean =>
+          !service.supportsMaxThreads || held[service.preferenceThreadField] !== undefined
+      ))
+      ? held
+      : null;
   // A guest and a user-role account follow a rate of their own, which an admin may lock; an admin
   // session follows the install-wide rate.
   const hasOwnRate = guest || session.sessionType === 'user';
@@ -84,8 +98,8 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
   // columns (the lock, the allowed formats) from its writes.
   const viewerIsUser = viewerSessionType === 'user';
 
-  const [prefs, setPrefs] = useState<UserPreferences>(DEFAULT_PREFERENCES);
-  const [prefsLoaded, setPrefsLoaded] = useState(false);
+  const [prefs, setPrefs] = useState<UserPreferences>(cached ?? DEFAULT_PREFERENCES);
+  const [prefsLoaded, setPrefsLoaded] = useState(cached !== null);
   const [loadError, setLoadError] = useState<string | null>(null);
   // The pane saves together with its one Save button: each preference row the admin changed waits
   // here until Save sends it. A Use default is a null entry.
@@ -114,7 +128,7 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
   // Last value the server confirmed per row (set on load, on a push reload and on each successful
   // write). A failed write restores it only when no later write for that row is waiting, so a
   // queued value never gets undone by an earlier failure.
-  const confirmedRef = useRef<UserPreferences>(DEFAULT_PREFERENCES);
+  const confirmedRef = useRef<UserPreferences>(cached ?? DEFAULT_PREFERENCES);
   const pendingRef = useRef<Map<keyof UserPreferences, number>>(new Map());
   // Writes queued or running across all rows; a push-driven reload waits while it is above 0.
   const pendingTotalRef = useRef(0);
@@ -226,23 +240,8 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
         if (pendingRef.current.get(key) === 1) {
           setPrefs((current: UserPreferences) => ({ ...current, [key]: value }));
         }
-        // Use default (null) is repainted by the server's preferences broadcast, which loads the
-        // default theme. The theme is stored by now, so a failed theme download is a paint failure,
-        // not a failed save.
-        if (
-          session.isCurrentSession &&
-          key === 'selectedTheme' &&
-          typeof value === 'string' &&
-          value !== ''
-        ) {
-          try {
-            await themeService.setTheme(value);
-          } catch (err: unknown) {
-            notifyError(t('management.themes.notifications.preferenceChangeFailed'), err, {
-              logLabel: 'Failed to apply saved theme'
-            });
-          }
-        }
+        // A theme for this window's own session is painted by the server's preferences broadcast,
+        // which also reports a theme that cannot be painted, so this save does neither.
       } catch (err: unknown) {
         if (pendingRef.current.get(key) === 1) {
           setPrefs((current: UserPreferences) => ({
@@ -293,11 +292,7 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
     key: K,
     value: UserPreferences[K]
   ): void => {
-    const stored = prefs[key];
-    const same =
-      Array.isArray(value) && Array.isArray(stored)
-        ? value.length === stored.length && value.every((format: string) => stored.includes(format))
-        : value === stored;
+    const same = sameStoredValue(value, prefs[key]);
     setDraftPrefs((previous: Partial<UserPreferences>) => {
       const rest = { ...previous };
       if (same) delete rest[key];
@@ -368,8 +363,39 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
     void reloadPrefs();
   });
 
+  // Any drafted preference or thread cap whose row has no write in flight and now matches the
+  // confirmed server value is no longer a change.
+  useEffect(() => {
+    const confirmed = confirmedRef.current;
+    setDraftPrefs((previous: Partial<UserPreferences>) => {
+      const keys = Object.keys(previous) as (keyof UserPreferences)[];
+      const matched = keys.filter(
+        (key: keyof UserPreferences) =>
+          (pendingRef.current.get(key) ?? 0) === 0 && sameStoredValue(previous[key], confirmed[key])
+      );
+      if (matched.length === 0) return previous;
+      const rest = { ...previous };
+      for (const key of matched) delete rest[key];
+      return rest;
+    });
+    setDraftThreads((previous: Partial<Record<GameServiceId, number | null>>) => {
+      const matched = PREFILL_SERVICES.filter(
+        (service: PrefillServiceConfig): service is ThreadedService =>
+          service.supportsMaxThreads &&
+          (pendingRef.current.get(service.preferenceThreadField) ?? 0) === 0 &&
+          previous[service.id] !== undefined &&
+          previous[service.id] === (confirmed[service.preferenceThreadField] ?? null)
+      );
+      if (matched.length === 0) return previous;
+      const rest = { ...previous };
+      for (const service of matched) delete rest[service.id];
+      return rest;
+    });
+  }, [prefs, saving]);
+
   // A requested access is let go once the pushed session shows it, so a later change made
-  // elsewhere is drawn as it arrives.
+  // elsewhere is drawn as it arrives; any drafted access that now matches the shown session
+  // without an active request is also cleared.
   useEffect(() => {
     setRequestedAccess((previous: Partial<Record<GameServiceId, boolean>>) => {
       const shown = PREFILL_SERVICES.filter(
@@ -381,7 +407,26 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
       for (const service of shown) delete rest[service.id];
       return rest;
     });
-  }, [session]);
+    setDraftAccess((previous: Partial<Record<GameServiceId, boolean>>) => {
+      const matched = PREFILL_SERVICES.filter(
+        (service: PrefillServiceConfig) =>
+          requestedAccess[service.id] === undefined &&
+          previous[service.id] === session[service.sessionEnabledField]
+      );
+      if (matched.length === 0) return previous;
+      const rest = { ...previous };
+      for (const service of matched) delete rest[service.id];
+      return rest;
+    });
+  }, [
+    session,
+    session.steamPrefillEnabled,
+    session.epicPrefillEnabled,
+    session.battlenetPrefillEnabled,
+    session.riotPrefillEnabled,
+    session.xboxPrefillEnabled,
+    requestedAccess
+  ]);
 
   // A change back to the value the row shows without it is no change, so it leaves the draft.
   const editAccess = (service: PrefillServiceConfig, enabled: boolean): void => {

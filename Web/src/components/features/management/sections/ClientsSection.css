@@ -9,19 +9,36 @@
     height: clamp(30rem, calc(100dvh - 17rem), 50rem);
   }
 
-  /* A short pane still ends on its Save bar: the body grows to fill the pane above it. */
+  /* A short pane still ends on its Save bar: the pane, keyed by the pick inside the one scroller,
+     and its body grow to fill the viewport above the bar. */
   .clients-pane-flow {
     display: flex;
     flex-direction: column;
     min-height: 100%;
   }
 
-  .clients-pane-flow > .pane-body {
+  .clients-shown-pane {
+    flex: 1 0 auto;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .clients-pane-flow > .clients-shown-pane > .pane-body {
     flex: 1 0 auto;
   }
 
-  .clients-pane-flow > .pane-body > .save-bar:last-child {
+  .clients-pane-flow > .clients-shown-pane > .pane-body > .save-bar:last-child {
     margin-top: auto;
+  }
+}
+
+/* Below 1280px the Management header wraps taller (the card starts near 410px at 1024 wide, 250px
+   at 1280), so the split takes 10rem more off the window. The 30rem floor keeps the client list at
+   least one row tall: at 1024x900 the card ends near 890px, inside the window; at 1024x768 the page
+   scrolls about 122px to the Save bar. */
+@media (min-width: 1024px) and (max-width: 1279.98px) {
+  .clients-split {
+    height: clamp(30rem, calc(100dvh - 27rem), 50rem);
   }
 }
 
@@ -79,28 +96,26 @@
   width: 100%;
 }
 
-/* A traffic row: its title line, its mode control, the muted line saying what the mode does, then
-   a prefill row's services. Rows are split by the divided-list hairline, so each takes space above
-   and below it. */
+/* A traffic setting: a client row's title line, its mode control and the muted line saying what
+   the mode does. Space separates two rows, no line: they sit 16px apart, as setting rows do. */
 .clients-exclusion-row {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-  padding-block: 0.75rem;
 }
 
-.clients-traffic-rows > .clients-exclusion-row:first-child {
-  padding-top: 0;
+.clients-exclusion-row + .clients-exclusion-row {
+  margin-top: 0.5rem;
 }
 
 /* Every part of a rule spans one field column, the nickname box's width, so the title line, the
-   mode control, its line and the services picker share both edges. */
+   mode control and its line share both edges. */
 .clients-exclusion-row > * {
   max-width: 28rem;
 }
 
-/* The services picker and "Per-address settings" are the next settings after the mode's line, so they sit
-   16px down, as setting rows do, and the line reads as the mode control's. */
+/* "Per-address settings" is the next setting after the mode's line, so it sits 16px down, as
+   setting rows do, and the line reads as the mode control's. */
 .clients-exclusion-row > p + * {
   margin-top: 0.5rem;
 }
@@ -121,8 +136,8 @@
 /* ---- Address picker ----
    The shared .mgmt-list surface around a CustomScrollbar viewport (the house scrollbar). The
    viewport cap is set on the component so 8 rows are visible, which is the only thing bounding
-   the list. The scrollbar wrapper becomes the list's only direct child, so the row dividers live
-   on .clientgroup-ip-rows. */
+   the list. The scrollbar wrapper becomes the list's only direct child, and the rows inside it
+   draw no divider line. */
 
 /* Pick-list rows are plain <button>s wearing .mgmt-row; strip the user-agent button chrome and
    give the words the same room from the row's fill as the client list's rows. */

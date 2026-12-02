@@ -11,6 +11,7 @@ import { Button } from '@components/ui/Button';
 import { SegmentedControl } from '@components/ui/SegmentedControl';
 import Badge from '@components/ui/Badge';
 import BadgesRow from './BadgesRow';
+import { ServiceIcon } from '@components/common/ServiceIcon';
 import { useActivityStatus } from '@contexts/ActivityContext/useActivityStatus';
 import { useConnectionLost } from '@hooks/useConnectionLost';
 import { buildTrafficKey, getLiveGameDisplayName } from './liveDownloadPreviews';
@@ -174,7 +175,7 @@ const ActiveDownloadsView: React.FC = () => {
                   className={`download-item ${game === fastestGame ? 'top' : ''}`}
                 >
                   <div className="download-avatar">
-                    <HardDrive className="fallback-icon" size={20} />
+                    <ServiceIcon service={game.service} size={24} />
                     {gameDownloading(game) && <div className="active-indicator" />}
                   </div>
 

@@ -120,6 +120,8 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const themesRequestRef = useRef(0);
+  const themeChanges = useRef<Promise<boolean>>(Promise.resolve(true));
+  const themeRequest = useRef(0);
 
   // Get theme preference from SessionPreferencesContext
   const { currentPreferences, setOptimisticPreference } = useSessionPreferences();
@@ -176,13 +178,51 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
 
   // Reports whether the choice actually stuck. The slider needs the answer: it has to stay on the
   // stop it was on when a save fails, or the next release of that same stop is read as a repeat
-  // and silently dropped
-  const handleThemeChange = async (themeId: string): Promise<boolean> => {
+  // and silently dropped.
+  // Choices and previews run one at a time: each downloads a custom theme over the network, so an
+  // older one could otherwise paint after a newer one, and a preview started beside a choice
+  // would save the theme the choice is replacing as the one to return to.
+  const runInTurn = (work: () => Promise<boolean>): Promise<boolean> => {
+    const change = themeChanges.current.then(work);
+    themeChanges.current = change;
+    return change;
+  };
+
+  // A choice a newer one replaced before its turn is skipped.
+  const handleThemeChange = (themeId: string): Promise<boolean> => {
+    const request = ++themeRequest.current;
+    return runInTurn(async (): Promise<boolean> => {
+      if (request !== themeRequest.current) return false;
+      return applyThemeChoice(themeId);
+    });
+  };
+
+  const applyThemeChoice = async (themeId: string): Promise<boolean> => {
     if (authService.authMode === 'guest') {
       addNotification({
         type: 'generic',
         status: 'failed',
         message: t('management.themes.notifications.guestCannotChange'),
+        details: { notificationType: 'error' }
+      });
+      return false;
+    }
+    // Downloaded before the save: a preference stored for a theme that then fails to load would
+    // leave the page on the old theme and the next reload on the new one
+    let theme: Theme | null;
+    try {
+      theme = await themeService.getTheme(themeId);
+    } catch (error) {
+      notifyError(t('management.themes.notifications.preferenceChangeFailed'), error, {
+        logLabel: 'Failed to load theme:'
+      });
+      return false;
+    }
+    if (!theme) {
+      addNotification({
+        type: 'generic',
+        status: 'failed',
+        message: t('management.themes.notifications.preferenceChangeFailed'),
         details: { notificationType: 'error' }
       });
       return false;
@@ -202,7 +242,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
           return false;
         }
       }
-      await themeService.setTheme(themeId);
+      themeService.applyTheme(theme);
       setCurrentTheme(themeId);
       // Tell the context too. Clearing the preview below re-runs the sync effect, and until the
       // server's broadcast lands the context still names the OLD theme, so that effect would write
@@ -230,7 +270,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
     themeService.applyTheme(theme, { persist: false });
   }, []);
 
-  const handlePreview = async (themeId: string) => {
+  const handlePreview = async (themeId: string): Promise<void> => {
     if (authService.authMode === 'guest') {
       addNotification({
         type: 'generic',
@@ -240,16 +280,36 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       });
       return;
     }
+    // Read at the click: by its turn a choice that ran first may already have ended the preview,
+    // and a stop must not turn into a new start
+    const stopping = previewTheme === themeId;
     // Entering and leaving a preview both repaint in place: setTheme rebuilds the theme style
     // element, and the preview-state change raises the event the header's button listens on
-    if (previewTheme === themeId) {
-      await themeService.stopPreview();
-    } else {
-      // Toggle on preview - save current theme and apply preview theme
-      themeService.setOriginalThemeBeforePreview(currentTheme);
-      await themeService.setTheme(themeId);
-      themeService.setPreviewTheme(themeId);
-    }
+    await runInTurn(async (): Promise<boolean> => {
+      try {
+        if (stopping) {
+          await themeService.stopPreview();
+        } else {
+          // The theme to return to: a running preview's own, else the one on screen at this turn,
+          // which a choice queued ahead may have just painted. Read before the download and stored
+          // with the preview id after the paint, because the header's stop runs outside this queue
+          // and can end the running preview while the download is out
+          const originalThemeId =
+            themeService.getOriginalThemeBeforePreview() ?? themeService.getCurrentThemeId();
+          // A theme deleted in another window answers 404 and paints nothing, so no preview starts
+          if (!(await themeService.setTheme(themeId))) {
+            notifyError(t('management.themes.notifications.previewFailed'));
+            return false;
+          }
+          themeService.setOriginalThemeBeforePreview(originalThemeId);
+          themeService.setPreviewTheme(themeId);
+        }
+        return true;
+      } catch (err: unknown) {
+        notifyError(t('management.themes.notifications.previewFailed'), err);
+        return false;
+      }
+    });
   };
 
   const handleEditTheme = (theme: Theme) => {
@@ -324,14 +384,21 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
         isCommunityTheme &&
         (currentTheme === editingTheme.meta.id || previewTheme === editingTheme.meta.id)
       ) {
-        await themeService.setTheme(newThemeId);
+        // A theme deleted in another window while this save ran answers 404 and paints nothing
+        if (!(await themeService.setTheme(newThemeId))) {
+          notifyError(t('management.themes.notifications.updateFailed'));
+          return;
+        }
         setCurrentTheme(newThemeId);
         window.location.reload();
       } else if (
         !isCommunityTheme &&
         (currentTheme === editingTheme.meta.id || previewTheme === editingTheme.meta.id)
       ) {
-        await themeService.setTheme(editingTheme.meta.id);
+        if (!(await themeService.setTheme(editingTheme.meta.id))) {
+          notifyError(t('management.themes.notifications.updateFailed'));
+          return;
+        }
         window.location.reload();
       }
     } catch (error) {
@@ -434,9 +501,11 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
         await themeService.setTheme('dark-default');
         setCurrentTheme('dark-default');
       }
+      // Ending the preview paints the theme it replaced, so the deleted colors do not stay
       if (previewTheme === themePendingDeletion.id) {
-        themeService.clearPreviewTheme();
-        themeService.clearOriginalThemeBeforePreview();
+        await themeService.stopPreview().catch((err: unknown) => {
+          notifyError(t('management.themes.notifications.previewFailed'), err);
+        });
       }
 
       await loadThemes();
@@ -911,7 +980,6 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
                       color="primary"
                       size="sm"
                       onClick={() => fileInputRef.current?.click()}
-                      disabled={isLoading}
                       loading={isLoading}
                     >
                       {t('management.themes.browseFiles')}

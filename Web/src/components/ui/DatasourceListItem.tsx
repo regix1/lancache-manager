@@ -145,7 +145,7 @@ export const DatasourceListItem: React.FC<DatasourceListItemProps> = ({
       {children && (
         <CollapsibleRegion
           open={isExpanded}
-          contentClassName="px-3 pb-3 border-t border-themed-secondary bg-[linear-gradient(180deg,var(--theme-bg-tertiary-muted)_0%,transparent_100%)]"
+          contentClassName="px-3 pb-3 bg-[linear-gradient(180deg,var(--theme-bg-tertiary-muted)_0%,transparent_100%)]"
         >
           {children}
         </CollapsibleRegion>

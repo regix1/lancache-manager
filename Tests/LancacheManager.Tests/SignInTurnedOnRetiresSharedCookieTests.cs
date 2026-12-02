@@ -10,7 +10,7 @@ namespace LancacheManager.Tests;
 /// signing its browser in as an administrator from that start on, even while access setup is still
 /// unfinished and an account already exists.
 /// </summary>
-// The shared session is process-wide (SessionService.cs:45).
+// The shared session is process-wide (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class SignInTurnedOnRetiresSharedCookieTests
 {

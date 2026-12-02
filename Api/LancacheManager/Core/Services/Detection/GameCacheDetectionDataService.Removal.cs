@@ -2,44 +2,62 @@ using Microsoft.EntityFrameworkCore;
 
 namespace LancacheManager.Core.Services;
 
+// Each removal below deletes under DetectionRowWriteLock, the lock the evicted-game recovery holds from its read of
+// the history to its save: a removal that deleted between the two would have its game saved back as evicted.
 public sealed partial class GameCacheDetectionDataService
 {
     public async Task RemoveGameFromCacheAsync(long steamAppId, CancellationToken cancellationToken = default)
     {
-        await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var game = await dbContext.CachedGameDetections
-            .FirstOrDefaultAsync(g => g.SteamAppId == steamAppId, cancellationToken);
-
-        if (game == null)
+        await DetectionRowWriteLock.WaitAsync(cancellationToken);
+        try
         {
-            return;
-        }
+            await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+            var game = await dbContext.CachedGameDetections
+                .FirstOrDefaultAsync(g => g.SteamAppId == steamAppId, cancellationToken);
 
-        dbContext.CachedGameDetections.Remove(game);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        _logger.LogInformation(
-            "[GameDetection] Removed game {AppId} ({GameName}) from cache",
-            steamAppId,
-            game.GameName);
+            if (game == null)
+            {
+                return;
+            }
+
+            dbContext.CachedGameDetections.Remove(game);
+            await dbContext.SaveChangesAsync(cancellationToken);
+            _logger.LogInformation(
+                "[GameDetection] Removed game {AppId} ({GameName}) from cache",
+                steamAppId,
+                game.GameName);
+        }
+        finally
+        {
+            DetectionRowWriteLock.Release();
+        }
     }
 
     public async Task RemoveServiceFromCacheAsync(
         string serviceName,
         CancellationToken cancellationToken = default)
     {
-        await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var normalizedServiceName = serviceName.ToLower();
-        var service = await dbContext.CachedServiceDetections
-            .FirstOrDefaultAsync(s => s.ServiceName.ToLower() == normalizedServiceName, cancellationToken);
-
-        if (service == null)
+        await DetectionRowWriteLock.WaitAsync(cancellationToken);
+        try
         {
-            return;
-        }
+            await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+            var normalizedServiceName = serviceName.ToLower();
+            var service = await dbContext.CachedServiceDetections
+                .FirstOrDefaultAsync(s => s.ServiceName.ToLower() == normalizedServiceName, cancellationToken);
 
-        dbContext.CachedServiceDetections.Remove(service);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        _logger.LogInformation("[GameDetection] Removed service '{ServiceName}' from cache", serviceName);
+            if (service == null)
+            {
+                return;
+            }
+
+            dbContext.CachedServiceDetections.Remove(service);
+            await dbContext.SaveChangesAsync(cancellationToken);
+            _logger.LogInformation("[GameDetection] Removed service '{ServiceName}' from cache", serviceName);
+        }
+        finally
+        {
+            DetectionRowWriteLock.Release();
+        }
     }
 
     /// <summary>
@@ -55,26 +73,34 @@ public sealed partial class GameCacheDetectionDataService
         string gameKey,
         CancellationToken cancellationToken = default)
     {
-        await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var normalizedServiceName = service.ToLower();
-        var rows = await dbContext.CachedGameDetections
-            .Where(g => g.SteamAppId == 0
-                && g.EpicAppId == null
-                && g.Service != null
-                && g.Service.ToLower() == normalizedServiceName
-                && (g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId) == gameKey)
-            .ToListAsync(cancellationToken);
-
-        if (rows.Count == 0)
+        await DetectionRowWriteLock.WaitAsync(cancellationToken);
+        try
         {
-            return;
-        }
+            await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+            var normalizedServiceName = service.ToLower();
+            var rows = await dbContext.CachedGameDetections
+                .Where(g => g.SteamAppId == 0
+                    && g.EpicAppId == null
+                    && g.Service != null
+                    && g.Service.ToLower() == normalizedServiceName
+                    && (g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId) == gameKey)
+                .ToListAsync(cancellationToken);
 
-        dbContext.CachedGameDetections.RemoveRange(rows);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        _logger.LogInformation(
-            "[GameDetection] Removed named game '{Service}' / '{GameKey}' from cache ({Count} row(s))",
-            service, gameKey, rows.Count);
+            if (rows.Count == 0)
+            {
+                return;
+            }
+
+            dbContext.CachedGameDetections.RemoveRange(rows);
+            await dbContext.SaveChangesAsync(cancellationToken);
+            _logger.LogInformation(
+                "[GameDetection] Removed named game '{Service}' / '{GameKey}' from cache ({Count} row(s))",
+                service, gameKey, rows.Count);
+        }
+        finally
+        {
+            DetectionRowWriteLock.Release();
+        }
     }
 
     /// <summary>
@@ -86,20 +112,28 @@ public sealed partial class GameCacheDetectionDataService
         string epicAppId,
         CancellationToken cancellationToken = default)
     {
-        await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var rows = await dbContext.CachedGameDetections
-            .Where(g => g.EpicAppId == epicAppId)
-            .ToListAsync(cancellationToken);
-
-        if (rows.Count == 0)
+        await DetectionRowWriteLock.WaitAsync(cancellationToken);
+        try
         {
-            return;
-        }
+            await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+            var rows = await dbContext.CachedGameDetections
+                .Where(g => g.EpicAppId == epicAppId)
+                .ToListAsync(cancellationToken);
 
-        dbContext.CachedGameDetections.RemoveRange(rows);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        _logger.LogInformation(
-            "[GameDetection] Removed Epic game '{EpicAppId}' from cache ({Count} row(s))",
-            epicAppId, rows.Count);
+            if (rows.Count == 0)
+            {
+                return;
+            }
+
+            dbContext.CachedGameDetections.RemoveRange(rows);
+            await dbContext.SaveChangesAsync(cancellationToken);
+            _logger.LogInformation(
+                "[GameDetection] Removed Epic game '{EpicAppId}' from cache ({Count} row(s))",
+                epicAppId, rows.Count);
+        }
+        finally
+        {
+            DetectionRowWriteLock.Release();
+        }
     }
 }

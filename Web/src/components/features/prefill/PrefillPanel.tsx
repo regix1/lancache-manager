@@ -64,6 +64,7 @@ import {
   formatTimeRemaining
 } from './types';
 import { MAX_THREAD_VALUE } from './hooks/prefillConstants';
+import { cachedEstimateText, ESTIMATE_REASON_KEYS } from './estimateText';
 import type { DaemonAuthState } from '@/types/operations';
 
 export function PrefillPanel({ onSessionEnd }: PrefillPanelProps) {
@@ -107,6 +108,9 @@ interface EndSessionResult {
   stageKey?: string | null;
   context?: Record<string, unknown> | null;
 }
+
+// The hub's Clear temp cache answer: a refused or failed clear carries the key of its reason.
+type ClearCacheResult = { success: true } | { success: false; stageKey: string };
 
 interface ServicePrefillPanelProps extends PrefillPanelProps {
   hubPath: string;
@@ -203,15 +207,18 @@ function ServicePrefillPanel({
   const [maxConcurrency, setMaxConcurrency] = useState<string>('auto');
   const [maxThreadLimit, setMaxThreadLimit] = useState<number | null>(null);
   const [autoMaxConcurrency, setAutoMaxConcurrency] = useState<number | null>(null);
+  const [mode, setMode] = useState<string>('full');
   const [defaultsError, setDefaultsError] = useState<string | null>(null);
   // Mount, Retry and three SignalR events all start this read, so only the newest may write.
   const defaultsRequestRef = useRef(0);
   // A pick the server has not stored: a guest or user-role pick, or an admin pick whose save is
   // still in flight. A read that lands meanwhile caps it instead of replacing it. Each pick carries
-  // its save, which starts only after the save of the pick before it answered.
-  const localPickRef = useRef<{ value: string; save: Promise<void> } | null>(null);
-  // The same hold and save chain for the platform list.
-  const localOsPickRef = useRef<{ value: string[]; save: Promise<void> } | null>(null);
+  // its save, which starts only after the save of the pick before it answered, and answers whether
+  // the server kept it.
+  const localPickRef = useRef<{ value: string; save: Promise<boolean> } | null>(null);
+  // The same hold and save chain for the platform list and for the download mode.
+  const localOsPickRef = useRef<{ value: string[]; save: Promise<boolean> } | null>(null);
+  const localModePickRef = useRef<{ value: string; save: Promise<boolean> } | null>(null);
 
   // Load prefill defaults from server (reusable for initial load + SignalR refresh)
   const loadPrefillDefaults = useCallback(async () => {
@@ -239,6 +246,7 @@ function ServicePrefillPanel({
         concurrency = String(cap);
       }
       setMaxConcurrency(concurrency);
+      setMode(localModePickRef.current?.value ?? defaults.mode);
       setDefaultsError(null);
     } catch (err) {
       if (request !== defaultsRequestRef.current) return;
@@ -273,38 +281,59 @@ function ServicePrefillPanel({
 
   // Save prefill defaults to API. The endpoint refuses guests and user-role accounts, so their
   // choice stays local and still applies to this session's runs. A failed admin save shows an
-  // error, and the next settings read puts the stored value back on the control.
+  // error and answers false, and the pick's hold reads the stored value back onto the control at once.
   const savePrefillDefaults = useCallback(
-    async (os?: string[], concurrency?: string) => {
-      if (!isAdmin || sessionType === 'user') return;
+    async (os?: string[], concurrency?: string, downloadMode?: string): Promise<boolean> => {
+      if (!isAdmin || sessionType === 'user') return true;
       try {
         const body: Record<string, unknown> = {};
         if (os !== undefined) body.operatingSystems = os;
         if (concurrency !== undefined) body.maxConcurrency = concurrency;
+        if (downloadMode !== undefined) body.mode = downloadMode;
 
         await ApiService.updatePrefillDefaults(body);
+        return true;
       } catch (err) {
         notifyError(t('prefill.errors.saveSettingsFailed'), err);
+        return false;
       }
     },
     [isAdmin, sessionType, notifyError, t]
+  );
+
+  // Holds a settings pick on its control until the server answers its save. Saves run one after
+  // another, so the server stores the last pick last.
+  const holdPick = useCallback(
+    <T,>(
+      ref: { current: { value: T; save: Promise<boolean> } | null },
+      value: T,
+      save: (value: T) => Promise<boolean>
+    ) => {
+      const previousSave = ref.current?.save ?? Promise.resolve(true);
+      const pick = { value, save: previousSave.then(() => save(value)) };
+      ref.current = pick;
+      void pick.save.then((stored) => {
+        if (stored) {
+          // The PrefillDefaultsChanged read after a stored save carries the new value. A guest's
+          // or user's pick is never stored, so it keeps its place. A newer pick still holds its
+          // place until its own save answers.
+          if (isAdmin && sessionType !== 'user' && ref.current === pick) ref.current = null;
+          return;
+        }
+        // A refused save sends no PrefillDefaultsChanged, and the next run uses the stored value,
+        // so read it back now. A newer pick still holds its place.
+        if (ref.current === pick) ref.current = null;
+        void loadPrefillDefaults();
+      });
+    },
+    [isAdmin, sessionType, loadPrefillDefaults]
   );
 
   // Wrapper setters that also persist to API
   const handleOSChange = useCallback(
     (newOS: string[]) => {
       setSelectedOS(newOS);
-      // Saves run one after another, so the server stores the last pick last.
-      const previousSave = localOsPickRef.current?.save ?? Promise.resolve();
-      const pick = {
-        value: newOS,
-        save: previousSave.then(() => savePrefillDefaults(newOS, undefined))
-      };
-      localOsPickRef.current = pick;
-      const pickIsStored = isAdmin && sessionType !== 'user';
-      void pick.save.then(() => {
-        if (pickIsStored && localOsPickRef.current === pick) localOsPickRef.current = null;
-      });
+      holdPick(localOsPickRef, newOS, (value) => savePrefillDefaults(value, undefined));
       addLog(
         'info',
         t('prefill.log.platformsChanged', {
@@ -312,28 +341,26 @@ function ServicePrefillPanel({
         })
       );
     },
-    [isAdmin, sessionType, savePrefillDefaults, addLog, t]
+    [holdPick, savePrefillDefaults, addLog, t]
   );
 
   const handleConcurrencyChange = useCallback(
     (newConcurrency: string) => {
       setMaxConcurrency(newConcurrency);
-      // Saves run one after another, so the server stores the last pick last.
-      const previousSave = localPickRef.current?.save ?? Promise.resolve();
-      const pick = {
-        value: newConcurrency,
-        save: previousSave.then(() => savePrefillDefaults(undefined, newConcurrency))
-      };
-      localPickRef.current = pick;
-      const pickIsStored = isAdmin && sessionType !== 'user';
-      void pick.save.then(() => {
-        // The PrefillDefaultsChanged read after a stored save carries the new value. A newer pick
-        // still holds its place until its own save answers.
-        if (pickIsStored && localPickRef.current === pick) localPickRef.current = null;
-      });
+      holdPick(localPickRef, newConcurrency, (value) => savePrefillDefaults(undefined, value));
       addLog('info', t('prefill.log.connectionsChanged', { value: newConcurrency }));
     },
-    [isAdmin, sessionType, savePrefillDefaults, addLog, t]
+    [holdPick, savePrefillDefaults, addLog, t]
+  );
+
+  const handleModeChange = useCallback(
+    (newMode: string) => {
+      setMode(newMode);
+      holdPick(localModePickRef, newMode, (value) =>
+        savePrefillDefaults(undefined, undefined, value)
+      );
+    },
+    [holdPick, savePrefillDefaults]
   );
 
   // Confirmation dialog state
@@ -357,7 +384,7 @@ function ServicePrefillPanel({
       // (Authenticated/LoggingIn/NotAuthenticated) come from PrefillDaemonServiceBase.cs;
       // the sub-states (UsernameRequired/PasswordRequired/TwoFactorRequired/SteamGuardRequired/
       // DeviceConfirmationRequired/AuthorizationUrlRequired) are mapped from the external
-      // daemon's socket protocol in PrefillDaemonServiceBase.Notifications.cs:20-25.
+      // daemon's socket protocol in PrefillDaemonServiceBase.Notifications.cs.
       switch (newState) {
         case 'Authenticated':
           signalR.setIsLoggedIn(true);
@@ -514,6 +541,11 @@ function ServicePrefillPanel({
         if (!isNaN(parsed) && parsed > 0) {
           requestBody.maxConcurrency = parsed;
         }
+      }
+
+      // A mode pick whose save has not answered is not stored yet, so the Start names it.
+      if (localModePickRef.current) {
+        requestBody.mode = localModePickRef.current.value;
       }
 
       const response = await fetch(
@@ -966,10 +998,18 @@ function ServicePrefillPanel({
           case 'clear-temp': {
             addLog('info', t('prefill.log.clearingTempCache'));
             try {
-              await signalR.hubConnection.current.invoke('ClearCacheAsync', signalR.session.id);
-              addLog('success', t('prefill.log.tempCacheCleared'));
+              const result = await signalR.hubConnection.current.invoke<ClearCacheResult>(
+                'ClearCacheAsync',
+                signalR.session.id
+              );
+              if (result.success) {
+                addLog('success', t('prefill.log.tempCacheCleared'));
+              } else {
+                addLog('error', t(result.stageKey));
+              }
             } catch (err) {
-              addLog('error', getErrorMessage(err));
+              console.error('Failed to clear the temporary cache:', err);
+              addLog('error', t('prefill.log.failedClearTempCache'));
             }
             break;
           }
@@ -1156,23 +1196,25 @@ function ServicePrefillPanel({
       if (ready) {
         // The estimate refetches on reconnect and while the daemon is still resolving, so
         // key the log entry on what was estimated to avoid repeating the same line.
+        const apps = status.apps?.map((a) => ({
+          appId: a.appId,
+          name: a.name,
+          downloadSize: a.downloadSize,
+          isUpToDate: a.isUpToDate,
+          isUnsupportedOs: a.isUnsupportedOs,
+          unavailableReasonCode: a.unavailableReasonCode
+        }));
         const signature = `${selectedAppIds.join(',')}|${selectedOS.join(',')}|${bytes}`;
         if (estimateLoggedRef.current !== signature) {
           estimateLoggedRef.current = signature;
-          addLog('info', t('prefill.log.estimatedSizeReady', { size: formatBytes(bytes) }));
+          addLog(
+            'info',
+            apps?.every((app) => app.isUpToDate)
+              ? t('prefill.log.estimateAllCached')
+              : t('prefill.log.estimatedSizeReady', { size: formatBytes(bytes) })
+          );
         }
-        commit({
-          bytes,
-          loading: false,
-          apps: status.apps?.map((a) => ({
-            appId: a.appId,
-            name: a.name,
-            downloadSize: a.downloadSize,
-            isUnsupportedOs: a.isUnsupportedOs,
-            unavailableReason: a.unavailableReason
-          })),
-          message: status.message
-        });
+        commit({ bytes, loading: false, apps, message: status.message });
       } else {
         // Keep the spinner rather than flashing a transient "0 B" while the daemon resolves.
         commit({ bytes: 0, loading: true });
@@ -1482,7 +1524,7 @@ function ServicePrefillPanel({
     );
 
   return (
-    <div className="space-y-4 animate-fade-in">
+    <div className="space-y-4">
       {/* Auth Modal - Battle.net and Riot are anonymous, so no modal */}
       {serviceId === 'battlenet' || serviceId === 'riot' ? null : serviceId === 'epic' ? (
         <EpicAuthModal
@@ -1568,11 +1610,11 @@ function ServicePrefillPanel({
                     {t('prefill.confirm.totalEstimated')}
                   </span>
                   <span className="text-sm font-semibold text-[var(--theme-primary)]">
-                    {formatBytes(estimatedSize.bytes)}
+                    {cachedEstimateText(estimatedSize, t) ?? formatBytes(estimatedSize.bytes)}
                   </span>
                 </div>
                 {estimatedSize.apps && estimatedSize.apps.length > 0 && (
-                  <div className="pt-2 border-t border-[var(--theme-border-primary)]">
+                  <div className="pt-2">
                     <div className="text-xs text-themed-muted mb-1">
                       {t('prefill.confirm.breakdown', { count: estimatedSize.apps.length })}:
                     </div>
@@ -1583,19 +1625,13 @@ function ServicePrefillPanel({
                       contentClassName="space-y-1"
                     >
                       {estimatedSize.apps.map((app) => {
-                        const sizeSpan = (
-                          <span
-                            className={`whitespace-nowrap ${
-                              app.isUnsupportedOs
-                                ? 'text-[var(--theme-warning)]'
-                                : 'text-themed-muted'
-                            }`}
-                          >
-                            {app.isUnsupportedOs
-                              ? app.unavailableReason || t('prefill.confirm.unsupportedOs')
-                              : formatBytes(app.downloadSize)}
-                          </span>
-                        );
+                        // A row from an older daemon image carries no code; its unsupported-OS
+                        // flag still names that reason.
+                        const reasonKey = app.unavailableReasonCode
+                          ? ESTIMATE_REASON_KEYS[app.unavailableReasonCode]
+                          : app.isUnsupportedOs
+                            ? ESTIMATE_REASON_KEYS['unsupported-os']
+                            : undefined;
                         return (
                           <div
                             key={app.appId}
@@ -1603,11 +1639,7 @@ function ServicePrefillPanel({
                               app.isUnsupportedOs ? 'opacity-50' : ''
                             }`}
                           >
-                            <Tooltip
-                              content={app.unavailableReason || app.name}
-                              position="top"
-                              className="flex min-w-0"
-                            >
+                            <Tooltip content={app.name} position="top" className="flex min-w-0">
                               <span
                                 className={`truncate mr-2 max-w-[200px] ${
                                   app.isUnsupportedOs
@@ -1618,13 +1650,19 @@ function ServicePrefillPanel({
                                 {app.name}
                               </span>
                             </Tooltip>
-                            {app.unavailableReason ? (
-                              <Tooltip content={app.unavailableReason} position="top">
-                                {sizeSpan}
-                              </Tooltip>
-                            ) : (
-                              sizeSpan
-                            )}
+                            <span
+                              className={`whitespace-nowrap ${
+                                app.isUnsupportedOs
+                                  ? 'text-[var(--theme-warning)]'
+                                  : 'text-themed-muted'
+                              }`}
+                            >
+                              {reasonKey
+                                ? t(reasonKey)
+                                : app.isUpToDate
+                                  ? t('prefill.confirm.alreadyCached')
+                                  : formatBytes(app.downloadSize)}
+                            </span>
                           </div>
                         );
                       })}
@@ -1661,15 +1699,16 @@ function ServicePrefillPanel({
         </Alert>
       )}
 
-      {/* Header Bar */}
+      {/* Header: the service, its sign-in state and its network status on one line, then the
+          session timer and End Session. */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 p-4 rounded-lg bg-[var(--theme-bg-secondary)] border border-[var(--theme-border-primary)]">
-        <div className="flex items-center gap-4">
-          <div
-            className={`w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0 ${serviceConfig.iconBgClass}`}
-          >
-            <ServiceIcon size={24} className="text-white" />
-          </div>
-          <div>
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 min-w-0">
+          <div className="flex items-center gap-4">
+            <div
+              className={`w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0 ${serviceConfig.iconBgClass}`}
+            >
+              <ServiceIcon size={24} className="text-white" />
+            </div>
             <h1 className="text-xl font-bold text-themed-primary">
               {serviceId === 'epic'
                 ? t('prefill.titleEpic')
@@ -1681,15 +1720,17 @@ function ServicePrefillPanel({
                       ? t('prefill.titleXbox')
                       : t('prefill.title')}
             </h1>
-            {/* Login state moves into the header once authenticated; the standalone auth card
-                only renders while a login is still required. */}
-            {!isAnonymousService && signalR.isLoggedIn && (
-              <p className="flex items-center gap-2 text-sm text-themed-muted">
-                <span className="status-dot active" aria-hidden="true" />
-                {t('prefill.auth.loggedIn', { service: serviceName })}
-              </p>
-            )}
           </div>
+          {/* Login state sits in the header once authenticated; the standalone auth card only
+              renders while a login is still required. */}
+          {!isAnonymousService && signalR.isLoggedIn && (
+            <p className="text-sm text-themed-muted">
+              {t('prefill.auth.loggedIn', { service: serviceName })}
+            </p>
+          )}
+          {signalR.session.networkDiagnostics && (
+            <NetworkStatusSection diagnostics={signalR.session.networkDiagnostics} />
+          )}
         </div>
 
         {/* Timer and End Session. An expired session shows neither (the expired panel says it),
@@ -1747,125 +1788,114 @@ function ServicePrefillPanel({
       )}
       {createSessionFailure}
 
-      {/* Main Content - Two Column Layout. While a job runs on stacked layouts the columns
-          flatten so the activity log orders directly after the progress card (CSS in
-          prefill.css); the xl grid is untouched. */}
-      <div
-        className={`grid grid-cols-1 xl:grid-cols-3 gap-4 prefill-layout ${
-          signalR.runs.some(isPrefillRunActive) && isSessionActive ? 'prefill-layout--running' : ''
-        }`}
-      >
+      {/* Main Content - the Prefill card beside the Activity Log; on narrower screens the log
+          follows the card. */}
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
         {/* Left Column - Controls */}
-        <div className="xl:col-span-2 space-y-4 prefill-col-controls">
+        <div className="xl:col-span-2 space-y-4">
           {/* Authentication Card - only while a login is still required. Battle.net and Riot are
               anonymous (no login) and a completed login reports through the header status line.
               An expired session cannot sign in, so the expired panel stands alone. */}
           {!isAnonymousService && !signalR.isLoggedIn && !isSessionExpired && (
-            <div className="prefill-sec-auth">
-              <Card padding="md">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-lg flex items-center justify-center bg-[var(--theme-warning-subtle)]">
-                      <LogIn className="h-5 w-5 text-[var(--theme-warning)]" />
-                    </div>
-                    <div>
-                      <p className="font-medium text-themed-primary">
-                        {t('prefill.auth.loginRequired', { service: serviceName })}
-                      </p>
-                      <p className="text-sm text-themed-muted">
-                        {t('prefill.auth.authenticateToAccess')}
-                      </p>
-                    </div>
+            <Card padding="md">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-lg flex items-center justify-center bg-[var(--theme-warning-subtle)]">
+                    <LogIn className="h-5 w-5 text-[var(--theme-warning)]" />
                   </div>
-
-                  <Button
-                    variant="filled"
-                    color="primary"
-                    size="md"
-                    onClick={handleOpenAuthModal}
-                    className="flex-shrink-0 w-full sm:w-auto min-h-[44px] sm:min-h-10"
-                  >
-                    {t('prefill.auth.loginToService', { service: serviceName })}
-                  </Button>
+                  <div>
+                    <p className="font-medium text-themed-primary">
+                      {t('prefill.auth.loginRequired', { service: serviceName })}
+                    </p>
+                    <p className="text-sm text-themed-muted">
+                      {t('prefill.auth.authenticateToAccess')}
+                    </p>
+                  </div>
                 </div>
-              </Card>
-            </div>
+
+                <Button
+                  variant="filled"
+                  color="primary"
+                  size="md"
+                  onClick={handleOpenAuthModal}
+                  className="flex-shrink-0 w-full sm:w-auto min-h-[44px] sm:min-h-10"
+                >
+                  {t('prefill.auth.loginToService', { service: serviceName })}
+                </Button>
+              </div>
+            </Card>
           )}
 
-          {/* Network Status Card. A session without diagnostics gets no wrapper: an empty one
-              still takes the column's gap and pushes the cards below out of line. */}
-          {signalR.session.networkDiagnostics && (
-            <div className="prefill-sec-network">
-              <NetworkStatusSection diagnostics={signalR.session.networkDiagnostics} />
-            </div>
-          )}
+          {/* The Prefill card: the runs on top, then what the next run downloads. */}
+          <Card padding="md">
+            <div className="flex flex-col gap-6">
+              <h2 className="text-base font-semibold text-themed-primary">{t('nav.prefill')}</h2>
+              {shownRuns.length > 0 && (
+                <div className="space-y-3">
+                  {shownRuns.map((run) => (
+                    <PrefillProgressCard
+                      key={`${run.sessionId}:${run.daemonInstanceId}:${run.runId}`}
+                      run={run}
+                      serviceId={serviceId}
+                      progress={getPrefillRunProgress(run)}
+                      onCancel={() => void signalR.cancelPrefill(run.runId)}
+                      isCanceling={run.cancelRequested}
+                      onEnd={() => void signalR.endReconnectingRun(run.runId)}
+                      isEnding={signalR.endingRunIds.includes(run.runId)}
+                      error={signalR.runErrors[run.runId]}
+                      disabled={!isSessionActive}
+                    />
+                  ))}
+                </div>
+              )}
 
-          {shownRuns.length > 0 && (
-            <div className="prefill-sec-progress space-y-3">
-              {shownRuns.map((run) => (
-                <PrefillProgressCard
-                  key={`${run.sessionId}:${run.daemonInstanceId}:${run.runId}`}
-                  run={run}
-                  serviceId={serviceId}
-                  progress={getPrefillRunProgress(run)}
-                  onCancel={() => void signalR.cancelPrefill(run.runId)}
-                  isCanceling={run.cancelRequested}
-                  onEnd={() => void signalR.endReconnectingRun(run.runId)}
-                  isEnding={signalR.endingRunIds.includes(run.runId)}
-                  error={signalR.runErrors[run.runId]}
-                  disabled={!isSessionActive}
+              {/* A failed settings read replaces the settings, so no run starts with platforms
+                  and connections nobody saved. */}
+              {defaultsError ? (
+                <ErrorBlock
+                  title={t('prefill.errors.failedLoadSettings')}
+                  message={defaultsError}
+                  retryLabel={t('common.retry')}
+                  onRetry={() => loadPrefillDefaults()}
                 />
-              ))}
+              ) : (
+                <PrefillCommandButtons
+                  isLoggedIn={isReadyForCommands}
+                  isExecuting={isExecuting}
+                  isPrefillActive={signalR.isPrefillActive || signalR.runs.some(isPrefillRunActive)}
+                  canStart={signalR.canStart}
+                  activeRunCount={signalR.runs.filter(isPrefillRunActive).length}
+                  maxConcurrentRuns={
+                    supportsConcurrentPrefill(signalR.session)
+                      ? signalR.session.maxConcurrentRuns
+                      : undefined
+                  }
+                  isSessionActive={isSessionActive}
+                  isUserAuthenticated={isAdmin && sessionType !== 'user'}
+                  selectedAppIds={selectedAppIds}
+                  selectedOS={selectedOS}
+                  maxConcurrency={maxConcurrency}
+                  maxThreadLimit={maxThreadLimit}
+                  autoMaxConcurrency={autoMaxConcurrency}
+                  mode={serviceId === 'steam' && isAdmin && sessionType !== 'user' ? mode : null}
+                  supportedCommands={serviceConfig.prefillCommands}
+                  supportedOperatingSystems={serviceConfig.supportedOperatingSystems}
+                  cachedAppIds={cachedAppIds}
+                  estimatedSize={estimatedSize}
+                  onCommandClick={handleCommandClick}
+                  onSelectedOSChange={handleOSChange}
+                  onMaxConcurrencyChange={handleConcurrencyChange}
+                  onModeChange={handleModeChange}
+                />
+              )}
             </div>
-          )}
-
-          {/* Command Buttons. A failed settings read replaces them, so no run starts with
-              platforms and connections nobody saved. The box carries the section class itself:
-              it hides under the connection banner, and a wrapper would stay behind, empty. */}
-          {defaultsError ? (
-            <ErrorBlock
-              className="prefill-sec-commands"
-              title={t('prefill.errors.failedLoadSettings')}
-              message={defaultsError}
-              retryLabel={t('common.retry')}
-              onRetry={() => loadPrefillDefaults()}
-            />
-          ) : (
-            <div className="prefill-sec-commands">
-              <PrefillCommandButtons
-                isLoggedIn={isReadyForCommands}
-                isExecuting={isExecuting}
-                isPrefillActive={signalR.isPrefillActive || signalR.runs.some(isPrefillRunActive)}
-                canStart={signalR.canStart}
-                activeRunCount={signalR.runs.filter(isPrefillRunActive).length}
-                maxConcurrentRuns={
-                  supportsConcurrentPrefill(signalR.session)
-                    ? signalR.session.maxConcurrentRuns
-                    : undefined
-                }
-                isSessionActive={isSessionActive}
-                isUserAuthenticated={isAdmin && sessionType !== 'user'}
-                selectedAppIds={selectedAppIds}
-                selectedOS={selectedOS}
-                maxConcurrency={maxConcurrency}
-                maxThreadLimit={maxThreadLimit}
-                autoMaxConcurrency={autoMaxConcurrency}
-                supportedCommands={serviceConfig.prefillCommands}
-                supportedOperatingSystems={serviceConfig.supportedOperatingSystems}
-                cachedAppIds={cachedAppIds}
-                estimatedSize={estimatedSize}
-                onCommandClick={handleCommandClick}
-                onSelectedOSChange={handleOSChange}
-                onMaxConcurrencyChange={handleConcurrencyChange}
-              />
-            </div>
-          )}
+          </Card>
         </div>
 
         {/* Right Column - Activity Log */}
-        <div className="xl:col-span-1 prefill-col-log">
+        <div className="xl:col-span-1">
           <Card padding="none" className="overflow-hidden prefill-log-card">
-            <div className="px-4 pt-4 pb-3 flex items-center gap-3 border-b border-[var(--theme-border-primary)]">
+            <div className="px-4 pt-4 pb-3 flex items-center gap-3">
               <div className="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 bg-[var(--theme-accent-subtle)]">
                 <ScrollText className="h-4 w-4 text-[var(--theme-accent)]" />
               </div>

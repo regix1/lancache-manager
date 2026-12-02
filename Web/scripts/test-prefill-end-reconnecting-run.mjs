@@ -140,9 +140,8 @@ test('the card shows End in place of Cancel only for a reconnecting run, styled 
   assert.doesNotMatch(end.inner, /common\.cancel/);
   assert.equal(end.label, 'prefill.runs.endRun:Daily');
   assert.equal(end.disabled, false);
-  assert.equal(end.variant, 'transparent');
+  assert.equal(end.variant, 'default');
   assert.equal(end.variant, cancelButtons[0].variant);
-  assert.ok(end.classes.has('text-themed-secondary') && end.classes.has('delete-hover'));
   assert.deepEqual([...end.classes].sort(), [...cancelButtons[0].classes].sort());
 
   const afterCancel = renderCard(runOf({ recovering: true, cancelRequested: true }), {

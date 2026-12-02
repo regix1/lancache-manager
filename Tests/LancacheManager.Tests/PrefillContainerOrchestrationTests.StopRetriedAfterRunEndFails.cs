@@ -26,7 +26,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning))
             .AddInterceptors(refusal)
             .Options;
-        var database = new PooledDbFactory(options);
+        var database = new TestDbContextFactory(options);
         var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         var gateway = new RecordingContainerGateway();
         using var daemon = new TestSteamDaemon(

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
+import { hookStore } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
 import { make } from './transpile-module.mjs';
 
@@ -54,24 +55,7 @@ const otherSession = {
  * @returns {string[]} The translation key of each control.
  */
 const drawnControls = (session) => {
-  const slots = [];
-  let cursor = 0;
-  const hooks = {
-    useState: (initial) => {
-      const slot = (slots[cursor++] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useEffect: () => {
-      cursor++;
-    }
-  };
+  const { hooks, draw } = hookStore({ effects: false });
   const Detail = make(COMPONENT, 'SessionDetail', {
     ...withStubs(COMPONENT, {}),
     React: { ...React, ...hooks },
@@ -116,29 +100,30 @@ const drawnControls = (session) => {
     if (node.type === RowActionsMenu) walk(node.props.children(() => undefined));
     Object.values(node.props).forEach(walk);
   };
-  cursor = 0;
   walk(
-    Detail({
-      session,
-      account: null,
-      otherSessions: [],
-      availableThemes: [],
-      defaultGuestTheme: 'dark-default',
-      defaultGuestRefreshRate: 'STANDARD',
-      guestDefaultsLoaded: true,
-      guestDefaultsError: null,
-      onRetryGuestDefaults: async () => undefined,
-      accountActions: {
-        onEdit: () => undefined,
-        onSetDisabled: () => undefined,
-        onDelete: () => undefined,
-        disablingAccountId: null
-      },
-      getSessionStatus: () => 'online',
-      onPickSession: () => undefined,
-      onRevoke: () => undefined,
-      onDelete: () => undefined
-    })
+    draw(() =>
+      Detail({
+        session,
+        account: null,
+        otherSessions: [],
+        availableThemes: [],
+        defaultGuestTheme: 'dark-default',
+        defaultGuestRefreshRate: 'STANDARD',
+        guestDefaultsLoaded: true,
+        guestDefaultsError: null,
+        onRetryGuestDefaults: async () => undefined,
+        accountActions: {
+          onEdit: () => undefined,
+          onSetDisabled: () => undefined,
+          onDelete: () => undefined,
+          disablingAccountId: null
+        },
+        getSessionStatus: () => 'online',
+        onPickSession: () => undefined,
+        onRevoke: () => undefined,
+        onDelete: () => undefined
+      })
+    )
   );
   return labels;
 };

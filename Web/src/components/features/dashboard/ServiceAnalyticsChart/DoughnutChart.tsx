@@ -11,6 +11,7 @@ import {
 } from 'chart.js';
 import { useTranslation } from 'react-i18next';
 import { formatBytes, formatCount } from '@utils/formatters';
+import { formatServiceLabel } from '@utils/serviceDisplayName';
 import type { DoughnutChartProps, GameSliceExtra } from './types';
 import { getChartFontFamily, getThemeColor, getThemeRadius, useThemeRevision } from './chartTheme';
 
@@ -116,9 +117,12 @@ const DoughnutChart: React.FC<DoughnutChartProps> = React.memo(
                 const dataset = context.dataset as { originalData?: number[]; id?: string };
                 const value = dataset.originalData?.[context.dataIndex] ?? (context.raw as number);
                 const percentage = total > 0 ? ((value / total) * 100).toFixed(1) : '0';
-                const baseLine = `${context.label}: ${formatBytes(value)} (${percentage}%)`;
+                const isGames = dataset.id === 'games-distribution';
+                // A service slice's label is the service key; a game slice's is its title.
+                const name = isGames ? context.label : formatServiceLabel(context.label);
+                const baseLine = `${name}: ${formatBytes(value)} (${percentage}%)`;
 
-                if (dataset.id !== 'games-distribution' || !gameSliceExtras) {
+                if (!isGames || !gameSliceExtras) {
                   return baseLine;
                 }
 
@@ -133,7 +137,9 @@ const DoughnutChart: React.FC<DoughnutChartProps> = React.memo(
                 );
                 if (extra.service !== 'mixed') {
                   lines.push(
-                    t('dashboard.serviceAnalytics.games.service', { service: extra.service })
+                    t('dashboard.serviceAnalytics.games.service', {
+                      service: formatServiceLabel(extra.service)
+                    })
                   );
                 }
                 return lines;

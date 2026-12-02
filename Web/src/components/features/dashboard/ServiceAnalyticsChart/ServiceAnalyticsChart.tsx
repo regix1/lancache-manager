@@ -1,31 +1,34 @@
 import React, { useState, useMemo, useCallback } from 'react';
-import { PieChart, Maximize2, Minimize2 } from 'lucide-react';
+import { PieChart } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { isActiveGame, buildGamesOnDiskDisplayStats, getChartGames } from '@utils/gameDetection';
+import { isActiveGame, getChartGames } from '@utils/gameDetection';
 import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { useGameDetection, useStats } from '@contexts/DashboardDataContext/hooks';
 import { Card } from '@components/ui/Card';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
 import { Button } from '@components/ui/Button';
+import { IpChip } from '@components/ui/IpChip';
+import { ActionMenuDivider, ActionMenuGroup, ActionMenuItem } from '@components/ui/ActionMenu';
+import { SettingsMenu } from '@components/ui/SettingsMenu';
 import { SegmentedControl } from '@components/ui/SegmentedControl';
 import { EnhancedDropdown } from '@components/ui/EnhancedDropdown';
-import { Tooltip } from '@components/ui/Tooltip';
 import { HelpPopover, HelpSection, HelpDefinition } from '@components/ui/HelpPopover';
 import { EmptyState, LoadingState } from '@components/ui/ManagerCard';
+import { CustomScrollbar } from '@components/ui/CustomScrollbar';
 import DoughnutChart from './DoughnutChart';
 import ChartLegend from './ChartLegend';
-import CompareLineChart from './CompareLineChart';
 import { useChartData } from './useChartData';
-import { getInsightCards, getLegendColorClass, type FooterStats } from './serviceLegendClasses';
-import { formatBytes } from '@utils/formatters';
+import { getLegendColorClass } from './serviceLegendClasses';
+import { formatBytes, formatPercent } from '@utils/formatters';
 import type { ServiceAnalyticsChartProps, TabId, LegendItem } from './types';
 import { TAB_DESCRIPTION_KEYS, ALL_GAME_SERVICES, DEFAULT_GAME_SERVICE } from './constants';
 import { APP_EVENTS } from '@utils/constants';
+import { useMediaQuery } from '@hooks/useMediaQuery';
 
 interface TabOption {
   value: TabId;
   label: string;
-  tooltip?: string;
+  tooltip: string;
 }
 
 const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
@@ -55,13 +58,9 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
 
     const games = useMemo(() => getChartGames(gameDetectionData), [gameDetectionData]);
 
-    const gamesOnDisk = useMemo(
-      () => buildGamesOnDiskDisplayStats(gameDetectionData),
-      [gameDetectionData]
-    );
-
-    // Only services that actually have games on disk are offered, ordered by how much disk they
-    // hold, so the picker never lists a service that would render an empty chart.
+    // Only services that actually have games on disk are offered, so the picker never lists a
+    // service that would render an empty chart. They are listed by name, so a service keeps its
+    // place in the menu when the data changes.
     const gameServiceOptions = useMemo(() => {
       const bytesByService = new Map<string, number>();
       for (const game of games) {
@@ -75,9 +74,9 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
           value: ALL_GAME_SERVICES,
           label: t('dashboard.serviceAnalytics.gameService.all')
         },
-        ...[...bytesByService.entries()]
-          .sort(([, aBytes], [, bBytes]) => bBytes - aBytes)
-          .map(([service]) => ({ value: service, label: formatServiceLabel(service) }))
+        ...[...bytesByService.keys()]
+          .map((service) => ({ value: service, label: formatServiceLabel(service) }))
+          .sort((a, b) => a.label.localeCompare(b.label))
       ];
     }, [games, t]);
 
@@ -98,10 +97,21 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
       }
     }, [gameService, gameServiceOptions]);
 
-    const activeServiceCount = useMemo(
-      () => serviceStats.filter((service) => service.totalBytes > 0).length,
+    // The Games view is the only one with a content filter. It shows whenever the view has any
+    // service at all: requiring two made it vanish on setups where detection put every game under
+    // one service.
+    const showServiceFilter = activeTab === 'games' && gameServiceOptions.length > 1;
+
+    // Compare draws one split bar per service that moved data, largest first.
+    const compareServices = useMemo(
+      () =>
+        serviceStats
+          .filter((service) => service.totalBytes > 0)
+          .sort((a, b) => b.totalBytes - a.totalBytes),
       [serviceStats]
     );
+    // Every bar shares one axis from zero, and the largest service's bytes are its full length.
+    const compareMaxBytes = compareServices.length > 0 ? compareServices[0].totalBytes : 0;
 
     const tabs: TabOption[] = useMemo(
       () => [
@@ -134,10 +144,8 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
       [t]
     );
 
-    const activeTabConfig = useMemo(
-      () => tabs.find((tab) => tab.value === activeTab) ?? tabs[0],
-      [tabs, activeTab]
-    );
+    // The data panel is headed with the view's long name ("Service Distribution", "Games on Disk").
+    const listTitle = tabs.find((tab) => tab.value === activeTab)?.tooltip;
 
     // Get chart data from hook
     const chartData = useChartData(serviceStats, activeTab, filteredGames);
@@ -148,8 +156,10 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
 
       const dataset = chartData.datasets[0];
       const originalData = dataset.originalData ?? dataset.data;
+      // A service view's label is the service key: the name is built from it here, and the color
+      // is looked up with the key itself. A game's label is already its title.
       return chartData.labels.map((label, index) => ({
-        label,
+        label: activeTab === 'games' ? label : formatServiceLabel(label),
         value: originalData[index],
         percentage: chartData.total > 0 ? (originalData[index] / chartData.total) * 100 : 0,
         valueLabel: formatBytes(originalData[index]),
@@ -157,89 +167,40 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
       }));
     }, [activeTab, chartData]);
 
-    // Center label based on active tab
+    // The donut's middle is the only place the total shows, so its word names which total it is.
+    // Compare draws no donut.
     const centerLabel = useMemo(() => {
       switch (activeTab) {
         case 'bandwidth':
-          return t('dashboard.serviceAnalytics.centerLabels.saved');
+          return t('dashboard.analytics.center.saved');
         case 'misses':
-          return t('dashboard.serviceAnalytics.centerLabels.internet');
+          return t('dashboard.analytics.center.fromInternet');
         case 'games':
-          return t('dashboard.serviceAnalytics.centerLabels.onDisk');
-        case 'hit-ratio':
-          return t('dashboard.serviceAnalytics.centerLabels.total');
+          return t('dashboard.analytics.center.onDisk');
         default:
-          return t('dashboard.serviceAnalytics.centerLabels.total');
+          return t('dashboard.analytics.center.served');
       }
     }, [activeTab, t]);
 
-    // Stats for footer
-    const footerStats: FooterStats = useMemo(() => {
-      if (activeTab === 'games') {
-        const activeGames = filteredGames.filter(isActiveGame);
-        // The cached totals cover every service, so they only answer the unfiltered question.
-        // Once a service is picked the totals have to come from the games actually shown, or the
-        // readout would report the whole disk against one service's slices.
-        const isServiceFiltered = gameService !== ALL_GAME_SERVICES;
-        const totalDisk = isServiceFiltered
-          ? activeGames.reduce((sum, game) => sum + game.total_size_bytes, 0)
-          : (gamesOnDisk?.totalSize ?? gameDetectionData?.games_on_disk_bytes ?? 0);
-        const sorted = [...activeGames].sort((a, b) => b.total_size_bytes - a.total_size_bytes);
-        const largest = sorted[0];
-        return {
-          totalBytes: totalDisk,
-          hitRatio: 0,
-          missBytes: 0,
-          serviceCount: 0,
-          gameCount: isServiceFiltered
-            ? activeGames.length
-            : (gamesOnDisk?.gameCount ??
-              gameDetectionData?.games_on_disk_count ??
-              activeGames.length),
-          largestGame: largest?.game_name ?? '',
-          largestGameBytes: largest?.total_size_bytes ?? 0,
-          topServiceName: '',
-          topServiceBytes: 0,
-          totalHitBytes: 0
-        };
-      }
-      const totalBytes = serviceStats.reduce((sum, s) => sum + s.totalBytes, 0);
-      const totalHits = serviceStats.reduce((sum, s) => sum + s.totalCacheHitBytes, 0);
-      const totalMisses = serviceStats.reduce((sum, s) => sum + s.totalCacheMissBytes, 0);
-      const hitRatio = totalBytes > 0 ? (totalHits / totalBytes) * 100 : 0;
-      const activeServices = serviceStats.filter((service) => service.totalBytes > 0);
-      const sortedByTotal = [...activeServices].sort((a, b) => b.totalBytes - a.totalBytes);
-      const top = sortedByTotal[0];
-      return {
-        totalBytes,
-        hitRatio,
-        missBytes: totalMisses,
-        serviceCount: activeServiceCount,
-        gameCount: 0,
-        largestGame: '',
-        largestGameBytes: 0,
-        topServiceName: top?.service ?? '',
-        topServiceBytes: top?.totalBytes ?? 0,
-        totalHitBytes: totalHits
-      };
-    }, [
-      serviceStats,
-      activeTab,
-      filteredGames,
-      gameService,
-      gameDetectionData,
-      gamesOnDisk,
-      activeServiceCount
-    ]);
+    const settingsLabel = t('dashboard.serviceAnalytics.settings');
 
-    const insightCards = useMemo(
-      () => getInsightCards(activeTab, footerStats, chartData, t),
-      [activeTab, footerStats, chartData, t]
-    );
-
-    const hideListLabel = t('dashboard.serviceAnalytics.hideList');
-    const showListLabel = t('dashboard.serviceAnalytics.showList');
-    const toggleAriaLabel = showList ? hideListLabel : showListLabel;
+    // The service picked in the menu narrows only the Games view, so only that view names it, with
+    // its own x to go back to every service. It ends the title row; a phone's title row has no room
+    // for the whole name, so there it opens the Games view instead, inside the body's fixed height.
+    const isPhone = useMediaQuery('(max-width: 639.98px)');
+    const filterChip =
+      activeTab === 'games' && gameService !== ALL_GAME_SERVICES ? (
+        <IpChip
+          address={t('dashboard.serviceAnalytics.gameService.chip', {
+            value: formatServiceLabel(gameService)
+          })}
+          state="added"
+          mono={false}
+          removeAriaLabel={t('dashboard.serviceAnalytics.gameService.remove')}
+          onRemove={() => setGameService(ALL_GAME_SERVICES)}
+          className="service-analytics-filter-chip"
+        />
+      ) : null;
 
     return (
       <Card glassmorphism={glassmorphism} className="service-chart-panel">
@@ -262,17 +223,54 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
                 />
               </HelpSection>
             </HelpPopover>
+            {!isPhone && filterChip}
           </div>
 
-          {/* View picker first, then the actions. The Compare view has no breakdown list, so its
-              toggle is not rendered at all, and the tab strip keeps the same left edge on all five
-              views. The toggle carries the auto margin, so it and the service picker sit
-              against the right edge once the header stacks and the row has room to spare. */}
-          {/* Both view pickers are rendered and the panel's own width picks one, in CSS. The tab
-              strip plus the actions beside it need more width than a two-column dashboard column
-              has, so the pair used to drop onto a row of its own; below that width the strip gives
-              way to the dropdown and the row stays on one line. The hidden one is display:none, so
-              only the picker on screen is in the accessibility tree. */}
+          {/* One settings menu ends the view picker's row: the list toggle, and on Games the
+              service filter. Compare has no list and no filter, so it draws no menu; the slot keeps
+              its width there so the view picker does not change size between tabs. */}
+          <div className="service-analytics-actions">
+            {hasBreakdownList && (
+              <SettingsMenu label={settingsLabel}>
+                {(close) => (
+                  <>
+                    <ActionMenuItem
+                      selected={showList}
+                      onClick={() => {
+                        handleToggleList();
+                        close();
+                      }}
+                    >
+                      {t('dashboard.serviceAnalytics.showList')}
+                    </ActionMenuItem>
+                    {showServiceFilter && (
+                      <>
+                        <ActionMenuDivider semantic />
+                        <ActionMenuGroup label={t('dashboard.serviceAnalytics.gameService.label')}>
+                          {gameServiceOptions.map((option) => (
+                            <ActionMenuItem
+                              key={option.value}
+                              selected={option.value === gameService}
+                              onClick={() => {
+                                setGameService(option.value);
+                                close();
+                              }}
+                            >
+                              {option.label}
+                            </ActionMenuItem>
+                          ))}
+                        </ActionMenuGroup>
+                      </>
+                    )}
+                  </>
+                )}
+              </SettingsMenu>
+            )}
+          </div>
+
+          {/* Both view pickers are rendered and CSS picks one by width: the dropdown on phones,
+              the strip of labeled tabs everywhere else. The hidden one is display:none, so only
+              the picker on screen is in the accessibility tree. */}
           <div className="service-analytics-controls">
             <EnhancedDropdown
               options={tabs}
@@ -289,47 +287,6 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
               size="md"
               showLabels
             />
-            {/* Toggle and service picker travel together as one right-aligned group, so when the
-                row runs out of width they wrap as a pair and stay against the right edge instead
-                of the picker dropping to its own left-aligned line. */}
-            <div className="service-analytics-actions">
-              {hasBreakdownList && (
-                <Tooltip content={toggleAriaLabel}>
-                  <Button
-                    variant="filled"
-                    color="secondary"
-                    size="md"
-                    onClick={handleToggleList}
-                    aria-pressed={!showList}
-                    aria-label={toggleAriaLabel}
-                    className="service-analytics-toggle btn-icon-square"
-                  >
-                    {showList ? (
-                      <Minimize2 className="w-4 h-4" />
-                    ) : (
-                      <Maximize2 className="w-4 h-4" />
-                    )}
-                  </Button>
-                </Tooltip>
-              )}
-              {/* Sits after the toggle so the trigger's width can only ever grow rightwards into
-                  empty space. With it before the toggle, a longer service label shoved the button
-                  sideways every time the selection changed.
-                  Shown whenever the view has any service at all: an earlier version required two
-                  before appearing, which just made the control vanish on setups where detection
-                  put every game under one service. */}
-              {activeTab === 'games' && gameServiceOptions.length > 1 && (
-                <EnhancedDropdown
-                  options={gameServiceOptions}
-                  value={gameService}
-                  onChange={setGameService}
-                  size="md"
-                  variant="button"
-                  prefix={t('dashboard.serviceAnalytics.gameService.prefix')}
-                  className="service-analytics-game-service-select"
-                />
-              )}
-            </div>
           </div>
         </div>
 
@@ -350,20 +307,89 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
             </div>
           </div>
         ) : !chartData.isEmpty ? (
-          <>
-            {/* Main content - side by side */}
-            <div
-              className="service-analytics-body"
-              data-chart-mode={activeTab}
-              data-show-list={hasBreakdownList && showList}
-            >
-              {isCompareTab ? (
-                <div className="analytics-compare-container">
-                  <CompareLineChart serviceStats={serviceStats} />
+          <div className="service-analytics-body" data-show-list={hasBreakdownList && showList}>
+            {isCompareTab ? (
+              <div className="analytics-compare">
+                <div className="well-surface dash-well p-3 analytics-list-container">
+                  {/* The key names the two parts of every bar, so it heads the panel in place of
+                      the view's name, which says the same thing. */}
+                  <div className="analytics-list-header analytics-compare-key">
+                    <span className="flex items-center gap-2">
+                      <span className="legend-dot legend-color-cache-hit" />
+                      {t('dashboard.analytics.compareKeyCache')}
+                    </span>
+                    <span className="flex items-center gap-2">
+                      <span className="legend-dot legend-color-cache-miss" />
+                      {t('dashboard.analytics.compareKeyInternet')}
+                    </span>
+                  </div>
+                  <div className="analytics-compare-plot">
+                    <CustomScrollbar
+                      maxHeight="100%"
+                      paddingMode="none"
+                      radius="none"
+                      className="legend-scroll"
+                    >
+                      <div className="analytics-compare-list">
+                        {compareServices.map((service) => (
+                          <div key={service.service} className="analytics-compare-row">
+                            <div className="analytics-compare-label">
+                              <span className="legend-name">
+                                {formatServiceLabel(service.service)}
+                              </span>
+                              <span className="legend-figures">
+                                <span className="legend-bytes">
+                                  {formatBytes(service.totalBytes)}
+                                </span>
+                                <span className="legend-value">
+                                  {t('dashboard.analytics.compareCached', {
+                                    value: formatPercent(service.cacheHitPercent)
+                                  })}
+                                </span>
+                              </span>
+                            </div>
+                            {/* The bar's length is the service's bytes; its cache part is the hit share. */}
+                            <div
+                              className="analytics-compare-bar legend-color-cache-miss"
+                              style={
+                                {
+                                  '--compare-share': `${(service.totalBytes / compareMaxBytes) * 100}%`
+                                } as React.CSSProperties
+                              }
+                            >
+                              <div
+                                className="analytics-compare-bar-hit legend-color-cache-hit"
+                                style={
+                                  {
+                                    '--progress-width': `${service.cacheHitPercent}%`
+                                  } as React.CSSProperties
+                                }
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </CustomScrollbar>
+                    <div className="analytics-compare-axis">
+                      <span>{formatBytes(0)}</span>
+                      <span>{formatBytes(compareMaxBytes)}</span>
+                    </div>
+                    <div className="flex items-center gap-2 text-sm text-themed-muted">
+                      {t('dashboard.analytics.missesNote')}
+                      <HelpPopover width={320} aria-label={t('common.help')}>
+                        {t('dashboard.serviceAnalytics.descriptions.misses')}
+                      </HelpPopover>
+                    </div>
+                  </div>
                 </div>
-              ) : (
-                <>
-                  {/* Chart */}
+              </div>
+            ) : (
+              // Every donut view draws the same wrapper, so the chart stays mounted across views.
+              <div className="service-analytics-view">
+                {isPhone && filterChip !== null && (
+                  <div className="cluster service-analytics-filter-row">{filterChip}</div>
+                )}
+                <div className="service-analytics-chart-row">
                   <div className="analytics-chart-container">
                     <DoughnutChart
                       labels={chartData.labels}
@@ -374,83 +400,48 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
                       ariaLabel={t('dashboard.serviceAnalytics.tabs.serviceDistribution')}
                     />
                   </div>
-
-                  {/* Legend with progress bars */}
                   {showList && (
-                    <div className="well-surface analytics-list-container">
-                      <div className="analytics-list-header">
-                        <span>
-                          {activeTabConfig.tooltip ?? activeTabConfig.label}
-                          {activeTab === 'games' && (
-                            <span className="analytics-scope-note">
-                              {t('dashboard.cards.onDiskNow')}
-                            </span>
-                          )}
-                        </span>
-                      </div>
+                    <div className="well-surface dash-well analytics-list-container">
+                      <div className="analytics-list-header">{listTitle}</div>
                       <ChartLegend items={legendItems} />
                     </div>
                   )}
-                </>
-              )}
-            </div>
-
-            {/* Stats footer — shared readout family so the border line matches the
-                Downloads panel's footer across the row */}
-            <div className="dash-readout dash-readout--footer">
-              {insightCards.map((stat) => (
-                <div key={stat.label} className="dash-readout-item">
-                  <div
-                    className={`dash-readout-value${stat.tone === 'primary' ? ' is-primary' : ''}`}
-                  >
-                    {stat.value}
-                  </div>
-                  <div className="caps-label caps-label--wide dash-readout-label">{stat.label}</div>
                 </div>
-              ))}
-            </div>
-            {/* The Games view reads the detection cache, which has no time arguments, so its
-                numbers answer a different question from the four windowed views. */}
-            {activeTab === 'games' && (
-              <p className="analytics-scope-note analytics-scope-note--footer">
-                {t('dashboard.cards.onDiskNow')}
-              </p>
+              </div>
             )}
-          </>
+          </div>
         ) : loadError !== null ? null : (
-          <div className="well-surface dash-well p-3 flex flex-1">
-            <EmptyState
-              variant="panel"
-              icon={PieChart}
-              title={t('dashboard.serviceAnalytics.empty.title')}
-              subtitle={t('dashboard.serviceAnalytics.empty.description')}
-              action={
-                <Button
-                  variant="filled"
-                  color="secondary"
-                  size="md"
-                  onClick={() =>
-                    window.dispatchEvent(
-                      new CustomEvent(APP_EVENTS.NAVIGATE_TO_TAB, { detail: { tab: 'downloads' } })
-                    )
-                  }
-                >
-                  {t('dashboard.serviceAnalytics.empty.action')}
-                </Button>
-              }
-            />
+          // Held in the body's box, so an empty view keeps the card the height of the others.
+          <div className="service-analytics-body">
+            <div className="well-surface dash-well p-3 flex flex-1">
+              <EmptyState
+                variant="panel"
+                icon={PieChart}
+                title={t('dashboard.serviceAnalytics.empty.title')}
+                subtitle={t('dashboard.serviceAnalytics.empty.description')}
+                action={
+                  <Button
+                    variant="filled"
+                    color="secondary"
+                    size="md"
+                    onClick={() =>
+                      window.dispatchEvent(
+                        new CustomEvent(APP_EVENTS.NAVIGATE_TO_TAB, {
+                          detail: { tab: 'downloads' }
+                        })
+                      )
+                    }
+                  >
+                    {t('dashboard.serviceAnalytics.empty.action')}
+                  </Button>
+                }
+              />
+            </div>
           </div>
         )}
         {/* Outside the branches: the range still applies when the panel has nothing to show, and
-            every other card keeps its chip in that state. It only joins the readout strip above
-            when that strip rendered; otherwise it rules itself off. */}
-        {badge ? (
-          <div
-            className={`dash-range-footer${!loading && !chartData.isEmpty ? ' dash-range-footer--seamless' : ''}`}
-          >
-            {badge}
-          </div>
-        ) : null}
+            every other card keeps its chip in that state. */}
+        {badge ? <div className="dash-range-footer">{badge}</div> : null}
       </Card>
     );
   }

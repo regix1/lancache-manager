@@ -186,6 +186,10 @@ public abstract partial class PrefillDaemonServiceBase
                     }
                     finally { run.PrefillWork.Release(); }
                 }
+                lock (_terminationSync)
+                {
+                    termination.RunsReleased = true;
+                }
                 // The session left the live list, so a removal parked behind its runs can start, also when a run's
                 // end could not be saved and so raised nothing.
                 _operationTracker?.NotifyBlockerCleared();

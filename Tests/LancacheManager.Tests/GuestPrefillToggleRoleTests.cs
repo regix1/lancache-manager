@@ -15,7 +15,7 @@ namespace LancacheManager.Tests;
 /// access is refused to it, even when the request is sent by hand, and the guest is left without the
 /// access. An administrator turning it on for the same guest still succeeds.
 /// </summary>
-// The host boots the app on the suite's shared database and shared session (SessionService.cs:45).
+// The host boots the app on the suite's shared database and shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class GuestPrefillToggleRoleTests
 {

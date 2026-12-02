@@ -512,6 +512,13 @@ public class ClearCacheResult
     /// </summary>
     [JsonPropertyName("message")]
     public string? Message { get; set; }
+
+    /// <summary>
+    /// i18n key for why the daemon refused or failed the command. Set on every failed result the hub
+    /// returns; null on success.
+    /// </summary>
+    [JsonPropertyName("stageKey")]
+    public string? StageKey { get; set; }
 }
 
 public class AppStatus
@@ -538,6 +545,13 @@ public class AppStatus
     /// </summary>
     [JsonPropertyName("unavailableReason")]
     public string? UnavailableReason { get; set; }
+
+    /// <summary>
+    /// The daemon's typed reason for <see cref="UnavailableReason"/> (<c>unsupported-os</c>, <c>no-depots</c>,
+    /// <c>size-failed</c>), passed to the browser unchanged. Null whenever the app is available.
+    /// </summary>
+    [JsonPropertyName("unavailableReasonCode")]
+    public string? UnavailableReasonCode { get; set; }
 }
 
 public class SelectedAppsStatus

@@ -149,7 +149,14 @@ public sealed class OidcEvents : OpenIdConnectEvents
                     httpContext,
                     setupStartedWithSignInOff);
         }
-        catch (Exception ex) when (ex is not ValidationException)
+        catch (ValidationException ex)
+        {
+            // The login's settings changed while this sign-in made its account, or no account name was free. The
+            // handler's own error handling has already run, so the refusal is answered here as an expired sign-in.
+            _logger.LogWarning(ex, "External sign-in was refused while its account was made");
+            return FailureLocation("expired", setup || ownerOnly);
+        }
+        catch (Exception ex)
         {
             // This runs after the authentication handler's own error handling, so a database that cannot be
             // reached would otherwise end on the raw error page. Nothing in the stack tells an unreachable
@@ -201,6 +208,7 @@ public sealed class OidcEvents : OpenIdConnectEvents
             }
         }
 
+        var setupSavedLocation = $"/?accessSetup=1&loginTest=success&loginId={Uri.EscapeDataString(loginId)}";
         if (signIn is not null)
         {
             try
@@ -212,15 +220,16 @@ public sealed class OidcEvents : OpenIdConnectEvents
             {
                 // The new session is already taken back out and its cookie is not set, so the browser keeps the
                 // session it held; this runs after the handler's own error handling, so the failure is answered here
-                // as the one at the session's creation is.
+                // as the one at the session's creation is. A setup's login is already saved, so the setup answers
+                // saved while the browser keeps the session it held.
                 _logger.LogWarning(ex, "External sign-in could not end the session this browser held");
-                return FailureLocation("unavailable", setup || ownerOnly);
+                return setup ? setupSavedLocation : FailureLocation("unavailable", ownerOnly);
             }
             _signInService.SetSessionCookie(httpContext, signIn);
         }
 
         return setup
-            ? $"/?accessSetup=1&loginTest=success&loginId={Uri.EscapeDataString(loginId)}"
+            ? setupSavedLocation
             : ownerOnly ? "/?accessSetup=1" : "/";
     }
 

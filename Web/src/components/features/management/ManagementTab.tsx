@@ -284,7 +284,7 @@ const ManagementTab: React.FC = () => {
   };
 
   return (
-    <div ref={tabRef} className="management-tab-container animate-fadeIn">
+    <div ref={tabRef} className="management-tab-container">
       {/* Navigation Tabs */}
       <ManagementNav
         activeSection={activeSection}

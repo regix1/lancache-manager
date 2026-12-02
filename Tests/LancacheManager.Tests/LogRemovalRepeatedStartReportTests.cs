@@ -1,6 +1,5 @@
 using System.Reflection;
 using LancacheManager.Infrastructure.Services;
-using LancacheManager.Infrastructure.Utilities;
 using static LancacheManager.Tests.LogRemovalQuietStretchTests;
 
 namespace LancacheManager.Tests;
@@ -18,20 +17,12 @@ public sealed class LogRemovalRepeatedStartReportTests
     [Fact]
     public async Task ALateRepeatOfTheStartingReportStillLetsTheNextHeldReportOutAsync()
     {
-        // The removal's own harness, private to LogRemovalProgressTests, reached the way
-        // LogRemovalQuietStretchTests reaches it.
-        var harnessType = typeof(LogRemovalProgressTests).GetNestedType("LogStepHarness", BindingFlags.NonPublic)!;
-        var created = (Task)harnessType.GetMethod("CreateAsync")!.Invoke(null, [null, false])!;
-        await created;
-        var harness = created.GetType().GetProperty("Result")!.GetValue(created)!;
-        await using var disposal = (IAsyncDisposable)harness;
-        var removal = (RustLogRemovalService)harnessType.GetProperty("Removal")!.GetValue(harness)!;
-        var step = (RustProcessHelper)harnessType.GetProperty("Rust")!.GetValue(harness)!;
-        var sent = (RecordingNotificationProxy)harnessType.GetProperty("RemovalNotifications")!.GetValue(harness)!;
+        await using var harness = await LogRemovalProgressTests.LogStepHarness.CreateAsync();
+        var sent = harness.RemovalNotifications;
         // The child waits past the progress interval, writes the seed report that repeats the host's starting
         // report, then two removing reports at once, and stays quiet until the test lets it go on.
         var child = new QuietAfterReports(
-            step,
+            harness.Rust,
             [
                 new LogRemovalProgress { PercentComplete = 0, Status = "running", StageKey = StartingStageKey },
                 new LogRemovalProgress
@@ -48,9 +39,9 @@ public sealed class LogRemovalRepeatedStartReportTests
             TimeSpan.FromMilliseconds(300));
         typeof(RustLogRemovalService)
             .GetField("_rustProcessHelper", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(removal, child);
+            .SetValue(harness.Removal, child);
 
-        var run = (Task<bool>)harnessType.GetMethod("RunRemovalAsync")!.Invoke(harness, null)!;
+        var run = harness.RunRemovalAsync();
         try
         {
             await child.QuietStretchEntered.WaitAsync(TimeSpan.FromSeconds(30));

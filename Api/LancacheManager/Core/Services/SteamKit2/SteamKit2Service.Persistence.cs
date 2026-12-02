@@ -118,7 +118,7 @@ public partial class SteamKit2Service
                 {
                     var appName = mapping.AppNames[i];
                     // This file can be the published one from lancache-pics
-                    // (PicsDataCollector/Services/DataPersistenceService.cs:144), which still writes
+                    // (PicsDataCollector DataPersistenceService.BuildPicsData), which still writes
                     // "App {id}" for an app it has no name for; that placeholder is no name.
                     if (appName != null && appName != $"App {mapping.AppIds[i]}")
                     {

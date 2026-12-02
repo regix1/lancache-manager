@@ -89,6 +89,7 @@ const openStep = (start) => {
   const reply = new Promise((resolve) => {
     answerPoll = resolve;
   });
+  const writesSinceReadRef = { current: null };
   const fetchProgress = bindLifted(fetchProgressSource, {
     mockMode: false,
     authLoading: false,
@@ -99,16 +100,21 @@ const openStep = (start) => {
     sessionStore: { setItem: () => undefined },
     setIsLoading: () => undefined,
     progressRequestRef: { current: 0 },
+    writesSinceReadRef,
     console
   });
-  const handleDepotMappingComplete = bindLifted(handleCompleteSource, { setProgress });
+  const handleDepotMappingComplete = bindLifted(handleCompleteSource, {});
 
   runFinishedEffect();
   return {
     page,
     sendPoll: () => fetchProgress(true),
     answerPoll: () => answerPoll({ ok: true, json: async () => ({ ...pollInTheWindow }) }),
-    deliverEvent: () => handleDepotMappingComplete({ ...completionEvent })
+    deliverEvent: () => {
+      const write = handleDepotMappingComplete({ ...completionEvent });
+      writesSinceReadRef.current?.push(write);
+      setProgress(write);
+    }
   };
 };
 

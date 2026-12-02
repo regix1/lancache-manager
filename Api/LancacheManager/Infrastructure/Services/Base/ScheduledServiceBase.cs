@@ -232,6 +232,22 @@ public abstract class ScheduledServiceBase : BackgroundService
     /// </summary>
     protected virtual TimeSpan ErrorRetryDelay => TimeSpan.FromMinutes(1);
 
+    /// <summary>
+    /// Whether a run that failed with <paramref name="error"/> is retried after <see cref="ErrorRetryDelay"/>.
+    /// False leaves the next run to the schedule, for a refusal a retry would only repeat.
+    /// </summary>
+    protected virtual bool ShouldRetryFailure(Exception error) => true;
+
+    /// <summary>
+    /// The reason a run that failed with <paramref name="error"/> ends on: a refusal that names its reason by
+    /// key ends the run on that key, so the card reads it in the reader's language, while the exception text
+    /// stays for the log. Null for any other failure.
+    /// </summary>
+    protected static RunWarning? RefusalReason(Exception error)
+        => error is ApiException { StageKey: { } key } refusal
+            ? new RunWarning(key, refusal.Context is { } context ? context : new Dictionary<string, object?>())
+            : null;
+
     // Schedule tracking properties
     public DateTime? LastRunUtc { get; protected set; }
     public DateTime? NextRunUtc { get; protected set; }
@@ -1083,17 +1099,13 @@ public abstract class ScheduledServiceBase : BackgroundService
         catch (Exception ex)
         {
             error = ex.Message;
-            // A refusal that names its reason by key ends the run on that key, so the card reads it in the
-            // reader's language; the text above stays for the log.
-            reason = ex is ApiException { StageKey: { } key } refusal
-                ? new RunWarning(key, refusal.Context is { } context ? context : new Dictionary<string, object?>())
-                : null;
+            reason = RefusalReason(ex);
             _logger.LogError(ex, errorLogMessage, ServiceName);
-            runFailed = retryFailure;
+            runFailed = retryFailure && ShouldRetryFailure(ex);
             // The next attempt is the retry below, not the elapsed schedule - point the
             // countdown in the run-END broadcast at the retry deadline. A schedule set to Disabled
             // or Startup only has no retry: its failure ends on the card and nothing is counted down.
-            if (retryFailure) NextRunUtc = DateTime.UtcNow + ErrorRetryDelay;
+            if (runFailed) NextRunUtc = DateTime.UtcNow + ErrorRetryDelay;
         }
         finally
         {

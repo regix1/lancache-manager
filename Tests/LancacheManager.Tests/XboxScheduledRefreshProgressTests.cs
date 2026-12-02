@@ -31,6 +31,7 @@ namespace LancacheManager.Tests;
 /// The run executes with no authenticated session, no daemon, and an empty database, so it takes the
 /// signed-out branch: started plus a terminal that names the skip rather than a completed refresh.
 /// </summary>
+[Collection(nameof(DownloadsEndedEventCollection))]
 public partial class XboxScheduledRefreshProgressTests
 {
     [Fact]
@@ -1025,7 +1026,7 @@ public partial class XboxScheduledRefreshProgressTests
         public XboxAuthStorageService AuthStorage { get; }
 
         /// <summary>Exposed so a test can seed rows the run is expected to act on.</summary>
-        public InMemoryDbContextFactory DbFactory { get; }
+        public TestDbContextFactory DbFactory { get; }
 
         /// <param name="catalogHandler">Stub responder for the public DisplayCatalog lookup that banner
         /// backfill makes. Left null the run reaches the real endpoint and stores nothing, which is what
@@ -1076,7 +1077,7 @@ public partial class XboxScheduledRefreshProgressTests
                 ? new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase($"xbox_sched_{Guid.NewGuid():N}")
                 : new DbContextOptionsBuilder<AppDbContext>(database);
             if (saveInterceptor is not null) dbOptions.AddInterceptors(saveInterceptor);
-            DbFactory = new InMemoryDbContextFactory(dbOptions.Options);
+            DbFactory = new TestDbContextFactory(dbOptions.Options);
             var mappingService = new XboxMappingService(
                 DbFactory,
                 Notifications,
@@ -1212,18 +1213,6 @@ public partial class XboxScheduledRefreshProgressTests
         public Task NotifyAdminAsync(string eventName, object? data = null) => Task.CompletedTask;
         public Task NotifyGuestAsync(string eventName, object? data = null) => Task.CompletedTask;
         public Task NotifyGroupAsync(string groupName, string eventName, object? data = null) => Task.CompletedTask;
-    }
-
-    private sealed class InMemoryDbContextFactory : IDbContextFactory<AppDbContext>
-    {
-        private readonly DbContextOptions<AppDbContext> _options;
-
-        public InMemoryDbContextFactory(DbContextOptions<AppDbContext> options) => _options = options;
-
-        public AppDbContext CreateDbContext() => new(_options);
-
-        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(new AppDbContext(_options));
     }
 
     private class PathResolverProxy : DispatchProxy

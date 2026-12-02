@@ -74,8 +74,9 @@ interface PercentCompleteEvent {
   percentComplete: number;
 }
 
-/** A terminal event that may report a server-formatted error instead of a stage key. */
+/** A terminal event: its stage key, and a server-formatted error that wins over it when set. */
 interface TerminalStageKeyEvent extends StageKeyEvent {
+  stageKey: string;
   error?: string | null;
 }
 
@@ -128,40 +129,39 @@ export function stageKeyMessage<TEvent extends StageKeyEvent = StageKeyEvent>(
 
 /**
  * Terminal message precedence: a server error wins (one that is a locale key is translated),
- * then the event's own stage key, then a fixed fallback key.
+ * then the event's own stage key.
  */
 export function errorOrStageKeyMessage<
   TEvent extends TerminalStageKeyEvent = TerminalStageKeyEvent
->(fallbackKey: string): (event: TEvent) => string {
+>(): (event: TEvent) => string {
   return (event) =>
-    (event.error
+    event.error
       ? translateStageKeyMessage(
           event.error,
           event.error === event.stageKey ? (event.context ?? undefined) : undefined
         )
-      : undefined) ??
-    (event.stageKey ? i18n.t(event.stageKey, event.context ?? {}) : undefined) ??
-    i18n.t(fallbackKey);
+      : i18n.t(event.stageKey, event.context ?? {});
 }
 
 /**
  * Terminal resolver for an operation that can be declined before it starts. A declined run
  * reports `success: true`, so the completion handler resolves its card through the SUCCESS
  * message; without this the card would announce work that never happened. The reason travels in
- * `error`, with the event's stage key and a generic line behind it. A run can end with two
- * terminal events, one carrying the reason and one that only says it was skipped, in either
+ * `error`, with the event's stage key behind it. A run can end with two terminal events, one
+ * carrying the reason and one that only says it was skipped (the generic skip key), in either
  * order; the one with no reason leaves the text the card already shows.
  */
 export function skippedOrStageKeyMessage<
   TEvent extends TerminalStageKeyEvent & OperationStatusEvent = TerminalStageKeyEvent &
     OperationStatusEvent
->(completedKey: string): (event: TEvent, existing?: UnifiedNotification) => string {
-  const completed = stageKeyMessage<TEvent>(completedKey);
-  const skipped = errorOrStageKeyMessage<TEvent>(GENERIC_SKIPPED_I18N_KEY);
+>(): (event: TEvent, existing?: UnifiedNotification) => string {
+  const ended = errorOrStageKeyMessage<TEvent>();
   return (event, existing) => {
-    if (event.status !== 'skipped' && event.skipped !== true) return completed(event);
-    if (!event.error && !event.stageKey && existing) return existing.message;
-    return skipped(event);
+    if (event.status !== 'skipped' && event.skipped !== true)
+      return i18n.t(event.stageKey, event.context ?? {});
+    if (!event.error && event.stageKey === GENERIC_SKIPPED_I18N_KEY && existing)
+      return existing.message;
+    return ended(event);
   };
 }
 
@@ -322,11 +322,11 @@ export function buildMappingOperationEntry<
       // Ends the sweep above: from the first progress event the percentage is real.
       getProgressMode: (): NotificationProgressMode => 'determinate',
       getCompletedMessage: stageKeyMessage<TProgress>(`${i18nBase}.completed`),
-      getErrorMessage: errorOrStageKeyMessage<TProgress>(`${i18nBase}.failed`)
+      getErrorMessage: errorOrStageKeyMessage<TProgress>()
     },
     complete: {
       getSuccessMessage: stageKeyMessage<TComplete>(`${i18nBase}.completed`),
-      getFailureMessage: errorOrStageKeyMessage<TComplete>(`${i18nBase}.failed`),
+      getFailureMessage: errorOrStageKeyMessage<TComplete>(),
       getCanceledMessage: stageKeyMessage<TComplete>(`${i18nBase}.canceled`),
       getSuccessDetails: operationIdDetails,
       getCanceledDetails: operationIdDetails
@@ -422,10 +422,8 @@ export function buildScheduledRunEntry(
       getDetails: operationIdDetails
     } satisfies RegistryProgressConfig<ScheduledRunProgressEvent>,
     complete: {
-      getSuccessMessage: skippedOrStageKeyMessage<ScheduledRunCompleteEvent>(
-        `${i18nBase}.complete`
-      ),
-      getFailureMessage: errorOrStageKeyMessage<ScheduledRunCompleteEvent>(GENERIC_FAILURE_I18N_KEY)
+      getSuccessMessage: skippedOrStageKeyMessage<ScheduledRunCompleteEvent>(),
+      getFailureMessage: errorOrStageKeyMessage<ScheduledRunCompleteEvent>()
     } satisfies RegistryCompleteConfig<ScheduledRunCompleteEvent>
   };
 }

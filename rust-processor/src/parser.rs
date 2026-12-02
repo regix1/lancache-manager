@@ -91,7 +91,17 @@ impl LogParser {
         }
     }
 
-    pub(crate) fn normalize_url(url: &str) -> String {
+    /// The request URL as `LogEntries.Url` and `Downloads.LastUrl` store it. A Steam request's
+    /// query is dropped: Steam's cache key is `$uri`, so the query never names the cached object,
+    /// and Steam CDN requests carry the account's auth token there. Other services keep it, since
+    /// the bare-metal Epic and Riot cache keys include it.
+    pub fn normalize_url(service_lower: &str, url: &str) -> String {
+        let url = if service_lower == "steam" {
+            url.split_once('?').map_or(url, |(path, _)| path)
+        } else {
+            url
+        };
+
         // Fast path: the overwhelming majority of URLs contain no consecutive
         // slashes, so skip the char-walk entirely when no "//" pair exists.
         if !url.as_bytes().windows(2).any(|pair| pair == b"//") {
@@ -132,6 +142,7 @@ impl LogParser {
             cache_status,
             http_range,
             host,
+            user_agent,
             probe_fields,
         ) = if trimmed.starts_with('{') {
             let record = parse_cachelog_json(trimmed)?;
@@ -165,6 +176,7 @@ impl LogParser {
                 cache_status,
                 http_range,
                 host,
+                record.user_agent.clone(),
                 record.user_agent,
             )
         } else {
@@ -198,6 +210,7 @@ impl LogParser {
                 self.extract_cache_status(rest),
                 self.extract_quoted_field(rest, 5),
                 self.extract_quoted_field(rest, 4),
+                self.extract_quoted_field(rest, 2),
                 rest.to_string(),
             )
         };
@@ -210,20 +223,20 @@ impl LogParser {
         }
 
         let timestamp = self.parse_timestamp(&time_str)?;
-        let url = Self::normalize_url(&raw_url);
+        let service_lower = service.to_lowercase();
+        let url = Self::normalize_url(&service_lower, &raw_url);
 
         // Extract depot ID for Steam service
-        let service_lower = service.to_lowercase();
         let depot_id = if service_lower == "steam" {
             self.extract_depot_id(&url)
         } else {
             None
         };
 
-        // Extract Blizzard TACT product code (segment after /tpr/) for the blizzard service.
+        // Extract Blizzard TACT product code (segment after /tpr/) for a Blizzard service.
         // Blizzard has no integer app id; the product code is the game discriminator.
-        let tact_product = if service_lower == "blizzard" {
-            tact_products::extract_tact_product(&url)
+        let tact_product = if service_utils::is_blizzard_service(&service_lower) {
+            tact_products::extract_tact_product(&url, &user_agent)
         } else {
             None
         };
@@ -232,7 +245,7 @@ impl LogParser {
         // riot service. Riot bundle URLs have no product slug, so the host subdomain
         // (lol/valorant/bacon) is the only game discriminator. Lowercased for stable
         // matching; None when absent ("-").
-        let cdn_host = if service_lower == "riot" {
+        let cdn_host = if service_utils::is_riot_service(&service_lower) {
             (!host.is_empty()).then(|| host.to_lowercase())
         } else {
             None
@@ -496,20 +509,40 @@ mod tests {
     #[test]
     fn normalize_url_fast_path_returns_input_unchanged() {
         let url = "/depot/123456/chunk/abcdef0123456789";
-        assert_eq!(LogParser::normalize_url(url), url);
+        assert_eq!(LogParser::normalize_url("steam", url), url);
     }
 
     #[test]
     fn normalize_url_collapses_double_slashes() {
         assert_eq!(
-            LogParser::normalize_url("/filestreamingservice//files/abc"),
+            LogParser::normalize_url("wsus", "/filestreamingservice//files/abc"),
             "/filestreamingservice/files/abc"
         );
     }
 
     #[test]
     fn normalize_url_collapses_runs_of_slashes() {
-        assert_eq!(LogParser::normalize_url("///a//b////c/"), "/a/b/c/");
+        assert_eq!(LogParser::normalize_url("blizzard", "///a//b////c/"), "/a/b/c/");
+    }
+
+    // Bare-metal Epic and Riot cache keys include the query, so only Steam's is dropped; the raw
+    // URL keeps it for exact access.log line removal.
+    #[test]
+    fn only_a_steam_request_loses_its_query_and_the_raw_url_keeps_it() {
+        let parser = LogParser::new(chrono_tz::UTC);
+        let line = |service: &str, url: &str| {
+            format!("[{service}] 192.168.1.50 / - - - [01/Jan/2024:00:00:00 +0000] \"GET {url} HTTP/1.1\" 200 1024 \"-\" \"Fixture/1.0\" \"HIT\" \"-\" \"-\"")
+        };
+        let epic = parser
+            .parse_line(&line("epicgames", "/Builds/Org/o-1/chunk.bin?ak_token=abc"))
+            .expect("epic line should parse");
+        assert_eq!(epic.url, "/Builds/Org/o-1/chunk.bin?ak_token=abc");
+        let steam = parser
+            .parse_line(&line("steam", "/depot/1/chunk/ab?token=SECRET"))
+            .expect("steam line should parse");
+        assert_eq!(steam.url, "/depot/1/chunk/ab");
+        assert_eq!(steam.raw_url, "/depot/1/chunk/ab?token=SECRET");
+        assert_eq!(steam.depot_id, Some(1));
     }
 
     #[test]
@@ -730,6 +763,18 @@ mod tests {
             assert_eq!(json_entry.depot_id, text_entry.depot_id);
             assert_eq!(json_entry.tact_product, text_entry.tact_product);
             assert_eq!(json_entry.cdn_host, text_entry.cdn_host);
+        }
+    }
+
+    #[test]
+    fn riotgames_line_keeps_its_cdn_host_like_a_riot_line() {
+        let parser = LogParser::new(chrono_tz::UTC);
+        for service in ["riot", "riotgames"] {
+            let line = format!(
+                "[{service}] 192.0.2.40 / - - - [12/Sep/2026:18:22:34 +1000] \"GET /channels/public/bundles/hash.bundle HTTP/1.1\" 200 1 \"-\" \"RiotClient\" \"HIT\" \"LOL.dyn.riotcdn.net\" \"-\""
+            );
+            let entry = parser.parse_line(&line).expect("riot text record");
+            assert_eq!(entry.cdn_host.as_deref(), Some("lol.dyn.riotcdn.net"), "{service}");
         }
     }
 

@@ -96,7 +96,19 @@ const MetricsAccessRow: React.FC = () => {
       }
     >
       {security === null ? (
-        <LoadingSpinner inline size="sm" className="user-settings-inline-spinner" />
+        // The loaded row's pieces at their own sizes: the source note, the md switch and Reset to
+        // default, which this row always offers (only the primary admin sees the Sign-in pane).
+        <>
+          <span className="text-sm text-themed-muted">
+            <span className="text-skeleton skeleton-shimmer w-32" />
+          </span>
+          <div className="metrics-toggle-row cluster" aria-hidden="true">
+            <span className="flex h-10 w-[12.25rem] items-center justify-center">
+              <LoadingSpinner inline size="sm" className="text-themed-accent" />
+            </span>
+            <span className="metrics-reset-button h-10 rounded-lg skeleton-shimmer" />
+          </div>
+        </>
       ) : (
         <>
           <span className="text-sm text-themed-muted">

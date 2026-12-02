@@ -1,7 +1,9 @@
 //! Blizzard named game cache removal bin.
 //!
 //! Thin wrapper over the shared named removal core: it pins the owning service
-//! to "blizzard" and delegates the entire removal flow to `named_remove_core::run`.
+//! family to "blizzard", which accepts the one Blizzard service name the host passes as
+//! `--service` (`blizzard`, `blizzard-eu`, `battlenet`), and delegates the entire removal
+//! flow to `named_remove_core::run`.
 //! All logic lives in `named_remove_core` (head) + `removal_core` (shared tail).
 
 use anyhow::Result;

@@ -306,7 +306,7 @@ const DateRangePicker: React.FC<DateRangePickerProps> = ({
           })}
         </div>
 
-        <div className="mt-4 pt-4 border-t border-[var(--theme-border-primary)]">
+        <div className="mt-4">
           <div className="flex justify-between text-sm">
             <div>
               <span className="text-[var(--theme-text-secondary)]">
@@ -339,7 +339,7 @@ const DateRangePicker: React.FC<DateRangePickerProps> = ({
         </div>
 
         {/* Quick Presets */}
-        <div className="mt-4 pt-4 border-t border-[var(--theme-border-primary)]">
+        <div className="mt-4">
           <div className="text-xs text-[var(--theme-text-secondary)] mb-2">
             {t('common.dateRangePicker.quickSelect')}
           </div>
@@ -403,7 +403,7 @@ const DateRangePicker: React.FC<DateRangePickerProps> = ({
 
         {/* Event Presets - Only show if there are events */}
         {sortedEvents.length > 0 && (
-          <div className="mt-4 pt-4 border-t border-[var(--theme-border-primary)]">
+          <div className="mt-4">
             <div className="text-xs text-[var(--theme-text-secondary)] mb-2">
               {t('common.dateRangePicker.eventDateRanges')}
             </div>

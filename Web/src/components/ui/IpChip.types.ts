@@ -20,6 +20,11 @@ export interface IpChipProps {
    * reads as a sentence fragment once a verb is put in front of it.
    */
   removeAriaLabel?: string;
+  /**
+   * Set where the x on an `added` chip changes its state and the chip stays listed, such as an
+   * address that was filled in before the editor opened. Such a chip plays no exit.
+   */
+  staysOnRemove?: boolean;
   /** Blocks the remove control while a save is in flight. */
   disabled?: boolean;
   /**

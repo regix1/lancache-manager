@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect, useLayoutEffect } from 'react';
 
 interface CustomScrollbarProps {
   children: React.ReactNode;
@@ -33,6 +33,11 @@ interface CustomScrollbarProps {
    * hairline ring in the panel background keeps it legible over row highlights.
    */
   variant?: 'rail' | 'float';
+  /**
+   * What the viewport shows. A new value scrolls it back to the top while the scroller and its rail
+   * stay mounted, as a list-detail pick does; a `key` would remount them and blink the rail.
+   */
+  scrollKey?: string;
 }
 
 export const CustomScrollbar: React.FC<CustomScrollbarProps> = ({
@@ -43,7 +48,8 @@ export const CustomScrollbar: React.FC<CustomScrollbarProps> = ({
   paddingMode = 'default',
   railPlacement = 'inline',
   radius = 'xl',
-  variant = 'rail'
+  variant = 'rail',
+  scrollKey
 }) => {
   const railClass =
     variant === 'float'
@@ -64,6 +70,11 @@ export const CustomScrollbar: React.FC<CustomScrollbarProps> = ({
   const [showScrollbar, setShowScrollbar] = useState(false);
   const dragStartY = useRef(0);
   const dragStartScrollTop = useRef(0);
+
+  // Before paint, so a pick never draws one frame at the previous pick's scroll position.
+  useLayoutEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, [scrollKey]);
 
   // Calculate thumb size and position
   const updateScrollbar = () => {

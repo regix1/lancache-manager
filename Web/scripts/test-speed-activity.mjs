@@ -7,74 +7,9 @@ import {
   isDownloadSpeedSnapshot
 } from '../src/contexts/SpeedContext/snapshot.ts';
 import typescript from 'typescript';
+import { hookStore } from './component-hooks.mjs';
+import { ACTIVE_UNTIL, client, game, snapshot, source } from './live-refetch-harness.mjs';
 import { bindLifted, findSoleNode, liftHookCallback, parseSource } from './transpile-module.mjs';
-
-const FIRST_SEEN = '2026-09-30T12:00:00.000Z';
-const LAST_SEEN = '2026-09-30T12:00:05.000Z';
-const ACTIVE_UNTIL = '2026-09-30T12:00:20.000Z';
-const MEASURED_UNTIL = '2026-09-30T12:00:07.000Z';
-
-const source = (overrides = {}) => ({
-  datasources: ['primary'],
-  depotIds: [731],
-  firstSeenUtc: FIRST_SEEN,
-  lastSeenUtc: LAST_SEEN,
-  activeUntilUtc: ACTIVE_UNTIL,
-  measuredUntilUtc: MEASURED_UNTIL,
-  bytesPerSecond: 100,
-  totalBytes: 200,
-  requestCount: 2,
-  cacheHitBytes: 150,
-  cacheMissBytes: 50,
-  ...overrides
-});
-
-const game = (overrides = {}) => ({
-  key: 'steam|10.0.0.1|app:730',
-  depotId: 731,
-  gameName: 'Counter-Strike 2',
-  steamAppId: 730,
-  service: 'steam',
-  clientIp: '10.0.0.1',
-  bytesPerSecond: 100,
-  totalBytes: 200,
-  requestCount: 2,
-  cacheHitBytes: 150,
-  cacheMissBytes: 50,
-  cacheHitPercent: 75,
-  isEvicted: false,
-  firstSeenUtc: FIRST_SEEN,
-  lastSeenUtc: LAST_SEEN,
-  activeUntilUtc: ACTIVE_UNTIL,
-  sources: [source()],
-  ...overrides
-});
-
-const client = (overrides = {}) => ({
-  clientIp: '10.0.0.1',
-  bytesPerSecond: 100,
-  totalBytes: 200,
-  activeGames: 1,
-  cacheHitBytes: 150,
-  cacheMissBytes: 50,
-  activeUntilUtc: ACTIVE_UNTIL,
-  ...overrides
-});
-
-const snapshot = (overrides = {}) => ({
-  version: 2,
-  streamId: 'manager-a',
-  revision: 1,
-  timestampUtc: LAST_SEEN,
-  isAvailable: true,
-  totalBytesPerSecond: 100,
-  gameSpeeds: [game()],
-  clientSpeeds: [client()],
-  windowSeconds: 2,
-  entriesInWindow: 2,
-  hasActiveDownloads: true,
-  ...overrides
-});
 
 test('accepts the complete version 2 public shape including a retained zero-rate row', () => {
   assert.equal(isDownloadSpeedSnapshot(snapshot()), true);
@@ -616,29 +551,33 @@ test('during an outage the activity view says updates stopped, with or without r
     }),
     Fragment: 'Fragment'
   };
-  const render = (speedSnapshot, connectionLost) =>
-    bindLifted(
-      view,
-      {
-        React: h,
-        useTranslation: () => ({ t: (key) => key }),
-        useSpeed: () => ({
-          speedSnapshot,
-          gameSpeeds: speedSnapshot.gameSpeeds,
-          clientSpeeds: speedSnapshot.clientSpeeds,
-          isLoading: false,
-          refreshSpeed: () => undefined
-        }),
-        useActivityStatus: () => ({ isActive: () => false }),
-        useConnectionLost: () => connectionLost,
-        useState: (initial) => [initial, () => undefined],
-        EmptyState: 'EmptyState',
-        LoadingState: 'LoadingState',
-        Alert: 'Alert',
-        Activity: 'Activity'
-      },
-      { jsx: typescript.JsxEmit.React }
-    )();
+  const render = (speedSnapshot, connectionLost) => {
+    const { hooks, draw } = hookStore({ effects: false });
+    return draw(() =>
+      bindLifted(
+        view,
+        {
+          React: h,
+          useTranslation: () => ({ t: (key) => key }),
+          useSpeed: () => ({
+            speedSnapshot,
+            gameSpeeds: speedSnapshot.gameSpeeds,
+            clientSpeeds: speedSnapshot.clientSpeeds,
+            isLoading: false,
+            refreshSpeed: () => undefined
+          }),
+          useActivityStatus: () => ({ isActive: () => false }),
+          useConnectionLost: () => connectionLost,
+          useState: hooks.useState,
+          EmptyState: 'EmptyState',
+          LoadingState: 'LoadingState',
+          Alert: 'Alert',
+          Activity: 'Activity'
+        },
+        { jsx: typescript.JsxEmit.React }
+      )()
+    );
+  };
   const nodes = (tree) =>
     !tree || typeof tree !== 'object' ? [] : [tree, ...tree.props.children.flatMap(nodes)];
   const agedOut = snapshot({

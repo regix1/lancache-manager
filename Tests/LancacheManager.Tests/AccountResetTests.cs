@@ -476,7 +476,13 @@ internal sealed class ResetCommandFault(string contains) : DbCommandInterceptor
     }
 }
 
-internal sealed class ResetCommitFault(int transactionNumber, bool after) : DbTransactionInterceptor
+/// <summary>
+/// Fails the given commit, before it is sent or after the server committed it. With <c>cancel</c> set, a Cancel
+/// click lands at that commit instead: before it is sent, or while its answer is still on the wire, where the
+/// client gives up after the server committed, as Npgsql does once its cancellation timeout passes. Either way the
+/// commit throws only when it was handed the canceled token, as Npgsql's does.
+/// </summary>
+internal sealed class ResetCommitFault(int transactionNumber, bool after, CancellationTokenSource? cancel = null) : DbTransactionInterceptor
 {
     private int _commits;
 
@@ -484,13 +490,23 @@ internal sealed class ResetCommitFault(int transactionNumber, bool after) : DbTr
         InterceptionResult result, CancellationToken cancellationToken = default)
     {
         _commits++;
-        if (!after && _commits == transactionNumber) throw new IOException("Injected commit failure");
+        if (!after && _commits == transactionNumber)
+        {
+            if (cancel is null) throw new IOException("Injected commit failure");
+            cancel.Cancel();
+            cancellationToken.ThrowIfCancellationRequested();
+        }
         return base.TransactionCommittingAsync(transaction, evt, result, cancellationToken);
     }
 
     public override Task TransactionCommittedAsync(DbTransaction transaction, TransactionEndEventData evt, CancellationToken cancellationToken = default)
     {
-        if (after && _commits == transactionNumber) throw new IOException("Injected interruption after commit");
+        if (after && _commits == transactionNumber)
+        {
+            if (cancel is null) throw new IOException("Injected interruption after commit");
+            cancel.Cancel();
+            cancellationToken.ThrowIfCancellationRequested();
+        }
         return base.TransactionCommittedAsync(transaction, evt, cancellationToken);
     }
 }

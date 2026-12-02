@@ -87,7 +87,7 @@ public sealed class RotationKeptAccountsNoticeTests
     }
 
     /// <summary>Every string in the answer, as the page receives it, that both shipped languages translate.</summary>
-    private static IEnumerable<string> TranslatedKeysIn(object? answer)
+    internal static IEnumerable<string> TranslatedKeysIn(object? answer)
     {
         var body = JsonSerializer.SerializeToElement(answer, JsonSerializerOptions.Web);
         return StringsIn(body).Where(LocaleKeys.TranslatedInBothLocales);

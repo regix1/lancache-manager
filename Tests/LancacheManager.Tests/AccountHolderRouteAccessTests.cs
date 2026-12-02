@@ -311,7 +311,7 @@ public sealed class AccountHolderRouteAccessTests
 
         using var adminClient = await host.CreateAdminClientAsync();
         using var userClient = await CreateUserClientAsync(host);
-        using var guestClient = await CreateGuestClientAsync(host);
+        using var guestClient = await host.CreateGuestClientAsync();
 
         // The routes that carry an id are driven against rows that exist, so a 404 cannot be read as the
         // 200 a user is owed. Both rows are created through the API by an admin, since a user-role account
@@ -406,7 +406,7 @@ public sealed class AccountHolderRouteAccessTests
         await host.AssertIsolationAsync(isolationClient);
 
         using var anonymousClient = host.Application.CreateClient();
-        using var guestClient = await CreateGuestClientAsync(host);
+        using var guestClient = await host.CreateGuestClientAsync();
 
         string[] guestConfigReads =
         [
@@ -443,7 +443,7 @@ public sealed class AccountHolderRouteAccessTests
             Assert.True(user.GetProperty(field).GetBoolean(), $"{source} reports {field} false for a user.");
         }
 
-        // A null expiry is omitted from the payload entirely (Program.cs:72), so presence is part of the
+        // A null expiry is omitted from the payload entirely (JsonIgnoreCondition.WhenWritingNull in Program.cs's AddJsonOptions), so presence is part of the
         // value: an account holder's access does not expire and carries no date either way.
         foreach (var field in PrefillExpiresFields)
         {
@@ -588,37 +588,6 @@ public sealed class AccountHolderRouteAccessTests
                 "Cookie",
                 cookieWriter.Response.Headers.SetCookie.ToString().Split(';')[0]);
             await EndpointAuthorizationHost.PrimeAntiforgeryAsync(client);
-            return client;
-        }
-        catch
-        {
-            client.Dispose();
-            throw;
-        }
-    }
-
-    /// <summary>
-    /// A client carrying a real guest session's cookie. The session is minted by the service the guest
-    /// sign-in endpoint calls, and the cookie is round-tripped through the writer so the cookie name stays
-    /// out of this file.
-    /// </summary>
-    private static async Task<HttpClient> CreateGuestClientAsync(EndpointAuthorizationHost host)
-    {
-        var client = host.Application.CreateClient();
-
-        try
-        {
-            using var scope = host.Application.Services.CreateScope();
-            var sessions = scope.ServiceProvider.GetRequiredService<SessionService>();
-            var guest = await sessions.CreateGuestSessionAsync(new DefaultHttpContext());
-            Assert.NotNull(guest);
-
-            var cookieWriter = new DefaultHttpContext();
-            sessions.SetSessionCookie(cookieWriter, guest!.Value.RawToken, DateTime.UtcNow.AddDays(1));
-            client.DefaultRequestHeaders.Add(
-                "Cookie",
-                cookieWriter.Response.Headers.SetCookie.ToString().Split(';')[0]);
-
             return client;
         }
         catch

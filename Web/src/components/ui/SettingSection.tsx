@@ -13,7 +13,7 @@ interface SettingSectionProps {
  */
 export const SettingSection: React.FC<SettingSectionProps> = ({ icon: Icon, title, children }) => (
   <div className="p-4 rounded-lg bg-themed-tertiary">
-    <div className="flex items-center gap-2 mb-3 pb-2 border-b border-themed-secondary">
+    <div className="flex items-center gap-2 mb-3 pb-2">
       <div className="icon-box icon-box--sm bg-themed-accent-subtle">
         <Icon className="w-4 h-4 text-themed-accent" />
       </div>

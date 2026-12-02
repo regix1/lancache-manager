@@ -38,6 +38,13 @@
     right: calc((var(--csb-content-gap) - 0.5rem) / 2);
   }
 
+  /* Full-width rows keep their left edge in line with their siblings, and a 12 px right gutter
+     holds the 8 px rail, so no row or its text runs under it. Kept at the lowest specificity, so a
+     list's own gutter rule wins in any bundle order. */
+  :where(.csb--edge) > .csb-viewport {
+    padding-right: 0.75rem;
+  }
+
   /* A modal body supplies right padding beyond its content box. Extending the viewport into that
      space keeps the content centered while the rail occupies the combined right gutter. */
   .csb.csb--rail.csb--outer {

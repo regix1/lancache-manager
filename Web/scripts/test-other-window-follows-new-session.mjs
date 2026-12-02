@@ -14,9 +14,9 @@ import { moduleUrl } from './transpile-module.mjs';
  *
  * What the abort looks like from the browser, read from the shipped sources:
  * - Server, ASP.NET Core `release/10.0`: `HubConnectionContext.Abort()` sets `_allowReconnect` to
- *   false (`src/SignalR/server/Core/src/HubConnectionContext.cs:497-507`), so the hub sends
+ *   false (`src/SignalR/server/Core/src/HubConnectionContext.cs`), so the hub sends
  *   `CloseMessage.Empty`, a Close with no error and no `allowReconnect`
- *   (`HubConnectionHandler.cs:220`, `:242-258`).
+ *   (`HubConnectionHandler.RunHubAsync` and `HubConnectionHandler.SendCloseAsync`).
  * - Client, `@microsoft/signalr` 8.0.29 (`dist/esm/HubConnection.js`): a Close without
  *   `allowReconnect === true` goes to `_stopInternal` (`:475-487`), and the connection then calls
  *   its `onclose` callbacks with no error (`:650-652`, `:664-676`). No `onreconnecting` runs, so
@@ -25,7 +25,7 @@ import { moduleUrl } from './transpile-module.mjs';
  *   no `onclose` (`:155-160`, `:232`, `:639`, `_completeClose` needs `_connectionStarted`).
  * - `DownloadHub` is `[Authorize]`, so a start with the ended session's cookie gets a 401 at
  *   negotiate, and `OnConnectedAsync` registers a socket under the session its upgrade request
- *   carried (`Api/LancacheManager/Hubs/DownloadHub.cs:9`, `:60-74`).
+ *   carried (`Api/LancacheManager/Hubs/DownloadHub.cs`).
  *
  * Each window runs the shipped SignalR provider, auth provider and auth service, each compiled
  * once per window so the two hold separate state the way two browser windows do, with its own
@@ -33,7 +33,7 @@ import { moduleUrl } from './transpile-module.mjs';
  * `BroadcastChannel`, as windows of one browser do. Window B signs in through its own provider.
  * The hub connection is a fake that behaves as the client above does; the server is a fake that
  * ends the old session the way `SessionService.RevokeSessionAsync` and `EndReplacedSessionAsync` do
- * (`Security/Sessions/SessionService.cs:703-724`, `:764-776`).
+ * (`Security/Sessions/SessionService.cs`).
  */
 
 const SOURCE_ROOT = new URL('../src/', import.meta.url);

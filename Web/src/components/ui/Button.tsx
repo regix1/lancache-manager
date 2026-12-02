@@ -55,6 +55,8 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function 
     fullWidth = false,
     className = '',
     disabled,
+    onClick,
+    'aria-disabled': ariaDisabled,
     ...props
   },
   ref
@@ -114,6 +116,10 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function 
     (awaitPermissions ? (permissionsContext?.checkingPermissions ?? false) : false);
 
   const showLoading = loading || resolvedCheckingPermissions;
+  // A busy button stays enabled, because a browser moves focus off a button that turns disabled:
+  // it is marked aria-disabled and ignores its clicks, so a keyboard user keeps their place. A
+  // caller whose busy state is drawn elsewhere in the dialog marks the button aria-disabled itself.
+  const refused = loading || ariaDisabled === true || ariaDisabled === 'true';
 
   // A busy button keeps its box: its content stays laid out by the button's own flex (the
   // `contents` span adds no box) and keeps naming the button, but does not paint, and the spinner
@@ -130,13 +136,22 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function 
         ${showLoading ? 'relative' : ''}
         themed-button-radius font-medium whitespace-nowrap
         smooth-transition
-        ${loading ? '' : 'disabled:opacity-50'} disabled:cursor-not-allowed
+        ${loading ? '' : 'disabled:opacity-50'} ${refused ? 'cursor-not-allowed' : 'disabled:cursor-not-allowed'}
         flex items-center justify-center gap-2
         button-press
         ${open ? 'is-open' : ''}
         ${className}
       `}
-      disabled={disabled || showLoading}
+      disabled={disabled || resolvedCheckingPermissions}
+      aria-disabled={refused || undefined}
+      onClick={(event) => {
+        if (refused) {
+          // Also stops a busy submit button from sending its form again.
+          event.preventDefault();
+          return;
+        }
+        onClick?.(event);
+      }}
       {...props}
     >
       <span className={`contents ${showLoading ? 'btn-busy-content' : ''}`}>

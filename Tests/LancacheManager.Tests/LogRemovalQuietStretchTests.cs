@@ -20,18 +20,10 @@ public sealed class LogRemovalQuietStretchTests
     [Fact]
     public async Task ALogRemovalSendsItsSecondSameStageReportBeforeAQuietStretchEndsAsync()
     {
-        // The removal's own harness, private to LogRemovalProgressTests, reached the way RemovalProgressGateTests
-        // reaches CorruptionRemovalContractTests.RemovalRun.
-        var harnessType = typeof(LogRemovalProgressTests).GetNestedType("LogStepHarness", BindingFlags.NonPublic)!;
-        var created = (Task)harnessType.GetMethod("CreateAsync")!.Invoke(null, [null, false])!;
-        await created;
-        var harness = created.GetType().GetProperty("Result")!.GetValue(created)!;
-        await using var disposal = (IAsyncDisposable)harness;
-        var removal = (RustLogRemovalService)harnessType.GetProperty("Removal")!.GetValue(harness)!;
-        var step = (RustProcessHelper)harnessType.GetProperty("Rust")!.GetValue(harness)!;
-        var sent = (RecordingNotificationProxy)harnessType.GetProperty("RemovalNotifications")!.GetValue(harness)!;
+        await using var harness = await LogRemovalProgressTests.LogStepHarness.CreateAsync();
+        var sent = harness.RemovalNotifications;
         var child = new QuietAfterReports(
-            step,
+            harness.Rust,
             [.. new long[] { 1, 2 }.Select(lines => new LogRemovalProgress
             {
                 PercentComplete = 10 * lines,
@@ -44,9 +36,9 @@ public sealed class LogRemovalQuietStretchTests
             TimeSpan.Zero);
         typeof(RustLogRemovalService)
             .GetField("_rustProcessHelper", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(removal, child);
+            .SetValue(harness.Removal, child);
 
-        var run = (Task<bool>)harnessType.GetMethod("RunRemovalAsync")!.Invoke(harness, null)!;
+        var run = harness.RunRemovalAsync();
         try
         {
             await child.QuietStretchEntered.WaitAsync(TimeSpan.FromSeconds(30));
@@ -134,7 +126,7 @@ public sealed class LogRemovalQuietStretchTests
                 start, operationId, cancellationToken, onProgressEvent, processLabel);
         }
 
-        private static object Field(RustProcessHelper helper, string name) => typeof(RustProcessHelper)
+        internal static object Field(RustProcessHelper helper, string name) => typeof(RustProcessHelper)
             .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!
             .GetValue(helper)!;
     }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, loadLifecycle, quietConsole, turn } from './component-hooks.mjs';
-import { inert as stub, withStubs } from './component-tree.mjs';
+import { errorBlockOn, inert as stub, withStubs } from './component-tree.mjs';
 import { compileToUrl, inert, make } from './transpile-module.mjs';
 
 /**
@@ -27,9 +27,11 @@ const SESSION_PREFERENCES = 'src/components/features/user/SessionPreferences.tsx
 const CLIENT_GROUPS = 'src/contexts/ClientGroupContext.tsx';
 const CLIENTS = 'src/components/features/management/sections/ClientsSection.tsx';
 const STORAGE = 'src/components/features/management/sections/StorageSection.tsx';
-const ERROR_BLOCK = 'src/components/ui/ErrorBlock.tsx';
 
 const { DEFAULT_PREFERENCES } = await import(await compileToUrl('../src/types/userPreferences.ts'));
+const { sameStoredValue } = await import(
+  await compileToUrl('../src/components/features/user/preferenceDraftUtils.ts')
+);
 
 const Button = stub('Button');
 const SaveBar = stub('SaveBar');
@@ -127,19 +129,7 @@ const mountWhole = (path, name, boxTitle, props, bindings) => {
     }
     if (!block) {
       const blockStore = hookStore();
-      block = {
-        blockStore,
-        component: make(
-          ERROR_BLOCK,
-          'ErrorBlock',
-          withStubs(ERROR_BLOCK, {
-            React: { ...React, ...blockStore.hooks },
-            ...blockStore.hooks,
-            useConnectionLost: () => false,
-            Button
-          })
-        )
-      };
+      block = { blockStore, component: errorBlockOn(blockStore.hooks, { Button }) };
     }
     const drawn = block.blockStore.draw(() => block.component(box.props));
     return (
@@ -191,11 +181,13 @@ test('session preferences: a Retry clicked while a switch is saving stays busy u
       },
       {
         DEFAULT_PREFERENCES,
+        sameStoredValue,
         PREFILL_SERVICES: [],
         prefillServiceRecord: () => ({}),
         refreshRateOptions: [],
         useErrorHandler: () => ({ notifyError: () => undefined }),
         useDefaultGuestPreferences: () => ({ prefs: { allowedTimeFormats: [] } }),
+        useSessionPreferences: () => ({ getSessionPreferences: () => null }),
         SaveBar,
         ApiService: quietApi({
           getSessionPreferences: reads.start,
@@ -321,7 +313,7 @@ test('excluded clients and orphaned downloads: Retry stays busy when DownloadsRe
               }
             ),
           exclusionReads,
-          { rules: [], prefillRunAddresses: [] },
+          { rules: [] },
           `excluded clients, ${order}`
         ))
       );
@@ -376,7 +368,8 @@ const mountNicknames = () => {
     isLoading: false,
     beginLoad: () => undefined,
     markLoaded: () => undefined,
-    markFailed: () => undefined
+    markFailed: () => undefined,
+    clearLoaded: () => undefined
   };
   const heldGroupsRead = (signal) =>
     new Promise((resolve, reject) => {

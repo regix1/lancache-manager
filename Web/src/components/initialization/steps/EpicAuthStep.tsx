@@ -248,14 +248,10 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
             color="primary"
             onClick={handleAuthenticate}
             loading={state.loading}
-            disabled={
-              state.canAuthenticate === false || !state.authorizationCode.trim() || state.loading
-            }
+            disabled={state.canAuthenticate === false || !state.authorizationCode.trim()}
             className="flex-1"
           >
-            {state.loading
-              ? t('initialization.epicAuth.authenticating')
-              : t('initialization.epicAuth.submitCode')}
+            {t('initialization.epicAuth.submitCode')}
           </Button>
         </div>
       </div>
@@ -301,12 +297,10 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
         color="primary"
         onClick={handleStartLogin}
         loading={state.loading}
-        disabled={state.canAuthenticate === false || state.loading}
+        disabled={state.canAuthenticate === false}
         fullWidth
       >
-        {state.loading
-          ? t('initialization.epicAuth.connecting')
-          : t('initialization.epicAuth.connectButton')}
+        {t('initialization.epicAuth.connectButton')}
       </Button>
 
       {/* Skip */}

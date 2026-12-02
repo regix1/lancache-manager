@@ -88,7 +88,7 @@ const ExpandableItemCard: React.FC<ExpandableItemCardProps> = ({
   const isCacheRemovalActive = useCacheRemovalActive();
   // Disk-level object removal needs one resolved cache-key scheme for every enabled datasource
   // because an entity can span datasource roots.
-  const { available: diskObjectsAvailable, denialReason: diskObjectDenialReason } =
+  const { available: diskObjectsAvailable, denialMessage: diskObjectDenialMessage } =
     useDiskObjectCapability();
   const [imageError, setImageError] = useState(false);
   const imageCacheVersion = useContext(ImageCacheContext);
@@ -114,7 +114,7 @@ const ExpandableItemCard: React.FC<ExpandableItemCardProps> = ({
   const showImage = !!imageId && availableImages.has(imageService, imageId) && !imageError;
   const isUnknownGame = isUnresolvedDepot === true;
   const actionTooltip = !diskObjectsAvailable
-    ? (diskObjectDenialReason ?? t('management.capability.diskObjectsUnavailable'))
+    ? diskObjectDenialMessage
     : diskActionBlocked
       ? t('initialization.permissionsCheck.hasErrors')
       : !nginxReopenAvailable

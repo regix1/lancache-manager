@@ -453,11 +453,10 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
                 variant="filled"
                 color="primary"
                 onClick={handleSubmit}
+                loading={loading || isSubmitting}
                 disabled={
                   awaitingChallenge ||
                   state.canAuthenticate === false ||
-                  loading ||
-                  isSubmitting ||
                   (!needsTwoFactor && !needsEmailCode && (!username.trim() || !password.trim())) ||
                   (useManualCode && !twoFactorCode.trim())
                 }

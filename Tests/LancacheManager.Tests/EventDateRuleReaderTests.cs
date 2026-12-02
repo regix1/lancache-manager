@@ -39,7 +39,7 @@ public sealed class EventDateRuleReaderTests
     {
         await using var database = await SeedAsync();
 
-        var batch = await BatchOver(database).GetBatchAsync(null, null, EventId, "UTC", false, CancellationToken.None);
+        var batch = await BatchOver(database).GetBatchAsync(null, null, EventId, "UTC", false, includeClientNicknames: true,CancellationToken.None);
 
         var totals = Assert.IsType<DownloadTotals>(batch.DownloadTotals);
         Assert.Equal(3, totals.Count);

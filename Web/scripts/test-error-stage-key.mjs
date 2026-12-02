@@ -1139,6 +1139,7 @@ test('a Status Check failure box follows a language switch, reason included', as
       setStatus: () => undefined,
       setIsRunning: () => undefined,
       setProgress: () => undefined,
+      clearCancel: () => undefined,
       currentOperationRef: { current: null },
       lastFinishedOperationRef: { current: null },
       finishedOperationIdsRef: { current: new Set() },
@@ -1218,7 +1219,8 @@ test('a Run that another sweep refuses or outruns never shows a failure or a spi
       setRunError: (value) => calls.runError.push(value),
       setIsRunning: (value) => calls.isRunning.push(value),
       setStatus: (value) => calls.status.push(value),
-      setProgress: () => undefined
+      setProgress: () => undefined,
+      clearCancel: () => undefined
     };
     const handlers = new Map();
     bindLifted(liftHookCallback(statusCheckPath, 'useEffect', 'handleComplete'), {

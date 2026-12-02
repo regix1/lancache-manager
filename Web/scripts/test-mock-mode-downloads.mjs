@@ -20,12 +20,14 @@ import {
  *     picks the generator over `ApiService` is the one that ships;
  *   - `MockDataService.generateMockRetroData`, imported and asked the same queries the Downloads
  *     controls build, so a control that stopped changing the answer fails here.
- *   - the three places in `DownloadsTab` that still hold an `ApiService` call of their own: the
- *     eviction-settings read, the sessions of an expanded group, and the export button.
+ *   - the eviction-settings read of `useEvictionMode`, which `DownloadsTab` reads the mode through;
+ *   - the two places in `DownloadsTab` that still hold an `ApiService` call of their own: the
+ *     sessions of an expanded group and the export button.
  */
 
 const RETRO_HOOK = 'src/components/features/downloads/useRetroDownloads.ts';
 const DOWNLOADS_TAB = 'src/components/features/downloads/DownloadsTab.tsx';
+const EVICTION_MODE_HOOK = 'src/hooks/useEvictionMode.ts';
 
 // The mock generator reads SERVICES only from the paths that build the dashboard's rows, never
 // from the retro path under test. The real module cannot be imported here because it reads
@@ -216,20 +218,32 @@ test('mock mode opens a group from the row already on the page and asks the serv
   assert.equal(cleanup, undefined, 'no request started, so there is nothing to abort');
 });
 
-test('mock mode keeps the stored evicted-data mode and asks the server for nothing', () => {
-  const cleanup = bindLifted(
-    liftHookCallback(DOWNLOADS_TAB, 'useEffect', 'ApiService.getEvictionSettings'),
-    {
-      mockMode: true,
-      ApiService: {
-        getEvictionSettings: () => {
-          throw new Error('mock mode must not reach ApiService.getEvictionSettings');
-        }
+test('mock mode keeps the stored evicted-data mode and asks the server for nothing', async () => {
+  findSoleNode(
+    parseSource(DOWNLOADS_TAB),
+    'useEvictionMode call',
+    (node) =>
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'useEvictionMode'
+  );
+  const loading = [];
+  const errors = [];
+  await bindLifted(liftHookCallback(EVICTION_MODE_HOOK, 'useCallback', 'getEvictionSettings'), {
+    mockMode: true,
+    requestRef: { current: 0 },
+    setMode: () => assert.fail('mock mode has no server mode to show over the stored one'),
+    setLoading: (value) => loading.push(value),
+    setError: (value) => errors.push(value),
+    ApiService: {
+      getEvictionSettings: () => {
+        throw new Error('mock mode must not reach ApiService.getEvictionSettings');
       }
     }
-  )();
+  })();
 
-  assert.equal(cleanup, undefined, 'no request started, so there is nothing to abort');
+  assert.deepEqual(loading, [false]);
+  assert.deepEqual(errors, [null]);
 });
 
 test('mock mode exports the sessions already on the page and asks the server for nothing', async () => {

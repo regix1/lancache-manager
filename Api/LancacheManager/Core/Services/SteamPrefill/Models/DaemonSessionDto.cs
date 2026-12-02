@@ -115,7 +115,7 @@ public class DaemonSessionDto
             DaemonInstanceId = session.Capabilities?.DaemonInstanceId,
             Features = capabilities?.Features?.ToArray() ?? [],
             MaxConcurrentRuns = capabilities?.MaxConcurrentRuns,
-            ActiveRunCount = session.Runs.Values.Count(run => run.TerminalCompletedFlag != 2),
+            ActiveRunCount = session.Runs.Values.Count(run => run.IsActive),
             Recovering = session.Recovering,
             UserId = session.UserId,
             ContainerName = session.ContainerName,

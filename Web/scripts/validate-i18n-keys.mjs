@@ -58,6 +58,7 @@ import { readFileSync, readdirSync, existsSync } from 'fs';
 import { join, resolve, dirname, relative, sep } from 'path';
 import { fileURLToPath } from 'url';
 import ts from 'typescript';
+import { isTranslationCall, unwrap } from './source-contracts.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = resolve(__dirname, '..');
@@ -227,22 +228,6 @@ function resolveImport(specifier, fromFile) {
   }
   const candidates = [`${base}.ts`, `${base}.tsx`, join(base, 'index.ts'), join(base, 'index.tsx')];
   return candidates.find((candidate) => existsSync(candidate));
-}
-
-/** Strip the wrappers that sit between a declaration and its value. */
-function unwrap(node) {
-  let current = node;
-  while (
-    current &&
-    (ts.isParenthesizedExpression(current) ||
-      ts.isAsExpression(current) ||
-      ts.isSatisfiesExpression(current) ||
-      ts.isNonNullExpression(current) ||
-      ts.isTypeAssertionExpression(current))
-  ) {
-    current = current.expression;
-  }
-  return current;
 }
 
 function literalText(node) {
@@ -551,18 +536,6 @@ function keysFrom(expression, seen = new Set(), depth = 0) {
   }
 
   return UNRESOLVED;
-}
-
-/** Is this call t(...), i18n.t(...) or i18next.t(...)? */
-function isTranslationCall(node) {
-  const callee = node.expression;
-  if (ts.isIdentifier(callee)) return callee.text === 't';
-  if (ts.isPropertyAccessExpression(callee) && callee.name.text === 't') {
-    return (
-      ts.isIdentifier(callee.expression) && ['i18n', 'i18next'].includes(callee.expression.text)
-    );
-  }
-  return false;
 }
 
 /**

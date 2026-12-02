@@ -152,32 +152,20 @@ public sealed class StatsExclusionsUnmeasuredRunsTests : IDisposable
     }
 
     [Fact]
-    public async Task AHostModeRunListsTheCacheHostAliasOnceAsTheAddressAPrefillRuleCanMatch()
+    public async Task TheReadSendsNoRunAddressListAndKeepsTheUnmeasuredServicesAndTheEarlierRunDate()
     {
         await using var database = await TestDatabase.CreateAsync();
         await SeedAsync(database,
-            Run("steam-session", Start, Start.AddHours(1), $"[\"{HostAlias}\"]", bytes: 5000),
-            Run("epic-session", Start.AddHours(2), Start.AddHours(3), $"[\"{HostAlias}\"]", bytes: 5000),
-            Run("steam-session", Start.AddDays(-1), Start.AddDays(-1).AddHours(1), null, bytes: 5000));
+            Run("steam-session", Start, Start.AddHours(1), null, bytes: 5000),
+            Run("epic-session", Start.AddHours(1), Start.AddHours(2), "[]", bytes: 5000),
+            Run("xbox-session", Start.AddHours(1), Start.AddHours(2), $"[\"{HostAlias}\"]", bytes: 5000));
 
         var response = await ExclusionsAsync(database, Cursors(PassedCursor, PassedCursor));
+        var json = JsonSerializer.Serialize(response, new JsonSerializerOptions(JsonSerializerDefaults.Web));
 
-        Assert.Contains($"\"prefillRunAddresses\":[\"{HostAlias}\"]",
-            JsonSerializer.Serialize(response, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
-    }
-
-    [Fact]
-    public async Task ABridgeModeRunListsTheDockerGatewayAsTheAddressAPrefillRuleCanMatch()
-    {
-        await using var database = await TestDatabase.CreateAsync();
-        await SeedAsync(database,
-            Run("xbox-session", Start, Start.AddHours(1), $"[\"{CacheGateway}\"]", bytes: 5000),
-            Run("epic-session", Start.AddHours(2), Start.AddHours(3), "[]", bytes: 5000));
-
-        var response = await ExclusionsAsync(database, Cursors(PassedCursor, PassedCursor));
-
-        Assert.Contains($"\"prefillRunAddresses\":[\"{CacheGateway}\"]",
-            JsonSerializer.Serialize(response, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        Assert.DoesNotContain("\"prefillRunAddresses\"", json);
+        Assert.Contains("\"unmeasuredPrefillPlatforms\":[\"Epic\"]", json);
+        Assert.Contains("\"lastRunBeforeAddressesUtc\":\"2026-10-01T12:00:00Z\"", json);
     }
 
     private static Dictionary<string, DateTime?> Cursors(DateTime? alpha, DateTime? beta)

@@ -66,17 +66,20 @@
   grid-auto-columns: minmax(0, 1fr);
   padding-bottom: 0.75rem;
   margin-bottom: 0.75rem;
-  border-bottom: 1px solid var(--theme-border-secondary);
 }
 
-/* Bottom-of-card variant: divider above, pinned to the card bottom (the
+/* The strip's column count follows its card's width, not the window's: a half-width card on a
+   tablet or a two-column desktop is as narrow as a phone card. */
+.widget-card:has(> .dash-readout) {
+  container-type: inline-size;
+}
+
+/* Bottom-of-card variant: set off by space, pinned to the card bottom (the
    widget cards are flex columns, so auto margin absorbs any stretch slack) */
 .dash-readout--footer {
-  border-bottom: none;
-  border-top: 1px solid var(--theme-border-secondary);
   padding-bottom: 0;
-  /* Roomier than the header variant: values sit against the border with no
-     label above them, so they need the extra air to not read crunched */
+  /* Roomier than the header variant: values have no label above them, so they
+     need the extra air to stand apart from the content over them */
   padding-top: 1.25rem;
   margin-bottom: 0;
   /* auto pins the strip to the card bottom in stretched cards (Cache Growth) */
@@ -91,10 +94,6 @@
 .dash-readout-item:first-child {
   /* Flush with the card's content edge so readouts align with headers/wells */
   padding-left: 0;
-}
-
-.dash-readout-item + .dash-readout-item {
-  border-left: 1px solid var(--theme-border-secondary);
 }
 
 .dash-readout-value {
@@ -138,14 +137,9 @@
   color: var(--theme-text-accent);
 }
 
-/* Still showing the figure the last answer carried while a new one is on its way. Muted instead of
-   tiered, so a number that no longer describes the current selection cannot read as its verdict. */
-.dash-readout-value.is-stale {
-  color: var(--theme-text-muted);
-}
-
-/* 2-up strip on phones: divider only between the columns */
-@media (max-width: 639.98px) {
+/* 2-up strip in a narrow card, the columns set apart by space. Four columns need about 500px for
+   the longest English label ("CURRENT HOUR") at its letter spacing, plus room for other fonts. */
+@container (max-width: 33.24rem) {
   .dash-readout {
     grid-auto-flow: row;
     grid-auto-columns: unset;
@@ -157,16 +151,8 @@
     padding: 0 0.75rem;
   }
 
-  .dash-readout-item + .dash-readout-item {
-    border-left: none;
-  }
-
   .dash-readout-item:nth-child(odd) {
     padding-left: 0.15rem;
-  }
-
-  .dash-readout-item:nth-child(even) {
-    border-left: 1px solid var(--theme-border-secondary);
   }
 
   /* An odd number of readings leaves the last one alone in the left column with a hole beside it,
@@ -204,6 +190,18 @@
    the readout beside it sideways every time the reader switches view. */
 .peak-usage-metric-select {
   min-width: 9.5rem;
+}
+
+/* A phone card has no room for the readout and the 9.5rem picker side by side: the readout would
+   break word by word. There it takes its own line and the picker wraps under it. */
+@media (max-width: 639.98px) {
+  .peak-usage-period-row {
+    flex-wrap: wrap;
+  }
+
+  .peak-usage-summary {
+    flex: 1 0 100%;
+  }
 }
 
 /* 12-hour: AM/PM on Y, shared clock-face X. 24-hour: no AM/PM; each row has its own hour axis. */
@@ -581,7 +579,6 @@
   display: flex;
   gap: 0.75rem;
   padding-top: 0.75rem;
-  border-top: 1px solid var(--theme-border-primary);
 }
 
 .peak-usage-skeleton-legend-item {
@@ -732,6 +729,25 @@
   flex-shrink: 0;
 }
 
+/* Phones: the title's help button takes taps across 44px, reaching 10px under its 24px row, so
+   the tabs sit 12px under the title on both tabs and keep clear of it. */
+@media (max-width: 639.98px) {
+  /* Compare's metric switch (two rows) and event picker wrap onto rows of their own on a phone, so
+     its card is the taller one (721px against about 597px for Bandwidth). Both tabs start at that
+     height, the chart well taking the spare room, so the page below does not move on a tab switch. */
+  .line-trend-card {
+    min-height: 45.0625rem;
+  }
+
+  .line-trend-header {
+    gap: 0.75rem;
+  }
+
+  .line-trend-card > .line-trend-controls {
+    margin-top: 0.75rem;
+  }
+}
+
 .line-trend-heading {
   display: flex;
   align-items: center;
@@ -774,6 +790,29 @@
   .line-trend-controls .segmented-control-container > * {
     flex: 1 1 0;
   }
+
+  /* Compare's three metrics need about 310px in one row even at the segments' least side room, more
+     than a phone card holds, so they take two rows: two halves, then the last one across. Each
+     segment is its own 44px target; the shared 44px overlay from forms.css would reach into the
+     other row. Scoped under the card so it outranks the phone's fixed 44px track there. */
+  .line-trend-card .line-trend-actions > .segmented-control-container {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    flex-basis: 100%;
+    height: auto;
+  }
+
+  .line-trend-card .line-trend-actions .segmented-control-button {
+    min-height: 2.75rem;
+  }
+
+  .line-trend-card .line-trend-actions .segmented-control-button::before {
+    content: none;
+  }
+
+  .line-trend-card .line-trend-actions .segmented-control-button:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
 }
 
 .line-trend-legend {
@@ -781,7 +820,9 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
-  gap: 0.5rem 0.875rem;
+  /* Rows sit 44px apart, so a wrapped row's 44px tap areas meet the row above's without
+     overlapping (24px items plus 20px). */
+  gap: 1.25rem 0.875rem;
   padding: 0.5rem 1rem 1rem;
   flex-shrink: 0;
 }
@@ -834,16 +875,16 @@
   cursor: grab;
 }
 
-/* The swatch and label together are only ~14px tall, which is below any touch
-   target minimum. The padding and min-height give the button a real hit area;
-   the legend's own row gap absorbs the extra height without moving the chart. */
+/* The label's line box is about 18px tall. The padding and min-height make a 24px button that the
+   legend's row gap absorbs without moving the chart; the 44px touch target comes from
+   .pointer-target-44 on the button, which leaves this box its size. */
 .line-trend-legend-item {
   display: flex;
   align-items: center;
   gap: 0.375rem;
   min-height: 1.5rem;
   margin: 0;
-  padding: 0.25rem 0.125rem;
+  padding: 0.125rem;
   border: 0;
   background: transparent;
   cursor: pointer;
@@ -885,16 +926,15 @@
 /* Series names come from user data. Compared events are named things like
    route-access-16a7f4b0397d4091b005578d1721bd43, and eight of those at full length wrapped
    into two rows that outweighed the chart they label. The cap keeps one legend row per
-   series; the tooltip on the button carries the whole name. */
+   series; the tooltip on the button carries the whole name. The clip that draws the ellipsis also
+   cuts at the line box, so the line is tall enough for ascenders and descenders ("Open House"). */
 .line-trend-legend-label {
   display: block;
   max-width: 14ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  line-height: 1;
-  text-box-trim: trim-both;
-  text-box-edge: cap alphabetic;
+  line-height: 1.3;
 }
 
 @media (min-width: 1024px) {
@@ -1105,15 +1145,16 @@
 }
 
 /* Top Clients table — lives inside a .dash-well: in-well header row with a
-   hairline under it, hairline dividers between body rows, flush hover fill.
-   Same divided-list language as the Recent Downloads panel and mgmt-list. */
+   hairline under it, body rows set apart by their padding, flush hover fill. */
 .top-clients-table {
   border-collapse: separate;
   border-spacing: 0;
   width: 100%;
 }
 
-.top-clients-table th {
+/* The in-well header row, shared with the Service Analytics list header. */
+.top-clients-table th,
+.analytics-list-header {
   padding: 0.55rem 0.75rem;
   font-size: var(--font-size-xs);
   font-weight: 700;
@@ -1121,6 +1162,9 @@
   text-transform: uppercase;
   letter-spacing: 0.1em;
   border-bottom: 1px solid var(--theme-border-secondary);
+}
+
+.top-clients-table th {
   white-space: nowrap;
 }
 
@@ -1134,21 +1178,8 @@
   padding: 0.6rem 0.75rem;
 }
 
-/* Well-nested table (inside .dash-well at --theme-bg-tertiary): opaque hairline
-   dividers + opaque hover. A translucent zebra tint would composite back to the
-   well tone and read as invisible, so dividers are the correct treatment here
-   (zebra is reserved for card-toned tables). */
-.top-clients-table tbody tr + tr > td {
-  border-top: 1px solid var(--theme-border-secondary);
-}
-
-.top-clients-table tbody tr > td {
-  transition: background-color 0.15s ease;
-}
-
-.top-clients-table tbody tr:hover > td {
-  background-color: var(--theme-bg-hover);
-}
+/* Well-nested table (inside .dash-well at --theme-bg-tertiary): rows are set
+   apart by their padding. A row opens nothing, so it has no hover. */
 
 /* The title owns the first line and the picker spans the second, the same shape the Downloads
    panel header uses. The range chip sits beside the title now, so there is nothing left on the
@@ -1163,7 +1194,7 @@
 }
 
 /* ===== CARD FOOTER =====
-   One strip on the floor of every dashboard card, ruled off from the content above it. The note
+   One strip on the floor of every dashboard card, set off by space from the content above it. The note
    reads from the left edge and the range chip anchors the right, so a card with only a note and a
    card with only a chip still land on the same baseline as the ones beside them. The chip used to
    sit on the title line, where it took the width the title needed and pushed it onto a second row
@@ -1177,7 +1208,6 @@
   min-height: 1.75rem;
   margin-top: auto;
   padding-top: 0.625rem;
-  border-top: 1px solid var(--theme-border-secondary);
 }
 
 /* A panel's own padding is roomier than a stat card's, so the chips need more air under the rule
@@ -1210,10 +1240,9 @@
   margin-left: auto;
 }
 
-/* After a readout strip the rule is already drawn by the strip, so this row joins it rather than
-   ruling the card off a second time for one chip. */
+/* After a readout strip the strip already ends the card, so this row joins it rather than adding a
+   second gap for one chip. */
 .dash-range-footer--seamless {
-  border-top: none;
   margin-top: 0;
   padding-top: 0.5rem;
 }

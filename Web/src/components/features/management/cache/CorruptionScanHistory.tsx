@@ -6,7 +6,7 @@ import ApiService from '@services/api.service';
 import { type AuthMode } from '@services/auth.service';
 import { useErrorHandler, useNotifySuccess } from '@/hooks/useErrorHandler';
 import { useFormattedDateTime } from '@/hooks/useFormattedDateTime';
-import { getServiceDisplayName } from '@utils/serviceDisplayName';
+import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { getErrorMessage } from '@utils/error';
 import { formatCount } from '@utils/formatters';
 import { AccordionSection } from '@components/ui/AccordionSection';
@@ -187,13 +187,14 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
   const [deletingScanId, setDeletingScanId] = useState<string | null>(null);
 
   const loadHistory = useCallback(async () => {
+    const seq = ++listRequestSeqRef.current;
     // Mock mode has no scan history behind it, and deleting one is already blocked there.
     if (mockMode) {
       setEntries([]);
+      setListError(null);
       setListLoading(false);
       return;
     }
-    const seq = ++listRequestSeqRef.current;
     // A failure on screen stays until this read answers, so its Retry keeps the box.
     setListLoading(true);
     try {
@@ -286,7 +287,7 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
         setDetailErrorServices((current) => ({ ...current, [service]: getErrorMessage(error) }));
         notifyError(
           t('management.corruption.errors.loadDetails', {
-            service: getServiceDisplayName(service)
+            service: formatServiceLabel(service)
           }),
           error,
           { silent: true, logLabel: '[CorruptionScanHistory] Failed to load history details' }
@@ -343,7 +344,7 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
       {groupEntries.length === 0 ? (
         <p className="mgmt-scanmeta">{t('management.corruption.history.methodEmpty')}</p>
       ) : (
-        <div className="mgmt-list divided-list">
+        <div className="mgmt-list">
           {groupEntries.map((entry) => (
             <HistoryRow
               key={entry.scanId}
@@ -393,7 +394,7 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
           {listLoading && entries === null && !listError ? (
             <div role="status" aria-live="polite" aria-busy="true">
               <span className="sr-only">{t('management.corruption.history.loading')}</span>
-              <div className="mgmt-list divided-list" aria-hidden="true">
+              <div className="mgmt-list" aria-hidden="true">
                 {Array.from({ length: 4 }).map((_, i) => (
                   <div key={i} className="mgmt-row flex-wrap">
                     <div className="mgmt-row__body">
@@ -444,7 +445,7 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
                 subtitle={t('management.corruption.history.zeroResultSubtitle')}
               />
             ) : (
-              <div className="mgmt-list divided-list">
+              <div className="mgmt-list">
                 {viewProjection.rows.map(({ service, count }) => {
                   const isDetailExpanded = expandedDetailService === service;
                   return (
@@ -452,7 +453,7 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
                       <div className="mgmt-row flex-wrap">
                         <div className="mgmt-row__body">
                           <p className="mgmt-row__title mgmt-row__title--service truncate">
-                            {getServiceDisplayName(service)}
+                            {formatServiceLabel(service)}
                           </p>
                         </div>
                         <div className="mgmt-row__actions mgmt-corruption-actions flex-wrap justify-end">
@@ -472,10 +473,10 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
                             aria-label={
                               isDetailExpanded
                                 ? t('management.corruption.collapseDetails', {
-                                    service: getServiceDisplayName(service)
+                                    service: formatServiceLabel(service)
                                   })
                                 : t('management.corruption.expandDetails', {
-                                    service: getServiceDisplayName(service)
+                                    service: formatServiceLabel(service)
                                   })
                             }
                             aria-expanded={isDetailExpanded}
@@ -494,7 +495,7 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
                         {detailErrorServices[service] !== undefined ? (
                           <ErrorBlock
                             title={t('management.corruption.errors.loadDetails', {
-                              service: getServiceDisplayName(service)
+                              service: formatServiceLabel(service)
                             })}
                             message={detailErrorServices[service]}
                             retryLabel={t('common.retry')}

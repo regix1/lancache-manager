@@ -326,11 +326,17 @@ const TimeFilter: React.FC<TimeFilterProps> = ({ iconOnly = false }) => {
                 }}
               >
                 {/* Title */}
-                <div className="px-3 py-2 text-sm font-medium border-b text-[var(--theme-text-secondary)] border-[var(--theme-border-primary)] bg-[var(--theme-bg-secondary)]">
+                <div className="px-3 py-2 text-sm font-medium text-[var(--theme-text-secondary)] bg-[var(--theme-bg-secondary)]">
                   {t('common.timeFilter.title')}
                 </div>
 
-                <CustomScrollbar maxHeight="min(70vh, 32rem)" variant="float" radius="none">
+                {/* While the hook cuts the menu to its room, the whole menu scrolls, so the list
+                    drops its own cap and there is one scroll, not one inside another. */}
+                <CustomScrollbar
+                  maxHeight={position.availableHeight !== undefined ? 'none' : 'min(70vh, 32rem)'}
+                  variant="float"
+                  radius="none"
+                >
                   {/* Time Range Options */}
                   <div>
                     {timeOptions.map((option) => {
@@ -389,7 +395,7 @@ const TimeFilter: React.FC<TimeFilterProps> = ({ iconOnly = false }) => {
                       on its own selection state so it never gets trapped behind an empty list. */}
                   {(sortedEvents.length > 0 || selectedEventIds.length > 0) && (
                     <>
-                      <div className="px-3 py-2 text-xs font-medium border-t mt-1 mb-1 flex items-center justify-between text-[var(--theme-text-muted)] border-[var(--theme-border-primary)] bg-[var(--theme-bg-tertiary)]">
+                      <div className="px-3 py-2 text-xs font-medium mt-1 mb-1 flex items-center justify-between text-[var(--theme-text-muted)] bg-[var(--theme-bg-tertiary)]">
                         <div className="flex items-center gap-2">
                           <span>{t('common.timeFilter.filterByEvents')}</span>
                           {sortedEvents.length > eventsPerPage && (
@@ -509,7 +515,7 @@ const TimeFilter: React.FC<TimeFilterProps> = ({ iconOnly = false }) => {
                 </CustomScrollbar>
 
                 {/* Footer Note */}
-                <div className="px-3 py-2.5 text-xs border-t flex items-start gap-2 text-[var(--theme-text-secondary)] border-[var(--theme-border-primary)] bg-[var(--theme-bg-tertiary)]">
+                <div className="px-3 py-2.5 text-xs flex items-start gap-2 text-[var(--theme-text-secondary)] bg-[var(--theme-bg-tertiary)]">
                   <Info className="flex-shrink-0 mt-0.5 text-[var(--theme-warning)]" size={14} />
                   <span className="leading-relaxed">
                     {sortedEvents.length > 0

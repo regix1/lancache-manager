@@ -4,7 +4,6 @@ import {
   DESK,
   DESK_ADDRESS,
   DESK_ID,
-  MODES,
   NOT_COUNTED,
   group,
   mountClients,
@@ -12,55 +11,60 @@ import {
 } from './clients-page.mjs';
 
 /**
- * A prefill download is marked only at an address one of its runs was recorded under, so a
- * nickname's prefill rule on other addresses hides nothing, and its pane says the rule matches
- * nothing yet. The Clients list beside that pane has to agree: the row's word must not read as the
- * rule in force, and the Not counted filter must not list the client, while the same rule on an
- * address a run was recorded under keeps both.
- *
- * Runs are recorded under the cache host's alias in host mode and under the Docker gateway in
- * bridge mode, so both are checked. The shipped page is drawn on the shared Clients renderer.
+ * Prefill traffic is one setting for every address, shown on the list's pinned Prefill traffic
+ * row, so a client's row speaks only for its all-traffic rule. The pinned row reads the one
+ * setting: Count with no prefill rule stored, else that rule's mode. A client with no all-traffic
+ * rule shows no word and is not under Not counted, whatever the prefill setting is, also when a
+ * prefill rule is stored on the client's own address. The shipped
+ * page is drawn on the shared Clients renderer.
  */
 
+const PREFILL_TRAFFIC = 'management.sections.clients.list.prefillTraffic';
+
 /**
- * The list drawn for one nickname holding `address` with a saved prefill-only Hide rule on it,
- * while prefill runs were recorded only under `runAddress`: the row's word, and whether the Not
- * counted filter lists the nickname.
+ * The list drawn for one nickname with `rules` saved: the pinned Prefill traffic row's value, the
+ * nickname row's word, and whether the Not counted filter lists the nickname.
  */
-const listFor = async (address, runAddress) => {
-  const page = mountClients({
-    groups: [group(DESK_ID, DESK, [address])],
-    rules: [rule(address, 'hide', 'prefill')],
-    prefillRunAddresses: [runAddress]
-  });
+const listFor = async (rules) => {
+  const page = mountClients({ groups: [group(DESK_ID, DESK, [DESK_ADDRESS])], rules });
   await page.settle();
+  const prefill = page
+    .of(page.stubFor('ListRow'))
+    .find((entry) => entry.props.title === PREFILL_TRAFFIC).props.trailing;
   const word = page.groupRow(DESK_ID).trailing;
   page.notCountedFilter().props.onChange(NOT_COUNTED);
   await page.settle();
-  const notCounted = page.groupRows(DESK_ID).length > 0;
-  return { word, notCounted };
+  return { prefill, word, notCounted: page.groupRows(DESK_ID).length > 0 };
 };
 
-test("a nickname's prefill rule on an address no run was recorded under is not listed as in force", async () => {
-  const wrong = [];
-  for (const { mode, runAddress } of MODES) {
-    const inForce = await listFor(runAddress, runAddress);
-    assert.ok(
-      inForce.word !== undefined && inForce.notCounted,
-      `${mode} mode: a prefill rule on the run's own address reads as in force and is not counted, ` +
-        'or this check cannot see the list'
-    );
-
-    const shown = await listFor(DESK_ADDRESS, runAddress);
-    if (shown.word === inForce.word)
-      wrong.push(
-        `${mode} mode: the row's word is "${shown.word}", the same as a rule a run's address makes ` +
-          'take effect, while the pane says the rule matches nothing yet'
-      );
-    if (shown.notCounted)
-      wrong.push(
-        `${mode} mode: the Not counted filter lists ${DESK}, whose prefill rule hides nothing`
-      );
+test('the Clients list words describe the one prefill setting and each client only by its all-traffic rule', async () => {
+  const cases = [
+    {
+      rules: [],
+      shown: {
+        prefill: 'management.sections.clients.modeCount',
+        word: undefined,
+        notCounted: false
+      }
+    },
+    {
+      rules: [rule('', 'hide', 'prefill'), rule(DESK_ADDRESS, 'hide', 'prefill')],
+      shown: { prefill: 'management.sections.clients.modeHide', word: undefined, notCounted: false }
+    },
+    {
+      rules: [
+        rule('', 'exclude', 'prefill'),
+        rule(DESK_ADDRESS, 'exclude', 'prefill'),
+        rule(DESK_ADDRESS, 'hide')
+      ],
+      shown: {
+        prefill: 'management.sections.clients.modeExclude',
+        word: 'management.sections.clients.modeHide',
+        notCounted: true
+      }
+    }
+  ];
+  for (const { rules, shown } of cases) {
+    assert.deepEqual(await listFor(rules), shown, `the list for ${JSON.stringify(rules)}`);
   }
-  assert.deepEqual(wrong, [], 'the Clients list agrees with the pane about a rule with no run');
 });

@@ -7,17 +7,15 @@ import Badge from '@components/ui/Badge';
 import { ChevronDown, ExternalLink } from 'lucide-react';
 import { formatBytes, formatCount, formatPercent, formatRelativeTime } from '@utils/formatters';
 import { getServiceBadgeStyles } from '@utils/serviceColors';
-import { getServiceDisplayName, getServiceFilterKey } from '@utils/serviceDisplayName';
+import {
+  formatServiceLabel,
+  getServiceFilterKey,
+  isBlizzardService
+} from '@utils/serviceDisplayName';
 import BadgesRow from './BadgesRow';
 import { DownloadTimestamp } from './DownloadTimestamp';
-import { SteamIcon } from '@components/ui/SteamIcon';
-import { WsusIcon } from '@components/ui/WsusIcon';
-import { RiotIcon } from '@components/ui/RiotIcon';
-import { EpicIcon } from '@components/ui/EpicIcon';
-import { EAIcon } from '@components/ui/EAIcon';
-import { BlizzardIcon } from '@components/ui/BlizzardIcon';
-import { XboxIcon } from '@components/ui/XboxIcon';
-import { UnknownServiceIcon } from '@components/ui/UnknownServiceIcon';
+import { ServiceIcon } from '@components/common/ServiceIcon';
+import { HitBar } from '@components/common/HitBar';
 import { CollapsibleRegion } from '@components/ui/CollapsibleRegion';
 import { Tooltip } from '@components/ui/Tooltip';
 import { GameImage } from '@components/common/GameImage';
@@ -199,8 +197,7 @@ const GroupCard: React.FC<GroupCardProps> = ({
   const isRiot = serviceLower === 'riot' || serviceLower === 'riotgames';
   const isEpic = serviceLower === 'epic' || serviceLower === 'epicgames';
   const isEA = serviceLower === 'origin' || serviceLower === 'ea';
-  const isBlizzard =
-    serviceLower === 'blizzard' || serviceLower === 'battle.net' || serviceLower === 'battlenet';
+  const isBlizzard = isBlizzardService(serviceLower);
   const isXbox = getServiceFilterKey(serviceLower) === 'xbox';
   const isOtherService =
     !isSteam && !isWsus && !isRiot && !isEpic && !isEA && !isBlizzard && !isXbox;
@@ -278,32 +275,7 @@ const GroupCard: React.FC<GroupCardProps> = ({
     } else {
       bannerContent = (
         <div className="download-banner-placeholder">
-          {isSteam ? (
-            <SteamIcon
-              size={placeholderIconSize}
-              className="opacity-75 text-[var(--theme-steam)]"
-            />
-          ) : isWsus ? (
-            <WsusIcon size={placeholderIconSize} className="opacity-75 text-[var(--theme-wsus)]" />
-          ) : isRiot ? (
-            <RiotIcon size={placeholderIconSize} className="opacity-75 text-[var(--theme-riot)]" />
-          ) : isEpic ? (
-            <EpicIcon size={placeholderIconSize} className="opacity-75 text-[var(--theme-epic)]" />
-          ) : isEA ? (
-            <EAIcon size={placeholderIconSize} className="opacity-75 text-[var(--theme-origin)]" />
-          ) : isBlizzard ? (
-            <BlizzardIcon
-              size={placeholderIconSize}
-              className="opacity-75 text-[var(--theme-blizzard)]"
-            />
-          ) : isXbox ? (
-            <XboxIcon size={placeholderIconSize} className="opacity-75 text-[var(--theme-xbox)]" />
-          ) : (
-            <UnknownServiceIcon
-              size={placeholderIconSize + 12}
-              className="opacity-75 text-[var(--theme-text-secondary)]"
-            />
-          )}
+          <ServiceIcon service={group.service} size={placeholderIconSize} />
         </div>
       );
     }
@@ -348,18 +320,6 @@ const GroupCard: React.FC<GroupCardProps> = ({
               {t('downloads.tab.normal.stats.downloaded')}
             </span>
           </div>
-          {showCacheHitBar && (
-            <div className="dl-stat">
-              <span
-                className={`dl-stat-value${hitPercent > 0 ? ' cache-hit' : ' dl-stat-value-muted'}`}
-              >
-                {hitPercent > 0 ? formatPercent(hitPercent) : '—'}
-              </span>
-              <span className="dl-stat-label caps-label">
-                {t('downloads.tab.normal.stats.cacheHit')}
-              </span>
-            </div>
-          )}
           {diskSizeBytes ? (
             <div className="dl-stat">
               <span className="dl-stat-value">{formatBytes(diskSizeBytes)}</span>
@@ -378,11 +338,7 @@ const GroupCard: React.FC<GroupCardProps> = ({
           </div>
         </div>
 
-        {showCacheHitBar && (
-          <div className="dl-card-cache-bar">
-            <div className="dl-card-cache-bar-fill" style={{ width: `${hitPercent}%` }} />
-          </div>
-        )}
+        {showCacheHitBar && <HitBar hitPercent={hitPercent} label={formatPercent(hitPercent)} />}
       </div>
     </>
   );
@@ -406,7 +362,7 @@ const GroupCard: React.FC<GroupCardProps> = ({
       <CollapsibleRegion
         open={isExpanded}
         onExitComplete={() => onItemExit(group.id)}
-        contentClassName="border-t border-[var(--theme-primary)] bg-[var(--theme-card-bg)] px-4 pb-4 pt-4 sm:px-6 sm:pb-6 sm:pt-5"
+        contentClassName="bg-[var(--theme-card-bg)] px-4 pb-4 pt-4 sm:px-6 sm:pb-6 sm:pt-5"
       >
         <div
           inert={!isExpanded}
@@ -455,7 +411,7 @@ const GroupCard: React.FC<GroupCardProps> = ({
                         style={{ width: `${hitPercent}%` }}
                       />
                     </div>
-                    <div className="flex items-baseline justify-between pt-2 border-t border-[var(--theme-border-secondary)]">
+                    <div className="flex items-baseline justify-between">
                       <span className="text-xs text-[var(--theme-text-muted)]">
                         {t('downloads.tab.normal.stats.cacheSaved')}
                       </span>
@@ -479,7 +435,7 @@ const GroupCard: React.FC<GroupCardProps> = ({
                           {formatBytes(diskSizeBytes)}
                         </span>
                       </div>
-                      <div className="flex items-baseline justify-between pt-2 border-t border-[var(--theme-border-secondary)]">
+                      <div className="flex items-baseline justify-between">
                         <span className="text-xs text-[var(--theme-text-muted)]">
                           {t('downloads.tab.normal.stats.cacheFiles')}
                         </span>
@@ -544,7 +500,7 @@ const GroupCard: React.FC<GroupCardProps> = ({
                         {group.clientsSet.size}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between pt-2 border-t border-[var(--theme-border-secondary)]">
+                    <div className="flex items-center justify-between">
                       <span className="text-xs text-[var(--theme-text-muted)]">
                         {t('downloads.tab.normal.stats.lastActivity')}
                       </span>
@@ -568,72 +524,57 @@ const GroupCard: React.FC<GroupCardProps> = ({
                 <span>{t('common.loading')}</span>
               </div>
             ) : group.downloads.length > 0 ? (
-              (() => {
-                const excludedSessions = Math.max(0, group.downloads.length - group.count);
+              <div className="mt-2">
+                <div className="flex items-center justify-between mb-3">
+                  <h4 className="text-sm font-bold text-[var(--theme-text-primary)] uppercase tracking-wider opacity-80">
+                    {t('downloads.tab.normal.sessions.title')}
+                  </h4>
+                  {totalPages > 1 && (
+                    <span className="text-xs font-mono text-[var(--theme-text-muted)]">
+                      {currentPage} / {totalPages}
+                    </span>
+                  )}
+                </div>
 
-                return (
-                  <div className="mt-2">
-                    <div className="flex items-center justify-between mb-3">
-                      <h4 className="text-sm font-bold text-[var(--theme-text-primary)] uppercase tracking-wider opacity-80">
-                        {t('downloads.tab.normal.sessions.title')}
-                      </h4>
-                      <div className="flex items-center gap-3">
-                        {excludedSessions > 0 && (
-                          <span className="text-xs text-[var(--theme-text-muted)] italic">
-                            {t('downloads.tab.normal.sessions.excluded', {
-                              count: excludedSessions
-                            })}
-                          </span>
-                        )}
-                        {totalPages > 1 && (
-                          <span className="text-xs font-mono text-[var(--theme-text-muted)]">
-                            {currentPage} / {totalPages}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Filter bar - only shown for groups with more than 10 downloads */}
-                    {group.downloads.length > 10 && (
-                      <div className="mb-4">
-                        <SessionFilterBar
-                          filters={filters}
-                          updateFilter={updateFilter}
-                          resetFilters={resetFilters}
-                          uniqueIps={uniqueIps}
-                          totalCount={totalCount}
-                          filteredCount={filteredCount}
-                          hasActiveFilters={hasActiveFilters}
-                        />
-                      </div>
-                    )}
-
-                    <IpDownloadGroup
-                      ipGroups={ipGroups}
-                      itemsPerPage={filters.itemsPerSession}
-                      getAssociations={getAssociations}
-                      showEventBadges={showEventBadges}
-                      toggleIp={toggleIp}
-                      isIpExpanded={isIpExpanded}
-                    />
-
-                    {/* Pagination Controls */}
-                    <Pagination
-                      variant="group"
-                      showCard={false}
-                      currentPage={currentPage}
-                      totalPages={totalPages}
-                      onPageChange={handlePageChange}
-                      holdToRepeat
-                      onPointerHoldStart={handlePointerHoldStart}
-                      onPointerHoldEnd={handlePointerHoldEnd}
-                      onLostPointerCapture={stopHoldTimer}
-                      previousLabel={t('downloads.tab.normal.pagination.previous')}
-                      nextLabel={t('downloads.tab.normal.pagination.next')}
+                {/* Filter bar - only shown for groups with more than 10 downloads */}
+                {group.downloads.length > 10 && (
+                  <div className="mb-4">
+                    <SessionFilterBar
+                      filters={filters}
+                      updateFilter={updateFilter}
+                      resetFilters={resetFilters}
+                      uniqueIps={uniqueIps}
+                      totalCount={totalCount}
+                      filteredCount={filteredCount}
+                      hasActiveFilters={hasActiveFilters}
                     />
                   </div>
-                );
-              })()
+                )}
+
+                <IpDownloadGroup
+                  ipGroups={ipGroups}
+                  itemsPerPage={filters.itemsPerSession}
+                  getAssociations={getAssociations}
+                  showEventBadges={showEventBadges}
+                  toggleIp={toggleIp}
+                  isIpExpanded={isIpExpanded}
+                />
+
+                {/* Pagination Controls */}
+                <Pagination
+                  variant="group"
+                  showCard={false}
+                  currentPage={currentPage}
+                  totalPages={totalPages}
+                  onPageChange={handlePageChange}
+                  holdToRepeat
+                  onPointerHoldStart={handlePointerHoldStart}
+                  onPointerHoldEnd={handlePointerHoldEnd}
+                  onLostPointerCapture={stopHoldTimer}
+                  previousLabel={t('downloads.tab.normal.pagination.previous')}
+                  nextLabel={t('downloads.tab.normal.pagination.next')}
+                />
+              </div>
             ) : null}
           </div>
         </div>
@@ -688,8 +629,7 @@ const GridCard: React.FC<GridCardProps> = ({
   const isWsus = serviceLower === 'wsus' || serviceLower === 'windows';
   const isRiot = serviceLower === 'riot' || serviceLower === 'riotgames';
   const isEA = serviceLower === 'origin' || serviceLower === 'ea';
-  const isBlizzard =
-    serviceLower === 'blizzard' || serviceLower === 'battle.net' || serviceLower === 'battlenet';
+  const isBlizzard = isBlizzardService(serviceLower);
   const isXbox = getServiceFilterKey(serviceLower) === 'xbox';
   const isOtherService =
     !isSteam && !isWsus && !isRiot && !isEpic && !isEA && !isBlizzard && !isXbox;
@@ -746,32 +686,7 @@ const GridCard: React.FC<GridCardProps> = ({
     } else {
       bannerContent = (
         <div className="download-banner-placeholder">
-          {isSteam ? (
-            <SteamIcon
-              size={placeholderIconSize}
-              className="opacity-75 text-[var(--theme-steam)]"
-            />
-          ) : isWsus ? (
-            <WsusIcon size={placeholderIconSize} className="opacity-75 text-[var(--theme-wsus)]" />
-          ) : isRiot ? (
-            <RiotIcon size={placeholderIconSize} className="opacity-75 text-[var(--theme-riot)]" />
-          ) : isEpic ? (
-            <EpicIcon size={placeholderIconSize} className="opacity-75 text-[var(--theme-epic)]" />
-          ) : isEA ? (
-            <EAIcon size={placeholderIconSize} className="opacity-75 text-[var(--theme-origin)]" />
-          ) : isBlizzard ? (
-            <BlizzardIcon
-              size={placeholderIconSize}
-              className="opacity-75 text-[var(--theme-blizzard)]"
-            />
-          ) : isXbox ? (
-            <XboxIcon size={placeholderIconSize} className="opacity-75 text-[var(--theme-xbox)]" />
-          ) : (
-            <UnknownServiceIcon
-              size={placeholderIconSize + 12}
-              className="opacity-75 text-[var(--theme-text-secondary)]"
-            />
-          )}
+          <ServiceIcon service={group.service} size={placeholderIconSize} />
         </div>
       );
     }
@@ -811,11 +726,12 @@ const GridCard: React.FC<GridCardProps> = ({
             <span className="font-semibold text-[var(--theme-text-primary)]">
               {formatBytes(group.totalBytes)}
             </span>
-            {hitPercent > 0 ? (
-              <span className="cache-hit font-semibold">{formatPercent(hitPercent)}</span>
-            ) : (
-              <span className="text-[var(--theme-text-muted)]">0%</span>
-            )}
+            {!showCacheHitBar &&
+              (hitPercent > 0 ? (
+                <span className="cache-hit font-semibold">{formatPercent(hitPercent)}</span>
+              ) : (
+                <span className="text-[var(--theme-text-muted)]">0%</span>
+              ))}
             {group.count > 1 && (
               <span className="text-[var(--theme-text-muted)]">
                 {group.count} {t('dashboard.downloadsPanel.req')}
@@ -828,10 +744,10 @@ const GridCard: React.FC<GridCardProps> = ({
             className="text-xs text-[var(--theme-text-muted)] mt-1"
           />
 
-          {/* Cache hit bar */}
+          {/* Cache hit bar, with the hit percent the stats line leaves to it */}
           {showCacheHitBar && (
-            <div className="card-grid-item-cache-bar">
-              <div className="card-grid-item-cache-bar-fill" style={{ width: `${hitPercent}%` }} />
+            <div className="mt-2">
+              <HitBar hitPercent={hitPercent} label={formatPercent(hitPercent)} />
             </div>
           )}
 
@@ -917,8 +833,7 @@ const GridCardDrawerContent: React.FC<GridCardDrawerContentProps> = ({
   const isWsus = serviceLower === 'wsus' || serviceLower === 'windows';
   const isRiot = serviceLower === 'riot' || serviceLower === 'riotgames';
   const isEA = serviceLower === 'origin' || serviceLower === 'ea';
-  const isBlizzard =
-    serviceLower === 'blizzard' || serviceLower === 'battle.net' || serviceLower === 'battlenet';
+  const isBlizzard = isBlizzardService(serviceLower);
   const isXbox = getServiceFilterKey(serviceLower) === 'xbox';
   const isOtherService =
     !isSteam && !isWsus && !isRiot && !isEpic && !isEA && !isBlizzard && !isXbox;
@@ -983,8 +898,6 @@ const GridCardDrawerContent: React.FC<GridCardDrawerContentProps> = ({
   }
 
   // Session pagination
-  const excludedSessions = Math.max(0, group.downloads.length - group.count);
-
   const {
     currentPage,
     totalPages,
@@ -1010,7 +923,7 @@ const GridCardDrawerContent: React.FC<GridCardDrawerContentProps> = ({
       {/* Title area with service badge */}
       <div className="flex items-center gap-2 mb-4 flex-wrap">
         <span className="themed-badge" style={getServiceBadgeStyles(group.service)}>
-          {getServiceDisplayName(group.service)}
+          {formatServiceLabel(group.service)}
         </span>
         {hasMultipleDatasources && showDatasourceLabels && group.downloads[0]?.datasource && (
           <Badge variant="neutral">{group.downloads[0].datasource}</Badge>
@@ -1053,7 +966,7 @@ const GridCardDrawerContent: React.FC<GridCardDrawerContentProps> = ({
                 <span
                   className={`text-xl font-bold ${hitPercent > 0 ? 'cache-hit' : 'text-[var(--theme-text-secondary)]'}`}
                 >
-                  {hitPercent > 0 ? formatPercent(hitPercent) : '\u2014'}
+                  {hitPercent > 0 ? formatPercent(hitPercent) : '—'}
                 </span>
               </div>
               <div className="w-full bg-[var(--theme-bg-primary)] rounded-full h-1.5 overflow-hidden">
@@ -1062,7 +975,7 @@ const GridCardDrawerContent: React.FC<GridCardDrawerContentProps> = ({
                   style={{ width: `${hitPercent}%` }}
                 />
               </div>
-              <div className="flex items-baseline justify-between pt-2 border-t border-[var(--theme-border-secondary)]">
+              <div className="flex items-baseline justify-between">
                 <span className="text-xs text-[var(--theme-text-muted)]">
                   {t('downloads.tab.normal.stats.cacheSaved')}
                 </span>
@@ -1086,7 +999,7 @@ const GridCardDrawerContent: React.FC<GridCardDrawerContentProps> = ({
                     {formatBytes(diskSizeBytes)}
                   </span>
                 </div>
-                <div className="flex items-baseline justify-between pt-2 border-t border-[var(--theme-border-secondary)]">
+                <div className="flex items-baseline justify-between">
                   <span className="text-xs text-[var(--theme-text-muted)]">
                     {t('downloads.tab.normal.stats.cacheFiles')}
                   </span>
@@ -1149,7 +1062,7 @@ const GridCardDrawerContent: React.FC<GridCardDrawerContentProps> = ({
                   {group.clientsSet.size}
                 </span>
               </div>
-              <div className="flex items-center justify-between pt-2 border-t border-[var(--theme-border-secondary)]">
+              <div className="flex items-center justify-between">
                 <span className="text-xs text-[var(--theme-text-muted)]">
                   {t('downloads.tab.normal.stats.lastActivity')}
                 </span>
@@ -1169,18 +1082,11 @@ const GridCardDrawerContent: React.FC<GridCardDrawerContentProps> = ({
             <h4 className="text-sm font-bold text-[var(--theme-text-primary)] uppercase tracking-wider opacity-80">
               {t('downloads.tab.normal.sessions.title')}
             </h4>
-            <div className="flex items-center gap-3">
-              {excludedSessions > 0 && (
-                <span className="text-xs text-[var(--theme-text-muted)] italic">
-                  {t('downloads.tab.normal.sessions.excluded', { count: excludedSessions })}
-                </span>
-              )}
-              {totalPages > 1 && (
-                <span className="text-xs font-mono text-[var(--theme-text-muted)]">
-                  {currentPage} / {totalPages}
-                </span>
-              )}
-            </div>
+            {totalPages > 1 && (
+              <span className="text-xs font-mono text-[var(--theme-text-muted)]">
+                {currentPage} / {totalPages}
+              </span>
+            )}
           </div>
 
           {!membersReady ? (

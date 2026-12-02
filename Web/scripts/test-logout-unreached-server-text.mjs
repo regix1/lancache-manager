@@ -53,21 +53,17 @@ const answers = {
 /** The notices one sign-out raises in `language` when the server `answer`s as named. */
 const signOutNotices = async (language, answer) => {
   const raised = [];
-  globalThis.window = {
-    dispatchEvent: (event) => {
-      raised.push(event.detail);
-      return true;
-    }
-  };
   globalThis.fetch = answers[answer];
   const originalError = console.error;
   console.error = () => undefined;
   try {
     const authService = await loadAuthService(language);
-    await authService.logout();
+    const result = await authService.logout();
+    if (result.message !== null) {
+      raised.push({ type: 'error', message: result.message });
+    }
   } finally {
     console.error = originalError;
-    delete globalThis.window;
     delete globalThis.fetch;
   }
   return raised;

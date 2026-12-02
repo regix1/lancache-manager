@@ -100,6 +100,27 @@ public sealed class UserPreferencesControllerTests
     }
 
     /// <summary>
+    /// A single-key write's push names the save the window sent, so that window can tell its own
+    /// announcement from another writer's change to its row.
+    /// </summary>
+    [Fact]
+    public async Task SingleKeyRateWrite_AnnouncesTheSaveIdItWasSentWith()
+    {
+        await using var database = await PreferencesDatabase.CreateAsync();
+        var sessionId = await database.AddSessionAsync(SessionType.Admin);
+
+        var (controller, notifications) = CreateController(database, sessionId, SessionType.Admin);
+
+        var result = await controller.UpdatePreferenceAsync(
+            "refreshRate", JsonSerializer.SerializeToElement("LIVE"), "window-b-3");
+
+        Assert.IsType<OkObjectResult>(result);
+        var announced = Assert.Single(notifications.Events);
+        Assert.Equal("LIVE", AnnouncedPreferences(announced).RefreshRate);
+        Assert.Equal("window-b-3", announced.Payload!.GetType().GetProperty("saveId")?.GetValue(announced.Payload));
+    }
+
+    /// <summary>
     /// An admin's own write carries the lock and formats it set, and leaves the thread caps out like every
     /// other announcement.
     /// </summary>

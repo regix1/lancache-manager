@@ -120,6 +120,7 @@ const loadLocalizedModules = async (locale) => {
             '{{datasourceName}}: Processing: {{mbProcessed}} MB of {{mbTotal}} MB',
           'signalr.logProcessing.recoveryDetail': '{{entriesProcessed}} entries processed',
           'signalr.cacheClear.starting': 'Starting cache deletion...',
+          'signalr.cacheClear.clearing': 'Clearing cache...',
           'signalr.cacheClear.forDatasource': '{{datasource}}: {{message}}'
         };
   const i18n = moduleUrl(`
@@ -1311,11 +1312,11 @@ test('log processing recovery follows the canonical active datasource in both lo
 test("an eviction scan's one card shows the detection step, then the scan step, in the reader language", async () => {
   const expected = {
     en: {
-      detecting: 'Running a full game detection...',
+      detecting: 'Running a full game detection in the background...',
       scanning: 'Scanning cache files...'
     },
     zh: {
-      detecting: '正在运行完整的游戏检测...',
+      detecting: '正在后台运行完整的游戏检测...',
       scanning: '正在扫描缓存文件...'
     }
   };
@@ -1390,7 +1391,9 @@ test('cache clear live, recovered, and completed messages retain datasource scop
     operations: [
       {
         operationId: 'cache-1',
-        statusMessage: 'Clearing cache',
+        // The server sends the stage key in both fields (one value, the operation's message).
+        stageKey: 'signalr.cacheClear.clearing',
+        statusMessage: 'signalr.cacheClear.clearing',
         percentComplete: 25,
         filesDeleted: 3,
         directoriesProcessed: 4,
@@ -1400,19 +1403,17 @@ test('cache clear live, recovered, and completed messages retain datasource scop
     ]
   });
   assert.equal(recovered.details.datasourceName, 'steam');
-  assert.equal(recovered.message, 'steam: Clearing cache');
+  assert.equal(recovered.message, 'steam: Clearing cache...');
 
+  // The live progress event carries a stage key once the clear has set one, and no message text.
   assert.equal(
     localized.formatCacheClearProgressMessage({
-      statusMessage: 'Clearing cache',
+      stageKey: 'signalr.cacheClear.clearing',
       datasourceName: 'steam'
     }),
-    'steam: Clearing cache'
+    'steam: Clearing cache...'
   );
-  assert.equal(
-    localized.formatCacheClearProgressMessage({ statusMessage: 'Clearing cache' }),
-    'Clearing cache'
-  );
+  assert.equal(localized.formatCacheClearProgressMessage({}), 'Starting cache deletion...');
 
   const cleared = {
     success: true,
@@ -1533,11 +1534,11 @@ test('a skipped eviction scan keeps the reason whichever of its two terminal eve
     (candidate) => candidate.type === 'eviction_scan'
   );
   const reasonKey = 'management.schedules.runNowProgramMissing';
-  // The scan's own emit says skipped and nothing else; the schedule's event carries the reason.
+  // The scan's own emit says skipped with the generic skip key; the schedule's event carries the reason.
   const scanEmit = {
     success: true,
     operationId: 'E',
-    stageKey: null,
+    stageKey: 'signalr.generic.skipped',
     processed: 0,
     evicted: 0,
     unEvicted: 0,

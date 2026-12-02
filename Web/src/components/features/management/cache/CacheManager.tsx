@@ -33,6 +33,7 @@ import { EmptyState } from '@components/ui/ManagerCard';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { formatBytes, formatCount, formatRelativeTime } from '@utils/formatters';
 import { getErrorMessage } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useSectionExpanded } from '@hooks/useSectionExpanded';
 
 interface CacheManagerProps {
@@ -114,6 +115,9 @@ const CacheManager: React.FC<CacheManagerProps> = ({
   });
 
   const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const showConfirmModalRef = useRef(showConfirmModal);
+  showConfirmModalRef.current = showConfirmModal;
+  const [clearCacheError, setClearCacheError] = useState<FailureAttempt | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
   const [deleteMode, setDeleteMode] = useState<'preserve' | 'full' | 'rsync'>(
     config.cacheDeleteMode as 'preserve' | 'full' | 'rsync'
@@ -217,6 +221,7 @@ const CacheManager: React.FC<CacheManagerProps> = ({
     }
 
     setClearingDatasource(datasourceName);
+    setClearCacheError(null);
     setShowConfirmModal(true);
   };
 
@@ -229,7 +234,6 @@ const CacheManager: React.FC<CacheManagerProps> = ({
     cacheOperationInProgressRef.current = true;
 
     setActionLoading(true);
-    setShowConfirmModal(false);
 
     // Note: NotificationsContext automatically handles cache clearing state via SignalR events
     // (CacheClearingProgress and CacheClearingComplete). No need to manually manage isCacheClearing.
@@ -239,8 +243,14 @@ const CacheManager: React.FC<CacheManagerProps> = ({
       await (clearingDatasource
         ? ApiService.clearDatasourceCache(clearingDatasource)
         : ApiService.clearAllCache());
+      setShowConfirmModal(false);
     } catch (err: unknown) {
-      onError?.(t('management.cache.errors.startCacheClearing'), err);
+      console.error('Failed to start cache clear:', err);
+      if (showConfirmModalRef.current) {
+        setClearCacheError(failedAttempt(getErrorMessage(err)));
+      } else {
+        onError?.(t('management.cache.errors.startCacheClearing'), err);
+      }
     } finally {
       setActionLoading(false);
       cacheOperationInProgressRef.current = false;
@@ -573,16 +583,14 @@ const CacheManager: React.FC<CacheManagerProps> = ({
                           !ds.cacheWritable
                         }
                       >
-                        {isCacheClearing && clearingDatasource === ds.name
-                          ? t('common.clearing')
-                          : t('management.cache.clearCache')}
+                        {t('management.cache.clearCache')}
                       </Button>
                     </Tooltip>
                   </div>
                 </DatasourceListItem>
               ))}
 
-              <div className="border-t border-themed-secondary pt-3 mt-3">
+              <div className="mt-3">
                 <p className="text-xs text-themed-muted flex items-center gap-1.5">
                   <AlertTriangle className="w-3.5 h-3.5 text-themed-accent flex-shrink-0" />
                   <span>{t('management.cache.clearingCacheDeletes')}</span>
@@ -647,6 +655,16 @@ const CacheManager: React.FC<CacheManagerProps> = ({
         {!clearingTargetMissing && (
           <Alert color="yellow" icon={null}>
             <p className="text-sm">{t('management.cache.modal.clearSummary')}</p>
+          </Alert>
+        )}
+
+        {clearCacheError !== null && (
+          <Alert
+            color="error"
+            title={t('management.cache.errors.startCacheClearing')}
+            key={clearCacheError.attempt}
+          >
+            {clearCacheError.text}
           </Alert>
         )}
       </ConfirmationModal>

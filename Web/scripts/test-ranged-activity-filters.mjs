@@ -91,7 +91,8 @@ test('the Downloads row uses the later end or start as its last activity', () =>
   );
   const toDownloadGroup = bindLifted(callback, {
     t: (key) => key,
-    getServiceDisplayName: (service) => service,
+    formatDownloadTitle: (title) => title,
+    formatServiceLabel: (service) => service,
     getServiceFilterKey: (service) => service,
     getGameDisplayName: (name) => name
   });

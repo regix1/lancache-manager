@@ -44,6 +44,8 @@ const mountContext = (path, name, bindings) => {
       React: { ...React, ...hooks },
       ...hooks,
       useAuth: () => auth,
+      // The guest nickname switch is off, its default, so a guest session reads no nicknames.
+      useDefaultGuestPreferences: () => ({ prefs: { showClientNicknames: false } }),
       useMockMode: () => ({ mockMode: false }),
       useSignalR: () => signalR,
       useReconnectRefetch: () => undefined,
@@ -68,7 +70,8 @@ const managerLoading = {
   isLoading: false,
   beginLoad: () => undefined,
   markLoaded: () => undefined,
-  markFailed: () => undefined
+  markFailed: () => undefined,
+  clearLoaded: () => undefined
 };
 const scheduleReload = () => undefined;
 

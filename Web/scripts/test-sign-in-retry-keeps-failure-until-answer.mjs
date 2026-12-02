@@ -237,7 +237,7 @@ const guestCodeStep = async () => {
   };
   flow.render().actions.setTwoFactorCode('111111');
   await flow.render().actions.handleAuthenticate();
-  assert.equal(flow.render().state.error, 'could not reach');
+  assert.equal(flow.render().state.error, 'prefill.auth.errors.signInStepFailed');
   return flow;
 };
 
@@ -251,7 +251,7 @@ test('a prefill code sent again keeps the last failure until the daemon asks aga
   assert.equal(flow.render().state.loading, true);
   assert.equal(
     flow.render().state.error,
-    'could not reach',
+    'prefill.auth.errors.signInStepFailed',
     'the failure stays while the code goes'
   );
   flow.wait(challenge('code-2', '2fa'));
@@ -268,10 +268,11 @@ test('a prefill code sent again that fails too shows the new failure', async () 
   flow.render().actions.setTwoFactorCode('222222');
   const running = flow.render().actions.handleAuthenticate();
   await turn();
-  assert.equal(flow.render().state.error, 'could not reach');
-  sent.reject(new Error('still unreachable'));
+  assert.equal(flow.render().state.error, 'prefill.auth.errors.signInStepFailed');
+  flow.wait({ ...challenge('code-2', '2fa'), expiresAt: 'invalid' });
+  sent.resolve();
   await running;
-  assert.equal(flow.render().state.error, 'still unreachable');
+  assert.equal(flow.render().state.error, 'prefill.auth.errors.noChallenge');
   flow.unmount();
 });
 

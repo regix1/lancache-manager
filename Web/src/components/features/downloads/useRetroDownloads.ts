@@ -414,6 +414,9 @@ export function useRetroDownloads(options: RetroDownloadsHookOptions): RetroDown
         }
         const normalized = err instanceof Error ? err : new Error(String(err));
         setError(normalized);
+        // A failed read settles the first load too: its error box is what the page shows now, so a
+        // Retry keeps it on screen rather than swapping the page back to the loading skeleton.
+        hasInitialDataRef.current = true;
       })
       .finally(() => {
         if (controller.signal.aborted) {

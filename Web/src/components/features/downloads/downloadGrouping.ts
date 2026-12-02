@@ -1,4 +1,4 @@
-import { getServiceDisplayName } from '@utils/serviceDisplayName';
+import { formatDownloadTitle, formatServiceLabel } from '@utils/serviceDisplayName';
 import type { Download, DownloadGroup } from '../../../types';
 import { getGameDisplayName, isResolvedGameName } from './liveDownloadPreviews';
 
@@ -15,10 +15,9 @@ const toSingleDownloadGroup = (download: Download): DownloadGroup => {
 
   return {
     id: `individual-${download.id}`,
-    name: getGameDisplayName(
-      download.gameName,
-      download.service,
-      getServiceDisplayName(download.service)
+    name: formatDownloadTitle(
+      getGameDisplayName(download.gameName, download.service, formatServiceLabel(download.service)),
+      download.service
     ),
     type: 'game',
     service: download.service,

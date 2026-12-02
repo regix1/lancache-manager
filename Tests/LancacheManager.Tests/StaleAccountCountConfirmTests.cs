@@ -13,7 +13,7 @@ namespace LancacheManager.Tests;
 /// names a number that is no longer true, so it deletes nothing and is asked again with the new number.
 /// The confirm sends the number it showed as <c>confirmedAccountCount</c>.
 /// </summary>
-// Ending every session touches the process-wide shared session (SessionService.cs:45).
+// Ending every session touches the process-wide shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class StaleAccountCountConfirmTests
 {

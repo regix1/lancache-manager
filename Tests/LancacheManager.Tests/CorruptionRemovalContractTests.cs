@@ -160,6 +160,37 @@ public sealed class CorruptionRemovalContractTests
             [selection]));
     }
 
+    /// <summary>
+    /// A Steam CDN request URL carries the account's token in its query. The stored evidence keeps
+    /// it for exact log-line removal, but the browser gets the URL without it.
+    /// </summary>
+    [Fact]
+    public void RepeatedMissEvidence_GoesToTheBrowserWithoutTheRequestQuery()
+    {
+        const string rawUrl = "/depot/1/chunk/ab?token=SECRET";
+        var evidence = new RepeatedMissCorruptionEvidence
+        {
+            RawUrl = rawUrl, NormalizedUri = "/depot/1/chunk/ab", EvidenceCount = 1,
+            FirstSeen = "2026-07-12T00:00:00Z", LastSeen = "2026-07-12T00:00:00Z",
+            Observations =
+            [
+                new CandidateObservation
+                {
+                    RawUrl = rawUrl, Timestamp = "2026-07-12T00:00:00Z", ClientIp = "127.0.0.1",
+                    Method = "GET", HttpStatus = 200, CacheStatus = "MISS"
+                }
+            ]
+        };
+
+        var response = RepeatedMissCorruptionEvidenceResponse.From(evidence);
+        var json = JsonSerializer.Serialize(response, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+        Assert.DoesNotContain("SECRET", json);
+        Assert.Equal("/depot/1/chunk/ab", response.RawUrl);
+        Assert.Equal("/depot/1/chunk/ab", Assert.Single(response.Observations).RawUrl);
+        Assert.Equal(rawUrl, evidence.RawUrl);
+    }
+
     [Fact]
     public void RustStructuralRemovalCommand_HasNoLogOrServiceArguments()
     {
@@ -1684,7 +1715,7 @@ public sealed class CorruptionRemovalContractTests
         Assert.Equal(
             ["common.notifications.warnings.servicesNotStarted", "errors.corruption.scanStale"],
             row.Warnings.Select(warning => warning.StageKey).ToArray());
-        Assert.Equal("steam, wsus", row.Warnings[0].Context["services"]);
+        Assert.Equal(new List<string> { "steam", "wsus" }, row.Warnings[0].Context["services"]);
     }
 
     [Fact]
@@ -2818,7 +2849,8 @@ public sealed class CorruptionRemovalContractTests
     public async Task ALogStepRedoneAfterTheLogLayoutChangedRunsWithTheLaunchSchemeAsync(bool mixed)
     {
         // `remove-logs` over files that hold no evidence line: nothing removed, no stem counted, no row
-        // matched (cache_corruption.rs:1306-1324; a stem is counted only when it lost a line, log_purge.rs:785-795).
+        // matched (cache_corruption.rs run_remove_logs; a stem is counted only when it lost a line,
+        // log_purge.rs rewrite_matching_log_entries_outcome).
         const string noLineRemoved = """{"status":"completed","stageKey":"signalr.gameRemove.finalizing","context":{"service":"steam","logLines":0,"logLinesBySource":{},"logLinesBeforePositionBySource":{},"downloads":0,"logEntries":0},"percentComplete":100,"filesProcessed":1,"totalFiles":1}""";
         await using var fixture = new RemovalRun(CorruptionDetectionMethod.RepeatedMiss, transport: true);
         var datasource = Assert.Single(fixture.Datasources);
@@ -3066,7 +3098,9 @@ public sealed class CorruptionRemovalContractTests
             Messages.Tracker = Tracker;
             var rust = new RustProcessHelper(NullLogger<RustProcessHelper>.Instance, processManager, paths, Tracker);
             State = OperationRepairTests.CreateFailingStateService(_root);
-            _services = new ServiceCollection().BuildServiceProvider();
+            // A removal's start resolves the cache service from a scope to mark the Cache Size figure, as in production.
+            CacheManagementService? cache = null;
+            _services = new ServiceCollection().AddSingleton(_ => cache!).BuildServiceProvider();
             var operationStateService = new CorruptionRepairOwner(
                 NullLogger<OperationStateService>.Instance,
                 configuration,
@@ -3083,7 +3117,7 @@ public sealed class CorruptionRemovalContractTests
                 configuration, paths, rust, notifications, sources, contexts, _operationStateService, Tracker, capability, CacheScanGateHarness.Idle(),
                 nginx, State, new OperationConflictChecker(Tracker, _operationStateService, NullLogger<OperationConflictChecker>.Instance));
             operationStateService.Service = Detection;
-            var cache = new CacheManagementService(configuration, NullLogger<CacheManagementService>.Instance,
+            cache = new CacheManagementService(configuration, NullLogger<CacheManagementService>.Instance,
                 paths, rust, nginx, sources, State, contexts, null!, Tracker, notifications,
                 DispatchProxy.Create<ILancacheEnvFileReader, NullReturningProxy>(),
                 DispatchProxy.Create<IOperationConflictChecker, NullReturningProxy>(), capability, CacheScanGateHarness.Idle(),
@@ -3557,7 +3591,7 @@ public sealed class CorruptionRemovalContractTests
         private readonly string _name = "corruption-" + Guid.NewGuid().ToString("N");
         private readonly string _directory;
         private readonly List<Process> _processes = [];
-        private NamedPipeServerStream? _pipe;
+        private readonly NamedPipeServerStream _pipe;
         private StreamReader? _reader;
         private StreamWriter? _writer;
 
@@ -3576,13 +3610,14 @@ public sealed class CorruptionRemovalContractTests
             if (_reader != null)
             {
                 _reader.Dispose();
-                _writer!.Dispose();
+                await _writer!.DisposeAsync();
                 _reader = null;
                 _writer = null;
-                _pipe!.Dispose();
-                _pipe = new NamedPipeServerStream(_name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                // On Unix, Disconnect closes only the accepted socket; disposing the stream would unlink the
+                // socket path and close the listener, refusing a child that connects before the next wait.
+                _pipe.Disconnect();
             }
-            await _pipe!.WaitForConnectionAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            await _pipe.WaitForConnectionAsync().WaitAsync(TimeSpan.FromSeconds(30));
             _reader = new StreamReader(_pipe, leaveOpen: true);
             _writer = new StreamWriter(_pipe, leaveOpen: true) { AutoFlush = true };
             var line = await _reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
@@ -3648,7 +3683,7 @@ public sealed class CorruptionRemovalContractTests
         {
             _reader?.Dispose();
             if (_writer != null) await _writer.DisposeAsync();
-            if (_pipe != null) await _pipe.DisposeAsync();
+            await _pipe.DisposeAsync();
             foreach (var process in _processes)
             {
                 if (!process.HasExited) process.Kill(entireProcessTree: true);

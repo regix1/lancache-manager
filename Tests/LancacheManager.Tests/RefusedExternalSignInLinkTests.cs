@@ -16,7 +16,7 @@ namespace LancacheManager.Tests;
 /// and in either order the stored access state ends with no sign-in link that names an account which
 /// does not exist.
 /// </summary>
-// Ending every session touches the process-wide shared session (SessionService.cs:45).
+// Ending every session touches the process-wide shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class RefusedExternalSignInLinkTests
 {
@@ -92,7 +92,7 @@ public sealed class RefusedExternalSignInLinkTests
         }
 
         // The member approves on GitHub. The callback re-reads the login and compares only its
-        // revision (OidcEvents.cs:118-121, GitHubEvents.cs:113-121), so it reaches the save.
+        // revision (OidcEvents.CompleteSignInAsync, GitHubEvents.TicketReceived), so it reaches the save.
         async Task CallbackAsync()
         {
             var current = installation.Access.GetLoginSettings("github", setup: false);
@@ -110,7 +110,7 @@ public sealed class RefusedExternalSignInLinkTests
             }
             catch (ValidationException)
             {
-                // The callbacks turn this refusal into the sign-in-expired redirect (OidcEvents.cs:141).
+                // The callbacks turn this refusal into the sign-in-expired redirect (OidcEvents.CompleteSignInAsync, GitHubEvents.TicketReceived).
             }
         }
     }

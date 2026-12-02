@@ -39,6 +39,7 @@ const mountGroups = () => {
       React: { ...React, ...hooks },
       ...hooks,
       useAuth: () => ({ authMode: 'authenticated', isLoading: false }),
+      useDefaultGuestPreferences: () => ({ prefs: { showClientNicknames: false } }),
       useMockMode: () => mock,
       useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: false }),
       useReconnectRefetch: () => undefined,

@@ -306,7 +306,7 @@ public class PrefillLoginRunTests
         await Record.ExceptionAsync(() => cancel.WaitAsync(TimeSpan.FromSeconds(10)));
 
         Assert.Equal(DaemonSessionStatus.Error, session.Status);
-        // The check the next Start runs before it creates anything (SessionLifecycle.cs:663).
+        // The check the next Start runs before it creates anything (PrefillDaemonServiceBase.CreateSessionCoreAsync).
         Assert.True(PersistentSingletonGates.ShouldReplaceErroredSession(session));
         var refusal = await Assert.ThrowsAsync<ConflictException>(() => daemon.StartLoginAsync(session.Id));
         Assert.Equal("prefill.errors.sessionErrored", refusal.StageKey);
@@ -455,7 +455,7 @@ public class PrefillLoginRunTests
         var firstRunId = Assert.IsType<Guid>(session.LoginOperationId);
         session.AuthState = DaemonAuthState.UsernameRequired;
         var client = (ScriptedLoginDaemonClient)session.Client;
-        // A live session is wired this way at SessionLifecycle.cs:1109-1112.
+        // A live session is wired this way in PrefillDaemonServiceBase.ConnectAndRegisterSessionAsync.
         client.OnStatusUpdate += status =>
             DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session, status, null);
 
@@ -819,9 +819,9 @@ public class PrefillLoginRunTests
     /// <summary>
     /// A new start ends the unfinished sign-in with the same auth-state push as any other cancel, and the push names
     /// the ended sign-in's own attempt, so the dialog that is starting reads it as the ending of what it replaced and
-    /// not as its own refusal. The fake daemon copies the real one (steam-prefill-daemon SocketCommandInterface.cs:
-    /// 329-351): it announces "awaiting-login" before it answers an acknowledged cancel, and a service is wired to
-    /// that announcement as SessionLifecycle.cs:1109-1112 does.
+    /// not as its own refusal. The fake daemon copies the real one (steam-prefill-daemon
+    /// SocketCommandInterface.HandleCancelLoginAsync and its EndSessionAsync): it announces "awaiting-login" before it answers an acknowledged
+    /// cancel, and a service is wired to that announcement as PrefillDaemonServiceBase.ConnectAndRegisterSessionAsync does.
     /// </summary>
     [Theory]
     [InlineData(true)]
@@ -836,7 +836,7 @@ public class PrefillLoginRunTests
             tracker, Guid.NewGuid(), isPersistent: false, notifications: notifications);
         var client = (ScriptedLoginDaemonClient)session.Client;
         client.CancelAcknowledged = acknowledged;
-        // A live session is wired this way at SessionLifecycle.cs:1109-1112.
+        // A live session is wired this way in PrefillDaemonServiceBase.ConnectAndRegisterSessionAsync.
         client.OnStatusUpdate += status =>
             DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session, status, null);
         client.OnCredentialChallenge += _ =>
@@ -945,7 +945,7 @@ public class PrefillLoginRunTests
     }
 
     /// <summary>
-    /// A force-stopped sign-in run is reaped from the tracker after a short wait (what OperationCancellationService.cs:129
+    /// A force-stopped sign-in run is reaped from the tracker after a short wait (what OperationCancellationService.ForceKillAsync
     /// and the tracker's reap do), and the session still names it. Its owner's next start finds no run and ends the
     /// unfinished sign-in; only a run that is found with another owner is refused.
     /// </summary>
@@ -958,7 +958,7 @@ public class PrefillLoginRunTests
         var holder = Guid.NewGuid();
         var (daemon, session) = CreateSessionWithClient(tracker, holder, isPersistent);
         var client = (ScriptedLoginDaemonClient)session.Client;
-        // A live session is wired this way at SessionLifecycle.cs:1109-1112.
+        // A live session is wired this way in PrefillDaemonServiceBase.ConnectAndRegisterSessionAsync.
         client.OnStatusUpdate += status =>
             DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session, status, null);
         client.OnCredentialChallenge += _ =>
@@ -1000,7 +1000,7 @@ public class PrefillLoginRunTests
         var (daemon, session) = CreateSessionWithClient(
             tracker, Guid.NewGuid(), isPersistent: false, notifications: notifications);
         var client = (ScriptedLoginDaemonClient)session.Client;
-        // A live session is wired this way at SessionLifecycle.cs:1109-1112.
+        // A live session is wired this way in PrefillDaemonServiceBase.ConnectAndRegisterSessionAsync.
         client.OnStatusUpdate += status =>
             DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session, status, null);
         daemon.AddSubscriber(session.Id, "conn-1");
@@ -1032,7 +1032,7 @@ public class PrefillLoginRunTests
         var (daemon, session) = CreateSessionWithClient(
             tracker, Guid.NewGuid(), isPersistent: false, notifications: notifications);
         var client = (ScriptedLoginDaemonClient)session.Client;
-        // A live session is wired this way at SessionLifecycle.cs:1109-1112.
+        // A live session is wired this way in PrefillDaemonServiceBase.ConnectAndRegisterSessionAsync.
         client.OnStatusUpdate += status =>
             DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session, status, null);
         daemon.AddSubscriber(session.Id, "conn-1");
@@ -1088,7 +1088,7 @@ public class PrefillLoginRunTests
         var (daemon, session) = CreateSessionWithClient(
             tracker, Guid.NewGuid(), isPersistent: false, logger: logger);
         var client = (ScriptedLoginDaemonClient)session.Client;
-        // A live session is wired this way at SessionLifecycle.cs:1109-1112.
+        // A live session is wired this way in PrefillDaemonServiceBase.ConnectAndRegisterSessionAsync.
         client.OnStatusUpdate += status =>
             DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session, status, null);
         await daemon.StartLoginAsync(session.Id);
@@ -1176,7 +1176,7 @@ public class PrefillLoginRunTests
         var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
         var (daemon, session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: false);
         var client = (ScriptedLoginDaemonClient)session.Client;
-        // A live session is wired this way at SessionLifecycle.cs:1109-1112.
+        // A live session is wired this way in PrefillDaemonServiceBase.ConnectAndRegisterSessionAsync.
         client.OnStatusUpdate += status =>
             DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session, status, null);
         client.OnCredentialChallenge += _ =>

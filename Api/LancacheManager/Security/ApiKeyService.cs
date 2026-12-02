@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 
 namespace LancacheManager.Security;
 
@@ -75,7 +77,7 @@ public class ApiKeyService
 
             try
             {
-                File.WriteAllText(_apiKeyPath, _apiKey);
+                OwnerOnlyFile.Write(_apiKeyPath, _apiKey);
                 RestrictKeyFileToOwner();
                 _logger.LogInformation("Generated and saved new API key to {Path}", _apiKeyPath);
             }
@@ -127,18 +129,36 @@ public class ApiKeyService
             }
             while (newKey == oldKey);
 
-            _apiKey = newKey;
-
+            var tempPath = _apiKeyPath + ".tmp";
             try
             {
-                File.WriteAllText(_apiKeyPath, _apiKey);
-                RestrictKeyFileToOwner();
-                _logger.LogInformation("Generated and saved regenerated API key to {Path}", _apiKeyPath);
+                OwnerOnlyFile.Write(tempPath, newKey);
+                using (var stream = File.OpenWrite(tempPath))
+                {
+                    stream.Flush(true);
+                }
+                File.Move(tempPath, _apiKeyPath, true);
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to save regenerated API key to {Path}", _apiKeyPath);
+                throw new ServiceUnavailableException(
+                    "The new API key could not be saved, so the old key still works. Check the server logs and the permissions on the data directory.")
+                {
+                    StageKey = "management.auth.errors.keySaveFailed"
+                };
             }
+
+            _apiKey = newKey;
+            try
+            {
+                RestrictKeyFileToOwner();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to set permissions on regenerated API key at {Path}", _apiKeyPath);
+            }
+            _logger.LogInformation("Generated and saved regenerated API key to {Path}", _apiKeyPath);
 
             return (oldKey, newKey);
         }

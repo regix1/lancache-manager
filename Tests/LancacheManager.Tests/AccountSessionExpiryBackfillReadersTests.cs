@@ -10,7 +10,7 @@ namespace LancacheManager.Tests;
 /// the session the same request runs on (the sign-in status reads its expiry), and the guest sessions it
 /// must leave alone, whose expiry is the guest session length the admin chose.
 /// </summary>
-// The shared session is process-wide (SessionService.cs:45).
+// The shared session is process-wide (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class AccountSessionExpiryBackfillReadersTests
 {

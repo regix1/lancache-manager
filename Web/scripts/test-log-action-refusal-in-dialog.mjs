@@ -771,7 +771,7 @@ test('the orphan removal is disabled while an unmapped removal runs, and says wh
   );
   const gateAttributes = opener.openingElement.attributes.getText(sourceFile);
   assert.match(gateAttributes, /reason=\{unmappedRemovalReason\}/);
-  assert.match(gateAttributes, /disabled=\{removingOrphaned \|\| isUnmappedRemovalRunning\}/);
+  assert.match(gateAttributes, /disabled=\{isUnmappedRemovalRunning\}/);
 
   assert.match(
     jsxAttributes(storagePath, 'ConfirmationModal', 'opened={confirmRemoveOrphaned}'),
@@ -798,7 +798,13 @@ test('a refused per-service Clear passes the refusal on as it came, never matche
       ...shared(),
       authMode: 'authenticated',
       ApiService: { removeServiceFromDatasourceLogs: () => Promise.reject(refusal) },
-      getServiceDisplayName: (service) => service,
+      formatServiceLabel: (service) => service,
+      getErrorMessage: (error) => error.message,
+      failedAttempt: (text) => ({ attempt: 1, text }),
+      console: { error: () => undefined },
+      isServiceRemovalPending: () => false,
+      pendingServiceRemovalRef: { current: { datasource: 'alpha', service: 'steam' } },
+      setServiceRemovalError: recorder(),
       setPendingServiceRemoval: recorder(),
       markServiceRemovalStarting: recorder(),
       clearServiceRemovalPending: recorder()
@@ -807,9 +813,9 @@ test('a refused per-service Clear passes the refusal on as it came, never matche
       'alpha',
       'steam'
     );
-    assert.equal(bindings.onError.calls.length, 1);
-    assert.equal(bindings.onError.calls[0][0], 'management.logRemoval.errors.removeServiceFailed');
-    assert.equal(bindings.onError.calls[0][1], refusal, message);
+    assert.equal(bindings.onError.calls.length, 0);
+    assert.equal(bindings.setPendingServiceRemoval.calls.length, 0);
+    assert.deepEqual(bindings.setServiceRemovalError.calls, [[{ attempt: 1, text: message }]]);
     assert.deepEqual(bindings.clearServiceRemovalPending.calls, [['alpha:steam']]);
   }
 });
@@ -824,7 +830,10 @@ test('a per-service Clear that waits or joins a running one is told by its statu
       ...shared(),
       authMode: 'authenticated',
       ApiService: { removeServiceFromDatasourceLogs: () => Promise.resolve(answer) },
-      getServiceDisplayName: (service) => service,
+      formatServiceLabel: (service) => service,
+      isServiceRemovalPending: () => false,
+      pendingServiceRemovalRef: { current: { datasource: 'alpha', service: 'steam' } },
+      setServiceRemovalError: recorder(),
       setPendingServiceRemoval: recorder(),
       markServiceRemovalStarting: recorder(),
       clearServiceRemovalPending: recorder()

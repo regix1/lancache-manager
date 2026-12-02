@@ -224,7 +224,7 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
                 </div>
               ))}
             </div>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 pt-3 border-t border-[var(--theme-border-secondary)]">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 pt-3">
               {Array.from({ length: 4 }, (_, i) => (
                 <div key={i} className="space-y-2">
                   <div className={`${block} h-4 w-12`} />
@@ -274,7 +274,7 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
               </div>
             </div>
             <div className="overflow-hidden rounded-lg border border-[var(--theme-border-primary)] bg-[var(--theme-card-bg)]">
-              <div className="grid grid-cols-[minmax(0,1fr)_6rem] sm:grid-cols-5 gap-3 px-4 py-3 border-b border-[var(--theme-border-secondary)]">
+              <div className="grid grid-cols-[minmax(0,1fr)_6rem] sm:grid-cols-5 gap-3 px-4 py-3">
                 <div className={`${block} h-3 w-2/5`} />
                 <div className={`${block} hidden sm:block h-3 w-3/5`} />
                 <div className={`${block} hidden sm:block h-3 w-3/5`} />
@@ -284,7 +284,7 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
               {Array.from({ length: rows }, (_, i) => (
                 <div
                   key={i}
-                  className="grid grid-cols-[minmax(0,1fr)_6rem] sm:grid-cols-5 gap-3 items-center min-h-16 px-4 py-2 border-b last:border-b-0 border-[var(--theme-border-secondary)]"
+                  className="grid grid-cols-[minmax(0,1fr)_6rem] sm:grid-cols-5 gap-3 items-center min-h-16 px-4 py-2"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className={`${block} h-8 w-8 flex-shrink-0`} />
@@ -317,7 +317,7 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
                   key={i}
                   className="min-h-40 rounded-lg bg-[var(--theme-bg-tertiary)] p-4 flex flex-col"
                 >
-                  <div className="flex items-center gap-2 pb-3 mb-4 border-b border-[var(--theme-border-secondary)]">
+                  <div className="flex items-center gap-2 pb-3 mb-4">
                     <div className={`${block} h-6 w-6`} />
                     <div className={`${block} h-4 w-28`} />
                   </div>
@@ -333,7 +333,7 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
               ))}
             </div>
             <div className="min-h-32 rounded-lg bg-[var(--theme-bg-tertiary)] p-4">
-              <div className="flex items-center gap-2 pb-3 mb-4 border-b border-[var(--theme-border-secondary)]">
+              <div className="flex items-center gap-2 pb-3 mb-4">
                 <div className={`${block} h-6 w-6`} />
                 <div className={`${block} h-4 w-24`} />
               </div>
@@ -359,10 +359,7 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
               <div className={`${block} h-3 w-28`} />
               <div className="overflow-hidden rounded-lg border border-[var(--theme-border-secondary)]">
                 {Array.from({ length: rows }, (_, i) => (
-                  <div
-                    key={i}
-                    className="min-h-14 px-4 flex items-center gap-3 border-b last:border-b-0 border-[var(--theme-border-secondary)]"
-                  >
+                  <div key={i} className="min-h-14 px-4 flex items-center gap-3">
                     <div className={`${block} h-8 w-8 flex-shrink-0`} />
                     <div className={`${block} h-3.5 ${i % 2 === 0 ? 'w-2/5' : 'w-1/2'}`} />
                     <div className={`${block} h-6 w-20 ml-auto`} />
@@ -406,7 +403,7 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
           </>
         ) : selectedShape === 'table' ? (
           <div className="overflow-hidden rounded-lg border border-[var(--theme-border-well)] bg-[var(--theme-bg-tertiary)]">
-            <div className="grid grid-cols-[minmax(0,1fr)_5rem] sm:grid-cols-5 gap-3 px-3 py-2 border-b border-[var(--theme-border-secondary)]">
+            <div className="grid grid-cols-[minmax(0,1fr)_5rem] sm:grid-cols-5 gap-3 px-3 py-2">
               <div className={`${block} h-3 col-span-1 sm:col-span-2 w-2/5`} />
               <div className={`${block} hidden sm:block h-3 w-3/4`} />
               <div className={`${block} hidden sm:block h-3 w-3/4`} />
@@ -468,10 +465,7 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
         ) : (
           <div className="overflow-hidden rounded-lg border border-[var(--theme-border-well)] bg-[var(--theme-bg-tertiary)]">
             {Array.from({ length: rows }, (_, i) => (
-              <div
-                key={i}
-                className="min-h-14 px-3 py-2 flex items-center gap-3 border-b last:border-b-0 border-[var(--theme-border-secondary)]"
-              >
+              <div key={i} className="min-h-14 px-3 py-2 flex items-center gap-3">
                 <div className={`${block} h-9 w-9 flex-shrink-0`} />
                 <div className="flex-1 min-w-0 flex flex-col gap-1.5">
                   <div className={`${block} h-3.5 ${i % 2 === 0 ? 'w-2/5' : 'w-1/2'}`} />

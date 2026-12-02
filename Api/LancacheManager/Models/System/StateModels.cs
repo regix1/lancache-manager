@@ -76,6 +76,7 @@ public class AppState
     public bool DefaultGuestSharpCorners { get; set; } = false;
     public bool DefaultGuestDisableTooltips { get; set; } = false;
     public bool DefaultGuestShowDatasourceLabels { get; set; } = true;
+    public bool DefaultGuestShowClientNicknames { get; set; } = false;
 
     // Allowed time formats for guests (e.g., ["server-24h", "server-12h", "local-24h", "local-12h", "utc"])
     // If empty or null, all formats are allowed
@@ -89,6 +90,10 @@ public class AppState
     // run. Persisted so a restart never reruns it and cannot overwrite a "no limit" an admin chose later.
     public bool GuestThreadLimitsSeeded { get; set; } = false;
 
+    // Marks that the one-time removal of the saved prefill rules has run, which leaves prefill traffic
+    // at Count. Persisted so a restart never reruns it and cannot delete the setting an admin picked later.
+    public bool PrefillRulesMigrated { get; set; } = false;
+
     // Guest prefill permissions - controls access to the Prefill tab for guests
     public bool GuestPrefillEnabledByDefault { get; set; } = false; // Whether new guests get prefill access by default
     public int GuestPrefillDurationHours { get; set; } = 2; // Default duration for prefill access (1 or 2 hours); also caps that service's guest container lifetime.
@@ -100,6 +105,11 @@ public class AppState
     // Prefill panel default settings
     public List<string> DefaultPrefillOperatingSystems { get; set; } = new() { "windows", "linux", "macos" };
     public string DefaultPrefillMaxConcurrency { get; set; } = "default";
+    // Steam download mode for prefill runs: "full" or "incremental".
+    public string DefaultPrefillMode { get; set; } = "full";
+
+    // Id of the cache record the prefill daemons compare against; replaced when the cache is cleared or repaired.
+    public string? CacheGeneration { get; set; }
 
     // Max thread count limit for guest users (null = no limit)
     public int? DefaultGuestMaxThreadCount { get; set; } = null;
@@ -151,8 +161,8 @@ public class AppState
     // Off by default: a network without reverse DNS entries can be slow to answer.
     public bool ClientHostnameLookup { get; set; } = false;
 
-    // Whether traffic from prefill runs is left out of served, saved, hit ratio and client
-    // numbers. Older installs wrote it; it is read once to migrate into a prefill rule.
+    // The old switch that left prefill traffic out of served, saved, hit ratio and client numbers.
+    // Nothing reads it and it is only ever written false; it stays so the stored value is not dropped.
     public bool SeparatePrefillTraffic { get; set; } = false;
 
     // Per datasource name, the ingest start time of the last log pass whose prefill marking finished.

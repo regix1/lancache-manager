@@ -32,7 +32,7 @@ export interface LegendItem {
 
 export interface ServiceAnalyticsChartProps {
   serviceStats: ServiceStat[];
-  /** The dashboard's range chip, shown beside the title. */
+  /** The dashboard's range chip, shown at the card's foot; the live range shows a dot by the title instead. */
   badge?: ReactNode;
   glassmorphism?: boolean;
   loading?: boolean;

@@ -9,10 +9,7 @@ import BadgesRow from './BadgesRow';
 import { ClientIpDisplay } from '@components/ui/ClientIpDisplay';
 import { Tooltip } from '@components/ui/Tooltip';
 import { CollapsibleRegion } from '@components/ui/CollapsibleRegion';
-import { SteamIcon } from '@components/ui/SteamIcon';
-import { EpicIcon } from '@components/ui/EpicIcon';
-import { BlizzardIcon } from '@components/ui/BlizzardIcon';
-import { XboxIcon } from '@components/ui/XboxIcon';
+import { ServiceIcon } from '@components/common/ServiceIcon';
 import { GameImage } from '@components/common/GameImage';
 import EvictedBadge from '@components/common/EvictedBadge';
 import LoadingSpinner from '@components/common/LoadingSpinner';
@@ -164,9 +161,6 @@ const GroupRow: React.FC<GroupRowProps> = ({
   const primaryDownload = group.downloads[0];
   const serviceLower = group.service.toLowerCase();
   const isEpicService = serviceLower === 'epic' || serviceLower === 'epicgames';
-  const isBlizzardService =
-    serviceLower === 'blizzard' || serviceLower === 'battle.net' || serviceLower === 'battlenet';
-  const isXboxService = serviceLower === 'xbox' || serviceLower === 'xboxlive';
   const showSteamImage =
     serviceLower === 'steam' &&
     availableImages.has('steam', String(primaryDownload?.steamAppId ?? ''));
@@ -348,7 +342,7 @@ const GroupRow: React.FC<GroupRowProps> = ({
       <CollapsibleRegion
         open={isExpanded}
         onExitComplete={() => onItemExit(group.id)}
-        contentClassName="px-3 pb-3 pt-2 border-t border-[var(--theme-border-secondary)]"
+        contentClassName="px-3 pb-3 pt-2"
       >
         <div
           id={detailsId}
@@ -362,15 +356,7 @@ const GroupRow: React.FC<GroupRowProps> = ({
               <div className="flex-shrink-0">
                 {aestheticMode || imageErrors.has(gameImageErrorKey) ? (
                   <div className="compact-expanded-banner sm:w-[100px] sm:h-[46px] rounded border flex items-center justify-center bg-[var(--theme-bg-tertiary)] border-[var(--theme-border-secondary)]">
-                    {isBlizzardService ? (
-                      <BlizzardIcon size={24} className="text-[var(--theme-blizzard)] opacity-60" />
-                    ) : isEpicService ? (
-                      <EpicIcon size={24} className="text-[var(--theme-epic)] opacity-60" />
-                    ) : isXboxService ? (
-                      <XboxIcon size={24} className="text-[var(--theme-xbox)] opacity-60" />
-                    ) : (
-                      <SteamIcon size={24} className="text-[var(--theme-steam)] opacity-60" />
-                    )}
+                    <ServiceIcon service={group.service} size={24} />
                   </div>
                 ) : (
                   <GameImage
@@ -442,8 +428,6 @@ const GroupRow: React.FC<GroupRowProps> = ({
                 </div>
               ) : (
                 (() => {
-                  const excludedSessions = Math.max(0, group.downloads.length - group.count);
-
                   return (
                     <div>
                       {/* Filter bar - only for groups with many sessions */}
@@ -465,15 +449,6 @@ const GroupRow: React.FC<GroupRowProps> = ({
                       <div className="flex flex-wrap items-center justify-between mb-1.5">
                         <span className="text-[10px] uppercase tracking-wide font-semibold text-[var(--theme-text-muted)]">
                           {t('downloads.tab.compact.labels.sessions', { count: group.count })}
-                          {excludedSessions > 0 && (
-                            <span className="ml-1 opacity-60">
-                              (
-                              {t('downloads.tab.compact.labels.excluded', {
-                                count: excludedSessions
-                              })}
-                              )
-                            </span>
-                          )}
                         </span>
                         {/* Inline pagination */}
                         <Pagination
@@ -492,7 +467,7 @@ const GroupRow: React.FC<GroupRowProps> = ({
                       </div>
 
                       {/* Collapsible IP groups */}
-                      <div className="rounded-md border border-[var(--theme-border-secondary)] overflow-hidden divide-y divide-[var(--theme-border-secondary)]">
+                      <div className="rounded-md border border-[var(--theme-border-secondary)] overflow-hidden flex flex-col gap-2">
                         {Object.entries(ipGroups).map(([ip, ipDownloads]) => {
                           const ipTotal = ipDownloads.reduce((s, d) => s + d.totalBytes, 0);
                           const ipCacheHit = ipDownloads.reduce((s, d) => s + d.cacheHitBytes, 0);
@@ -543,7 +518,7 @@ const GroupRow: React.FC<GroupRowProps> = ({
                                     ip={ip}
                                     items={ipDownloads}
                                     itemsPerPage={filters.itemsPerSession}
-                                    className="divide-y divide-[var(--theme-border-secondary)]"
+                                    className="flex flex-col gap-2"
                                     renderItem={(download) => {
                                       const totalBytes = download.totalBytes;
                                       const cachePercent = cacheHitPercent(

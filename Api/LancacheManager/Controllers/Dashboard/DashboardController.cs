@@ -20,15 +20,18 @@ public class DashboardController : ControllerBase
     private readonly IDashboardBatchService _dashboardBatchService;
     private readonly IEventsService _eventsService;
     private readonly IClientHostnameService _hostnameService;
+    private readonly IStateService _stateService;
 
     public DashboardController(
         IDashboardBatchService dashboardBatchService,
         IEventsService eventsService,
-        IClientHostnameService hostnameService)
+        IClientHostnameService hostnameService,
+        IStateService stateService)
     {
         _dashboardBatchService = dashboardBatchService;
         _eventsService = eventsService;
         _hostnameService = hostnameService;
+        _stateService = stateService;
     }
 
     /// <summary>
@@ -84,12 +87,14 @@ public class DashboardController : ControllerBase
         // so client names reach one only when an admin has said they may. Decided here, where the
         // session is, and passed down rather than filtered out of the answer: a name and a nickname
         // arrive in the same field, so the body a guest gets has to be one that never carried names.
-        var includeClientHostnames =
-            HttpContext.GetUserSession()?.SessionType.IsAccountHolder() == true
-            || _hostnameService.IsVisibleToGuests();
+        var isAccountHolder = HttpContext.GetUserSession()?.SessionType.IsAccountHolder() == true;
+        var includeClientHostnames = isAccountHolder || _hostnameService.IsVisibleToGuests();
+        // Nicknames are decided the same way, by their own guest switch.
+        var includeClientNicknames = isAccountHolder || _stateService.GetState().DefaultGuestShowClientNicknames;
 
         var response = await _dashboardBatchService.GetBatchAsync(
-            startTime, endTime, eventId, timeZoneId, includeClientHostnames, ct, service, client);
+            startTime, endTime, eventId, timeZoneId, includeClientHostnames,
+            includeClientNicknames: includeClientNicknames, ct, service, client);
         return Ok(response);
     }
 

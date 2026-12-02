@@ -279,7 +279,7 @@ const menuBase = {
   nginxReopenAvailable: true,
   nginxReopenUnavailableMessage: '',
   diskObjectsAvailable: true,
-  diskObjectDenialReason: 'No cache-key scheme for datasource default',
+  diskObjectReason: 'No cache-key scheme for datasource default',
   scanId: 'scan-1',
   projection: { total: 4 },
   selectedServices: ['steam'],
@@ -290,7 +290,7 @@ const menuBase = {
   service: 'steam',
   isRemoving: false,
   loadingDetailsServices: new Set(),
-  getServiceDisplayName: (service) => service,
+  formatServiceLabel: (service) => service,
   t: (key, options) => (options?.operation ? `${key}:${options.operation}` : key)
 };
 
@@ -304,6 +304,7 @@ const menuState = (overrides) => {
     'scanBlocked',
     'scanReason',
     'hasRemovalPermissionIssue',
+    'baseRemovalBlocked',
     'removalBlocked',
     'selectionBlocked',
     'removeAllReason',

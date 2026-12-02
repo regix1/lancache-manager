@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { turn } from './component-hooks.mjs';
-import { inert as stub, withStubs } from './component-tree.mjs';
+import { hookStore, turn } from './component-hooks.mjs';
+import { errorBlockOn, inert as stub, withStubs } from './component-tree.mjs';
 import { make } from './transpile-module.mjs';
 
 /**
@@ -16,67 +16,13 @@ import { make } from './transpile-module.mjs';
  */
 
 const CARD = 'src/components/features/management/cache/CacheSettings.tsx';
-const ERROR_BLOCK = 'src/components/ui/ErrorBlock.tsx';
-
-/** One component's hooks; `draw` starts a render and hands back the effects it asked for. */
-const hookStore = () => {
-  const slots = [];
-  let cursor = 0;
-  let effects = [];
-  const hooks = {
-    useState: (initial) => {
-      const index = cursor++;
-      const slot = (slots[index] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => {
-      const index = cursor++;
-      return (slots[index] ??= { current: initial });
-    },
-    useMemo: (build) => {
-      const index = cursor++;
-      return (slots[index] ??= { value: build() }).value;
-    },
-    useCallback: (callback) => {
-      cursor++;
-      return callback;
-    },
-    useEffect: (effect) => {
-      cursor++;
-      effects.push(effect);
-    },
-    useLayoutEffect: (effect) => {
-      cursor++;
-      effects.push(effect);
-    }
-  };
-  const draw = () => {
-    cursor = 0;
-    effects = [];
-    return () => effects;
-  };
-  return { hooks, draw };
-};
 
 const Button = stub('Button');
 
 /** Runs the card with the slice size reads answered, in order, by `reads`. */
 const mountCard = (reads) => {
   const blockStore = hookStore();
-  const ErrorBlock = make(ERROR_BLOCK, 'ErrorBlock', {
-    ...withStubs(ERROR_BLOCK, {}),
-    React: { ...React, ...blockStore.hooks },
-    ...blockStore.hooks,
-    useConnectionLost: () => false,
-    Button
-  });
+  const ErrorBlock = errorBlockOn(blockStore.hooks, { Button });
 
   const cardStore = hookStore();
   const Card = make(CARD, 'CacheSettings', {
@@ -100,7 +46,6 @@ const mountCard = (reads) => {
 
   /** The Retry buttons drawn now, with the error block drawn out. */
   const retryButtons = () => {
-    const effects = cardStore.draw();
     const found = [];
     const walk = (node) => {
       if (Array.isArray(node)) {
@@ -109,15 +54,14 @@ const mountCard = (reads) => {
       }
       if (!React.isValidElement(node)) return;
       if (node.type === ErrorBlock) {
-        blockStore.draw();
-        walk(ErrorBlock(node.props));
+        walk(blockStore.draw(() => ErrorBlock(node.props)));
         return;
       }
       if (node.type === Button && node.props.children === 'common.retry') found.push(node.props);
       Object.values(node.props).forEach(walk);
     };
-    walk(Card(props));
-    return { found, effects: effects() };
+    walk(cardStore.draw(() => Card(props)));
+    return { found };
   };
   return { retryButtons };
 };
@@ -138,7 +82,7 @@ test('a running Retry on the Cache slice size card shows busy until its read fai
   const originalError = console.error;
   console.error = () => undefined;
   try {
-    card.retryButtons().effects.forEach((effect) => effect());
+    card.retryButtons();
     await turn();
     await turn();
 

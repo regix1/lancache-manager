@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Globe, Check, Moon, Sun, ExternalLink, Eye, EyeOff, RefreshCw } from 'lucide-react';
+import { Globe, Check, Moon, Sun, ExternalLink, Eye, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@components/ui/Button';
 import { Tooltip } from '@components/ui/Tooltip';
@@ -461,21 +461,14 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
           <>
             {communityThemes.length > 0 && (
               <ActionMenuItem
-                icon={
-                  showImported ? (
-                    <EyeOff className="w-3.5 h-3.5" />
-                  ) : (
-                    <Eye className="w-3.5 h-3.5" />
-                  )
-                }
+                icon={<Eye className="w-3.5 h-3.5" />}
+                selected={showImported}
                 onClick={() => {
                   setShowImported(!showImported);
                   close();
                 }}
               >
-                {showImported
-                  ? t('management.themes.community.hideImported')
-                  : t('management.themes.community.showImported')}
+                {t('management.themes.community.showImported')}
               </ActionMenuItem>
             )}
             <ActionMenuItem
@@ -654,7 +647,7 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
                   size="xs"
                   fullWidth
                   onClick={() => handleImportTheme(theme)}
-                  disabled={!isAdmin || isImporting || isImported || isInstalled}
+                  disabled={!isAdmin || isImported || isInstalled}
                   loading={isImporting}
                 >
                   {isImported || isInstalled

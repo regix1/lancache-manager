@@ -89,6 +89,8 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
     // registers names it as its predecessor.
     private readonly AsyncLocal<(Guid WaitingId, OperationType Type)?> _promotion = new();
 
+    internal Action? CancelMarked { get; set; }
+
     // Notifications are optional so the unit tests that construct the tracker directly keep
     // compiling; at runtime the DI container always supplies the registered singleton.
     public UnifiedOperationTracker(ProcessManager processManager, ILogger<UnifiedOperationTracker> logger, ISignalRNotificationService? notifications = null)
@@ -422,6 +424,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         CancellationTokenSource? cts = null;
         Process? process = null;
         Guid? nextStepId = null;
+        var keptForNextStep = false;
         lock (operation)
         {
             if (operation.CompletedFlag != 0 || operation.Status.IsTerminal() || IsJoined(operationId))
@@ -432,15 +435,9 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
                     return OperationCancelResult.AlreadyFinished;
                 }
 
-                if (nextStep == NextStepState.Awaiting)
-                {
-                    // The next step has not registered: its HandOffStep reads this and cancels it.
-                    _stepsAwaitingNext[operationId] = NextStepState.CancelReached;
-                    return OperationCancelResult.KeptForNextStep;
-                }
-
-                // A second X before the next step registers finds the first one's cancel still kept for it.
-                if (nextStep == NextStepState.CancelReached)
+                // The next step has not registered: its HandOffStep reads this and cancels it. A second X before
+                // the next step registers finds the first one's cancel still kept for it.
+                if (KeepCancelForNextStep(operationId))
                 {
                     return OperationCancelResult.KeptForNextStep;
                 }
@@ -462,10 +459,15 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             else
             {
                 cts = operation.CancellationTokenSource;
-                process = operation.AssociatedProcess;
+                // A committed run's child is stopped through its own token, which lets a log child that has
+                // published its rewrite finish; killing it here would end that work as canceled.
+                process = operation.WorkCommitted ? null : operation.AssociatedProcess;
                 operation.Status = OperationStatus.Canceling;
                 operation.Canceled = true;
                 operation.Message = "signalr.generic.canceling";
+                // The step can still end without canceled, green when its work was already done; its next step
+                // reads this when it registers and starts canceled.
+                keptForNextStep = KeepCancelForNextStep(operationId);
                 Publish(operation);
             }
         }
@@ -477,6 +479,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         }
 
         _ = DrainRunsAsync();
+        CancelMarked?.Invoke();
         try
         {
             _logger.LogInformation(
@@ -492,12 +495,14 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         }
         catch (ObjectDisposedException)
         {
-            // The operation completed concurrently and CompleteOperation disposed the CTS.
-            // The op is already terminal — cancellation is a benign no-op.
-            // The operation reached a terminal state while we were canceling, so the request
-            // stopped nothing the caller could still see.
+            // The operation completed concurrently and CompleteOperation disposed the CTS. A step whose next step
+            // had not registered keeps this cancel for it (recorded above), so the run still stops, also when its
+            // HandOffStep has since read the cancel and moved the entry on; any other operation reached its end
+            // while we were canceling, and the request stopped nothing.
             _logger.LogDebug("Operation {Id} completed concurrently during cancel — CTS already disposed", operationId);
-            return OperationCancelResult.AlreadyFinished;
+            return keptForNextStep
+                ? OperationCancelResult.KeptForNextStep
+                : OperationCancelResult.AlreadyFinished;
         }
 
         // The token callback can complete the operation before Cancel returns. That completion
@@ -557,6 +562,8 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             operation.Status = OperationStatus.Canceling;
             operation.Canceled = true;
             operation.Message = "signalr.generic.canceling";
+            // The step's work can still end green; its next step reads this when it registers and starts canceled.
+            KeepCancelForNextStep(operationId);
             Publish(operation);
         }
 
@@ -575,6 +582,23 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             _logger.LogDebug("Operation {Id} completed concurrently during force kill — CTS already disposed", operationId);
         }
 
+        return true;
+    }
+
+    /// <summary>
+    /// Keeps a stop that reached a step of a multi-step run for the run's next step, when that step has not registered:
+    /// its <see cref="HandOffStep"/> reads the mark and starts it canceled. True when the stop was kept. Called under the
+    /// step's lock, the lock HandOffStep reads the entry under.
+    /// </summary>
+    private bool KeepCancelForNextStep(Guid operationId)
+    {
+        if (!_stepsAwaitingNext.TryGetValue(operationId, out var nextStep)
+            || nextStep is not (NextStepState.Awaiting or NextStepState.CancelReached))
+        {
+            return false;
+        }
+
+        _stepsAwaitingNext[operationId] = NextStepState.CancelReached;
         return true;
     }
 
@@ -726,6 +750,15 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         }
 
         _ = DrainRunsAsync();
+    }
+
+    public void MarkWorkCommitted(Guid operationId)
+    {
+        if (!_operations.TryGetValue(operationId, out var operation)) return;
+        lock (operation)
+        {
+            operation.WorkCommitted = true;
+        }
     }
 
     public void EndRepair(Guid operationId, string? error)

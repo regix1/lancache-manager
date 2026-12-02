@@ -10,6 +10,7 @@ import {
   compileToUrl,
   moduleUrl
 } from './transpile-module.mjs';
+import { hookStore } from './component-hooks.mjs';
 import { failedAttempt, shownTexts } from './failure-attempt.mjs';
 
 const { supportsConcurrentPrefill, canStartPrefill, getPrefillRunProgress } = await import(
@@ -403,7 +404,7 @@ test('sign in opens the existing modal and successful login refreshes server sta
       jsxFragmentFactory: 'Fragment'
     }
   }).outputText;
-  const states = [];
+  const { hooks, draw } = hookStore({ effects: false });
   let success;
   let refreshes = 0;
   const modes = [];
@@ -421,16 +422,7 @@ test('sign in opens the existing modal and successful login refreshes server sta
         'SteamAuthModal'
       ].map((name) => [name, name])
     ),
-    useState: (initial) => {
-      const slot = { value: initial };
-      states.push(slot);
-      return [
-        initial,
-        (value) => {
-          slot.value = value;
-        }
-      ];
-    },
+    useState: hooks.useState,
     useSteamAuth: () => ({
       access: { canManage: true, canSignIn: true, canLogout: true },
       steamAuthMode: 'authenticated',
@@ -457,14 +449,16 @@ test('sign in opens the existing modal and successful login refreshes server sta
     ...Object.keys(managerBindings),
     `${managerCompiled}\nreturn SteamLoginManager;`
   )(...Object.values(managerBindings));
-  const nodes = flatten(manager({ authMode: 'authenticated', mockMode: false }));
+  const renderManager = () =>
+    flatten(draw(() => manager({ authMode: 'authenticated', mockMode: false })));
+  const nodes = renderManager();
   const button = nodes.find((node) => node.type === 'Button' && node.children.includes('Sign In'));
   assert.ok(button);
+  assert.equal(nodes.find((node) => node.type === 'SteamAuthModal')?.props.opened, false);
   button.props.onClick();
-  assert.equal(states[0].value, true);
-  assert.ok(nodes.some((node) => node.type === 'SteamAuthModal'));
+  assert.equal(renderManager().find((node) => node.type === 'SteamAuthModal')?.props.opened, true);
   success('Signed in');
-  assert.equal(states[0].value, false);
+  assert.equal(renderManager().find((node) => node.type === 'SteamAuthModal')?.props.opened, false);
   assert.equal(refreshes, 1);
   assert.deepEqual(modes, []);
 });

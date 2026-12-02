@@ -1,10 +1,4 @@
-import type { PersistentPrefillServiceId } from '@components/features/prefill/persistentPrefillTypes';
-import type {
-  ClientExclusionMode,
-  ClientExclusionRule,
-  ClientExclusionTraffic,
-  ClientGroup
-} from '../../../../types';
+import type { ClientExclusionMode, ClientExclusionRule, ClientGroup } from '../../../../types';
 
 /** What a rule does to an address's traffic. Count is no stored rule at all. */
 export type RuleMode = ClientExclusionMode | 'count';
@@ -16,7 +10,7 @@ export type RuleMode = ClientExclusionMode | 'count';
  */
 export type RuleIdentity = Pick<ClientExclusionRule, 'ip' | 'traffic' | 'services'>;
 
-/** The traffic a rule covers and, for prefill traffic, its services: one row of a Stats section. */
+/** The traffic a rule covers and its services: one row of a Stats section. */
 export type RuleKind = Omit<RuleIdentity, 'ip'>;
 
 /** One address under a traffic row's "Per-address settings", with its own mode. */
@@ -31,25 +25,20 @@ export interface RuleAddressEntry {
   onPick: (mode: RuleMode) => void;
 }
 
-/** One rule row's unsaved edit. */
+/** One rule row's unsaved mode pick. */
 export interface RuleRowDraft {
   /** The identity the row was drawn for, kept so the row stays drawn if the rule disappears. */
   origin: RuleIdentity;
-  /** A row added in this pane, which nothing stores yet. */
-  added: boolean;
   /** The stored rules of the row's identity when the edit began, serialized, so a reload that
    *  changed them is noticed before a Save writes over it. */
   startedFrom: string;
-  traffic: ClientExclusionTraffic;
-  services: PersistentPrefillServiceId[];
-  mode: RuleMode | 'removed';
+  mode: RuleMode;
 }
 
-/** One row of a pane's rule list: a stored identity, or a row added in this pane. */
+/** One stored identity of a pane's rules, with its draft. */
 export interface RuleRowEntry {
   key: string;
   origin: RuleIdentity;
-  added: boolean;
   stored: ClientExclusionRule[];
   draft: RuleRowDraft | null;
 }

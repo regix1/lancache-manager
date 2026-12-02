@@ -140,12 +140,7 @@
   /* Row */
   .data-table-row {
     position: relative;
-    border-bottom: 1px solid var(--theme-border-secondary);
     transition: background-color 0.15s ease;
-  }
-
-  .data-table-row:last-child {
-    border-bottom: none;
   }
 
   .data-table-row:hover {
@@ -204,6 +199,17 @@
     .data-table-row-grid {
       padding-left: 0.5rem;
       padding-right: 0.5rem;
+    }
+  }
+
+  /* Over a scrolling body the header adds the body's 12 px rail gutter to its own right padding. */
+  .data-table-header.data-table-header--scrolled-body {
+    padding-right: 1.75rem;
+  }
+
+  @media (max-width: 639px) {
+    .data-table-header.data-table-header--scrolled-body {
+      padding-right: 1.25rem;
     }
   }
 

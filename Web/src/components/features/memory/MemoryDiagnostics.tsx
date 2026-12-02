@@ -137,7 +137,7 @@ const MemoryDiagnostics: React.FC = () => {
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {/* Total Memory */}
         <div className="rounded-lg p-6 border shadow-lg no-dark-shadow bg-themed-card border-themed">
-          <h2 className="text-xl font-semibold mb-4 pb-2 border-b text-themed-primary border-themed">
+          <h2 className="text-xl font-semibold mb-4 text-themed-primary">
             {t('memory.totalMemory')}
             {stats.totalSystemMemoryGB && (
               <div className="text-sm font-normal mt-1 text-themed-muted">
@@ -149,7 +149,7 @@ const MemoryDiagnostics: React.FC = () => {
             )}
           </h2>
           <div className="space-y-4">
-            <div className="py-2 border-b border-themed">
+            <div className="py-2">
               <div className="flex justify-between items-center">
                 <span className="text-themed-muted">{t('memory.workingSet')}</span>
                 <span className="font-bold">
@@ -163,7 +163,7 @@ const MemoryDiagnostics: React.FC = () => {
                 {t('memory.workingSetDesc')}
               </div>
             </div>
-            <div className="py-2 border-b border-themed">
+            <div className="py-2">
               <div className="flex justify-between items-center">
                 <span className="text-themed-muted">{t('memory.managed')}</span>
                 <span className="font-bold">
@@ -196,11 +196,11 @@ const MemoryDiagnostics: React.FC = () => {
 
         {/* Managed Memory Details */}
         <div className="rounded-lg p-6 border shadow-lg no-dark-shadow bg-themed-card border-themed">
-          <h2 className="text-xl font-semibold mb-4 pb-2 border-b text-themed-primary border-themed">
+          <h2 className="text-xl font-semibold mb-4 text-themed-primary">
             {t('memory.managedDetails')}
           </h2>
           <div className="space-y-4">
-            <div className="py-2 border-b border-themed">
+            <div className="py-2">
               <div className="flex justify-between items-center">
                 <span className="text-themed-muted">{t('memory.totalAllocated')}</span>
                 <span className="font-bold">
@@ -216,7 +216,7 @@ const MemoryDiagnostics: React.FC = () => {
                 {t('memory.totalAllocatedDesc')}
               </div>
             </div>
-            <div className="py-2 border-b border-themed">
+            <div className="py-2">
               <div className="flex justify-between items-center">
                 <span className="text-themed-muted">{t('memory.heapSize')}</span>
                 <span className="font-bold">
@@ -230,7 +230,7 @@ const MemoryDiagnostics: React.FC = () => {
                 {t('memory.heapSizeDesc')}
               </div>
             </div>
-            <div className="py-2 border-b border-themed">
+            <div className="py-2">
               <div className="flex justify-between items-center">
                 <span className="text-themed-muted">{t('memory.committed')}</span>
                 <span className="font-bold">
@@ -263,7 +263,7 @@ const MemoryDiagnostics: React.FC = () => {
 
         {/* Process Statistics */}
         <div className="rounded-lg p-6 border shadow-lg no-dark-shadow bg-themed-card border-themed">
-          <h2 className="text-xl font-semibold mb-4 pb-2 border-b text-themed-primary border-themed">
+          <h2 className="text-xl font-semibold mb-4 text-themed-primary">
             {t('memory.processStats')}
           </h2>
           <div className="space-y-4">
@@ -273,7 +273,7 @@ const MemoryDiagnostics: React.FC = () => {
                 {t('memory.resourceUsage')}
               </div>
               <div className="space-y-3">
-                <div className="py-2 border-b border-themed">
+                <div className="py-2">
                   <div className="flex justify-between items-center">
                     <span className="text-themed-muted">{t('memory.activeThreads')}</span>
                     <span className="font-bold text-themed-primary">{stats.threadCount}</span>

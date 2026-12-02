@@ -160,7 +160,7 @@ public class PersistentPrefillController : ControllerBase
                     DaemonInstanceId = session.Capabilities?.DaemonInstanceId,
                     Features = capabilities?.Features?.ToArray() ?? [],
                     MaxConcurrentRuns = capabilities?.MaxConcurrentRuns,
-                    ActiveRunCount = session.Runs.Values.Count(run => run.TerminalCompletedFlag != 2),
+                    ActiveRunCount = session.Runs.Values.Count(run => run.IsActive),
                     Recovering = session.Recovering,
                     SessionId = session.Id,
                     Service = ParsePlatform(session.Platform),
@@ -319,7 +319,7 @@ public class PersistentPrefillController : ControllerBase
             if (!ReferenceEquals(claimedDaemon, daemon)
                 || !ReferenceEquals(claimedSession, session)
                 || claimedSession!.LoginOperationId.HasValue
-                || claimedSession.Runs.Values.Any(run => run.TerminalCompletedFlag != 2))
+                || claimedSession.Runs.Values.Any(run => run.IsActive))
             {
                 return Conflict(ContainerBusyRefusal(request.Service));
             }
@@ -380,7 +380,7 @@ public class PersistentPrefillController : ControllerBase
 
             if (request.RunId.HasValue
                 && !claimedSession!.Runs.Values.Any(run =>
-                    run.PrefillRunId == request.RunId.Value && run.TerminalCompletedFlag != 2))
+                    run.PrefillRunId == request.RunId.Value && run.IsActive))
             {
                 return Conflict(new ErrorResponse
                 {
@@ -679,10 +679,12 @@ public class PersistentPrefillController : ControllerBase
             challenge = session.AuthState != DaemonAuthState.Authenticated ? session.PendingLoginChallenge : null;
 
             // The browser's confirm consumes the phone-approval challenge while Steam goes on waiting for the phone, so
-            // until the sign-in ends a reread is answered with that wait and its deadline.
+            // until the sign-in ends a reread is answered with that wait and its deadline. Only a challenge of the wait
+            // rebuilds it: another credential answered while it runs is not a phone approval.
             if (challenge == null && session.AuthState == DaemonAuthState.DeviceConfirmationRequired
                 && !session.LoginCanceling && session.LoginCancelTask is null && !session.SuppressLoginChallengePublication
-                && session.LoginExpiresAtUtc is { } deadline && session.LastConsumedLoginChallengeId is { } waitId)
+                && session.LoginExpiresAtUtc is { } deadline && session.LastConsumedLoginChallengeId is { } waitId
+                && session.LastConsumedPhoneApproval)
             {
                 challenge = new CredentialChallenge
                 {

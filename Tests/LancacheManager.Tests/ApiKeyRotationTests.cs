@@ -12,7 +12,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -50,7 +49,7 @@ public sealed class ApiKeyRotationTests : IDisposable
 
         _pathResolver = new TempDirPathResolver(_root);
         _apiKeyService = new ApiKeyService(
-            NullLogger<ApiKeyService>.Instance, Configuration(authenticationEnabled: true), _pathResolver);
+            NullLogger<ApiKeyService>.Instance, StateTestMethods.Configuration(_root, authenticationEnabled: true), _pathResolver);
         _encryption = new SecureStateEncryptionService(
             DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(_root, "dp-keys"))),
             _apiKeyService,
@@ -316,7 +315,8 @@ public sealed class ApiKeyRotationTests : IDisposable
 
     /// <summary>
     /// And a caller with no session row at all. A right key that arrives while the database cannot
-    /// answer is authenticated with nothing in Items (SessionAuthenticationHandler.cs:96-98), so
+    /// answer is authenticated with nothing in Items (the key branch of
+    /// SessionAuthenticationHandler.HandleAuthenticateAsync, when no key session comes back), so
     /// reading the actor must not be the thing that throws.
     /// </summary>
     /// <remarks>
@@ -604,7 +604,7 @@ public sealed class ApiKeyRotationTests : IDisposable
             _stateService,
             sessionService,
             identityAuditService,
-            Configuration(authenticationEnabled),
+            StateTestMethods.Configuration(_root, authenticationEnabled),
             _authenticationHelper,
             NullLogger<ApiKeysController>.Instance)
         {
@@ -619,19 +619,10 @@ public sealed class ApiKeyRotationTests : IDisposable
             NullLogger<SessionService>.Instance,
             _stateService,
             signalR: null!,
-            Configuration(authenticationEnabled));
+            StateTestMethods.Configuration(_root, authenticationEnabled));
 
     private static IdentityAuditService NewAuditService(IDbContextFactory<AppDbContext> dbContextFactory) =>
         new(dbContextFactory, NullLogger<IdentityAuditService>.Instance);
-
-    private IConfiguration Configuration(bool authenticationEnabled) =>
-        new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Security:ApiKeyPath"] = Path.Combine(_root, "api_key.txt"),
-                ["Security:EnableAuthentication"] = authenticationEnabled ? "true" : "false"
-            })
-            .Build();
 
     private static async Task<Guid> SeedAccountAsync(TestDbContextFactory dbContextFactory, string username)
     {

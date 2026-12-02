@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Alert } from '@components/ui/Alert';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { PersistentLoginCountdown } from './PersistentLoginCountdown';
@@ -24,26 +24,35 @@ interface LoginAttemptStatusProps {
  *  Every caller renders this in every state of its login, because the left side is the live region
  *  and a region a screen reader has not seen before cannot announce the text it was created holding.
  *  The countdown sits outside that region so its tick is not announced. The strip keeps one height
- *  in every state, so going from idle to working moves the footer no pixels at all. */
+ *  in every state, so going from idle to working moves the footer no pixels at all. The error Alert
+ *  is drawn as a new node after each attempt, so a failure with the same text is announced again. */
 export const LoginAttemptStatus: React.FC<LoginAttemptStatusProps> = ({
   label,
   busy,
   deadline,
   error,
   errorTitle
-}) => (
-  <div className="login-attempt-slot">
-    <div className="well-surface login-attempt-status text-themed-muted">
-      <span className="flex items-center gap-2 min-w-0" role="status" aria-live="polite">
-        {busy ? <LoadingSpinner inline size="sm" /> : null}
-        {label}
-      </span>
-      <PersistentLoginCountdown deadline={deadline} />
+}) => {
+  // Counts the attempts that ended, in the same draw that ends one, so the Alert of that attempt's
+  // error is mounted once, with the commit that first draws it, and never again a commit later.
+  const [ended, setEnded] = useState({ busy, count: 0 });
+  const attempt = !busy && ended.busy ? ended.count + 1 : ended.count;
+  if (busy !== ended.busy) setEnded({ busy, count: attempt });
+
+  return (
+    <div className="login-attempt-slot">
+      <div className="well-surface login-attempt-status text-themed-muted">
+        <span className="flex items-center gap-2 min-w-0" role="status" aria-live="polite">
+          {busy ? <LoadingSpinner inline size="sm" /> : null}
+          {label}
+        </span>
+        <PersistentLoginCountdown deadline={deadline} />
+      </div>
+      {error ? (
+        <Alert key={attempt} color="red" title={errorTitle}>
+          {error}
+        </Alert>
+      ) : null}
     </div>
-    {error ? (
-      <Alert color="red" title={errorTitle}>
-        {error}
-      </Alert>
-    ) : null}
-  </div>
-);
+  );
+};

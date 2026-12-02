@@ -611,7 +611,6 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                 variant="filled"
                 loading={busy}
                 disabled={
-                  busy ||
                   modeBlocked ||
                   !apiKey.trim() ||
                   (!needsSignIn && mode === 'unauthenticated' && !acknowledged)
@@ -627,7 +626,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
               color="primary"
               variant="filled"
               loading={busy}
-              disabled={busy || testBlocked || !apiKey.trim()}
+              disabled={testBlocked || !apiKey.trim()}
               onClick={(event) => {
                 event.preventDefault();
                 void testSignIn();
@@ -811,20 +810,19 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                         {t('accessSetup.ownerServiceHeading')}
                       </legend>
                       <div className="grid gap-3 sm:grid-cols-2">
-                        {ownerLoginServices.map((id) => {
-                          const service = loginServices.find((entry) => entry.id === id);
-                          return (
+                        {loginServices
+                          .filter((service) => ownerLoginServices.includes(service.id))
+                          .map((service) => (
                             <SelectableCard
-                              key={id}
+                              key={service.id}
                               name="owner-service"
-                              value={id}
-                              checked={ownerService === id}
-                              onChange={() => setOwnerService(id)}
-                              icon={service && <LoginServiceMark kind={service.kind} />}
-                              title={service?.displayName ?? id}
+                              value={service.id}
+                              checked={ownerService === service.id}
+                              onChange={() => setOwnerService(service.id)}
+                              icon={<LoginServiceMark kind={service.kind} />}
+                              title={service.displayName}
                             />
-                          );
-                        })}
+                          ))}
                       </div>
                     </fieldset>
                   )}
@@ -1177,7 +1175,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                         color="primary"
                         variant="filled"
                         loading={busy}
-                        disabled={busy || modeBlocked || !apiKey.trim()}
+                        disabled={modeBlocked || !apiKey.trim()}
                       >
                         {t('accessSetup.testConnection')}
                       </Button>

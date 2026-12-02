@@ -393,7 +393,7 @@ export interface RegistryProgressConfig<TEvent = LifecycleEvent> {
   /** Message to show on completion */
   getCompletedMessage?: (event: TEvent) => string;
   /** Message to show on error */
-  getErrorMessage?: (event: TEvent) => string | undefined;
+  getErrorMessage?: (event: TEvent) => string;
   /** Optional function to get notification details from the event */
   getDetails?: (event: TEvent) => UnifiedNotification['details'];
 }

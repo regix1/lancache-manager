@@ -15,6 +15,7 @@ public class BannerSourceTests
     [InlineData("Blizzard", "blizzard")]
     [InlineData("battle.net", "blizzard")]
     [InlineData("battlenet", "blizzard")]
+    [InlineData("blizzard-eu", "blizzard")]
     [InlineData("riot", "riot")]
     [InlineData("riotgames", "riot")]
     public void NormalizeService_MapsKnownServicesAndAliases(string input, string expected)

@@ -603,7 +603,8 @@ export function ScheduledPrefillConfigModal({
               variant="filled"
               color="primary"
               onClick={handleSave}
-              disabled={!config || missing || saving}
+              disabled={!config || missing}
+              aria-disabled={saving}
             >
               {t(`${baseKey}.actions.save`)}
             </Button>

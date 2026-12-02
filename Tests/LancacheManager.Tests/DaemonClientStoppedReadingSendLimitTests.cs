@@ -14,7 +14,7 @@ public sealed class DaemonClientStoppedReadingSendLimitTests
     private static readonly string[] Commands =
     [
         "status", "cancel-prefill", "get-operation", "change-concurrency", "cancel-login", "logout", "get-cdn-info",
-        "set-selected-apps", "clear-cache", "get-cache-info", "provide-credential", "shutdown"
+        "set-selected-apps", "clear-cache", "provide-credential", "shutdown"
     ];
 
     // Each command waits once on its own write, after frames of the same command fill the buffers, and once on the
@@ -77,7 +77,6 @@ public sealed class DaemonClientStoppedReadingSendLimitTests
             "get-cdn-info" => transport.GetCdnInfoAsync(token),
             "set-selected-apps" => transport.SetSelectedAppsAsync(["10"], token),
             "clear-cache" => transport.ClearCacheAsync(token),
-            "get-cache-info" => transport.GetCacheInfoAsync(token),
             "provide-credential" => transport.ProvideCredentialAsync(challenge, "credential", token),
             "shutdown" => transport.ShutdownAsync(token),
             _ => throw new ArgumentOutOfRangeException(nameof(command), command, "No such daemon command in this test.")

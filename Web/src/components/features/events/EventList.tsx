@@ -21,7 +21,7 @@ import type { BadgeVariant } from '@components/ui/Badge.types';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { formatTimestamp } from '@utils/dateTimeFormat';
 import { formatBytes } from '@utils/formatters';
-import { getServiceDisplayName, getServiceFilterKey } from '@utils/serviceDisplayName';
+import { formatServiceLabel, getServiceFilterKey } from '@utils/serviceDisplayName';
 import { downloadGameKey } from '@utils/gameDetection';
 import { getEventColorVar, themeColorVar, type ColorToken } from '@utils/eventColors';
 import ApiService from '@services/api.service';
@@ -221,7 +221,7 @@ const EventCard = React.memo(
         {/* Expanded downloads section */}
         <CollapsibleRegion
           open={isExpanded}
-          contentClassName="border-t border-[var(--theme-border-secondary)] px-4 py-3 bg-[var(--theme-bg-primary-emphasis)]"
+          contentClassName="px-4 py-3 bg-[var(--theme-bg-primary-emphasis)]"
         >
           {isLoading ? (
             <div className="flex items-center justify-center py-4 gap-2">
@@ -248,7 +248,7 @@ const EventCard = React.memo(
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <Badge variant="neutral">
-                      {getServiceDisplayName(game.service).toUpperCase()}
+                      {formatServiceLabel(game.service).toUpperCase()}
                     </Badge>
                     <Tooltip content={game.name} position="top" className="flex min-w-0">
                       <span className="text-sm font-medium truncate text-[var(--theme-text-primary)]">
@@ -502,7 +502,7 @@ const EventList: React.FC<EventListProps> = ({ events, onEventClick }) => {
             title={t('events.list.sections.active')}
             color="--theme-success"
           />
-          <div className="well-surface divided-list">
+          <div className="well-surface">
             {groupedEvents.active.map((event) => (
               <EventCard
                 key={event.id}
@@ -529,7 +529,7 @@ const EventList: React.FC<EventListProps> = ({ events, onEventClick }) => {
             title={t('events.list.sections.upcoming')}
             color="--theme-primary"
           />
-          <div className="well-surface divided-list">
+          <div className="well-surface">
             {groupedEvents.upcoming.map((event) => (
               <EventCard
                 key={event.id}
@@ -556,7 +556,7 @@ const EventList: React.FC<EventListProps> = ({ events, onEventClick }) => {
             title={t('events.list.sections.past')}
             color="--theme-text-muted"
           />
-          <div className="well-surface divided-list">
+          <div className="well-surface">
             {groupedEvents.past.map((event) => (
               <EventCard
                 key={event.id}

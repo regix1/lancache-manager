@@ -36,7 +36,6 @@
 .config-error-recovery {
   width: 100%;
   padding-top: 1rem;
-  border-top: 1px solid var(--theme-border-primary);
 }
 
 .config-error-recovery-toggle {

@@ -10,7 +10,7 @@ import { moduleUrl } from './transpile-module.mjs';
  * Two windows of one browser share one session cookie. Window A has a prefill page open, so it holds
  * a prefill hub socket next to its main hub socket. When a sign-in in window B ends the session the
  * browser held, the server aborts every socket of that session on every hub
- * (`ConnectionTrackingService.cs:107-128`; `SessionHubFilter` registers the prefill hubs too), and
+ * (`ConnectionTrackingService.AbortSessionConnectionsAsync`; `SessionHubFilter` registers the prefill hubs too), and
  * only then answers B with the new cookie. Window A's prefill page must end up on a live prefill hub
  * socket opened with the browser's new session, with no reload, so live progress, logs and the
  * session-ended event keep reaching it and Start is not left disabled.

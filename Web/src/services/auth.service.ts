@@ -1,8 +1,8 @@
 import i18n from '@/i18n';
-import { ApiError, assertOk, type ApiErrorData } from './apiError';
+import { assertOk, type ApiErrorData } from './apiError';
 import { isAbortError } from '@utils/error';
 import { antiforgeryHeaders } from '@utils/antiforgery';
-import { APP_EVENTS, getApiUrl } from '@utils/constants';
+import { getApiUrl } from '@utils/constants';
 import { hasRecentUserInteraction } from '@utils/userInteractionTracker';
 import type { AccountMode } from '@utils/accountMode';
 import type { LoginKind, LoginService } from '@utils/loginService';
@@ -11,6 +11,12 @@ export type { AccountMode } from '@utils/accountMode';
 export type AuthMode = 'authenticated' | 'guest' | 'unauthenticated';
 
 type SignOutOutcome = 'ended' | 'cookieCleared' | 'unchanged';
+
+export interface SignOutResult {
+  outcome: SignOutOutcome;
+  status: number | null;
+  message: string | null;
+}
 
 interface AccessSetupRequest {
   mode: AccountMode;
@@ -73,7 +79,8 @@ interface AuthStatusResponse {
   authenticationSetupRequired: boolean;
   /** Sent true only to an account holder, or while setup is required. */
   signInModeFromEnvironment: boolean;
-  oidcDisplayName: string;
+  /** Left out of the JSON when no OIDC login is set up. */
+  oidcDisplayName?: string;
   oidcPending: boolean;
   ownerOidcEnabled: boolean;
   /** False for a main administrator created by external sign-in who never set a local password. */
@@ -109,8 +116,8 @@ interface AuthStatusResponse {
   xboxPrefillEnabled: boolean;
   xboxPrefillExpiresAt: string | null;
   /**
-   * False only when the status route was not reached at all, so a caller can tell "unknown" from
-   * "empty". A status the server answered with an error still counts as reached.
+   * False whenever the status route did not answer 200 (no answer, or any error status), so a
+   * caller can tell "unknown" from "empty".
    */
   reachable?: boolean;
 }
@@ -204,22 +211,12 @@ class AuthService {
         console.warn(`[AuthService] checkAuth timed out after ${AUTH_CHECK_TIMEOUT_MS}ms`);
       }
       console.error('[AuthService] checkAuth error:', error);
-      // Only a call that never got an answer keeps the last-known session: the 10s abort above, a
-      // dropped network, which rejects fetch with a TypeError, or a gateway's 502/503/504, which is
-      // a proxy answering for a server that did not. AuthContext already keeps its own state on
-      // that answer, and these flags gate the SignalR connection - zeroing them here made the
-      // AUTH_SESSION_UPDATED dispatched in its finally stop a live socket over a blip, with nothing
+      // The route answers a dead or missing session with a 200 "not signed in", so a call that
+      // failed (the 10s abort above, a dropped network, any error status from the server or a
+      // proxy) says nothing about the session and keeps the last-known one. AuthContext keeps its
+      // own state on that answer, and these flags gate the SignalR connection - zeroing them here
+      // made the AUTH_SESSION_UPDATED dispatched in its finally stop a live socket, with nothing
       // left to restart it.
-      const gatewayAnswered =
-        error instanceof ApiError &&
-        (error.status === 502 || error.status === 503 || error.status === 504);
-      const reachable = !aborted && !(error instanceof TypeError) && !gatewayAnswered;
-      if (reachable) {
-        this.isAuthenticated = false;
-        this.authMode = 'unauthenticated';
-        this.sessionType = null;
-        this.sessionId = null;
-      }
       this.authChecked = true;
 
       return {
@@ -228,7 +225,6 @@ class AuthService {
         accountMode: 'apiKeyPassword',
         authenticationSetupRequired: false,
         signInModeFromEnvironment: false,
-        oidcDisplayName: '',
         oidcPending: false,
         ownerOidcEnabled: false,
         ownerPasswordEnabled: false,
@@ -259,7 +255,7 @@ class AuthService {
         riotPrefillExpiresAt: null,
         xboxPrefillEnabled: false,
         xboxPrefillExpiresAt: null,
-        reachable
+        reachable: false
       };
     } finally {
       clearTimeout(timeoutId);
@@ -433,7 +429,7 @@ class AuthService {
 
   // 'ended' when the server ended the session, 'cookieCleared' when it could not but cleared this
   // browser's cookie, 'unchanged' when the cookie is still set or no answer came.
-  logout(): Promise<SignOutOutcome> {
+  logout(): Promise<SignOutResult> {
     return this.serialize(async () => {
       let outcome: SignOutOutcome = 'unchanged';
       let status: number | null = null;
@@ -456,27 +452,19 @@ class AuthService {
       } catch (error: unknown) {
         console.error('[AuthService] logout error:', error);
       }
-      // A sign-out that did not end the session gets a notice: only this tells the user the
-      // sign-out did not finish and to try again. With no answer at all the cookie stays and signs
-      // this browser back in on the next load. A 500 is the server saying it could not end the
-      // session; its code says the cookie was cleared, and with no code the failure came before
-      // the sign-out ran and the cookie is still set. Any other refusal (a 400 from the antiforgery
-      // check, or a proxy's 502, 503 or 504 while the app restarts) never reached the sign-out, so
-      // the cookie stays as well.
-      if (outcome !== 'ended') {
-        const message =
-          status === null
+      // A sign-out that did not end the session carries the notice for its status, raised by
+      // AuthContext only if a post-logout status check finds the server unreachable or this window
+      // still signed in. A 500 says the server could not end the session; any other refusal (such
+      // as a 400 antiforgery mismatch or a proxy 502/503/504) never reached the sign-out.
+      const message =
+        outcome === 'ended'
+          ? null
+          : status === null
             ? i18n.t('auth.errors.logoutUnreachable')
             : status === 500
               ? i18n.t('auth.errors.logoutIncomplete')
               : i18n.t('auth.errors.logoutUnconfirmed');
-        window.dispatchEvent(
-          new CustomEvent(APP_EVENTS.SHOW_TOAST, {
-            detail: { type: 'error', message }
-          })
-        );
-      }
-      return outcome;
+      return { outcome, status, message };
     });
   }
 

@@ -246,7 +246,7 @@ public class PrefillAdminController : ControllerBase
     }
 
     private PrefillDaemonServiceBase[] GetDaemons() =>
-        [_steamDaemonService, _epicDaemonService, _battleNetDaemonService, _riotDaemonService, _xboxDaemonService];
+        PrefillDaemonServiceBase.ResolveAllDaemons(HttpContext.RequestServices).ToArray();
 
     private async Task<GuestPrefillStopResult> StopSessionAsync(string sessionId, string reason, string reasonKey, bool force, string terminatedBy)
     {

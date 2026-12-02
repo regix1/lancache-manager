@@ -99,7 +99,8 @@ public sealed class LivePassBookkeepingTests
 
         writes = 0;
         stateService.RecordLogIngestPass("alpha", controlPositions, 8, diagnostics: null);
-        Assert.Equal(0, writes);
+        // A failed save leaves the cached state as it was, so the same pass is still a change and writes once.
+        Assert.Equal(1, writes);
     }
 
     [Fact]

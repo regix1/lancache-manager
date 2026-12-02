@@ -365,15 +365,20 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
       // A single top edge for both directions: an upward menu hangs its bottom edge
       // off the trigger's top. Anchoring by `bottom` instead would be measured from
       // the bottom of the *document* once the menu is absolutely positioned.
-      const desiredTop = upward
-        ? anchor.top - MENU_GAP_PX - menuHeight
-        : anchor.bottom + MENU_GAP_PX;
-      // The side is already chosen above, so this only pulls a menu that is taller
-      // than the room on that side back onto the screen. It cannot change the side,
-      // which is what keeps chooseUpward's hysteresis intact.
-      const top = clampToViewport(desiredTop, menuHeight, viewportHeight, gutter);
+      // A menu taller than the room on the side it picked is cut to that room and scrolls
+      // whole, rather than being pulled back over its own button, where a second tap meant
+      // to close it would pick an option. Once cut, its measured height is the room, so a
+      // height that reaches the room keeps the cut; it lifts once the room grows past it.
+      const room = Math.max(0, Math.floor((upward ? spaceAbove : spaceBelow) - gutter));
+      const height = Math.min(menuHeight, room);
+      const top = upward ? anchor.top - MENU_GAP_PX - height : anchor.bottom + MENU_GAP_PX;
 
-      return { top, left, openUpward: upward };
+      return {
+        top,
+        left,
+        openUpward: upward,
+        availableHeight: space.panelHeight > 0 && menuHeight >= room ? room : undefined
+      };
     },
     [alignRight, dropdownWidth, maxHeight, compactMode, options.length]
   );
@@ -676,18 +681,23 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
                   ? { width: triggerWidth }
                   : {}),
               ...(!dropdownWidth ? { minWidth: triggerWidth } : {}),
+              // Cut to the room on its side: the whole menu scrolls, and the list below drops
+              // its own cap so there is one scroll, not one inside another.
+              ...(dropdownPosition.availableHeight !== undefined
+                ? { maxHeight: dropdownPosition.availableHeight, overflowY: 'auto' as const }
+                : {}),
               animation: menuAnimation,
               pointerEvents: closing ? 'none' : undefined
             }}
           >
             {dropdownTitle && (
-              <div className="px-3 py-2 text-sm font-medium border-b border-themed-primary bg-themed-secondary text-themed-secondary">
+              <div className="px-3 py-2 text-sm font-medium bg-themed-secondary text-themed-secondary">
                 {dropdownTitle}
               </div>
             )}
 
             {searchable && (
-              <div className="px-2 py-2 border-b border-themed-primary bg-themed-secondary">
+              <div className="px-2 py-2 bg-themed-secondary">
                 {/* The box that holds focus is the one that owns the list: the arrow keys move a
                     highlight through rows the caret never enters, so the row Enter would take is
                     named here by id rather than by focus. */}
@@ -731,7 +741,11 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
             )}
 
             <CustomScrollbar
-              maxHeight={cleanStyle ? 'none' : maxHeight || '280px'}
+              maxHeight={
+                cleanStyle || dropdownPosition.availableHeight !== undefined
+                  ? 'none'
+                  : maxHeight || '280px'
+              }
               variant="float"
               className="!rounded-none"
             >
@@ -748,7 +762,7 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
                     <div
                       key={option.value}
                       role="separator"
-                      className="px-3 py-2 text-xs font-medium border-t border-themed-primary mt-1 mb-1 truncate text-themed-muted bg-themed-tertiary"
+                      className="px-3 py-2 text-xs font-medium mt-1 mb-1 truncate text-themed-muted bg-themed-tertiary"
                     >
                       {option.label}
                     </div>
@@ -818,7 +832,7 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
                             }}
                           >
                             {option.submenuTitle && (
-                              <div className="px-3 py-2 text-xs font-semibold border-b border-themed-primary text-themed-secondary bg-themed-tertiary">
+                              <div className="px-3 py-2 text-xs font-semibold text-themed-secondary bg-themed-tertiary">
                                 {option.submenuTitle}
                               </div>
                             )}
@@ -973,7 +987,7 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
             </CustomScrollbar>
 
             {footerNote && (
-              <div className="px-3 py-2.5 text-xs border-t border-themed-primary flex items-start gap-2 text-themed-secondary bg-themed-tertiary">
+              <div className="px-3 py-2.5 text-xs flex items-start gap-2 text-themed-secondary bg-themed-tertiary">
                 {FooterIcon && (
                   <FooterIcon className="flex-shrink-0 mt-0.5 text-themed-warning" size={14} />
                 )}

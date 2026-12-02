@@ -324,7 +324,8 @@ public sealed class ClientGroupMembershipTests
         Assert.Equal(new[] { "10.0.0.9" }, response.RejectedIps);
         Assert.Equal(labId, response.Group.Id);
 
-        // One event for the whole save, not one per address, so the frontend refetches once.
+        // One event for the whole save, not one per address, so the frontend refetches once. The save
+        // starts its push before it answers, so the list is complete here.
         var broadcasts = notifications.Invocations
             .Where(i => i.Method == nameof(ISignalRNotificationService.NotifyAllAsync))
             .ToList();

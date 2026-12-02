@@ -106,7 +106,9 @@ internal sealed class ForceStoppedOwnerHost : IAsyncDisposable
         // A force stop of a clear or removal applies the Cache Size scan rule through this service.
         services.AddSingleton(built => OperationRepairTests.NewCacheScanService(
             Path.Combine(root, "cached_cache_scan.json"),
-            built.GetRequiredService<OperationStateService>()));
+            built.GetRequiredService<OperationStateService>(),
+            state,
+            (ISignalRNotificationService)(object)notifications));
         services.AddSingleton(built => new OperationConflictChecker(
             tracker, built.GetRequiredService<OperationStateService>(), NullLogger<OperationConflictChecker>.Instance));
         services.AddSingleton<IOperationConflictChecker>(built => built.GetRequiredService<OperationConflictChecker>());

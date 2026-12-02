@@ -1,6 +1,9 @@
 using System.Reflection;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.StatusCheck;
+using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -1160,6 +1163,93 @@ public class StatusCheckTests
         var locator = CreateLocator(new PrefillNetworkOptions { LancacheDnsIp = "172.20.0.2" });
 
         Assert.Equal("172.20.0.2", await locator.DetectDnsContainerBridgeIpAsync(CancellationToken.None));
+    }
+
+    // ===== Canceling a running sweep =====
+
+    [Fact]
+    public async Task CancelingRunningSweep_EndsItOnceAsCanceled_AndKeepsLastResult()
+    {
+        var tracker = new UnifiedOperationTracker(
+            new ProcessManager(NullLogger<ProcessManager>.Instance), NullLogger<UnifiedOperationTracker>.Instance);
+        var cancellation = new OperationCancellationService(tracker,
+            new ProcessManager(NullLogger<ProcessManager>.Instance),
+            OperationConflictTestServices.Owner, NullLogger<OperationCancellationService>.Instance);
+        var notifications = DispatchProxy.Create<ISignalRNotificationService, CacheScanDetectionPhaseTests.RecordingNotifications>();
+        var recorded = (CacheScanDetectionPhaseTests.RecordingNotifications)(object)notifications;
+        var state = DispatchProxy.Create<IStateService, KeptResultState>();
+        var lastResult = new StatusCheckResult();
+        ((KeptResultState)(object)state).Result = lastResult;
+        var domains = new BlockedDomains();
+        var service = new StatusCheckService(
+            NullLogger<StatusCheckService>.Instance,
+            domains,
+            DispatchProxy.Create<ILancacheServerLocator, NullReturningProxy>(),
+            new NullEnvironmentSource(),
+            DispatchProxy.Create<IContentPathCheckService, NullReturningProxy>(),
+            tracker,
+            notifications,
+            state,
+            new FixedOptionsMonitor(new PrefillNetworkOptions()));
+
+        var operationId = service.StartSweep();
+        Assert.NotNull(operationId);
+        await domains.Reached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        cancellation.Cancel(operationId.Value);
+        var ended = await recorded.WaitForAsync(SignalREvents.StatusCheckComplete, _ => true);
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(() => !service.IsRunning);
+
+        Assert.Equal(true, ended!.GetType().GetProperty("canceled")!.GetValue(ended));
+        Assert.Equal("signalr.statusCheck.canceled", ended.GetType().GetProperty("stageKey")!.GetValue(ended));
+        Assert.Equal(1, recorded.Count(SignalREvents.StatusCheckComplete));
+        Assert.Null(service.CurrentOperationId);
+        Assert.Same(lastResult, service.GetLastResult());
+        Assert.Equal(0, ((KeptResultState)(object)state).Writes);
+    }
+
+    /// <summary>A domain list read that waits until its sweep is canceled.</summary>
+    private sealed class BlockedDomains : ICacheDomainsService
+    {
+        public TaskCompletionSource Reached { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<CacheDomainsList> GetDomainsAsync(bool forceRefresh, CancellationToken cancellationToken)
+        {
+            Reached.TrySetResult();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new InvalidOperationException("the read ended without a cancel");
+        }
+
+        public Task<CacheDomainsRefreshOutcome> RefreshDomainsAsync(CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public DomainsSource GetCurrentSource() => throw new NotSupportedException();
+
+        public Task<Dictionary<string, DateTime>> GetAddedDatesAsync(
+            IReadOnlyCollection<string> failingEntries,
+            IReadOnlyCollection<string> knownEntries,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
+    /// <summary>A state store holding one last Status Check result and counting writes of it.</summary>
+    public class KeptResultState : DispatchProxy
+    {
+        public StatusCheckResult? Result { get; set; }
+        public int Writes { get; private set; }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            switch (targetMethod?.Name)
+            {
+                case nameof(IStateService.GetStatusCheckResult):
+                    return Result;
+                case nameof(IStateService.SetStatusCheckResult):
+                    Writes++;
+                    return null;
+                default:
+                    return NullReturningProxy.DefaultFor(targetMethod?.ReturnType);
+            }
+        }
     }
 
     private static LancacheServerLocator CreateLocator(PrefillNetworkOptions options) =>

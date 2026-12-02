@@ -171,11 +171,13 @@ const AuthenticateTab: React.FC = () => {
               size="md"
               type="submit"
               loading={loading}
-              disabled={!credentialsFilled || loading}
+              disabled={!credentialsFilled}
               fullWidth
             >
               {usesOidc(accountMode)
-                ? t('accessSetup.signInSso', { name: oidcDisplayName || t('accessSetup.sso') })
+                ? t('accessSetup.signInSso', {
+                    name: oidcDisplayName === null ? t('accessSetup.sso') : oidcDisplayName
+                  })
                 : t('auth.form.submit')}
             </Button>
           )}

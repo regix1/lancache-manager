@@ -34,7 +34,8 @@ export const useDirectoryPermissions = (): DirectoryPermissions => {
   const loadDirectoryPermissions = useCallback(async () => {
     const request = ++permissionsRequestRef.current;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    // The server answers a stalled log mount after its own 10 s limit; waiting longer lets that answer through.
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
     try {
       setCheckingPermissions(true);
       // The last failure and its Recheck stay on screen until this check answers.

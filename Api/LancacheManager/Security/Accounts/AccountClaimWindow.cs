@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Infrastructure.Utilities;
 
 namespace LancacheManager.Security;
 
@@ -32,7 +33,7 @@ public class AccountClaimWindow : IHostedService
     /// enough to hold a whole wizard run is the version that does not depend on the caller. An hour
     /// covers it with room to spare: the slowest path through setup is submitting database
     /// credentials, and that one ends in a restart anyway
-    /// (SetupController.cs:233 tells the operator to restart the container), which opens a fresh
+    /// (SetupController.SetCredentialsAsync tells the operator to restart the container), which opens a fresh
     /// window.
     /// </summary>
     private static readonly TimeSpan _window = TimeSpan.FromHours(1);
@@ -61,7 +62,7 @@ public class AccountClaimWindow : IHostedService
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(tokenPath)!);
-                File.WriteAllText(tokenPath, _recoveryToken);
+                OwnerOnlyFile.Write(tokenPath, _recoveryToken);
                 if (!OperatingSystem.IsWindows())
                 {
                     File.SetUnixFileMode(tokenPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);

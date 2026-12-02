@@ -332,7 +332,13 @@ function DataTableInner<T>(
     .filter(Boolean)
     .join(' ');
 
-  const headerClasses = ['data-table-header', !stickyHeader ? 'data-table-header-non-sticky' : '']
+  // A body that scrolls under the header keeps a rail gutter on its right; the header takes the
+  // same room so its columns stay over the body's.
+  const headerClasses = [
+    'data-table-header',
+    !stickyHeader ? 'data-table-header-non-sticky' : '',
+    maxHeight ? 'data-table-header--scrolled-body' : ''
+  ]
     .filter(Boolean)
     .join(' ');
 

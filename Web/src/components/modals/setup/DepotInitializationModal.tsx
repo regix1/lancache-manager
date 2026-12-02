@@ -201,7 +201,7 @@ const DepotInitializationModal: React.FC<DepotInitializationModalProps> = ({
             <Button
               type="button"
               variant="transparent"
-              className={`btn-icon-square btn-icon-square--sm p-1.5 rounded-lg transition-colors ${
+              className={`btn-icon-square btn-icon-square--sm pointer-target-44 p-1.5 rounded-lg transition-colors ${
                 backButtonDisabled
                   ? 'text-themed-muted cursor-not-allowed opacity-50'
                   : 'text-themed-secondary cursor-pointer'

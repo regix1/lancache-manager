@@ -614,6 +614,46 @@ public sealed class PrefillRunTests
     }
 
     [Fact]
+    public async Task ACancelWhoseRequestEndsWhileTheRunsWorkIsHeldIsStillStoredAndSentAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        var client = Script(fixture);
+        var run = await fixture.StartAsync("10");
+        using var request = new CancellationTokenSource();
+
+        // A reconcile holds the run's work; the person's browser stops waiting before it is free.
+        await run.PrefillWork.WaitAsync();
+        var cancel = fixture.Daemon.CancelPrefillRunAsync(fixture.Session.Id, run.PrefillRunId, false, request.Token);
+        await request.CancelAsync();
+        run.PrefillWork.Release();
+
+        Assert.True(await cancel.WaitAsync(Bound));
+        Assert.True(run.CancelRequested);
+        Assert.Contains(run.PrefillRunId, client.Canceled);
+    }
+
+    [Fact]
+    public async Task ACancelWhoseRequestEndsAfterItWasStoredStillReachesTheDaemonAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync();
+        var client = Script(fixture);
+        var run = await fixture.StartAsync("10");
+        using var request = new CancellationTokenSource();
+        var stop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.CancelHold = stop;
+
+        // The cancel is stored, then the person's browser stops waiting while the daemon has not answered yet.
+        var cancel = fixture.Daemon.CancelPrefillRunAsync(fixture.Session.Id, run.PrefillRunId, false, request.Token);
+        await client.StopReached.Task.WaitAsync(Bound);
+        await request.CancelAsync();
+        stop.SetResult();
+
+        Assert.True(await cancel.WaitAsync(Bound));
+        Assert.True(run.CancelRequested);
+        Assert.Contains(run.PrefillRunId, client.Canceled);
+    }
+
+    [Fact]
     public async Task ABrowserCancelDuringShutdownAnswersTrueWhenTheSessionSourceIsDisposedAsync()
     {
         // Not disposed at the end: the test disposes the session's own token source, as the shutdown does.
@@ -1152,8 +1192,8 @@ public sealed class PrefillRunTests
         Assert.True(SpinWait.SpinUntil(() => run.CancelAfterAdmission, Bound));
         await change!.DisposeAsync();
 
-        var refused = await Assert.ThrowsAsync<DaemonCommandException>(() => start.WaitAsync(Bound));
-        Assert.Equal("instance-changed", refused.ErrorCode);
+        var refused = await Assert.ThrowsAsync<LancacheManager.Middleware.ConflictException>(() => start.WaitAsync(Bound));
+        Assert.Equal("errors.prefill.persistentContainerBusy", refused.StageKey);
         Assert.True((await logout.WaitAsync(Bound)).LoggedOut);
         Assert.Equal(1, client.Logouts);
     }
@@ -3165,7 +3205,7 @@ public sealed class PrefillRunTests
     }
 
     // Another container with its own client, on the given daemon, signed in and advertising the request ceiling.
-    private static (DaemonSession Session, TClient Client) AddSession<TClient>(PrefillDaemonServiceBase daemon,
+    internal static (DaemonSession Session, TClient Client) AddSession<TClient>(PrefillDaemonServiceBase daemon,
         string[] features, params string[] addresses) where TClient : RunClient
     {
         var client = (TClient)(object)DispatchProxy.Create<IDaemonClient, TClient>();
@@ -3186,7 +3226,7 @@ public sealed class PrefillRunTests
         return (session, client);
     }
 
-    private static PrefillDaemonServiceBase NewDaemon(RunFixture fixture, PrefillPlatform platform, IServiceProvider? services)
+    internal static PrefillDaemonServiceBase NewDaemon(RunFixture fixture, PrefillPlatform platform, IServiceProvider? services)
     {
         var configuration = new ConfigurationBuilder().Build();
         var notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
@@ -3224,7 +3264,7 @@ public sealed class PrefillRunTests
         return RaiseProgressAsync(fixture, run, fixture.Client.Pages[run.PrefillRunId].Operation.Sequence);
     }
 
-    private static ScriptedRunClient Script(RunFixture fixture)
+    internal static ScriptedRunClient Script(RunFixture fixture)
     {
         var client = (ScriptedRunClient)(object)DispatchProxy.Create<IDaemonClient, ScriptedRunClient>();
         client.InstanceId = fixture.Client.InstanceId;

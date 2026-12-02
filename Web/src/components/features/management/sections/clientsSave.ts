@@ -1,6 +1,5 @@
 import type { TFunction } from 'i18next';
 import { PERSISTENT_PREFILL_SERVICES } from '@components/features/prefill/persistentPrefillConstants';
-import type { PersistentPrefillServiceId } from '@components/features/prefill/persistentPrefillTypes';
 import type { ClientExclusionRule } from '../../../../types';
 import type {
   RuleChange,
@@ -26,9 +25,6 @@ export const MODE_TOOLTIP_KEYS: Readonly<Record<RuleMode, string>> = {
   hide: 'management.sections.clients.modeHideTooltip'
 };
 
-// Two names still read at a glance; past that the count says more than a cut-off list.
-const NAMED_SERVICES_MAX = 2;
-
 /** Every service a rule covers, named in full: a rule's title says what the rule covers. */
 export const serviceNames = (services: readonly string[], t: TFunction): string =>
   services.length === 0
@@ -36,12 +32,6 @@ export const serviceNames = (services: readonly string[], t: TFunction): string 
     : PERSISTENT_PREFILL_SERVICES.filter((item) => services.includes(item.service))
         .map((item) => t(item.labelKey))
         .join(', ');
-
-/** The services a rule covers, named: never "All services" for a rule limited to some. */
-export const servicesLabel = (services: readonly string[], t: TFunction): string =>
-  services.length > NAMED_SERVICES_MAX
-    ? t('management.sections.clients.serviceCount', { count: services.length })
-    : serviceNames(services, t);
 
 // The services part of the server's rule key: sorted and joined with ','. Every key here builds
 // it through this one function, so they never drift from the server's.
@@ -62,40 +52,6 @@ export const serializeRules = (rules: ClientExclusionRule[]): string =>
 // the mode would lose its draft, or save beside the changed rule instead of replacing it.
 export const identityKey = (identity: RuleIdentity): string =>
   [identity.traffic, identity.ip, servicesKey(identity.services)].join('|');
-
-/** A services pick a pane turned down because another of its rows holds that set. */
-export interface ServicesPick {
-  rowKey: string;
-  services: PersistentPrefillServiceId[];
-}
-
-/** Whether `taken` already holds the service set `services`, in any order. */
-export const servicesTaken = (
-  taken: readonly PersistentPrefillServiceId[][],
-  services: readonly PersistentPrefillServiceId[]
-): boolean => {
-  const key = servicesKey(services);
-  return taken.some((set: PersistentPrefillServiceId[]) => servicesKey(set) === key);
-};
-
-/**
- * The service set a new prefill row starts on: All services, else the first single service no row
- * holds; null when every one of them is held. A row on a held set would replace that rule on Save.
- */
-export const firstFreeServices = (
-  taken: readonly PersistentPrefillServiceId[][]
-): PersistentPrefillServiceId[] | null =>
-  [[], ...PERSISTENT_PREFILL_SERVICES.map((item) => [item.service])].find(
-    (services: PersistentPrefillServiceId[]) => !servicesTaken(taken, services)
-  ) ?? null;
-
-/** The first service set two of `sets` hold, or null when every set is held once. */
-export const sharedServices = (
-  sets: readonly PersistentPrefillServiceId[][]
-): PersistentPrefillServiceId[] | null =>
-  sets.find((services: PersistentPrefillServiceId[], index: number) =>
-    servicesTaken(sets.slice(0, index), services)
-  ) ?? null;
 
 export const rulesAt = (
   rules: ClientExclusionRule[],
@@ -156,78 +112,45 @@ export const memberModes = (
 };
 
 /**
- * A pane's rule rows: one per stored identity `include` keeps, then one per draft whose identity
- * the list no longer holds (removed by another session, or added in this pane).
+ * A row's draft after a mode pick. A pick answers a change another session made, so it moves the
+ * point the row is judged from to the rules stored now.
  */
-export const ruleRows = (
-  rules: ClientExclusionRule[],
-  include: (rule: ClientExclusionRule) => boolean,
-  drafts: Readonly<Record<string, RuleRowDraft>>
-): RuleRowEntry[] => {
-  const rows = new Map<string, RuleRowEntry>();
-  for (const rule of rules) {
-    if (!include(rule)) continue;
-    const key = identityKey(rule);
-    const row = rows.get(key);
-    if (row !== undefined) {
-      row.stored.push(rule);
-      continue;
-    }
-    rows.set(key, {
-      key,
-      origin: { ip: rule.ip, traffic: rule.traffic, services: rule.services },
-      added: false,
-      stored: [rule],
-      draft: drafts[key] ?? null
-    });
-  }
-  for (const [key, draft] of Object.entries(drafts)) {
-    if (rows.has(key)) continue;
-    rows.set(key, { key, origin: draft.origin, added: draft.added, stored: [], draft });
-  }
-  return [...rows.values()];
-};
+export const editRow = (row: RuleRowEntry, mode: RuleMode): RuleRowDraft => ({
+  origin: row.origin,
+  startedFrom: serializeRules(row.stored),
+  mode
+});
 
 /**
- * A row's draft after one edit. Picking a mode or removing the row answers a change another
- * session made, so only those move the point the row is judged from; a traffic or services edit
- * keeps it.
+ * A draft kept through its pane's own Save. That Save's answer is no change made elsewhere, so a
+ * draft judged from the rules the Save was built from is judged from the answer instead; a draft
+ * that already disagreed with those rules keeps its point, so its review still shows.
  */
-export const editRow = (
-  row: RuleRowEntry,
-  edit: Partial<Pick<RuleRowDraft, 'traffic' | 'services' | 'mode'>>
-): RuleRowDraft => {
-  const now = serializeRules(row.stored);
-  const base: RuleRowDraft = row.draft ?? {
-    origin: row.origin,
-    added: row.added,
-    startedFrom: now,
-    traffic: row.origin.traffic,
-    services: row.origin.services,
-    mode: row.stored.length === 1 ? row.stored[0].mode : 'count'
-  };
-  return { ...base, ...edit, startedFrom: edit.mode === undefined ? base.startedFrom : now };
-};
+export const rebaseDraft = (
+  draft: RuleRowDraft,
+  sentFrom: ClientExclusionRule[],
+  saved: ClientExclusionRule[]
+): RuleRowDraft =>
+  draft.startedFrom === serializeRules(rulesAt(sentFrom, draft.origin))
+    ? { ...draft, startedFrom: serializeRules(rulesAt(saved, draft.origin)) }
+    : draft;
 
-/** What saving one row writes, or null when the row is untouched. */
+/**
+ * What saving one row writes, or null when the row is untouched. The rule keeps the identity it
+ * was read with, its services included.
+ */
 export const rowChange = (row: RuleRowEntry): RuleChange | null => {
   const draft = row.draft;
   if (draft === null) return null;
-  const target: RuleIdentity = {
-    ip: row.origin.ip,
-    traffic: draft.traffic,
-    services: draft.services
-  };
   return {
-    // A row added here replaces whatever is stored at the identity it was given.
-    from: row.added ? target : row.origin,
-    to: draft.mode === 'removed' || draft.mode === 'count' ? null : { ...target, mode: draft.mode }
+    from: row.origin,
+    to: draft.mode === 'count' ? null : { ...row.origin, mode: draft.mode }
   };
 };
 
 /** Whether another session changed or removed the rules a row's draft started from. */
 export const changedElsewhere = (row: RuleRowEntry): 'changed' | 'removed' | null => {
-  if (row.draft === null || row.added) return null;
+  if (row.draft === null) return null;
   if (serializeRules(row.stored) === row.draft.startedFrom) return null;
   return row.stored.length === 0 ? 'removed' : 'changed';
 };

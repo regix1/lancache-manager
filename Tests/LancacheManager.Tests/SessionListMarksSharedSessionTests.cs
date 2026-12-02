@@ -19,7 +19,7 @@ namespace LancacheManager.Tests;
 /// while sign-in is off, and it knows that row only by the list's <c>IsSharedSession</c>. So the list
 /// marks that row, and only while sign-in is off; an account session on the same list is never marked.
 /// </summary>
-// Shares the process-wide shared session (SessionService.cs:44) with SessionAuthenticationHandlerTests.
+// Shares the process-wide shared session (SessionService._authDisabledAdminSession) with SessionAuthenticationHandlerTests.
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class SessionListMarksSharedSessionTests : IDisposable
 {

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react';
 import ApiService from '@services/api.service';
+import { ApiError } from '@services/apiError';
 import { useAuth } from '@contexts/useAuth';
 import { useMockMode } from '@contexts/useMockMode';
 import MockDataService from '@/test/mockData.service';
@@ -10,6 +11,7 @@ import {
   type DatabaseResetTableId,
   type SignalREventName
 } from '@contexts/SignalRContext/types';
+import { useDefaultGuestPreferences } from '@hooks/useDefaultGuestPreferences';
 import { useLoadLifecycle } from '@hooks/useLoadLifecycle';
 import { useManagerLoading } from '@hooks/useManagerLoading';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
@@ -31,11 +33,15 @@ interface ClientGroupProviderProps {
 /** Successive group writes can land within a moment of each other, so the burst collapses into one load. */
 const REFRESH_DEBOUNCE_MS = 1000;
 
-/** A cleared list is handled on its own: the empty result is already known and needs no request. */
+/**
+ * A cleared list is read too rather than emptied: a group stored after the reset's delete is kept
+ * by the server, and its own push can arrive before the clear.
+ */
 const CLIENT_GROUP_EVENTS: readonly SignalREventName[] = [
   'ClientGroupCreated',
   'ClientGroupUpdated',
-  'ClientGroupDeleted'
+  'ClientGroupDeleted',
+  'ClientGroupsCleared'
 ];
 
 /** The reset tables whose rows this list holds; a failed reset of any of them reads it again. */
@@ -67,16 +73,22 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
   const { authMode, isLoading: authLoading } = useAuth();
   const { mockMode } = useMockMode();
   const { on, off, isConnected } = useSignalR();
-  const { isLoading, beginLoad, markLoaded, markFailed } = useManagerLoading();
+  const { isLoading, beginLoad, markLoaded, markFailed, clearLoaded } = useManagerLoading();
   const [clientGroups, setClientGroups] = useState<ClientGroup[]>([]);
+  const { prefs: guestDefaults } = useDefaultGuestPreferences();
   const scheduleReload = useTimeoutCallback(REFRESH_DEBOUNCE_MS);
+  // Account holders always see nicknames; a guest sees them only while an admin's guest switch
+  // allows it, which is also when the server answers a guest's list read.
+  const mayLoadNicknames =
+    authMode === 'authenticated' || (authMode === 'guest' && guestDefaults.showClientNicknames);
   const authModeRef = useRef(authMode);
+  const mayLoadNicknamesRef = useRef(mayLoadNicknames);
   // When the newest load that is still trusted began. A load reads state the server has already
   // committed, so anything that changed before this instant is covered by it.
   const loadStartedAtRef = useRef(0);
 
   const { load, error, reset } = useLoadLifecycle<ClientGroup[]>({
-    canLoad: () => authModeRef.current === 'authenticated',
+    canLoad: () => mayLoadNicknamesRef.current,
     request: (signal: AbortSignal) => ApiService.getClientGroups(signal),
     onStarted: () => {
       loadStartedAtRef.current = Date.now();
@@ -91,6 +103,16 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
       // The previous rows stay on screen, so a pending event may no longer keep vouching for
       // them; the next caller has to retry.
       if (owned) loadStartedAtRef.current = 0;
+      // A guest's read is refused with 403 once the switch is off, which a guest whose push was
+      // lost learns only here, so its nicknames go on that refusal and stay across transient errors.
+      if (
+        owned &&
+        authModeRef.current === 'guest' &&
+        err instanceof ApiError &&
+        err.kind === 'forbidden'
+      ) {
+        setClientGroups([]);
+      }
       console.error('Failed to fetch client groups:', err);
     },
     onSettled: (loaded: boolean) => {
@@ -101,11 +123,13 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
     }
   });
 
-  // Only account holders load nicknames: the server refuses the list to guest sessions, so a guest
-  // takes the signed-out branch and its screens show addresses.
+  // A guest without the switch takes the signed-out branch and its screens show host names. The
+  // switch turning off on an open page takes it too, which aborts a guest read still out.
   useEffect(() => {
-    // Written here rather than in its own effect so its ordering against the load below is defined.
+    // Written here rather than in their own effect so their ordering against the load below is
+    // defined.
     authModeRef.current = authMode;
+    mayLoadNicknamesRef.current = mayLoadNicknames;
     if (authLoading) return;
     // Mock mode labels the generated addresses with the groups the generated client totals were
     // folded under, rather than a real network's nicknames.
@@ -116,7 +140,7 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
       markLoaded();
       return;
     }
-    if (authMode === 'authenticated') {
+    if (mayLoadNicknames) {
       void load(false);
     } else {
       reset();
@@ -124,8 +148,20 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
       setClientGroups([]);
       // No load can complete without a session, so the flags must not stay raised.
       markFailed();
+      // The list is gone, so the next load starts from nothing and shows as loading.
+      clearLoaded();
     }
-  }, [authLoading, authMode, load, markLoaded, mockMode, reset, markFailed]);
+  }, [
+    authLoading,
+    authMode,
+    mayLoadNicknames,
+    load,
+    markLoaded,
+    mockMode,
+    reset,
+    markFailed,
+    clearLoaded
+  ]);
 
   // Stable, so a consumer can depend on it without its effect re-running for the context's own
   // reasons. It only asks to be current, which a recent load already satisfies.
@@ -208,13 +244,11 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
     void load(true);
   });
 
-  // Listen for SignalR events - refresh for account holders only: the server refuses the list to
-  // guest sessions.
+  // Listen for SignalR events - refresh only for a viewer who may see nicknames: the server refuses
+  // the list to anyone else.
   useEffect(() => {
-    const hasSession = () => authModeRef.current === 'authenticated';
-
     const handleGroupsChanged = () => {
-      if (!hasSession()) return;
+      if (!mayLoadNicknamesRef.current) return;
       const changedAt = Date.now();
       scheduleReload(() => {
         // A change made in this tab is already covered by the reload its own request fired, so
@@ -224,27 +258,18 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
       });
     };
 
-    // A database reset deletes every group, so the empty result is already known and needs no
-    // refetch. Skipping the request also avoids querying the database while the reset is still
-    // deleting the remaining tables. No admin gate: emptying the list is correct for any viewer.
-    const handleGroupsCleared = () => {
-      setClientGroups([]);
-    };
-
     // A reset can fail after its delete was committed, and then ClientGroupsCleared never goes out.
     // The list is read again rather than emptied, since a failure before the commit keeps the rows.
     const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
-      if (!hasSession() || !failedResetIncludes(event, SHOWN_TABLES)) return;
+      if (!mayLoadNicknamesRef.current || !failedResetIncludes(event, SHOWN_TABLES)) return;
       void load(true);
     };
 
     CLIENT_GROUP_EVENTS.forEach((eventName) => on(eventName, handleGroupsChanged));
-    on('ClientGroupsCleared', handleGroupsCleared);
     on('DatabaseResetProgress', handleDatabaseResetProgress);
 
     return () => {
       CLIENT_GROUP_EVENTS.forEach((eventName) => off(eventName, handleGroupsChanged));
-      off('ClientGroupsCleared', handleGroupsCleared);
       off('DatabaseResetProgress', handleDatabaseResetProgress);
     };
   }, [on, off, scheduleReload, load]);

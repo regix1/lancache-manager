@@ -23,11 +23,11 @@ public sealed class DepotOwnerLockCollection { }
 public sealed class DepotOwnerLockTests
 {
     // classid and objid of the bigint key in pg_locks: its high and low 32 bits.
-    private static readonly string KeyWaiters = $"""
+    private static string KeyWaiters(long key) => $"""
         SELECT count(*) FROM pg_locks
         WHERE locktype = 'advisory' AND NOT granted
-          AND classid = {PrefillCacheService.DepotOwnerLockKey >> 32}::oid
-          AND objid = {PrefillCacheService.DepotOwnerLockKey & 0xFFFFFFFF}::oid
+          AND classid = {key >> 32}::oid
+          AND objid = {key & 0xFFFFFFFF}::oid
           AND objsubid = 1
         """;
 
@@ -191,7 +191,7 @@ public sealed class DepotOwnerLockTests
             await WaitForWaitersAsync(reader, 1);
             // Give any further loop time to reach the key before counting again.
             await Task.Delay(500);
-            Assert.Equal(1L, await CountWaitersAsync(reader));
+            Assert.Equal(1L, await CountWaitersAsync(reader, PrefillCacheService.DepotOwnerLockKey));
         }
 
         await holder.Transaction.CommitAsync();
@@ -316,17 +316,17 @@ public sealed class DepotOwnerLockTests
         return new KeyHolder(connection, transaction);
     }
 
-    private static async Task<long> CountWaitersAsync(NpgsqlConnection connection)
+    internal static async Task<long> CountWaitersAsync(NpgsqlConnection connection, long key)
     {
         await using var command = connection.CreateCommand();
-        command.CommandText = KeyWaiters;
+        command.CommandText = KeyWaiters(key);
         return (long)(await command.ExecuteScalarAsync())!;
     }
 
-    private static async Task WaitForWaitersAsync(NpgsqlConnection connection, long count)
+    internal static async Task WaitForWaitersAsync(NpgsqlConnection connection, long count)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        while (await CountWaitersAsync(connection) < count)
+        while (await CountWaitersAsync(connection, PrefillCacheService.DepotOwnerLockKey) < count)
             await Task.Delay(10, timeout.Token);
     }
 
@@ -335,7 +335,7 @@ public sealed class DepotOwnerLockTests
     {
         await using var reader = await OpenSecondPoolAsync(database);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        while (!task.IsCompleted && await CountWaitersAsync(reader) < 1)
+        while (!task.IsCompleted && await CountWaitersAsync(reader, PrefillCacheService.DepotOwnerLockKey) < 1)
             await Task.Delay(10, timeout.Token);
     }
 

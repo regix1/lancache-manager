@@ -4,6 +4,7 @@ using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Filters;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using LancacheManager.Security;
@@ -32,9 +33,12 @@ public class AuthController : ControllerBase
     private readonly IdentityAuditService _identityAuditService;
     private readonly AccessService? _accessService;
 
-    // Held across the store and its push, so pushes leave in the order the values were stored; otherwise
-    // two saves together can leave every screen on the value the server no longer holds.
+    // Held across the store and the start of its push, so pushes start in the order the values were stored;
+    // otherwise two saves together can leave every screen on the value the server no longer holds. The save
+    // never waits for the push to end.
     private static readonly SemaphoreSlim _guestConfigWriteLock = new(1, 1);
+
+    internal Func<Task>? AccessModeRead { get; init; }
 
     public AuthController(
         SessionService sessionService,
@@ -193,8 +197,9 @@ public class AuthController : ControllerBase
         // Not for a caller carrying the key: SessionAuthenticationHandler resolves a session for it only
         // while authentication is enabled, the header is present and the path is /scalar or the OpenAPI
         // document (SessionAuthenticationHandler.cs:70-74), that is one session every key caller shares
-        // (SessionService.cs:50), and no copy of its token is kept (SessionService.cs:358-361). Rotating
-        // it writes a cookie for that shared session (SessionService.cs:759) and retires the token the
+        // (SessionService._apiKeySession), and no copy of its token is kept
+        // (SessionService.GetOrCreateApiKeySessionAsync). Rotating it writes a cookie for that shared
+        // session (SessionService.RotateSessionTokenAsync) and retires the token the
         // previous caller was handed, so a key caller would leave here holding a credential belonging to
         // all of them that the next status call breaks. The key authenticates each of its requests on its
         // own. The flag does not repeat the path test: off those two routes the header resolves no session
@@ -346,13 +351,7 @@ public class AuthController : ControllerBase
                 performedBySessionId: null,
                 targetAccountId: account?.Id);
 
-            return StatusCode(
-                StatusCodes.Status401Unauthorized,
-                new CredentialRefusalResponse
-                {
-                    StageKey = CredentialRefusalResponse.InvalidCredentials,
-                    Error = "Invalid API key, username or password"
-                });
+            return InvalidCredentialsRefused();
         }
 
         // The new cookie replaces the one this browser holds, so no browser could sign the old session
@@ -370,6 +369,11 @@ public class AuthController : ControllerBase
             }
         }
 
+        if (AccessModeRead is not null)
+        {
+            await AccessModeRead();
+        }
+
         (string RawToken, UserSession Session)? result = keyRequired
             ? await _sessionService.CreateAdminSessionAsync(request.ApiKey, HttpContext, account)
             : await _sessionService.CreateAccountSessionAsync(HttpContext, account);
@@ -380,13 +384,12 @@ public class AuthController : ControllerBase
             // The caller is told what everyone else is told, having genuinely arrived with a key that no
             // longer works.
             _logger.LogWarning("Login lost a race with an API key rotation");
-            return StatusCode(
-                StatusCodes.Status401Unauthorized,
-                new CredentialRefusalResponse
-                {
-                    StageKey = CredentialRefusalResponse.InvalidCredentials,
-                    Error = "Invalid API key, username or password"
-                });
+            await _identityAuditService.RecordAsync(
+                IdentityAuditEvent.LoginFailed,
+                performedByAccountId: account.Id,
+                performedBySessionId: null,
+                targetAccountId: account.Id);
+            return InvalidCredentialsRefused();
         }
 
         var (rawToken, session) = result.Value;
@@ -394,6 +397,21 @@ public class AuthController : ControllerBase
         _accountLockout.Clear(account.Id);
         try
         {
+            // A mode saved after the read above ended the password sessions it refuses before this one
+            // existed, and every other session already existed for that sweep. So only this session is
+            // read against the sweep's rule again, and it ends here when the saved mode refuses it.
+            if (_accessService is not null
+                && !_accessService.UsesPassword()
+                && !_accessService.AllowsOwnerPassword(account))
+            {
+                await _sessionService.RevokeSessionAsync(session.Id);
+                await _identityAuditService.RecordAsync(
+                    IdentityAuditEvent.LoginFailed,
+                    performedByAccountId: account.Id,
+                    performedBySessionId: null,
+                    targetAccountId: account.Id);
+                return InvalidCredentialsRefused();
+            }
             await StampSignInAsync(
                 account.Id,
                 request.Password,
@@ -915,10 +933,11 @@ public class AuthController : ControllerBase
             // see the env/appsettings fallback when the override is cleared.
             effectiveHours = _sessionService.GetGuestDurationHours();
             source = _sessionService.GetGuestDurationSource();
-            await _signalR.NotifyAllAsync(SignalREvents.GuestDurationUpdated, new
+            var announced = new
             {
                 durationHours = effectiveHours
-            });
+            };
+            PushOrder.Send(() => _signalR.NotifyAllAsync(SignalREvents.GuestDurationUpdated, announced));
         }
         finally
         {
@@ -950,10 +969,10 @@ public class AuthController : ControllerBase
         {
             _sessionService.SetGuestModeLocked(request.IsLocked);
 
-            await _signalR.NotifyAllAsync(SignalREvents.GuestModeLockChanged, new
+            PushOrder.Send(() => _signalR.NotifyAllAsync(SignalREvents.GuestModeLockChanged, new
             {
                 isLocked = request.IsLocked
-            });
+            }));
         }
         finally
         {
@@ -1038,7 +1057,7 @@ public class AuthController : ControllerBase
             {
                 var grants = await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync(
                     PrefillPlatform.Steam, request.DurationHours);
-                await EmitDefaultPrefillGrantsAsync(grants, "steam");
+                EmitDefaultPrefillGrants(grants,"steam");
                 steamGrantCount = grants.Count;
             }
 
@@ -1049,7 +1068,7 @@ public class AuthController : ControllerBase
                     ?? _stateService.GetBattleNetGuestPrefillDurationHours();
                 var grants = await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync(
                     PrefillPlatform.BattleNet, battleNetDurationHours);
-                await EmitDefaultPrefillGrantsAsync(grants, "battlenet");
+                EmitDefaultPrefillGrants(grants,"battlenet");
                 battleNetGrantCount = grants.Count;
             }
 
@@ -1060,7 +1079,7 @@ public class AuthController : ControllerBase
                     ?? _stateService.GetRiotGuestPrefillDurationHours();
                 var grants = await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync(
                     PrefillPlatform.Riot, riotDurationHours);
-                await EmitDefaultPrefillGrantsAsync(grants, "riot");
+                EmitDefaultPrefillGrants(grants,"riot");
                 riotGrantCount = grants.Count;
             }
 
@@ -1078,32 +1097,37 @@ public class AuthController : ControllerBase
                     request.EnabledByDefault, request.DurationHours, request.MaxThreadCount);
             }
 
-            await _signalR.NotifyAllAsync(SignalREvents.GuestPrefillConfigChanged, new
+            // Each payload is read under the lock: the push leaves later, when another save may already
+            // have stored newer values.
+            var steamConfig = new
             {
                 enabledByDefault = _sessionService.IsSteamPrefillEnabled(),
                 durationHours = _sessionService.GetGuestPrefillDurationHours(),
                 maxThreadCount = _stateService.GetDefaultGuestMaxThreadCount()
-            });
+            };
+            PushOrder.Send(() => _signalR.NotifyAllAsync(SignalREvents.GuestPrefillConfigChanged, steamConfig));
 
             // Each service's guest panel listens only for its own event, so every service this save
             // wrote is announced.
             if (request.BattleNetEnabledByDefault.HasValue || request.BattleNetDurationHours.HasValue)
             {
-                await _signalR.NotifyAllAsync(SignalREvents.BattleNetGuestPrefillConfigChanged, new
+                var battleNetConfig = new
                 {
                     enabledByDefault = _stateService.GetBattleNetGuestPrefillEnabledByDefault(),
                     durationHours = _stateService.GetBattleNetGuestPrefillDurationHours(),
                     battleNetMaxThreadCount = _stateService.GetBattleNetDefaultGuestMaxThreadCount()
-                });
+                };
+                PushOrder.Send(() => _signalR.NotifyAllAsync(SignalREvents.BattleNetGuestPrefillConfigChanged, battleNetConfig));
             }
             if (request.RiotEnabledByDefault.HasValue || request.RiotDurationHours.HasValue)
             {
-                await _signalR.NotifyAllAsync(SignalREvents.RiotGuestPrefillConfigChanged, new
+                var riotConfig = new
                 {
                     enabledByDefault = _stateService.GetRiotGuestPrefillEnabledByDefault(),
                     durationHours = _stateService.GetRiotGuestPrefillDurationHours(),
                     riotMaxThreadCount = _stateService.GetRiotDefaultGuestMaxThreadCount()
-                });
+                };
+                PushOrder.Send(() => _signalR.NotifyAllAsync(SignalREvents.RiotGuestPrefillConfigChanged, riotConfig));
             }
         }
         finally
@@ -1172,7 +1196,7 @@ public class AuthController : ControllerBase
             {
                 var grants = await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync(
                     PrefillPlatform.Epic, request.DurationHours);
-                await EmitDefaultPrefillGrantsAsync(grants, "epic");
+                EmitDefaultPrefillGrants(grants,"epic");
                 grantCount = grants.Count;
             }
 
@@ -1189,12 +1213,14 @@ public class AuthController : ControllerBase
                     request.EnabledByDefault, request.DurationHours, request.MaxThreadCount);
             }
 
-            await _signalR.NotifyAllAsync(SignalREvents.EpicGuestPrefillConfigChanged, new
+            // Read under the lock: the push leaves later, when another save may already have stored newer values.
+            var announced = new
             {
                 enabledByDefault = _stateService.GetEpicGuestPrefillEnabledByDefault(),
                 durationHours = _stateService.GetEpicGuestPrefillDurationHours(),
                 epicMaxThreadCount = _stateService.GetEpicDefaultGuestMaxThreadCount()
-            });
+            };
+            PushOrder.Send(() => _signalR.NotifyAllAsync(SignalREvents.EpicGuestPrefillConfigChanged, announced));
         }
         finally
         {
@@ -1263,7 +1289,7 @@ public class AuthController : ControllerBase
             {
                 var grants = await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync(
                     PrefillPlatform.BattleNet, request.DurationHours);
-                await EmitDefaultPrefillGrantsAsync(grants, "battlenet");
+                EmitDefaultPrefillGrants(grants,"battlenet");
                 grantCount = grants.Count;
             }
 
@@ -1280,12 +1306,14 @@ public class AuthController : ControllerBase
                     request.EnabledByDefault, request.DurationHours, _stateService.GetBattleNetDefaultGuestMaxThreadCount());
             }
 
-            await _signalR.NotifyAllAsync(SignalREvents.BattleNetGuestPrefillConfigChanged, new
+            // Read under the lock: the push leaves later, when another save may already have stored newer values.
+            var announced = new
             {
                 enabledByDefault = _stateService.GetBattleNetGuestPrefillEnabledByDefault(),
                 durationHours = _stateService.GetBattleNetGuestPrefillDurationHours(),
                 battleNetMaxThreadCount = _stateService.GetBattleNetDefaultGuestMaxThreadCount()
-            });
+            };
+            PushOrder.Send(() => _signalR.NotifyAllAsync(SignalREvents.BattleNetGuestPrefillConfigChanged, announced));
         }
         finally
         {
@@ -1354,7 +1382,7 @@ public class AuthController : ControllerBase
             {
                 var grants = await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync(
                     PrefillPlatform.Riot, request.DurationHours);
-                await EmitDefaultPrefillGrantsAsync(grants, "riot");
+                EmitDefaultPrefillGrants(grants,"riot");
                 grantCount = grants.Count;
             }
 
@@ -1371,12 +1399,14 @@ public class AuthController : ControllerBase
                     request.EnabledByDefault, request.DurationHours, _stateService.GetRiotDefaultGuestMaxThreadCount());
             }
 
-            await _signalR.NotifyAllAsync(SignalREvents.RiotGuestPrefillConfigChanged, new
+            // Read under the lock: the push leaves later, when another save may already have stored newer values.
+            var announced = new
             {
                 enabledByDefault = _stateService.GetRiotGuestPrefillEnabledByDefault(),
                 durationHours = _stateService.GetRiotGuestPrefillDurationHours(),
                 riotMaxThreadCount = _stateService.GetRiotDefaultGuestMaxThreadCount()
-            });
+            };
+            PushOrder.Send(() => _signalR.NotifyAllAsync(SignalREvents.RiotGuestPrefillConfigChanged, announced));
         }
         finally
         {
@@ -1444,7 +1474,7 @@ public class AuthController : ControllerBase
             {
                 var grants = await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync(
                     PrefillPlatform.Xbox, request.DurationHours);
-                await EmitDefaultPrefillGrantsAsync(grants, "xbox");
+                EmitDefaultPrefillGrants(grants,"xbox");
                 grantCount = grants.Count;
             }
 
@@ -1461,12 +1491,14 @@ public class AuthController : ControllerBase
                     request.EnabledByDefault, request.DurationHours, request.MaxThreadCount);
             }
 
-            await _signalR.NotifyAllAsync(SignalREvents.XboxGuestPrefillConfigChanged, new
+            // Read under the lock: the push leaves later, when another save may already have stored newer values.
+            var announced = new
             {
                 enabledByDefault = _stateService.GetXboxGuestPrefillEnabledByDefault(),
                 durationHours = _stateService.GetXboxGuestPrefillDurationHours(),
                 xboxMaxThreadCount = _stateService.GetXboxDefaultGuestMaxThreadCount()
-            });
+            };
+            PushOrder.Send(() => _signalR.NotifyAllAsync(SignalREvents.XboxGuestPrefillConfigChanged, announced));
         }
         finally
         {
@@ -1512,87 +1544,98 @@ public class AuthController : ControllerBase
 
         var normalizedService = service.Trim().ToLowerInvariant();
 
-        if (normalizedService == "epic")
-        {
-            if (request.Enabled)
-                await _sessionService.GrantEpicPrefillAccessAsync(sessionId, _stateService.GetEpicGuestPrefillDurationHours());
-            else
-                await _sessionService.RevokeEpicPrefillAccessAsync(sessionId);
-        }
-        else if (normalizedService == "battlenet")
-        {
-            // Battle.net is anonymous; this grant only gates feature access (not an account login)
-            if (request.Enabled)
-                await _sessionService.GrantBattleNetPrefillAccessAsync(sessionId, _stateService.GetBattleNetGuestPrefillDurationHours());
-            else
-                await _sessionService.RevokeBattleNetPrefillAccessAsync(sessionId);
-        }
-        else if (normalizedService == "riot")
-        {
-            // Riot is anonymous; this grant only gates feature access (not an account login)
-            if (request.Enabled)
-                await _sessionService.GrantRiotPrefillAccessAsync(sessionId, _stateService.GetRiotGuestPrefillDurationHours());
-            else
-                await _sessionService.RevokeRiotPrefillAccessAsync(sessionId);
-        }
-        else if (normalizedService == "xbox")
-        {
-            // Xbox is login-required (Microsoft device-code); this grant gates feature access
-            if (request.Enabled)
-                await _sessionService.GrantXboxPrefillAccessAsync(sessionId, _stateService.GetXboxGuestPrefillDurationHours());
-            else
-                await _sessionService.RevokeXboxPrefillAccessAsync(sessionId);
-        }
-        else
-        {
-            // Default to steam for backward compatibility
-            if (request.Enabled)
-                await _sessionService.GrantSteamPrefillAccessAsync(sessionId, _sessionService.GetGuestPrefillDurationHours());
-            else
-                await _sessionService.RevokeSteamPrefillAccessAsync(sessionId);
-        }
-
-        var updatedSession = await _sessionService.GetSessionByIdAsync(sessionId);
+        // The default-grant saves announce grants under this lock too, so a toggle and a config save
+        // announce in the order they stored.
         DateTime? prefillExpiresAt;
+        await _guestConfigWriteLock.WaitAsync();
+        try
+        {
+            if (normalizedService == "epic")
+            {
+                if (request.Enabled)
+                    await _sessionService.GrantEpicPrefillAccessAsync(sessionId, _stateService.GetEpicGuestPrefillDurationHours());
+                else
+                    await _sessionService.RevokeEpicPrefillAccessAsync(sessionId);
+            }
+            else if (normalizedService == "battlenet")
+            {
+                // Battle.net is anonymous; this grant only gates feature access (not an account login)
+                if (request.Enabled)
+                    await _sessionService.GrantBattleNetPrefillAccessAsync(sessionId, _stateService.GetBattleNetGuestPrefillDurationHours());
+                else
+                    await _sessionService.RevokeBattleNetPrefillAccessAsync(sessionId);
+            }
+            else if (normalizedService == "riot")
+            {
+                // Riot is anonymous; this grant only gates feature access (not an account login)
+                if (request.Enabled)
+                    await _sessionService.GrantRiotPrefillAccessAsync(sessionId, _stateService.GetRiotGuestPrefillDurationHours());
+                else
+                    await _sessionService.RevokeRiotPrefillAccessAsync(sessionId);
+            }
+            else if (normalizedService == "xbox")
+            {
+                // Xbox is login-required (Microsoft device-code); this grant gates feature access
+                if (request.Enabled)
+                    await _sessionService.GrantXboxPrefillAccessAsync(sessionId, _stateService.GetXboxGuestPrefillDurationHours());
+                else
+                    await _sessionService.RevokeXboxPrefillAccessAsync(sessionId);
+            }
+            else
+            {
+                // Default to steam for backward compatibility
+                if (request.Enabled)
+                    await _sessionService.GrantSteamPrefillAccessAsync(sessionId, _sessionService.GetGuestPrefillDurationHours());
+                else
+                    await _sessionService.RevokeSteamPrefillAccessAsync(sessionId);
+            }
 
-        if (normalizedService == "epic")
-        {
-            prefillExpiresAt = updatedSession?.EpicPrefillExpiresAtUtc != null
-                ? DateTime.SpecifyKind(updatedSession.EpicPrefillExpiresAtUtc.Value, DateTimeKind.Utc)
-                : (DateTime?)null;
-        }
-        else if (normalizedService == "battlenet")
-        {
-            prefillExpiresAt = updatedSession?.BattleNetPrefillExpiresAtUtc != null
-                ? DateTime.SpecifyKind(updatedSession.BattleNetPrefillExpiresAtUtc.Value, DateTimeKind.Utc)
-                : (DateTime?)null;
-        }
-        else if (normalizedService == "riot")
-        {
-            prefillExpiresAt = updatedSession?.RiotPrefillExpiresAtUtc != null
-                ? DateTime.SpecifyKind(updatedSession.RiotPrefillExpiresAtUtc.Value, DateTimeKind.Utc)
-                : (DateTime?)null;
-        }
-        else if (normalizedService == "xbox")
-        {
-            prefillExpiresAt = updatedSession?.XboxPrefillExpiresAtUtc != null
-                ? DateTime.SpecifyKind(updatedSession.XboxPrefillExpiresAtUtc.Value, DateTimeKind.Utc)
-                : (DateTime?)null;
-        }
-        else
-        {
-            prefillExpiresAt = updatedSession?.SteamPrefillExpiresAtUtc != null
-                ? DateTime.SpecifyKind(updatedSession.SteamPrefillExpiresAtUtc.Value, DateTimeKind.Utc)
-                : (DateTime?)null;
-        }
+            var updatedSession = await _sessionService.GetSessionByIdAsync(sessionId);
 
-        await _signalR.NotifyAllAsync(SignalREvents.GuestPrefillPermissionChanged, new
+            if (normalizedService == "epic")
+            {
+                prefillExpiresAt = updatedSession?.EpicPrefillExpiresAtUtc != null
+                    ? DateTime.SpecifyKind(updatedSession.EpicPrefillExpiresAtUtc.Value, DateTimeKind.Utc)
+                    : (DateTime?)null;
+            }
+            else if (normalizedService == "battlenet")
+            {
+                prefillExpiresAt = updatedSession?.BattleNetPrefillExpiresAtUtc != null
+                    ? DateTime.SpecifyKind(updatedSession.BattleNetPrefillExpiresAtUtc.Value, DateTimeKind.Utc)
+                    : (DateTime?)null;
+            }
+            else if (normalizedService == "riot")
+            {
+                prefillExpiresAt = updatedSession?.RiotPrefillExpiresAtUtc != null
+                    ? DateTime.SpecifyKind(updatedSession.RiotPrefillExpiresAtUtc.Value, DateTimeKind.Utc)
+                    : (DateTime?)null;
+            }
+            else if (normalizedService == "xbox")
+            {
+                prefillExpiresAt = updatedSession?.XboxPrefillExpiresAtUtc != null
+                    ? DateTime.SpecifyKind(updatedSession.XboxPrefillExpiresAtUtc.Value, DateTimeKind.Utc)
+                    : (DateTime?)null;
+            }
+            else
+            {
+                prefillExpiresAt = updatedSession?.SteamPrefillExpiresAtUtc != null
+                    ? DateTime.SpecifyKind(updatedSession.SteamPrefillExpiresAtUtc.Value, DateTimeKind.Utc)
+                    : (DateTime?)null;
+            }
+
+            var announced = new
+            {
+                sessionId = sessionId.ToString(),
+                service = normalizedService,
+                enabled = request.Enabled,
+                prefillExpiresAt
+            };
+            PushOrder.Send(() => _signalR.NotifyAllAsync(SignalREvents.GuestPrefillPermissionChanged, announced));
+        }
+        finally
         {
-            sessionId = sessionId.ToString(),
-            service = normalizedService,
-            enabled = request.Enabled,
-            prefillExpiresAt
-        });
+            _guestConfigWriteLock.Release();
+        }
 
         return Ok(new GuestPrefillToggleResponse
         {
@@ -1692,20 +1735,29 @@ public class AuthController : ControllerBase
                 .SetProperty(x => x.PreviousTokenValidUntilUtc, (DateTime?)null));
     }
 
-    private async Task EmitDefaultPrefillGrantsAsync(
+    private void EmitDefaultPrefillGrants(
         IReadOnlyList<GuestPrefillGrantResult> grants,
         string service)
     {
         foreach (var grant in grants)
         {
-            await _signalR.NotifyAllAsync(SignalREvents.GuestPrefillPermissionChanged, new
+            PushOrder.Send(() => _signalR.NotifyAllAsync(SignalREvents.GuestPrefillPermissionChanged, new
             {
                 sessionId = grant.SessionId.ToString(),
                 service,
                 enabled = true,
                 prefillExpiresAt = DateTime.SpecifyKind(grant.PrefillExpiresAtUtc, DateTimeKind.Utc)
-            });
+            }));
         }
     }
+
+    private ObjectResult InvalidCredentialsRefused()
+        => StatusCode(
+            StatusCodes.Status401Unauthorized,
+            new CredentialRefusalResponse
+            {
+                StageKey = CredentialRefusalResponse.InvalidCredentials,
+                Error = "Invalid API key, username or password"
+            });
 }
 

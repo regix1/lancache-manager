@@ -2,7 +2,7 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown } from 'lucide-react';
 import { formatBytes, formatCount } from '@utils/formatters';
-import { getServiceDisplayName } from '@utils/serviceDisplayName';
+import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { rowToggleHandlers } from '@utils/rowToggle';
 import Badge from '@components/ui/Badge';
 import { Button } from '@components/ui/Button';
@@ -43,7 +43,7 @@ const UnmappedServicesList: React.FC<UnmappedServicesListProps> = ({
   // A running or waiting game, service, evicted-item or unmapped removal blocks this button the
   // same way it blocks the per-item Remove buttons.
   const isCacheRemovalActive = useCacheRemovalActive();
-  const { available: diskObjectsAvailable, denialReason: diskObjectDenialReason } =
+  const { available: diskObjectsAvailable, denialMessage: diskObjectDenialMessage } =
     useDiskObjectCapability();
 
   if (services.length === 0) {
@@ -67,7 +67,7 @@ const UnmappedServicesList: React.FC<UnmappedServicesListProps> = ({
         getItemKey={(service) => service.service}
         filterAndSortItems={filterAndSortServices}
         renderItem={(service, state) => {
-          const displayName = getServiceDisplayName(service.service);
+          const displayName = formatServiceLabel(service.service);
           // The scan caps sample URLs at five and sends none for a service it could read no
           // usable key from, which leaves the row with nothing to expand into.
           const hasSampleUrls = service.sample_urls.length > 0;
@@ -133,7 +133,7 @@ const UnmappedServicesList: React.FC<UnmappedServicesListProps> = ({
           <Tooltip
             content={
               !diskObjectsAvailable
-                ? diskObjectDenialReason
+                ? diskObjectDenialMessage
                 : diskActionBlocked
                   ? t('initialization.permissionsCheck.hasErrors')
                   : null

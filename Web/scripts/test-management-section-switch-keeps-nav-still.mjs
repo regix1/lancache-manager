@@ -54,7 +54,7 @@ const answers = {
     postgresDatabase: null,
     postgresUser: null
   },
-  '/api/stats/exclusions': { ips: [], rules: [], prefillRunAddresses: [] }
+  '/api/stats/exclusions': { ips: [], rules: [] }
 };
 
 /** Opens the Management page at `width` and waits for its section nav. */

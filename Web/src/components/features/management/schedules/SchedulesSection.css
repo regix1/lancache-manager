@@ -232,7 +232,6 @@
    no other row or column moves. */
 .schedule-row-detail {
   background: var(--theme-bg-tertiary);
-  border-top: 1px solid var(--theme-border-secondary);
   padding: 1rem;
   display: flex;
   flex-direction: column;
@@ -827,7 +826,7 @@
 }
 
 /* The list shell shared by the Services and Schedules tables and the Activity run list: the card
-   surface inside its own border, striped rows on desktop, hairline dividers on phones. */
+   surface inside its own border, striped rows on desktop, rows set apart by their padding on phones. */
 .scheduled-prefill-schedule-table,
 .scheduled-prefill-activity-runs__list {
   border: 1px solid var(--theme-border-secondary);
@@ -921,12 +920,6 @@
     flex-direction: column;
   }
 
-  :is(.scheduled-prefill-activity-runs__list, .scheduled-prefill-activity-runs__list > ul)
-    > li
-    + li {
-    border-top: 1px solid var(--theme-border-primary);
-  }
-
   .caps-label.scheduled-prefill-schedule-table__legend {
     display: block;
     padding: 0.5rem 0.75rem;
@@ -938,7 +931,6 @@
     gap: 0.25rem 0.75rem;
     align-items: center;
     padding: 0.75rem;
-    border-top: 1px solid var(--theme-border-primary);
   }
 
   .scheduled-prefill-schedule-table__service-icon {
@@ -1240,7 +1232,6 @@
   column-gap: 1rem;
   row-gap: 1rem;
   padding-top: 1rem;
-  border-top: 1px solid var(--theme-border-secondary);
 }
 
 .scheduled-prefill-config-modal__setting-row {

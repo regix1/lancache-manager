@@ -82,6 +82,24 @@ public partial class OperationStateService
         {
             _admissionGate.Release();
         }
+
+        // Before the run's first delete, and after the admission gate: the generation change waits for a Steam
+        // Start's send (up to its 30 s answer), which must hold back no other repair and not the live ingest's log lock.
+        if (RemovesCacheFiles(repair.Type))
+        {
+            // The repair is saved, so a failure here must not stop the run that owns it: a refused run would leave a
+            // saved repair for the next start to replay. The end changes the generation and marks the figure again.
+            try
+            {
+                await using var scope = _scopes.CreateAsyncScope();
+                await scope.ServiceProvider.GetRequiredService<CacheManagementService>().MarkRemovalStartAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Could not mark the Cache Size figure outdated at the start of operation {OperationId}",
+                    repair.Id);
+            }
+        }
     }
 
     public async Task StartWorkAsync(
@@ -157,10 +175,14 @@ public partial class OperationStateService
             var current = GetRequiredRepair(operationId);
             try
             {
+                // An earlier checkpoint whose write failed is written first by this save, so the newer one wins
+                // and the outcome save does not replay the older one over it.
+                _unsavedChanges.TryGetValue(operationId, out var kept);
                 SaveRepairCore(
                     current,
                     next =>
                     {
+                        kept?.Invoke(next);
                         update(next);
                         if (next.Phase != current.Phase)
                         {
@@ -168,6 +190,7 @@ public partial class OperationStateService
                                 $"Operation repair {operationId} phase changes are owned by the lifecycle.");
                         }
                     });
+                _unsavedChanges.TryRemove(operationId, out _);
             }
             catch (Exception exception) when (current.Phase == OperationRepairPhase.Running
                 && exception is IOException or UnauthorizedAccessException)
@@ -322,6 +345,12 @@ public partial class OperationStateService
             or OperationType.GameRemoval
             or OperationType.ServiceRemoval
             or OperationType.CorruptionRemoval;
+
+    // The jobs with a repair record that delete cache files (an unmapped removal keeps none and marks on its own run).
+    // Each changes the cache generation and marks the Cache Size figure outdated when it starts and again when it
+    // ends; log removal, detection and log processing do neither.
+    internal static bool RemovesCacheFiles(OperationType type) =>
+        ScansCacheAtRepair(type) || type == OperationType.EvictionRemoval;
 
     // X while a job's run goes on after its outcome save (an eviction scan's remove step) is saved at once, so an app
     // stop before the job's last save still restores the canceled card. Any other X is the owner's to record.
@@ -707,46 +736,56 @@ public partial class OperationStateService
     public async Task<bool> RetryRepairAsync(Guid operationId)
     {
         var stoppingToken = _applicationLifetime.ApplicationStopping;
-        await WaitForRecoveryOwnershipAsync(stoppingToken);
-        await _admissionGate.WaitAsync(stoppingToken);
-        try
+        // A prefill Start checks for a clear's repair and adds its run under the wait queue's gate, so the check below
+        // and BeginRepair run under it too. That gate comes before the admission gate, the order a detection start
+        // takes, so a Retry never waits for it while holding the admission gate.
+        await using var scope = _scopes.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<IOperationWaitlist>().RunLockedAsync(async () =>
         {
-            // The repair's log step would stop a running unmapped removal, so a person's Retry is
-            // refused like their other log actions; the flag is set under this gate.
-            EnsureNoUnmappedRemovalRunning();
-            // While the failed run still holds its task entry, a claim would get that ending task
-            // back and start nothing. A card closed elsewhere would leave the new run with no card.
-            if (!_repairs.TryGetValue(operationId, out var repair)
-                || repair.Phase != OperationRepairPhase.Repairing
-                || !HasFailedOut(operationId)
-                || _repairTasks.ContainsKey(operationId)
-                || _operationTracker.GetOperation(operationId) is null or { Closed: true })
+            await WaitForRecoveryOwnershipAsync(stoppingToken);
+            await _admissionGate.WaitAsync(stoppingToken);
+            try
             {
-                return false;
-            }
+                // The repair's log step would stop a running unmapped removal, so a person's Retry is
+                // refused like their other log actions; the flag is set under this gate.
+                EnsureNoUnmappedRemovalRunning();
+                // While the failed run still holds its task entry, a claim would get that ending task
+                // back and start nothing. A card closed elsewhere would leave the new run with no card.
+                if (!_repairs.TryGetValue(operationId, out var repair)
+                    || repair.Phase != OperationRepairPhase.Repairing
+                    || !HasFailedOut(operationId)
+                    || _repairTasks.ContainsKey(operationId)
+                    || _operationTracker.GetOperation(operationId) is null or { Closed: true })
+                {
+                    return false;
+                }
 
-            // A clear's repair deletes every prefill cached record, so a run going now would record games afterwards
-            // whose files the clear deleted. Once claimed, the repair holds back new prefill starts itself.
-            if (repair.Type == OperationType.CacheClearing)
-            {
-                using var scope = _scopes.CreateScope();
-                if (PrefillDaemonServiceBase.ResolveAllDaemons(scope.ServiceProvider).Any(daemon => daemon.HasActiveRun()))
+                if (PrefillRunsBesideClear(repair, scope.ServiceProvider))
                     throw new ConflictException("Another operation is touching the same cache files. Wait for it to finish.")
                     {
-                        StageKey = "errors.conflict.overlappingEntity"
+                        StageKey = OverlapRefusalKey
                     };
-            }
 
-            _repairFailures.TryRemove(operationId, out _);
-            _operationTracker.BeginRepair(operationId);
-            _ = ClaimRepairTask(operationId, _startupRepairs.ContainsKey(operationId));
-            return true;
-        }
-        finally
-        {
-            _admissionGate.Release();
-        }
+                _repairFailures.TryRemove(operationId, out _);
+                _operationTracker.BeginRepair(operationId);
+                _ = ClaimRepairTask(operationId, _startupRepairs.ContainsKey(operationId));
+                return true;
+            }
+            finally
+            {
+                _admissionGate.Release();
+            }
+        }, stoppingToken);
     }
+
+    private const string OverlapRefusalKey = "errors.conflict.overlappingEntity";
+
+    // A clear's repair deletes every prefill cached record, so a run going now would record games afterwards whose
+    // files the clear deleted. Once begun, the repair holds back new prefill starts itself. Read under the wait
+    // queue's gate, where a prefill Start checks for the repair and adds its run.
+    private static bool PrefillRunsBesideClear(OperationRepair repair, IServiceProvider services) =>
+        repair.Type == OperationType.CacheClearing
+        && PrefillDaemonServiceBase.ResolveAllDaemons(services).Any(daemon => daemon.HasActiveRun());
 
     // The user-chosen limit: with one wait of _repairRetryDelay between attempts, a failing repair
     // holds the queue for about two minutes before it fails out.
@@ -1122,11 +1161,30 @@ public partial class OperationStateService
                 await _stateService.WaitForSetupCompletedAsync(stoppingToken);
                 await RestoreOwnerAsync(CopyRepair(GetRequiredRepair(operationId)), stoppingToken);
                 // The restored card ends at once and shows the repair while it runs.
-                if (GetRequiredRepair(operationId).Phase != OperationRepairPhase.Completed)
+                var refused = false;
+                var restored = GetRequiredRepair(operationId);
+                if (restored.Phase != OperationRepairPhase.Completed && restored.Type == OperationType.CacheClearing)
+                {
+                    // Checked and begun under the gate a prefill Start takes, as a Retry is. A refused repair is
+                    // still begun, so its card shows the refusal with a Retry.
+                    await using var scope = _scopes.CreateAsyncScope();
+                    refused = await scope.ServiceProvider.GetRequiredService<IOperationWaitlist>().RunLockedAsync(() =>
+                    {
+                        _operationTracker.BeginRepair(operationId);
+                        return Task.FromResult(PrefillRunsBesideClear(restored, scope.ServiceProvider));
+                    }, stoppingToken);
+                }
+                else if (restored.Phase != OperationRepairPhase.Completed)
                 {
                     _operationTracker.BeginRepair(operationId);
                 }
                 CompleteRunFromRecord(GetRequiredRepair(operationId));
+                if (refused)
+                {
+                    _repairFailures[operationId] = RepairAttemptLimit;
+                    failure = OverlapRefusalKey;
+                    return;
+                }
             }
 
             while (true)
@@ -1196,6 +1254,11 @@ public partial class OperationStateService
                         // A refusal's key reaches the card, which shows it in the reader's language; any
                         // other failure's own text is in the log above, and the card names only that.
                         failure = ex is ApiException { StageKey: { } refusalKey } ? refusalKey : "errors.operations.repairFailed";
+                        // An attempt can change rows before it fails, so the download views read again, as at a
+                        // repair's finished end.
+                        await using var scope = _scopes.CreateAsyncScope();
+                        await scope.ServiceProvider.GetRequiredService<ISignalRNotificationService>()
+                            .NotifyAllAsync(SignalREvents.DownloadsRefresh, new SignalRNotifications.HistoryRefresh());
                         return;
                     }
 
@@ -2086,8 +2149,10 @@ public partial class OperationStateService
         }
         return repair.Target?.Service?.ToLowerInvariant() switch
         {
-            "blizzard" => ["cache_blizzard_remove", "cache_purge_log_entries", "cache_eviction_scan"],
-            "riot" => ["cache_riot_remove", "cache_purge_log_entries", "cache_eviction_scan"],
+            var lower when BannerSource.NormalizeService(lower) == BannerSource.BlizzardService
+                => ["cache_blizzard_remove", "cache_purge_log_entries", "cache_eviction_scan"],
+            var lower when BannerSource.NormalizeService(lower) == BannerSource.RiotService
+                => ["cache_riot_remove", "cache_purge_log_entries", "cache_eviction_scan"],
             "xbox" => ["cache_xbox_remove", "cache_purge_log_entries", "cache_eviction_scan"],
             _ => throw new InvalidDataException(
                 $"Game removal repair {repair.Id} has no supported native target.")
@@ -2234,7 +2299,7 @@ public partial class OperationStateService
                         && LogStepUnfinished(source)
                         && appliedNames.Contains(source.Datasource)))
                 {
-                    logProcessor.ResetLogPosition(source.Datasource);
+                    await logProcessor.ResetLogPosition(source.Datasource);
                     // A cache clear has no log step to redo, so its reset is the whole step and a
                     // retried attempt leaves the positions the import has read since.
                     if (repair.Type == OperationType.CacheClearing)

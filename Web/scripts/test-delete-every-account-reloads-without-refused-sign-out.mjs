@@ -11,7 +11,8 @@ import { mountSignInPane } from './sign-in-pane.mjs';
 
 /**
  * With authentication on, the owner deletes every account from the Sign-in pane. The delete ends
- * every session, the owner's own included (`AccountsController.cs:454`, `SessionService.cs:874`),
+ * every session, the owner's own included (`AccountsController.WipeAccountsAsync`,
+ * `SessionService.RevokeAllSessionsAsync`),
  * so the sign-out the pane used to send next finds no session and the antiforgery check refuses it
  * with a 400. That refusal raises "The sign-out did not finish" just before the page reloads, and
  * the toast is false: after the reload the window is signed out. A delete that succeeded must reload

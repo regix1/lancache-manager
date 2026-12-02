@@ -255,7 +255,6 @@ public sealed class EndpointAuthorizationContractTests
         "CacheController.RemoveAllEvicted",
         "CacheController.RemoveEvictedForEntity",
         "CacheController.RemoveEvictedForNamedGame",
-        "ClientGroupsController.GetAll",
         "ClientGroupsController.GetById",
         "ClientGroupsController.GetMapping",
         "ClientGroupsController.Create",
@@ -1659,6 +1658,39 @@ internal sealed class EndpointAuthorizationHost : IDisposable
 
             // The token belongs to the caller it was issued to, and the caller has just changed from
             // nobody to this account, so the one taken above no longer matches.
+            await PrimeAntiforgeryAsync(client);
+
+            return client;
+        }
+        catch
+        {
+            client.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// A client carrying a real guest session's cookie and its antiforgery token, so a guest's write is refused by
+    /// authorization rather than by a missing token. The session is minted through the service the guest sign-in
+    /// endpoint calls, because that endpoint refuses while setup is unfinished, and the cookie is round-tripped
+    /// through the writer so the cookie name stays out of the tests.
+    /// </summary>
+    internal async Task<HttpClient> CreateGuestClientAsync()
+    {
+        var client = Application.CreateClient();
+
+        try
+        {
+            using var scope = Application.Services.CreateScope();
+            var sessions = scope.ServiceProvider.GetRequiredService<SessionService>();
+            var guest = await sessions.CreateGuestSessionAsync(new DefaultHttpContext());
+            Assert.NotNull(guest);
+
+            var cookieWriter = new DefaultHttpContext();
+            sessions.SetSessionCookie(cookieWriter, guest!.Value.RawToken, DateTime.UtcNow.AddDays(1));
+            client.DefaultRequestHeaders.Add(
+                "Cookie",
+                cookieWriter.Response.Headers.SetCookie.ToString().Split(';')[0]);
             await PrimeAntiforgeryAsync(client);
 
             return client;

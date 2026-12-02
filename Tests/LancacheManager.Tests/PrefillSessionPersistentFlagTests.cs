@@ -17,21 +17,6 @@ namespace LancacheManager.Tests;
 /// </summary>
 public class PrefillSessionPersistentFlagTests
 {
-    private sealed class InMemoryDbContextFactory : IDbContextFactory<AppDbContext>
-    {
-        private readonly DbContextOptions<AppDbContext> _options;
-
-        public InMemoryDbContextFactory(DbContextOptions<AppDbContext> options)
-        {
-            _options = options;
-        }
-
-        public AppDbContext CreateDbContext() => new AppDbContext(_options);
-
-        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(new AppDbContext(_options));
-    }
-
     private static DbContextOptions<AppDbContext> NewInMemoryOptions()
         => new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"prefill_persistent_flag_{Guid.NewGuid():N}")
@@ -39,7 +24,7 @@ public class PrefillSessionPersistentFlagTests
 
     private static PrefillSessionService NewSessionService(DbContextOptions<AppDbContext> options)
         => new PrefillSessionService(
-            new InMemoryDbContextFactory(options),
+            new TestDbContextFactory(options),
             NullLogger<PrefillSessionService>.Instance);
 
     private static DaemonSession MakeDaemonSession(string id, bool isPersistent, bool needsRelogin = false, bool isTemporary = false)

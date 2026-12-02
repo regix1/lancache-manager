@@ -380,7 +380,7 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
                   {formatBytes(hourData.avgBytesServed)}{' '}
                   {t('widgets.peakUsageHours.tooltip.avgServedPerDay')}
                 </div>
-                <div className="pt-1 border-t border-themed-primary text-themed-muted">
+                <div className="pt-1 text-themed-muted">
                   {t('widgets.peakUsageHours.tooltip.totalDownloads', {
                     count: hourData.downloads
                   })}
@@ -421,7 +421,7 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
       {/* Header */}
       {/* The heading gets a row to itself; the period line and the metric picker share the row
           under it, so the title is never squeezed against a control. */}
-      <div className="mb-3">
+      <div className="mb-4">
         <div className="flex items-center gap-2 min-w-0">
           <h3 className="dash-panel-title">{t('widgets.peakUsageHours.title')}</h3>
           {loading && <LoadingSpinner size="xs" inline />}
@@ -468,10 +468,11 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
             </HelpNote>
           </HelpPopover>
         </div>
-        {/* The period line and the picker share this row. It renders even with nothing to say
-            about the period, because the picker still has to land somewhere. */}
-        <div className="flex items-center justify-between gap-2 mt-2">
-          <div className="flex items-center gap-2 text-xs text-themed-muted min-w-0">
+        {/* The period line and the picker share this row; on phones the line takes the row's whole
+            width and the picker wraps under it, so the line is never squeezed. It renders even with
+            nothing to say about the period, because the picker still has to land somewhere. */}
+        <div className="peak-usage-period-row flex items-center justify-between gap-2 mt-2">
+          <div className="peak-usage-summary flex items-center gap-2 text-xs text-themed-muted min-w-0">
             {isMultiDayPeriod && (
               <span>{t('widgets.peakUsageHours.days', { count: daysInPeriod })}</span>
             )}

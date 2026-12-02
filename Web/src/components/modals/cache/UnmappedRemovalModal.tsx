@@ -9,7 +9,7 @@ import { CustomScrollbar } from '@components/ui/CustomScrollbar';
 import { useHeldValue } from '@hooks/useHeldValue';
 import type { FailureAttempt } from '@utils/failureAttempt';
 import { formatBytes, formatCount } from '@utils/formatters';
-import { getServiceDisplayName } from '@utils/serviceDisplayName';
+import { formatServiceLabel } from '@utils/serviceDisplayName';
 import type { UnmappedService } from '../../../types';
 
 interface UnmappedRemovalModalProps {
@@ -143,14 +143,14 @@ const UnmappedRemovalModal: React.FC<UnmappedRemovalModalProps> = ({
           radius="none"
           className="unmapped-removal-count__list"
         >
-          <ul className="divided-list">
+          <ul>
             {services.map((service) => (
               <li
                 key={service.service}
                 className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm"
               >
                 <span className="text-themed-secondary truncate">
-                  {getServiceDisplayName(service.service)}
+                  {formatServiceLabel(service.service)}
                 </span>
                 <span className="flex flex-wrap items-center justify-end gap-2">
                   <Badge variant="neutral" className="badge-count badge-count-warning tabular-nums">

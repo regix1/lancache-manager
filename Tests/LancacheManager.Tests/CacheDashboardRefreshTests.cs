@@ -265,7 +265,7 @@ public sealed class CacheDashboardRefreshTests
     internal const long RangeEnd = 1_763_586_400;
 
     // The key a 24h dashboard's batch is cached under before any expiry (DashboardBatchService.GetBatchAsync).
-    private const string RangedBatchKey = "dashboard-batch:1763500000:1763586400::show::UTC:0:0:False:::|";
+    private const string RangedBatchKey = "dashboard-batch:1763500000:1763586400::show::UTC:0:0:False:True:::|";
 
     // An eviction removal commits its row deletes before a cancel or failure during its disk-summary refresh can end
     // it, and a remove-mode eviction scan runs that removal, so every ending of either may have changed the downloads,
@@ -313,7 +313,7 @@ public sealed class CacheDashboardRefreshTests
             bool? servedTheCachedEntry = null;
             var hub = HubSending(async () =>
             {
-                request = batches.GetBatchAsync(RangeStart, RangeEnd, null, "UTC", false, refetch.Token);
+                request = batches.GetBatchAsync(RangeStart, RangeEnd, null, "UTC", false, includeClientNicknames: true, refetch.Token);
                 var first = await Task.WhenAny(request, contexts.FirstCreateStarted.Task)
                     .WaitAsync(TimeSpan.FromSeconds(10));
                 servedTheCachedEntry = first == request;
@@ -347,11 +347,14 @@ public sealed class CacheDashboardRefreshTests
     }
 
     // A download hub whose every send runs onSend, so a test can act at the moment an event goes out.
-    internal static IHubContext<DownloadHub> HubSending(Func<Task> onSend)
+    internal static IHubContext<DownloadHub> HubSending(Func<Task> onSend) => HubSending((_, _) => onSend());
+
+    // The same hub, where onSend also sees the event name and the payload a window receives.
+    internal static IHubContext<DownloadHub> HubSending(Func<string, object?, Task> onSend)
     {
-        var receivers = DashboardBatchCacheContractTests.CreateProxy<IClientProxy>((method, _) =>
+        var receivers = DashboardBatchCacheContractTests.CreateProxy<IClientProxy>((method, args) =>
             method.Name == nameof(IClientProxy.SendCoreAsync)
-                ? onSend()
+                ? onSend((string)args![0]!, ((object?[])args[1]!).FirstOrDefault())
                 : throw new NotSupportedException(method.Name));
         var clients = DashboardBatchCacheContractTests.CreateProxy<IHubClients>((_, _) => receivers);
         return DashboardBatchCacheContractTests.CreateProxy<IHubContext<DownloadHub>>((method, _) =>
@@ -370,7 +373,7 @@ public sealed class CacheDashboardRefreshTests
     {
         cache.Set(RangedBatchKey, new DashboardBatchResponse(), new MemoryCacheEntryOptions().SetSize(1));
         using var warmUp = new CancellationTokenSource();
-        var request = batches.GetBatchAsync(RangeStart, RangeEnd, null, "UTC", false, warmUp.Token);
+        var request = batches.GetBatchAsync(RangeStart, RangeEnd, null, "UTC", false, includeClientNicknames: true, warmUp.Token);
         var first = await Task.WhenAny(request, contexts.FirstCreateStarted.Task).WaitAsync(TimeSpan.FromSeconds(10));
         if (first == request && request.IsCompletedSuccessfully && contexts.AsyncCreateCount == 0)
         {
@@ -390,7 +393,7 @@ public sealed class CacheDashboardRefreshTests
         string servedCachedEntry)
     {
         using var refetch = new CancellationTokenSource();
-        var request = batches.GetBatchAsync(RangeStart, RangeEnd, null, "UTC", false, refetch.Token);
+        var request = batches.GetBatchAsync(RangeStart, RangeEnd, null, "UTC", false, includeClientNicknames: true, refetch.Token);
         var first = await Task.WhenAny(request, contexts.FirstCreateStarted.Task).WaitAsync(TimeSpan.FromSeconds(10));
         if (first == request)
         {

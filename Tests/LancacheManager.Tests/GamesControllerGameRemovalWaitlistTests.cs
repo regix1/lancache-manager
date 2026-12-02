@@ -636,6 +636,8 @@ public sealed class GamesControllerGameRemovalWaitlistTests : IDisposable
             return Task.FromResult(Response);
         }
 
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct) => section();
+
         public Task<OperationConflictResponse?> StartUnlessBusyAsync(
             OperationType type, ConflictScope scope, Func<Task<Guid?>> start, CancellationToken ct, OperationRequestKey requestKey)
             => throw new NotSupportedException();
@@ -754,6 +756,11 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
         var notificationState = (Notifications)(object)notificationService;
         var registrations = new ServiceCollection()
             .AddSingleton<CacheManagementService>(_ => manager!)
+            // A Retry checks for prefill runs under the queue's gate.
+            .AddSingleton<IOperationWaitlist>(_ => new OperationWaitlistService(
+                tracker,
+                DispatchProxy.Create<IOperationConflictChecker, NullReturningProxy>(),
+                NullLogger<OperationWaitlistService>.Instance))
             .AddSingleton(datasources)
             .AddSingleton(capability)
             // A log reset forgets the marking record; no prefill rule is saved here, so it never reads rows.
@@ -844,11 +851,9 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
         }
         else
         {
-            manager = (CacheManagementService)RuntimeHelpers.GetUninitializedObject(
-                typeof(CacheManagementService));
-            typeof(CacheManagementService)
-                .GetField("_operationStateService", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .SetValue(manager, owner);
+            // A removal's start and end change the cache generation and mark the Cache Size figure.
+            manager = OperationRepairTests.NewCacheScanService(
+                Path.Combine(root, "cached_cache_scan.json"), owner, state, notificationService);
         }
         await owner.StartAsync(CancellationToken.None);
         return new RemovalRepairHarness(
@@ -1290,6 +1295,9 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
         /// <summary>Beta's cache step succeeds instead of reporting progress and failing on release.</summary>
         internal bool BetaSucceeds { get; set; }
 
+        /// <summary>The files each succeeding remover reports deleted.</summary>
+        internal int ReportedFiles { get; set; } = 9;
+
         /// <summary>
         /// Set for a named game removal: the launch must run that service's named remover and pass
         /// the name exactly, as one argument; the repair keeps the game's key.
@@ -1357,7 +1365,7 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
             // The cache step neither rewrites a log nor publishes a replaced one.
             Assert.DoesNotContain("--stem-positions", start.ArgumentList);
             Assert.False(start.Environment.ContainsKey("LANCACHE_LOG_CHECK"));
-            Launches.Enqueue(new RemovalLaunch(Purge: false, stepHeld, PurgeInput: null, start.Arguments));
+            Launches.Enqueue(new RemovalLaunch(Purge: false, stepHeld, PurgeInput: null, start.Arguments, Logs: null));
             var run = Interlocked.Increment(ref _runs);
             Assert.InRange(run, 1, 2);
             try
@@ -1381,7 +1389,7 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
 
                 if (run == 1 || BetaSucceeds)
                 {
-                    await WriteReportAsync(quoted[3], 9, 200, cancellationToken);
+                    await WriteReportAsync(quoted[3], ReportedFiles, ReportedFiles == 0 ? 0 : 200, cancellationToken);
                     return new ProcessExecutionResult { ExitCode = 0 };
                 }
 
@@ -1439,7 +1447,7 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
         /// </summary>
         private static string[] RemoverValues(string[] arguments)
         {
-            string[] valueFlags = ["--key-scheme", "--slice-size", "--datasource", "--operation-id", "--game-key"];
+            string[] valueFlags = ["--key-scheme", "--slice-size", "--datasource", "--operation-id", "--game-key", "--newest-log-entry-id", "--service"];
             string[] switches = ["--progress", "-p", "--skip-db-delete", "--count-only"];
             var values = new List<string>();
             for (var index = 0; index < arguments.Length; index++)
@@ -1484,7 +1492,12 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
                 AssertOwnedPath(path);
             }
             using var input = JsonDocument.Parse(await File.ReadAllTextAsync(quoted[1], cancellationToken));
-            Launches.Enqueue(new RemovalLaunch(Purge: true, stepHeld, input.RootElement.Clone(), start.Arguments));
+            Launches.Enqueue(new RemovalLaunch(
+                Purge: true,
+                stepHeld,
+                input.RootElement.Clone(),
+                start.Arguments,
+                Path.TrimEndingDirectorySeparator(quoted[0])));
             var purge = Interlocked.Increment(ref _purges);
             if (purge <= HeldPurges)
             {
@@ -1639,8 +1652,16 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
             await File.WriteAllTextAsync(path, contents, cancellationToken);
         }
 
-        /// <summary>One child launch: the purge or the remover, and whether a log step held the logs.</summary>
-        internal sealed record RemovalLaunch(bool Purge, bool StepHeld, JsonElement? PurgeInput, string Arguments);
+        /// <summary>
+        /// One child launch: the purge or the remover, whether a log step held the logs, and the log folder a purge
+        /// rewrites.
+        /// </summary>
+        internal sealed record RemovalLaunch(
+            bool Purge,
+            bool StepHeld,
+            JsonElement? PurgeInput,
+            string Arguments,
+            string? Logs);
     }
 
     private sealed class Lifetime : IHostApplicationLifetime

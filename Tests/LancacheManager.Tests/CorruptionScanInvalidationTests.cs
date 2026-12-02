@@ -314,7 +314,7 @@ public sealed class CorruptionScanInvalidationTests
         await AssertScanCountsAsync(database.Options, scans: 1, candidates: 1, currentScans: 1);
     }
 
-    private static async Task SeedScanAsync(
+    internal static async Task SeedScanAsync(
         DbContextOptions<AppDbContext> options,
         int candidateCount)
     {

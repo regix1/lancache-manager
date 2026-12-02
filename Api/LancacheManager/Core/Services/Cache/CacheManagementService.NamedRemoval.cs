@@ -77,7 +77,7 @@ public partial class CacheManagementService
                 var removedApps = platform.HasValue
                     ? await dbContext.PrefillCachedApps
                         .Where(a => a.Platform == platform.Value && appIds.Contains(a.Id))
-                        .ExecuteDeleteAsync(cancellationToken) : 0;
+                        .ExecuteDeleteAsync() : 0;
                 if (removedApps > 0)
                 {
                     await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);

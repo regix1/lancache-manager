@@ -329,7 +329,7 @@ export function ScheduleHistory() {
         )}
 
         {confirmed && confirmed.items.length > 0 && (
-          <div className="schedule-history-list mgmt-list divided-list">
+          <div className="schedule-history-list mgmt-list">
             {confirmed.items.map((execution) => {
               const expanded = expandedIds.has(execution.id);
               const elapsedSeconds = Math.max(

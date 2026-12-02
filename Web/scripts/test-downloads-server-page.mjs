@@ -23,7 +23,7 @@ const clientLabelUrl = await compileToUrl('../src/utils/clientLabel.ts');
 const { findClientFilterGroup } = await import(
   await compileToUrl('../src/utils/clientFilterOptions.ts', { './clientLabel': clientLabelUrl })
 );
-const { getServiceDisplayName, getServiceFilterKey } = await import(
+const { formatDownloadTitle, formatServiceLabel, getServiceFilterKey } = await import(
   await compileToUrl('../src/utils/serviceDisplayName.ts')
 );
 const { getGameDisplayName } = await import(
@@ -42,7 +42,7 @@ const runClientFilter = (selectedClient, clientGroups) =>
 
 const toDownloadGroup = bindLifted(
   liftHookCallback(DOWNLOADS_TAB, 'useCallback', 'downloads.tab.groups.unknownOther'),
-  { t, getGameDisplayName, getServiceDisplayName, getServiceFilterKey }
+  { t, getGameDisplayName, formatDownloadTitle, formatServiceLabel, getServiceFilterKey }
 );
 
 const buildPage = (items, expandedMembers = null) =>

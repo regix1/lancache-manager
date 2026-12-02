@@ -2,11 +2,13 @@
 //
 // This binary is called by C#'s `CacheReconciliationService.RemoveEvictedRecordsAsync`
 // after the eviction scan flips `Downloads.IsEvicted = true`. It reads a JSON
-// file containing the union of all evicted URLs and depot IDs, then invokes the
+// file containing the URLs and depot IDs to purge from one datasource's logs, then invokes the
 // shared `remove_log_entries_for_game` helper ONCE to rewrite all access.log
 // files under the supplied log directory. The rewritten logs no longer contain
-// entries for the evicted games, which prevents a subsequent `ResetLogPosition`
-// from resurrecting them on log re-parse.
+// the listed entries, so a subsequent `ResetLogPosition` does not bring the
+// evicted games back on log re-parse. The host leaves out a URL or depot another
+// download of the same datasource still holds, so such a line stays and a re-parse
+// can still rebuild a row from it.
 //
 // Batches N games into a single pass for drastically better performance when the
 // user bulk-removes evicted data. Game and service removals run it as their own

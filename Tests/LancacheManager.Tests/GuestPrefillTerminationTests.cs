@@ -166,7 +166,10 @@ public sealed partial class PrefillContainerOrchestrationTests
         }
         var controller = new PrefillAdminController(history, first, second, battle, riot, xbox, deps.CacheService,
             deps.Notifications, NullLogger<PrefillAdminController>.Instance);
-        var http = new DefaultHttpContext();
+        var http = new DefaultHttpContext
+        {
+            RequestServices = new DaemonLookup { Daemons = { first, second, xbox, battle, riot } }
+        };
         http.Items["Session"] = new UserSession { Id = Guid.NewGuid(), SessionType = SessionType.Admin };
         controller.ControllerContext = new ControllerContext { HttpContext = http };
         var result = ban
@@ -478,7 +481,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var prefillController = new PrefillAdminController(history, (SteamDaemonService)daemons[0], (EpicPrefillDaemonService)daemons[1],
             (BattleNetDaemonService)daemons[3], (RiotDaemonService)daemons[4], (XboxPrefillDaemonService)daemons[2],
             deps.CacheService, deps.Notifications, NullLogger<PrefillAdminController>.Instance);
-        var http = new DefaultHttpContext();
+        var http = new DefaultHttpContext { RequestServices = servicesRoot };
         http.Items["Session"] = new UserSession { Id = Guid.NewGuid(), SessionType = SessionType.Admin };
         http.RequestAborted = new CancellationToken(canceled: true);
         authController.ControllerContext = new ControllerContext { HttpContext = http };

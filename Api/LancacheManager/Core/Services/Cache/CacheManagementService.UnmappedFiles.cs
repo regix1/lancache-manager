@@ -1,5 +1,6 @@
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 
@@ -50,7 +51,12 @@ public partial class CacheManagementService
 
         foreach (var datasource in _datasourceService.GetDatasources())
         {
-            datasource.RefreshLogSources();
+            // The request waits on the listing no longer than the log mount answers.
+            LogMount.Ask(() =>
+            {
+                datasource.RefreshLogSources();
+                return true;
+            }, datasource.LogPath);
             var missing = RustLogProcessorService.MissingSeriesPositions(
                 _stateService.GetLogSourcePositions(datasource.Name), datasource.LogSourceStems);
             if (missing.Count > 0)
@@ -118,8 +124,8 @@ public partial class CacheManagementService
         _ = Task.Run(async () =>
         {
             var lockTaken = false;
+            var removalStarted = false;
             var success = false;
-            var filesRemoved = false;
             try
             {
                 // Inside the try so a Stop while another removal holds the lock ends this card.
@@ -128,6 +134,8 @@ public partial class CacheManagementService
 
                 EnsureUnmappedRunAllowed();
                 _operationStateService.SetUnmappedRemovalRunning(true);
+                await MarkRemovalStartAsync();
+                removalStarted = true;
 
                 // A removal decides what is unclaimed from the Downloads table. Every line nginx
                 // wrote before these passes start is in that table once the importer says it read
@@ -163,7 +171,11 @@ public partial class CacheManagementService
                             {
                                 // A missing log is named apart from an unread one: resetting the
                                 // position forgets the missing series and does not bring it back.
-                                datasource.RefreshLogSources();
+                                await LogMount.AskAsync(() =>
+                                {
+                                    datasource.RefreshLogSources();
+                                    return true;
+                                }, datasource.LogPath, token);
                                 throw RustLogProcessorService.LogsOutOfSight(
                                     _stateService.GetLogSourcePositions(datasource.Name),
                                     datasource.LogSourceStems)
@@ -191,8 +203,7 @@ public partial class CacheManagementService
                         _operationTracker.UpdateProgress(operationId, percentComplete, "signalr.unmappedRemove.running");
                         return Task.CompletedTask;
                     },
-                    token,
-                    () => filesRemoved = true);
+                    token);
 
                 if (pass.OverLimit)
                 {
@@ -235,10 +246,20 @@ public partial class CacheManagementService
                 }
                 hold.Dispose();
 
-                // Before the completion event, which the Cache Size cards refetch on.
-                if (filesRemoved)
+                // The figure was marked at the start; the generation changes again for the files this run deleted
+                // since then. A run refused before it started deleted nothing.
+                if (removalStarted)
                 {
-                    await MarkCachedScanOutdatedAsync();
+                    try
+                    {
+                        await _stateService.BumpCacheGenerationAsync();
+                    }
+                    catch (ServiceUnavailableException ex)
+                    {
+                        // The files are gone whether or not the new generation reached disk, so the page is still told
+                        // the run ended and drops them from its list.
+                        _logger.LogWarning(ex, "[UnmappedRemoval] Could not save the cache generation after the run");
+                    }
                 }
 
                 await _notifications.NotifyAllAsync(

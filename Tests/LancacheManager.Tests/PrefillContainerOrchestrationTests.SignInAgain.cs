@@ -2533,7 +2533,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var restarted = new ScriptedLoginDaemonClient();
         using var r = new SignInScenario(restarted) { Database = s.Database };
         r.UseSteamAnswers();
-        var contexts = new PooledDbFactory(s.Database);
+        var contexts = new TestDbContextFactory(s.Database);
         var sessions = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
         var gateway = new RecordingContainerGateway();
         gateway.AddContainer(RunningPersistentContainer(s.Session.Id)).Env.Add("PREFILL_MAX_REQUESTS=128");

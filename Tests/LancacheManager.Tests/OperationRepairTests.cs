@@ -4236,7 +4236,7 @@ public sealed class OperationRepairTests : IDisposable
             }));
     }
 
-    private static OperationRepair NewLogProcessingRepair(
+    internal static OperationRepair NewLogProcessingRepair(
         DateTime? startedAt = null,
         long entries = 0,
         OperationRepairPhase phase = OperationRepairPhase.Prepared)
@@ -4440,14 +4440,23 @@ public sealed class OperationRepairTests : IDisposable
     /// <summary>
     /// The Cache Size scan rule's service with only what that rule reads: its scan file and the repair owner.
     /// </summary>
-    internal static CacheManagementService NewCacheScanService(string scanFile, OperationStateService owner)
+    internal static CacheManagementService NewCacheScanService(
+        string scanFile,
+        OperationStateService owner,
+        IStateService state,
+        ISignalRNotificationService? notifications = null)
     {
         var management = (CacheManagementService)RuntimeHelpers.GetUninitializedObject(typeof(CacheManagementService));
+        // A clear's or removal's start and end change the cache generation and tell every client the Cache Size
+        // figure is outdated.
         foreach (var (field, value) in new (string, object)[]
                  {
                      ("_logger", NullLogger<CacheManagementService>.Instance),
                      ("_cachedScanFilePath", scanFile),
-                     ("_operationStateService", owner)
+                     ("_operationStateService", owner),
+                     ("_stateService", state),
+                     ("_notifications", notifications
+                         ?? DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>())
                  })
         {
             typeof(CacheManagementService)
@@ -4485,7 +4494,13 @@ public sealed class OperationRepairTests : IDisposable
             var services = new ServiceCollection();
             // A force stop of a clear or removal applies the Cache Size scan rule through this service.
             // Owner is set below, before anything resolves this service.
-            services.AddSingleton(_ => NewCacheScanService(Path.Combine(root, "cached_cache_scan.json"), Owner!));
+            services.AddSingleton(_ => NewCacheScanService(Path.Combine(root, "cached_cache_scan.json"), Owner!, StateService));
+            // A Retry, and a recovered clear, check for prefill runs under the queue's gate. Tracker is set below,
+            // before anything resolves the queue.
+            services.AddSingleton<IOperationWaitlist>(_ => new OperationWaitlistService(
+                Tracker!,
+                DispatchProxy.Create<IOperationConflictChecker, NullReturningProxy>(),
+                NullLogger<OperationWaitlistService>.Instance));
             registrations?.Invoke(services);
             _services = services.BuildServiceProvider();
             var processes = processManager ?? new ProcessManager(NullLogger<ProcessManager>.Instance);

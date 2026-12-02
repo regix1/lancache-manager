@@ -19,7 +19,7 @@ namespace LancacheManager.Tests;
 /// only an X-Api-Key, which used to authenticate as an admin while carrying no session at all, and a
 /// session belonging to an account, whose ticket now names it.
 /// </summary>
-// Shares the process-wide cached key session (SessionService.cs:50) with the other classes in this
+// Shares the process-wide cached key session (SessionService._apiKeySession) with the other classes in this
 // collection, so it runs where they cannot run beside it.
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class SessionTicketTests : IDisposable

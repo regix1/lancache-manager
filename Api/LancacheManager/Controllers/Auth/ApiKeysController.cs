@@ -153,7 +153,7 @@ public class ApiKeysController : ControllerBase
         {
             // A guest never reaches here, and neither does a caller holding only the key: with
             // authentication on the header stands in for a session on the API reference alone
-            // (SessionAuthenticationHandler.cs:65-73). What is left is an account holder, and only
+            // (the X-Api-Key branch of SessionAuthenticationHandler.HandleAuthenticateAsync). What is left is an account holder, and only
             // one account row answers true.
             var callerSession = HttpContext.GetUserSession();
             var ownsInstallation = false;
@@ -176,6 +176,10 @@ public class ApiKeysController : ControllerBase
         var hadXbox = _xboxAuthStorage.HasSavedCredentials();
         var hadEpic = _epicAuthStorage.HasSavedCredentials();
 
+        // Saved before anything is signed out or wiped, so a key that cannot be saved leaves every login as it was.
+        var (oldKey, newKey) = _apiKeyService.RegenerateApiKey();
+        _apiKeyService.DisplayApiKey(revealKey: true);
+
         // Stop process work before taking the three admission gates in their fixed order.
         try { await _steamKit2Service.ClearAllSteamAuthAsync(); }
         catch (Exception ex) { _logger.LogWarning(ex, "Steam process logout failed during API key rotation"); }
@@ -187,18 +191,20 @@ public class ApiKeysController : ControllerBase
         ApiKeyRegenerateResponse response;
         UserSession? session;
         int endedSessions;
+        var loginsKept = false;
         // The three release leases hold the login gates until every session opened against the old key
         // is gone. They end before the saved-login clear below, which waits on the same gates.
         await using (var steamRelease = await _steamAuthStorage.BeginIntegrationReleaseAsync())
         await using (var epicRelease = await _epicAuthStorage.BeginIntegrationReleaseAsync())
         await using (var xboxRelease = await _xboxAuthStorage.BeginIntegrationReleaseAsync())
         {
-            _steamAuthStorage.CompleteIntegrationRelease(steamRelease);
-            _epicAuthStorage.CompleteIntegrationRelease(epicRelease);
-            _xboxAuthStorage.CompleteIntegrationRelease(xboxRelease);
-
-            var (oldKey, newKey) = _apiKeyService.RegenerateApiKey();
-            _apiKeyService.DisplayApiKey(revealKey: true);
+            // The key is already changed, so a wipe that fails must not keep the new key from the caller.
+            try { _steamAuthStorage.CompleteIntegrationRelease(steamRelease); }
+            catch (Exception ex) { loginsKept = true; _logger.LogError(ex, "Steam saved login was not cleared during API key rotation"); }
+            try { _epicAuthStorage.CompleteIntegrationRelease(epicRelease); }
+            catch (Exception ex) { loginsKept = true; _logger.LogError(ex, "Epic saved login was not cleared during API key rotation"); }
+            try { _xboxAuthStorage.CompleteIntegrationRelease(xboxRelease); }
+            catch (Exception ex) { loginsKept = true; _logger.LogError(ex, "Xbox saved login was not cleared during API key rotation"); }
 
             // Built before anything is revoked. The caller signs in with the key, so the session making
             // this request is one of the ones about to end, and a rotation that only confirms itself
@@ -210,6 +216,11 @@ public class ApiKeysController : ControllerBase
                 ApiKey = newKey,
                 Warning = "Every signed-in session was ended. Sign in again with this key."
             };
+            if (loginsKept)
+            {
+                response.StageKey = "management.auth.rotatedModal.loginsKept";
+                response.Message = "API key regenerated, but the saved Steam, Epic or Xbox logins could not all be cleared. Sign out of them on the Management page, or regenerate the key again.";
+            }
 
             // Read while the rows still exist. An X-Api-Key caller and a caller running with
             // authentication disabled both run as a shared session that belongs to no account, so the
@@ -269,8 +280,14 @@ public class ApiKeysController : ControllerBase
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Could not finish removing the other accounts during API key rotation");
-                // Set only once the delete is saved: a later failure leaves no account behind.
-                if (removedAccounts == 0)
+                // Set only once the delete is saved: a later failure leaves no account behind. Logins
+                // already kept above stay named, or the dialog would read as if they were cleared.
+                if (removedAccounts == 0 && loginsKept)
+                {
+                    response.StageKey = "management.auth.rotatedModal.loginsAndAccountsKept";
+                    response.Message = "API key regenerated, but the saved Steam, Epic or Xbox logins could not all be cleared and the other user accounts could not be removed. Sign out of the logins on the Management page and delete the accounts on the Users page, or regenerate the key again.";
+                }
+                else if (removedAccounts == 0)
                 {
                     response.StageKey = "management.auth.rotatedModal.accountsKept";
                     response.Message = "API key regenerated, but the other user accounts could not be removed and can still sign in. Delete them on the Users page, or regenerate the key again.";

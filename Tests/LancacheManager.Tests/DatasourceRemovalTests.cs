@@ -282,6 +282,78 @@ public sealed class DatasourceRemovalTests
         }
     }
 
+    [Fact]
+    public async Task RemovalRunner_ServiceProgressNeverFallsBackAtTheSecondDatasourceAsync()
+    {
+        var root = Path.Combine(
+            Path.GetTempPath(),
+            "lm-service-removal-progress-" + Guid.NewGuid().ToString("N"));
+        await using var harness = await RemovalRepairHarness.CreateProducerAsync(
+            root,
+            OperationType.ServiceRemoval);
+        var metrics = new RemovalMetrics
+        {
+            EntityKey = "steam",
+            EntityName = "steam",
+            EntityKind = "service"
+        };
+        var config = harness.CreateConfig(
+            OperationType.ServiceRemoval,
+            metrics,
+            async (operationId, cancellationToken, report) =>
+            {
+                var result = await harness.Manager.RemoveServiceFromCacheAsync(
+                    "steam",
+                    cancellationToken,
+                    (percent, stage, context, files, bytes) => report(new RemovalProgressUpdate(
+                        percent,
+                        stage,
+                        context,
+                        files,
+                        bytes)),
+                    operationId);
+                return (result.CacheFilesDeleted, checked((long)result.TotalBytesFreed));
+            });
+
+        var operationId = await TrackedRemovalOperationRunner.StartAsync(
+            harness.Tracker,
+            harness.NotificationService,
+            config);
+        try
+        {
+            await harness.WaitForBetaProgressAsync();
+
+            // Two datasources share the bar: alpha's whole run fills the first half, and beta's 25%
+            // is a quarter of the second half.
+            Assert.Equal(62.5, harness.Tracker.GetOperation(operationId)!.PercentComplete);
+            var progress = harness.ReadMessages()
+                .Where(message => message.Value is RemovalProgressUpdate)
+                .Select(message => (RemovalProgressUpdate)message.Value!)
+                .ToList();
+            var betaProgress = Assert.Single(
+                progress,
+                update => update.StageKey == harness.BetaStage);
+            Assert.Equal(62.5, betaProgress.PercentComplete);
+            Assert.All(progress, update => Assert.True(
+                update.PercentComplete <= betaProgress.PercentComplete,
+                $"the bar read {update.PercentComplete} before beta's {betaProgress.PercentComplete}"));
+        }
+        finally
+        {
+            harness.ReleaseRust();
+            var operation = harness.Tracker.GetOperation(operationId);
+            if (operation?.Status.IsTerminal() != true)
+            {
+                harness.Tracker.CancelOperation(operationId);
+            }
+            if (harness.RustCalls >= 2)
+            {
+                await harness.WaitForRustExitAsync();
+            }
+            await harness.WaitForTerminalAsync(operationId);
+        }
+    }
+
     [Theory]
     [InlineData("riot")]
     [InlineData("blizzard")]
@@ -624,6 +696,7 @@ public sealed class DatasourceRemovalTests
         OperationStateService operationState = null!;
         CacheClearingService service = null!;
         CacheReconciliationService reconciliation = null!;
+        CacheManagementService cacheManagement = null!;
         var registrations = new ServiceCollection();
         registrations.AddScoped(_ => new AppDbContext(options));
         registrations.AddSingleton(datasources);
@@ -632,6 +705,8 @@ public sealed class DatasourceRemovalTests
         registrations.AddSingleton(_ => operationState);
         registrations.AddSingleton(_ => service);
         registrations.AddSingleton(_ => reconciliation);
+        // The clear's start and end change the cache generation and mark the Cache Size figure through this service.
+        registrations.AddSingleton(_ => cacheManagement);
         await using var services = registrations.BuildServiceProvider();
         var lifetime = new RemovalLifetime();
         operationState = new OperationStateService(
@@ -666,6 +741,11 @@ public sealed class DatasourceRemovalTests
             capability,
             operationState,
             new OperationConflictChecker(tracker, operationState, NullLogger<OperationConflictChecker>.Instance));
+        cacheManagement = new CacheManagementService(configuration, NullLogger<CacheManagementService>.Instance,
+            pathResolver, rust, null!, datasources, state, contexts, null!, tracker, notifications,
+            DispatchProxy.Create<ILancacheEnvFileReader, NullReturningProxy>(),
+            new OperationConflictChecker(tracker, operationState, NullLogger<OperationConflictChecker>.Instance), capability,
+            CacheScanGateHarness.Idle(), operationState, null!);
         await operationState.StartAsync(CancellationToken.None);
 
         var operationId = Assert.IsType<Guid>(await service.StartCacheClearAsync());

@@ -514,6 +514,7 @@ const storedDefaults = () => ({
   sharpCorners: false,
   disableTooltips: false,
   showDatasourceLabels: true,
+  showClientNicknames: false,
   allowedTimeFormats: ['server-24h']
 });
 
@@ -681,10 +682,10 @@ test('guest defaults: the controls wait for the first read only', async () => {
   const card = guestDefaultsHarness();
   void card.load();
   await settle();
-  assert.deepEqual(card.disabledControls(), [true, true, true, true], 'four controls held');
+  assert.deepEqual(card.disabledControls(), [true, true, true, true, true], 'five controls held');
   await card.answerRead(storedDefaults());
   assert.equal(card.state.loading.value, false);
-  assert.deepEqual(card.disabledControls(), [false, false, false, false]);
+  assert.deepEqual(card.disabledControls(), [false, false, false, false, false]);
 });
 
 test('guest defaults: a reconnect reload keeps the controls usable', async () => {
@@ -692,7 +693,7 @@ test('guest defaults: a reconnect reload keeps the controls usable', async () =>
   await card.firstLoad();
   void card.load();
   await settle();
-  assert.deepEqual(card.disabledControls(), [false, false, false, false]);
+  assert.deepEqual(card.disabledControls(), [false, false, false, false, false]);
   await card.answerRead(storedDefaults());
   assert.ok(!card.loadingSteps.includes(true), 'the reload never raises the loading flag');
   assert.equal(card.state.loading.value, false);
@@ -1428,7 +1429,10 @@ for (const [label, contains, request, setOpen, setError, failedKey] of [
       flashAll: () => undefined,
       addNotification: () => undefined,
       notifySuccess: () => undefined,
-      notifyError: (message) => errors.push(message),
+      notifyError: (message, _error, options) => {
+        assert.equal(options?.silent, true, `${label} must log silently without a duplicate popup`);
+        errors.push(message);
+      },
       t: (key) => key,
       getErrorMessage: (error) => error.message,
       setResetting: () => undefined,
@@ -1472,6 +1476,7 @@ const depotHarness = (status) => {
     selectedMethodRef: { current: null },
     importRequestRef: { current: false },
     importFailedRef: { current: false },
+    statusRequestRef: { current: 0 },
     ApiService: {
       downloadPrecreatedDepotData: () => post.promise,
       getPicsStatus: async () => status

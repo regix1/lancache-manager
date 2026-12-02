@@ -4,7 +4,6 @@ import type { TFunction } from 'i18next';
 import type { HubConnection } from '@microsoft/signalr';
 import { useNotifications } from '@contexts/notifications';
 import { useErrorHandler, useNotifySuccess } from './useErrorHandler';
-import { getErrorMessage } from '@utils/error';
 import { type SteamLoginFlowState, type SteamAuthActions } from './useSteamAuthentication';
 import { loginAttemptTimeoutMs, STEAM_DEVICE_CONFIRMATION_TIMEOUT_MS } from './loginAttemptTimeout';
 import { getEventName } from '@components/features/prefill/hooks/prefillConstants';
@@ -37,6 +36,9 @@ type StartLoginResult =
   | { challenge: CredentialChallenge | null; stageKey: null; context: null }
   | { challenge: null; stageKey: string; context: Record<string, unknown> | null };
 
+// A refusal whose text was already translated from the server's key.
+class SignInRefusal extends Error {}
+
 // Starts the sign-in and returns its first challenge. A refusal carries its reason as a key, so it is thrown
 // translated into the start's own failure path.
 async function startLogin(
@@ -46,7 +48,7 @@ async function startLogin(
 ): Promise<CredentialChallenge | null> {
   const started = await hubConnection.invoke<StartLoginResult>('BeginLoginAsync', sessionId);
   if (started.stageKey !== null) {
-    throw new Error(t(started.stageKey, started.context ?? {}));
+    throw new SignInRefusal(t(started.stageKey, started.context ?? {}));
   }
   return started.challenge;
 }
@@ -544,7 +546,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
           });
           if (waitRef.current?.challengeId === challenge.challengeId) {
             confirmationErrorRef.current = challenge.challengeId;
-            setError(getErrorMessage(err));
+            setError(t('prefill.auth.errors.confirmationSendFailed'));
           }
         }
         if (epoch !== loginEpochRef.current || sessionIdRef.current !== sessionId) return;
@@ -565,7 +567,8 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
     notifyError,
     ownsAuthStep,
     serviceId,
-    sessionId
+    sessionId,
+    t
   ]);
 
   // Timeout for device confirmation - cancel daemon login and reset state
@@ -854,19 +857,27 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
       if (!step) return false;
 
       try {
-        await hubConnection.invoke(
-          'ProvideCredentialAsync',
-          sessionId,
-          pendingChallenge,
-          twoFactorCode
-        );
+        // Marked before the send, so an ask for the code that lands while it is on its way reads
+        // as a refusal of this code. A send that fails sent no code, so it takes its mark back;
+        // a failure of the wait after it leaves the mark, since the code had reached Steam.
+        if (codeBoxSignInRef.current === attemptEpoch) codeSentSignInRef.current = attemptEpoch;
+        try {
+          await hubConnection.invoke(
+            'ProvideCredentialAsync',
+            sessionId,
+            pendingChallenge,
+            twoFactorCode
+          );
+        } catch (sendError) {
+          if (codeSentSignInRef.current === attemptEpoch) codeSentSignInRef.current = null;
+          throw sendError;
+        }
         if (
           attemptEpoch !== loginEpochRef.current ||
           sessionIdRef.current !== sessionId ||
           !ownsAuthStep(step, pendingChallenge.challengeId)
         )
           return false;
-        if (codeBoxSignInRef.current === attemptEpoch) codeSentSignInRef.current = attemptEpoch;
         notifySuccess(t('prefill.auth.status.twoFactorSent'));
 
         // Wait for next challenge or success
@@ -895,7 +906,8 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
         )
           return false;
         finishAuthStep(step.actionId);
-        const errorMessage = getErrorMessage(err);
+        console.error('Sign-in step failed:', err);
+        const errorMessage = t('prefill.auth.errors.signInStepFailed');
         setError(errorMessage);
         onError?.(errorMessage);
         setLoading(false);
@@ -956,7 +968,8 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
         )
           return false;
         finishAuthStep(step.actionId);
-        const errorMessage = getErrorMessage(err);
+        console.error('Sign-in step failed:', err);
+        const errorMessage = t('prefill.auth.errors.signInStepFailed');
         setError(errorMessage);
         onError?.(errorMessage);
         setLoading(false);
@@ -1009,7 +1022,8 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
         )
           return false;
         finishAuthStep(step.actionId);
-        const errorMessage = getErrorMessage(err);
+        console.error('Sign-in step failed:', err);
+        const errorMessage = t('prefill.auth.errors.signInStepFailed');
         setError(errorMessage);
         onError?.(errorMessage);
         setLoading(false);
@@ -1076,7 +1090,11 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
         )
           return false;
         finishAuthStep(step.actionId);
-        const errorMessage = getErrorMessage(err);
+        if (!(err instanceof SignInRefusal)) {
+          console.error('Sign-in step failed:', err);
+        }
+        const errorMessage =
+          err instanceof SignInRefusal ? err.message : t('prefill.auth.errors.signInStepFailed');
         setError(errorMessage);
         onError?.(errorMessage);
         setLoading(false);
@@ -1142,7 +1160,11 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
         )
           return false;
         finishAuthStep(step.actionId);
-        const errorMessage = getErrorMessage(err);
+        if (!(err instanceof SignInRefusal)) {
+          console.error('Sign-in step failed:', err);
+        }
+        const errorMessage =
+          err instanceof SignInRefusal ? err.message : t('prefill.auth.errors.signInStepFailed');
         setError(errorMessage);
         onError?.(errorMessage);
         setLoading(false);
@@ -1178,7 +1200,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
         return false;
 
       if (!challenge) {
-        throw new Error(t('prefill.auth.errors.noChallenge'));
+        throw new SignInRefusal(t('prefill.auth.errors.noChallenge'));
       }
 
       if (!handleChallengeType(challenge)) return false;
@@ -1208,7 +1230,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
         )
           return false;
         if (!passChallenge || isOtherAttempt(passChallenge.loginAttempt)) {
-          throw new Error(t('prefill.auth.errors.noPasswordChallenge'));
+          throw new SignInRefusal(t('prefill.auth.errors.noPasswordChallenge'));
         }
 
         if (!handleChallengeType(passChallenge)) return false;
@@ -1266,7 +1288,11 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
       )
         return false;
       finishAuthStep(step.actionId);
-      const errorMessage = getErrorMessage(err);
+      if (!(err instanceof SignInRefusal)) {
+        console.error('Sign-in step failed:', err);
+      }
+      const errorMessage =
+        err instanceof SignInRefusal ? err.message : t('prefill.auth.errors.signInStepFailed');
       setError(errorMessage);
       onError?.(errorMessage);
       setLoading(false);

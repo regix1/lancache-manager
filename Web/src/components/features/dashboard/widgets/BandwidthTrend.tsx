@@ -364,7 +364,7 @@ const BandwidthTrend: React.FC<BandwidthTrendProps> = memo(({ badge }) => {
           variant="filled"
           color="secondary"
           size="xs"
-          className={zoomed ? undefined : 'is-idle'}
+          className={zoomed ? 'pointer-target-44' : 'pointer-target-44 is-idle'}
           onClick={resetZoom}
         >
           {t('widgets.bandwidthTrend.resetZoom')}

@@ -273,17 +273,8 @@ export const DatabaseSetupStep: React.FC<DatabaseSetupStepProps> = ({ onSetupCom
 
       {/* Submit Button */}
       <div className="space-y-3">
-        <Button
-          variant="filled"
-          color="primary"
-          type="submit"
-          loading={isSubmitting}
-          disabled={isSubmitting}
-          fullWidth
-        >
-          {isSubmitting
-            ? t('initialization.databaseSetup.submitting')
-            : t('initialization.databaseSetup.submit')}
+        <Button variant="filled" color="primary" type="submit" loading={isSubmitting} fullWidth>
+          {t('initialization.databaseSetup.submit')}
         </Button>
       </div>
 

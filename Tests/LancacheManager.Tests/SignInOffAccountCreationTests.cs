@@ -13,7 +13,7 @@ namespace LancacheManager.Tests;
 /// still be cleared from the shared session: the confirmed switch to unauthenticated mode deletes it,
 /// though no account there is the main administrator.
 /// </summary>
-// The shared session is process-wide (SessionService.cs:45).
+// The shared session is process-wide (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class SignInOffAccountCreationTests
 {

@@ -36,8 +36,9 @@ interface ConfirmationModalProps {
   /**
    * Says what the dialog is waiting on while `loading` or `confirmBusy` is set. When given, the
    * spinner moves out of the confirm button to this line at the start of the actions row, and the
-   * button only goes disabled with its label kept. Unset keeps the spinner inside the button. The
-   * line holds its place, unseen, before the click, so the buttons keep their width when it shows.
+   * button keeps its label and stays enabled, marked aria-disabled, ignoring its clicks. Unset keeps
+   * the spinner inside the button. The line holds its place, unseen, before the click, so the
+   * buttons keep their width when it shows.
    */
   busyLabel?: string;
   /**
@@ -112,7 +113,8 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
             color={confirmColor}
             onClick={onConfirm}
             loading={!busyLabel && busy}
-            disabled={busyLabel ? confirmDisabled || busy : confirmDisabled}
+            disabled={confirmDisabled}
+            aria-disabled={busy}
             aria-busy={busy}
             className="min-h-[44px] sm:min-h-10"
           >

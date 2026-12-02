@@ -16,7 +16,7 @@ namespace LancacheManager.Tests;
 /// login allows and ends its session, and deleting one account or rotating the API key takes each
 /// deleted account's saved game logins with it, as the wipe does.
 /// </summary>
-// The shared session is process-wide (SessionService.cs:45).
+// The shared session is process-wide (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class AccountDeletionEdgesTests
 {
@@ -75,7 +75,7 @@ public sealed class AccountDeletionEdgesTests
     [Fact]
     public async Task DeletingOneAccount_TakesItsSavedAndActiveGameLoginsAsync()
     {
-        await using var installation = await SignedInInstallationAsync();
+        await using var installation = await SignInModeScene.SignedInInstallationAsync();
         var (ownerSession, memberId) = await SeedOwnerAndMemberAsync(installation);
 
         var deleted = await installation.Controller<AccountsController>(ownerSession).DeleteAccountAsync(memberId);
@@ -87,7 +87,7 @@ public sealed class AccountDeletionEdgesTests
     [Fact]
     public async Task RotatingTheApiKey_TakesTheSavedGameLoginsOfEveryAccountItDeletesAsync()
     {
-        await using var installation = await SignedInInstallationAsync();
+        await using var installation = await SignInModeScene.SignedInInstallationAsync();
         var (ownerSession, memberId) = await SeedOwnerAndMemberAsync(installation);
         var request = new DefaultHttpContext { RequestServices = installation.App };
         request.Items["Session"] = ownerSession;
@@ -117,14 +117,6 @@ public sealed class AccountDeletionEdgesTests
             Assert.False(await read.UserAccounts.AnyAsync(account => account.Id == memberId), "the rotation kept the member, so it never reached the logins");
         AssertNoEpicLoginOf(installation, memberId, "rotating the API key");
     }
-
-    /// <summary>An installation with sign-in on and a finished setup.</summary>
-    private static Task<SignInModeScene> SignedInInstallationAsync()
-        => SignInModeScene.CreateAsync(new Dictionary<string, string?>(), access =>
-        {
-            access.Mode = AccountMode.ApiKeyPassword;
-            access.SetupVersion = AccessSettings.RequiredSetupVersion;
-        });
 
     /// <summary>
     /// The owner, signed in, and a member who signed Epic in, so the member's Epic login is both the

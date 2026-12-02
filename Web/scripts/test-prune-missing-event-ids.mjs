@@ -33,8 +33,10 @@ test('every event gone removes every selected id', () => {
 });
 
 test('a partial removal keeps the survivors in their original order', () => {
-  const result = pruneMissingEventIds([3, 1], [event({ id: 1 }), event({ id: 3 })]);
+  const input = [3, 2, 1];
+  const result = pruneMissingEventIds(input, [event({ id: 1 }), event({ id: 3 })]);
   assert.deepEqual(result, [3, 1]);
+  assert.notStrictEqual(result, input);
 });
 
 test('nothing removed returns the identical array reference', () => {

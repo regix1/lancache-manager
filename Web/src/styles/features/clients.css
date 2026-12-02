@@ -137,10 +137,6 @@
     grid-column: auto;
   }
 
-  .clients-grid:not(.clients-grid--header):hover {
-    background: var(--theme-bg-hover);
-  }
-
   .clients-grid--header {
     display: grid;
     min-height: 2.2rem;

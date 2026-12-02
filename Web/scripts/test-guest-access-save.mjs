@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { turn as settle } from './component-hooks.mjs';
+import { hookStore, turn as settle } from './component-hooks.mjs';
 import { inert as stub } from './component-tree.mjs';
-import { failedWith } from './failure-attempt.mjs';
+import { guestPane, guestProps } from './guest-pane.mjs';
 import { deferred } from './login-hook-drivers.mjs';
-import { compileTree, make, moduleUrl } from './transpile-module.mjs';
 
 /**
  * The Guest access pane holds every change until its one Save button sends them. A change sends no
@@ -16,8 +15,6 @@ import { compileTree, make, moduleUrl } from './transpile-module.mjs';
  * control and the Save button are drawn with, so it does not care how the component keeps state.
  */
 
-const COMPONENT = 'src/components/features/user/GuestConfiguration.tsx';
-
 /** The row label key of each default-preference toggle, keyed by the preference it saves. */
 const ROW_LABELS = {
   sharpCorners: 'user.guest.preferences.sharpCorners.label',
@@ -25,38 +22,6 @@ const ROW_LABELS = {
   showDatasourceLabels: 'user.guest.preferences.datasourceLabels.label',
   signIn: 'user.panes.prefs.newGuestsCanSignIn'
 };
-
-/** The service icons are drawings; the pane only passes them on. */
-const serviceIcons = Object.fromEntries(
-  ['SteamIcon', 'EpicIcon', 'BlizzardIcon', 'RiotIcon', 'XboxIcon'].map((name) => [
-    `@components/ui/${name}`,
-    moduleUrl(`export const ${name} = () => null;`)
-  ])
-);
-
-const [
-  onOff,
-  threads,
-  timeFormats,
-  userTypes,
-  guestPrefill,
-  prefillServices,
-  timezone,
-  pending,
-  drafts
-] = await Promise.all(
-  [
-    '../src/components/features/user/onOffOptions.ts',
-    '../src/components/features/user/threadOptions.ts',
-    '../src/components/features/user/timeFormatOptions.ts',
-    '../src/components/features/user/types.ts',
-    '../src/components/features/user/guestPrefillConfig.ts',
-    '../src/components/features/prefill/hooks/prefillServiceConfig.ts',
-    '../src/contexts/TimezoneContext.types.ts',
-    '../src/utils/pendingPreferences.ts',
-    '../src/components/features/user/draftEdits.ts'
-  ].map(async (path) => import(await compileTree(path, serviceIcons)))
-);
 
 const ToggleSwitch = stub('ToggleSwitch');
 const PaneSettingRow = stub('PaneSettingRow');
@@ -69,115 +34,24 @@ const Alert = stub('Alert');
  * shown, and nothing here depends on a load. `lockCalls` records each sign-in lock the host stored.
  */
 const mountPane = () => {
-  const slots = [];
-  let cursor = 0;
+  const store = hookStore({ effects: false });
   const lockCalls = [];
-  const hooks = {
-    useState: (initial) => {
-      const index = cursor++;
-      const slot = (slots[index] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => {
-      const index = cursor++;
-      return (slots[index] ??= { current: initial });
-    },
-    useMemo: (build) => {
-      const index = cursor++;
-      return (slots[index] ??= { value: build() }).value;
-    },
-    useCallback: (callback) => {
-      cursor++;
-      return callback;
-    },
-    useEffect: () => {
-      cursor++;
-    },
-    useLayoutEffect: () => {
-      cursor++;
-    }
-  };
-  const Pane = make(COMPONENT, 'GuestConfiguration', {
-    React,
-    ...hooks,
-    useTranslation: () => ({ t: (key) => key }),
-    useErrorHandler: () => ({ notifyError: () => undefined }),
-    useReconnectRefetch: () => undefined,
-    useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
-    useAuth: () => ({ authMode: 'authenticated', isAdmin: true }),
-    RotateCcw: stub('RotateCcw'),
-    Eraser: stub('Eraser'),
-    HelpPopover: stub('HelpPopover'),
-    RowActionsMenu: stub('RowActionsMenu'),
-    ActionMenuItem: stub('ActionMenuItem'),
-    ActionMenuDivider: stub('ActionMenuDivider'),
-    ErrorBlock: stub('ErrorBlock'),
-    Alert,
-    Button,
-    EnhancedDropdown: stub('EnhancedDropdown'),
-    MultiSelectDropdown: stub('MultiSelectDropdown'),
+  const Pane = guestPane(store.hooks, (key) => key, {
     ToggleSwitch,
-    Tooltip: stub('Tooltip'),
-    ConfirmationModal: stub('ConfirmationModal'),
-    LoadingSpinner: stub('LoadingSpinner'),
-    PaneHeader: stub('PaneHeader'),
-    PaneSection: stub('PaneSection'),
     PaneSettingRow,
     SaveBar,
-    ApiService: {
-      getFetchOptions: (options) => ({ ...options }),
-      getJsonFetchOptions: (body, options) => ({ ...options, body: JSON.stringify(body) })
-    },
-    assertOk: async (response) => {
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return response;
-    },
-    getErrorMessage: (error) => String(error),
-    failedWith,
-    PREFILL_SERVICES: prefillServices.PREFILL_SERVICES,
-    prefillServiceRecord: prefillServices.prefillServiceRecord,
-    TIME_SETTING_VALUES: timezone.TIME_SETTING_VALUES,
-    clockFromTimeSetting: pending.clockFromTimeSetting,
-    timeSettingFromClock: pending.timeSettingFromClock,
-    durationOptions: userTypes.durationOptions,
-    refreshRateOptions: userTypes.refreshRateOptions,
-    showToast: () => undefined,
-    getOnOffOptions: onOff.getOnOffOptions,
-    getTimeFormatOptions: timeFormats.getTimeFormatOptions,
-    guestTimeFormatKeys: timeFormats.guestTimeFormatKeys,
-    toGuestPrefillConfig: guestPrefill.toGuestPrefillConfig,
-    getThreadOptions: threads.getThreadOptions,
-    withoutSent: drafts.withoutSent
+    Button,
+    Alert
   });
   const props = {
-    guestDuration: { durationHours: 6, source: 'ui', envVarValue: 6 },
-    onDurationChange: async () => undefined,
-    guestDefaultsError: null,
-    guestModeLocked: false,
+    ...guestProps({ durationHours: 6, source: 'ui', envVarValue: 6 }),
     onToggleGuestLock: async (locked) => {
       lockCalls.push(locked);
-    },
-    guestCount: 0,
-    onGuestsChanged: () => undefined,
-    defaultGuestTheme: 'dark-default',
-    onGuestThemeChange: async () => undefined,
-    defaultGuestRefreshRate: 'STANDARD',
-    onGuestRefreshRateChange: async () => undefined,
-    guestRefreshRateLocked: false,
-    onGuestRefreshRateLockChange: async () => undefined,
-    availableThemes: []
+    }
   };
 
   /** The toggles, the Save button and any save failure as drawn now. */
   const draw = () => {
-    cursor = 0;
     const toggles = {};
     let save = null;
     let failure = null;
@@ -197,7 +71,8 @@ const mountPane = () => {
       if (node.type === Alert && node.props.color === 'error') failure = node.props;
       Object.values(node.props).forEach((value) => walk(value, label));
     };
-    walk(Pane(props), null);
+    const tree = store.draw(() => Pane(props));
+    walk(tree, null);
     for (const key of Object.keys(ROW_LABELS)) assert.ok(toggles[key], `no ${key} toggle is drawn`);
     assert.ok(save, 'no Save button is drawn');
     return { toggles, save, failure };

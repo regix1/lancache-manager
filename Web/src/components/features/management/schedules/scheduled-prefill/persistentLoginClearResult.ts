@@ -1,7 +1,7 @@
 /**
  * Normalizes the response of POST .../persistent/clear-logins into a flat per-service list.
- * Matches the backend's `ClearPersistentLoginsResponseDto` (`Api/LancacheManager/Controllers/
- * PersistentPrefillController.cs`): `{ services: [{ service, wasRunning, success, detail }] }`.
+ * Matches the backend's `ClearPersistentLoginsResponseDto` (`Api/LancacheManager/Models/Responses/
+ * Prefill/PersistentLoginClearResponses.cs`): `{ services: [{ service, wasRunning, success, detail }] }`.
  * Still validated defensively (the API layer types the response as `unknown`) rather than cast,
  * since this crosses the network boundary.
  */

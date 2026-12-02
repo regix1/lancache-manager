@@ -6,13 +6,18 @@
 
 import React from 'react';
 import { withStubs } from './component-tree.mjs';
-import { make, moduleUrl } from './transpile-module.mjs';
+import { compileTree, declaredValue, make, moduleUrl } from './transpile-module.mjs';
 
 const changed = (previous, next) =>
   !previous || !next || next.some((value, index) => !Object.is(value, previous[index]));
 
 /** Waits one turn of the event loop, so answered promises run their continuations. */
 export const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+/** Waits `count` turns of the event loop, so a chain of answered promises runs to its end. */
+export const turns = async (count) => {
+  for (let step = 0; step < count; step += 1) await turn();
+};
 
 /** Runs `run` with the console's error and warning lines held back, and returns what it returns. */
 export const quietConsole = async (run) => {
@@ -116,7 +121,9 @@ export const hookStore = ({ effects: runsEffects = true } = {}) => {
     useId: () => {
       cursor++;
       return 'id';
-    }
+    },
+    // Without a scheduler there is no later render to defer to, so the value is current at once.
+    useDeferredValue: (value) => value
   };
   hooks.useLayoutEffect = hooks.useEffect;
 
@@ -178,6 +185,7 @@ export const eventHub = () => {
     deliver: (name, event) => {
       for (const handler of handlers.get(name) ?? []) handler(event);
     },
+    events: () => [...handlers.keys()],
     isConnected: true
   };
 };
@@ -218,4 +226,113 @@ export const mountDownloadLabels = (socket, bindings = {}) => {
   const shown = () => draw(() => Labels({ children: null })).props.value;
   page = heldPage(shown, unmount);
   return { ...page, shown };
+};
+
+export const EDGE_HOOK = 'src/hooks/useReconnectRefetch.ts';
+
+const EVICTION_MODE = 'src/hooks/useEvictionMode.ts';
+
+/**
+ * The shipped eviction-mode hook on `hooks`, with the shipped reconnect hook.
+ *
+ * @param {object} options
+ * @param {object} options.hooks The hook store's hooks.
+ * @param {object} options.hub The SignalR hub the hook subscribes on.
+ * @param {EventTarget} options.window The window the in-tab save event is raised on.
+ * @param {object} options.api The `ApiService` the hook reads the settings from.
+ * @param {boolean} options.mockMode Whether the app runs on generated data.
+ * @returns {Function} `useEvictionMode`.
+ */
+export const evictionModeHook = ({ hooks, hub, window, api, mockMode }) =>
+  make(
+    EVICTION_MODE,
+    'useEvictionMode',
+    withStubs(EVICTION_MODE, {
+      ...hooks,
+      useSignalR: () => hub,
+      useMockMode: () => ({ mockMode }),
+      useReconnectRefetch: make(EDGE_HOOK, 'useReconnectRefetch', hooks),
+      ApiService: api,
+      getErrorMessage: (error) => error.message,
+      isAbortError: (error) => error?.name === 'AbortError',
+      EVICTION_SETTINGS_CHANGED_EVENT: declaredValue(
+        'src/components/features/management/sections/managementStorageKeys.ts',
+        'EVICTION_SETTINGS_CHANGED_EVENT'
+      ),
+      window
+    })
+  );
+
+/**
+ * `file`'s component `name` on its own hook store; `draw(props)` draws it once and `unmount()` runs
+ * its effect cleanups.
+ */
+export const mount = (file, name, bindings) => {
+  const store = hookStore();
+  const Component = make(file, name, {
+    ...withStubs(file, {}),
+    React: { ...React, ...store.hooks },
+    ...store.hooks,
+    useReconnectRefetch: make(EDGE_HOOK, 'useReconnectRefetch', store.hooks),
+    ...bindings
+  });
+  return { draw: (props) => store.draw(() => Component(props)), unmount: store.unmount };
+};
+
+const SESSION_PREFERENCES = 'src/contexts/SessionPreferencesContext.tsx';
+
+/** The modules the session preferences provider imports that run as they ship. */
+const sessionPreferenceModules = () =>
+  Promise.all(
+    [
+      '../src/contexts/SignalRContext/types.ts',
+      '../src/utils/pendingPreferences.ts',
+      '../src/utils/guestDefaultPreferenceGate.ts',
+      '../src/types/userPreferences.ts'
+    ].map(async (file) => import(await compileTree(file)))
+  );
+
+/**
+ * The session preferences provider for the signed-in admin of `sessionId`, with every preference
+ * read held until the test answers it (`reads`, from `heldPage`).
+ */
+export const mountSessionPreferences = async (sessionId) => {
+  const [signalRTypes, pending, guestGate, preferenceTypes] = await sessionPreferenceModules();
+  const { hooks, draw, unmount } = hookStore();
+  const socket = eventHub();
+  let page;
+  const SessionPreferences = make(
+    SESSION_PREFERENCES,
+    'SessionPreferencesProvider',
+    withStubs(SESSION_PREFERENCES, {
+      ...signalRTypes,
+      ...pending,
+      ...guestGate,
+      ...preferenceTypes,
+      React: { ...React, ...hooks },
+      ...hooks,
+      useSignalR: () => socket,
+      useAuth: () => ({ isAdmin: true, hasSession: true, sessionId, isLoading: false }),
+      useReconnectRefetch: () => undefined,
+      ApiService: { getFetchOptions: () => ({}) },
+      assertOk: async (response) => response,
+      getErrorMessage: (error) => error.message,
+      getCachedDefaultGuestPreferences: () => ({}),
+      APP_EVENTS: { PREFERENCE_CHANGED: 'preference-changed' },
+      SessionPreferencesContext: { Provider: 'Provider' }
+    })
+  );
+  const shown = () => draw(() => SessionPreferences({ children: null })).props.value;
+  page = heldPage(shown, unmount);
+  const shipped = globalThis.fetch;
+  globalThis.fetch = (url) => page.held('fetch')(String(url));
+  return {
+    ...page,
+    socket,
+    shown,
+    unmount: () => {
+      unmount();
+      globalThis.fetch = shipped;
+    }
+  };
 };

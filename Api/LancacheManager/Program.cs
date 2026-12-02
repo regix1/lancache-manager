@@ -651,7 +651,7 @@ builder.Services.AddAuthorization(options =>
         .Build();
 
     // Both claim values an account holder can present. CreateTicket lowercases the session type
-    // (SessionAuthenticationHandler.cs:162). A user passes this policy like an admin and reads what an
+    // (SessionAuthenticationHandler.CreateTicket). A user passes this policy like an admin and reads what an
     // admin reads; UserRoleRefusalFilter refuses it the changes. A guest presents "guest" and is still refused.
     options.AddPolicy("AccountHolder", policy =>
         policy.RequireClaim("SessionType", "admin", "user"));
@@ -683,9 +683,9 @@ builder.Services.AddAuthorization(options =>
             context.User.HasClaim("XboxPrefillActive", "true")));
 });
 
-// Antiforgery. The session cookie is SameSite=Lax (SessionService.cs:808), and Lax still sends a
+// Antiforgery. The session cookie is SameSite=Lax (SessionService.SetSessionCookie), and Lax still sends a
 // cookie less than about two minutes old on a cross-site POST. Every GET /api/auth/status rotates the
-// session token and writes the cookie again (AuthController.cs:183), which resets that age, so on a
+// session token and writes the cookie again (AuthController.GetStatusAsync), which resets that age, so on a
 // session somebody is actually using the window never closes on its own. What closes it is a value
 // the page has to read from one cookie and send back in a header, because a page served by another
 // origin can do neither.

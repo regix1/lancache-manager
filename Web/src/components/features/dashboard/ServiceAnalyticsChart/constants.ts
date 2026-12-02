@@ -20,3 +20,7 @@ export const ALL_GAME_SERVICES = 'all-services';
 // field explicitly. The chart's slice builder already assumes this, so the filter must agree
 // with it or a Steam game would be reachable from the chart but not from the picker.
 export const DEFAULT_GAME_SERVICE = 'steam';
+
+// The Games view colors this many of the largest games and folds the rest into one gray "Other"
+// slice. The chart's slices and the legend's colors both read it, so the two always agree.
+export const MAX_GAME_SLICES = 5;

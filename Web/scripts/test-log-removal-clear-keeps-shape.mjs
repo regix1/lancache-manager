@@ -28,7 +28,7 @@ const ServiceRow = make(
     Button,
     Checkbox: () => null,
     DisabledActionGate: passthrough,
-    getServiceDisplayName: (service) => service,
+    formatServiceLabel: (service) => service,
     formatCount: (count) => String(count)
   }
 );

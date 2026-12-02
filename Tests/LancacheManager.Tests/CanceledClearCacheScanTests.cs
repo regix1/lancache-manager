@@ -14,19 +14,17 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// The dashboard Cache Size card shows the saved Cache Size scan. A removal or cache clear that ends
-/// having deleted no file, the user's Cancel included, leaves that figure exact, so the card keeps it
-/// as it was; one that deleted some files keeps it marked outdated; only a Clear all that finished
-/// blanks the card. A clear canceled after its cleaner started is marked outdated even when no file went,
-/// since the app cannot tell whether one went before the cleaner's first report; one canceled before the
-/// cleaner starts keeps the figure as it was. For the clears every order of the user's Cancel against the cleaner's steps is
-/// run: before the cleaner starts, after it starts and before it deletes a file, after it deleted
+/// The dashboard Cache Size card shows the saved Cache Size scan. A removal or cache clear marks that
+/// figure outdated as it starts, and it stays marked whatever the run's count of deleted files says;
+/// only a Clear all that finished blanks the card. A removal or clear canceled before it started keeps
+/// the figure as it was. For the clears every order of the user's Cancel against the cleaner's steps is
+/// run: before the clear started, after the cleaner starts and before it deletes a file, after it deleted
 /// some, and never. The same holds for a service or game removal and its remover, as its run ends and
-/// before any repair it owes runs: one canceled before its remover starts keeps the figure as it was,
-/// one canceled after its remover started and before any report is marked outdated, and a game removal
+/// before any repair it owes runs: one canceled while it waits to start keeps the figure as it was, one
+/// canceled after its remover started and before any report is marked outdated, and a game removal
 /// whose removers deleted files is marked outdated. The corrupted-chunk removals of one service and of
-/// every service, and an unmapped-file removal that ends over its limit, are ended before they delete
-/// a file and keep the figure as it was. A mark whose file write failed is written again
+/// every service, canceled on their Started event, have already saved their repair record and are marked;
+/// so is an unmapped-file removal that ends over its limit having deleted no file. A mark whose file write failed is written again
 /// by the next clear's mark, so an app started again still shows the scan outdated. The clears run
 /// through the shipped Cache controller routes on OperationRepairTests.DispatchHarness, which runs
 /// each clear's repair; its no-scheme datasource is the one the cleaner works on, so the repair's own
@@ -53,7 +51,7 @@ public sealed class CanceledClearCacheScanTests
         Never
     }
 
-    // Each other removal that marks the scan when it starts, ended before it deleted a file.
+    // Each other removal that marks the scan when it starts, ended having deleted no file.
     private enum RemovalWithoutDeletes
     {
         CorruptedChunksOfOneServiceCanceledAtStart,
@@ -65,14 +63,14 @@ public sealed class CanceledClearCacheScanTests
     internal const string ClearedDatasource = "unmapped";
 
     [Fact]
-    public async Task ARemovalMarksTheScanOutdatedOnlyWhenItDeletedFilesAsync()
+    public async Task ARemovalThatStartedLeavesTheScanOutdatedWhateverItsCountSaysAsync()
     {
         var wrong = new List<string>();
         foreach (var point in Enum.GetValues<CancelPoint>())
         {
             var (problem, card) = await ClearAsync(point, ClearedDatasource);
-            // Once the cleaner has started the app cannot tell whether a file went before its first report, so the
-            // figure is marked; only a clear canceled before the cleaner starts keeps it as it was.
+            // The clear marks the figure as its repair record is saved, before its cleaner runs; the Cancel before the
+            // cleaner lands on the clear's Started event, before that record, so only that clear keeps the figure.
             var marked = point != CancelPoint.BeforeTheCleanerStarts;
             if (problem is not null)
                 wrong.Add($"{point}: {problem}");
@@ -91,16 +89,19 @@ public sealed class CanceledClearCacheScanTests
                 RemovalWithoutDeletes.CorruptedChunksOfEveryServiceCanceledAtStart => await CancelCorruptedChunkRemovalAsync(everyService: true),
                 _ => await RemoveUnmappedFilesOverTheLimitAsync()
             };
+            // The corrupted-chunk removals are canceled on their Started event, which comes after their repair record
+            // is saved (CacheController's corruption run prepares the repair first); the unmapped removal started and
+            // found more files than confirmed. Each start mark stays.
             if (problem is not null)
                 wrong.Add($"{removal}: {problem}");
-            else if (!card!.HasCacheScan || card.ScanStale)
+            else if (!card!.HasCacheScan || !card.ScanStale)
                 wrong.Add($"{removal}: a removal that deleted no file left the card showing {Shown(card)}, instead of "
-                    + "the last scan as current, since its figure is still exact");
+                    + "the last scan marked outdated, since it started");
         }
 
-        // A service or game removal marks the scan as its run ends, before any repair it owes runs. Once its remover has
-        // started the app cannot tell whether a file went before the remover's report, so only a removal canceled
-        // before its remover starts keeps the figure as it was.
+        // A service or game removal is marked from its start, and stays marked as its run ends, before any repair it owes
+        // runs. A removal canceled while it waits for the cache lock, before its remover starts, never started and
+        // keeps the figure as it was.
         foreach (var (kind, point) in new[]
                  {
                      (OperationType.ServiceRemoval, RemoverCancel.BeforeTheRemoverStarts),
@@ -131,7 +132,7 @@ public sealed class CanceledClearCacheScanTests
     }
 
     [Fact]
-    public async Task ACanceledClearAllKeepsTheFigureAndOnlyAFinishedOneBlanksTheCardAsync()
+    public async Task ACanceledClearAllThatStartedIsMarkedAndOnlyAFinishedOneBlanksTheCardAsync()
     {
         var wrong = new List<string>();
         foreach (var point in Enum.GetValues<CancelPoint>())
@@ -140,8 +141,9 @@ public sealed class CanceledClearCacheScanTests
             var expected = point switch
             {
                 CancelPoint.Never => "a blank card",
+                // Canceled on its Started event, before its repair record and the mark that comes with it.
                 CancelPoint.BeforeTheCleanerStarts => "the scan as current",
-                // Once the cleaner has started the app cannot tell whether a file went before its first report.
+                // Marked as it started; a canceled one keeps the mark.
                 _ => "the scan marked outdated"
             };
             if (problem is not null)

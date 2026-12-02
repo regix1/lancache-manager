@@ -98,6 +98,7 @@ public sealed class GuestOwnRateSaveLockTests
         Assert.IsType<OkObjectResult>(save);
 
         var recorded = (RecordingNotifications)(object)notifications;
+        // The save starts its push before it answers, so the list is complete here.
         var announcement = Assert.Single(
             recorded.Events,
             captured => captured.EventName == SignalREvents.UserPreferencesUpdated);

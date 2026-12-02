@@ -11,7 +11,7 @@ namespace LancacheManager.Tests;
 /// that session makes moves it to the same never-expires date a new session of that account gets, for
 /// a user-role account as for an admin.
 /// </summary>
-// The shared session is process-wide (SessionService.cs:45).
+// The shared session is process-wide (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class AccountSessionExpiryBackfillTests
 {

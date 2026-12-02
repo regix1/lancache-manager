@@ -61,8 +61,8 @@ test('answers the membership questions from the one row it wraps', () => {
 });
 
 test('falls back to the service display name when the game is unidentified', () => {
-  assert.equal(toGroup(download({ gameName: undefined })).name, 'steam');
-  assert.equal(toGroup(download({ gameName: '', service: 'xboxlive' })).name, 'xbox');
+  assert.equal(toGroup(download({ gameName: undefined })).name, 'Steam');
+  assert.equal(toGroup(download({ gameName: '', service: 'xboxlive' })).name, 'Xbox');
 });
 
 test('passes a real group straight through instead of wrapping it again', () => {

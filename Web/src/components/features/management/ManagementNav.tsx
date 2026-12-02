@@ -142,7 +142,6 @@ const ManagementNav: React.FC<ManagementNavProps> = ({
                     management-nav-tab focus-ring--inset
                     relative flex-grow flex-shrink-0 flex items-center justify-center gap-2
                     px-5 py-3.5 font-medium text-sm
-                    border-r last:border-r-0
                     ${isFirst ? 'rounded-l-lg' : ''}
                     ${isLast ? 'rounded-r-lg' : ''}
                     ${isDisabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}
@@ -186,7 +185,7 @@ const ManagementNav: React.FC<ManagementNavProps> = ({
         </div>
 
         {/* Tab buttons row */}
-        <div className="grid grid-cols-3 gap-0.5 p-1 rounded-b-lg border border-t-0 bg-themed-tertiary border-themed-primary">
+        <div className="grid grid-cols-3 p-0.5 rounded-b-lg border border-t-0 bg-themed-tertiary border-themed-primary">
           {tabs.map((tab) => {
             const isActive = activeSection === tab.id;
             const isDisabled = tab.id !== 'settings' && !isAdmin;
@@ -203,7 +202,7 @@ const ManagementNav: React.FC<ManagementNavProps> = ({
                 onClick={() => !isDisabled && onSectionChange(tab.id)}
                 className={`
                   management-nav-tab management-nav-tab--mobile focus-ring--inset
-                  min-w-0 flex items-center justify-center gap-1.5
+                  min-w-0 flex items-center justify-center gap-1
                   px-2 text-xs font-medium rounded-md
                   ${isDisabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}
                 `}

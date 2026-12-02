@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime};
@@ -16,6 +16,7 @@ use lancache_processor::cache_utils;
 use lancache_processor::cache_structural_scanner::stable_age;
 use lancache_processor::cancel;
 use lancache_processor::removal_core::CacheRemovalOutcome;
+use lancache_processor::service_utils;
 mod cache_detect_matching;
 mod cache_detect_queries;
 use cache_detect_matching::{
@@ -136,6 +137,73 @@ fn write_progress(
     Ok(())
 }
 
+/// How often a detection monitor writes its progress tick. Tests tick fast, so a walk over a
+/// few thousand files spans several ticks.
+const MONITOR_TICK: Duration = Duration::from_millis(if cfg!(test) { 2 } else { 500 });
+
+/// A monitor thread from `spawn_progress_monitor`. Dropping it stops the thread and waits for
+/// it, so an early `?` return joins too and no tick lands after the drop.
+struct ProgressMonitor {
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for ProgressMonitor {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Runs `tick` every `MONITOR_TICK` on its own thread, so a long rayon stage keeps its card
+/// live, until the returned monitor is dropped or the run is canceled.
+fn spawn_progress_monitor(tick: impl Fn() + Send + 'static) -> ProgressMonitor {
+    let stop = Arc::new(AtomicBool::new(false));
+    let handle = {
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) && !cancel::is_canceled() {
+                thread::sleep(MONITOR_TICK);
+                if stop.load(Ordering::Relaxed) || cancel::is_canceled() {
+                    break;
+                }
+                tick();
+            }
+        })
+    };
+    ProgressMonitor {
+        stop,
+        handle: Some(handle),
+    }
+}
+
+/// Writes and emits the cache walk's running count: files seen and GB indexed so far, with the
+/// exact bytes beside the rounded GB so a host that adds earlier walks rounds the sum only once.
+fn write_walk_progress(
+    progress_path: Option<&Path>,
+    reporter: &ProgressReporter,
+    files: usize,
+    bytes: u64,
+) {
+    let context = json!({
+        "filesScanned": files,
+        "gbScanned": (bytes as f64 / 1_073_741_824.0 * 10.0).round() / 10.0,
+        "bytesScanned": bytes,
+    });
+    let _ = write_progress(
+        progress_path,
+        "scanning",
+        "signalr.gameDetect.scan.counting",
+        context.clone(),
+        5.0,
+        0,
+        0,
+    );
+    reporter.emit_progress(5.0, "signalr.gameDetect.scan.counting", context);
+}
+
 #[derive(Debug, Serialize)]
 struct GameCacheInfo {
     steam_app_id: u32,
@@ -168,9 +236,11 @@ struct GameCacheInfo {
 /// Stores a named game's key in the column of the store its lowercase identity service names.
 fn set_store_app_id(info: &mut GameCacheInfo, service: &str, game_key: &str) {
     match service {
-        "riot" => info.riot_app_id = Some(game_key.to_string()),
+        s if service_utils::is_riot_service(s) => info.riot_app_id = Some(game_key.to_string()),
         "xbox" => info.xbox_app_id = Some(game_key.to_string()),
-        s if s.contains("blizzard") => info.battle_net_app_id = Some(game_key.to_string()),
+        s if service_utils::is_blizzard_service(s) => {
+            info.battle_net_app_id = Some(game_key.to_string())
+        }
         _ => {}
     }
 }
@@ -221,6 +291,13 @@ struct DetectionReport {
     /// must not replace a non-empty snapshot with this report's (empty) results.
     #[serde(skip_serializing_if = "Option::is_none")]
     indexed_cache_files: Option<usize>,
+    /// Full-scan only: every file entry the walk counted, before the md5-name filter that
+    /// `indexed_cache_files` applies, so the host can carry the walk's live count across datasources.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scanned_files: Option<usize>,
+    /// Full-scan only: the allocated bytes of the files the walk indexed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scanned_bytes: Option<u64>,
     /// Full-scan only: cache folders or files the walk could not read, so games stored there may read as not cached.
     #[serde(skip_serializing_if = "Option::is_none")]
     unreadable_cache_items: Option<usize>,
@@ -252,13 +329,35 @@ struct DetectionReport {
 /// index to ~24 bytes per entry instead of ~200. The digest stays the currency for the rest of
 /// the scan: rows are sized straight from this map and Phase 5 rebuilds a path only for the
 /// handful of files it has to read a `KEY:` header from.
-fn scan_cache_directory(cache_dir: &Path) -> (HashMap<u128, u64>, usize) {
+///
+/// Returns the index, the unreadable items, and the walk's end totals: every file entry it
+/// counted and the bytes of the files it indexed.
+fn scan_cache_directory(
+    cache_dir: &Path,
+    progress_path: Option<&Path>,
+    reporter: &Arc<ProgressReporter>,
+) -> (HashMap<u128, u64>, usize, usize, u64) {
     eprintln!("\n=== Phase 1: Scanning Cache Directory ===");
     eprintln!("Building in-memory index of cache files...");
 
-    let counter = AtomicUsize::new(0);
+    let counter = Arc::new(AtomicUsize::new(0));
+    let bytes = Arc::new(AtomicU64::new(0));
     let non_hash_names = AtomicUsize::new(0);
     let unreadable = AtomicUsize::new(0);
+    let monitor = {
+        let counter = Arc::clone(&counter);
+        let bytes = Arc::clone(&bytes);
+        let reporter = Arc::clone(reporter);
+        let progress_path = progress_path.map(Path::to_path_buf);
+        spawn_progress_monitor(move || {
+            write_walk_progress(
+                progress_path.as_deref(),
+                &reporter,
+                counter.load(Ordering::Relaxed),
+                bytes.load(Ordering::Relaxed),
+            );
+        })
+    };
 
     // The shared cache walk: a 2-hex folder linked to another disk is read through its link, as removals and the eviction index read it.
     let cache_files: HashMap<u128, u64> = cache_utils::cache_root_walk(cache_dir, |_| {})
@@ -294,12 +393,21 @@ fn scan_cache_directory(cache_dir: &Path) -> (HashMap<u128, u64>, usize) {
                 unreadable.fetch_add(1, Ordering::Relaxed);
                 return None;
             };
-            Some((digest, cache_utils::allocated_size(&metadata)))
+            let size = cache_utils::allocated_size(&metadata);
+            bytes.fetch_add(size, Ordering::Relaxed);
+            Some((digest, size))
         })
         .collect();
 
+    // The monitor's last tick can be up to one interval old, so it stops first and the walk
+    // ends on one tick with its end totals.
+    drop(monitor);
+    let scanned_files = counter.load(Ordering::Relaxed);
+    let scanned_bytes = bytes.load(Ordering::Relaxed);
+    write_walk_progress(progress_path, reporter, scanned_files, scanned_bytes);
+
     let total = cache_files.len();
-    let total_size_gb = cache_files.values().copied().sum::<u64>() as f64 / 1_073_741_824.0;
+    let total_size_gb = scanned_bytes as f64 / 1_073_741_824.0;
 
     eprintln!(
         "\r  Found {} cache files ({:.2} GB total)",
@@ -313,7 +421,12 @@ fn scan_cache_directory(cache_dir: &Path) -> (HashMap<u128, u64>, usize) {
         );
     }
 
-    (cache_files, unreadable.load(Ordering::Relaxed))
+    (
+        cache_files,
+        unreadable.load(Ordering::Relaxed),
+        scanned_files,
+        scanned_bytes,
+    )
 }
 
 /// Identity of the detection row a late-attributed cache file belongs to. Values in
@@ -928,6 +1041,8 @@ async fn main() -> Result<()> {
     // Variables that may or may not be used depending on mode
     let cache_files_index: Option<HashMap<u128, u64>>;
     let indexed_cache_files: Option<usize>;
+    let scanned_files: Option<usize>;
+    let scanned_bytes: Option<u64>;
     let unreadable_cache_items: Option<usize>;
 
     if incremental_mode {
@@ -938,12 +1053,15 @@ async fn main() -> Result<()> {
         reporter.emit_progress(20.0, "signalr.gameDetect.scan.skippedIncremental", json!({}));
         cache_files_index = None;
         indexed_cache_files = None;
+        scanned_files = None;
+        scanned_bytes = None;
         unreadable_cache_items = None;
     } else {
         // FULL SCAN: Build in-memory index of all cache files
         write_progress(progress_path.as_deref(), "scanning", "signalr.gameDetect.scan.inProgress", json!({}), 5.0, 0, 0)?;
         reporter.emit_progress(5.0, "signalr.gameDetect.scan.inProgress", json!({}));
-        let (index, unreadable) = scan_cache_directory(&cache_dir);
+        let (index, unreadable, walked_files, walked_bytes) =
+            scan_cache_directory(&cache_dir, progress_path.as_deref(), &reporter);
         if index.is_empty() {
             eprintln!(
                 "WARNING: cache directory {} exists but contains no cache files - this scan carries no detection evidence (wrong mount or path?)",
@@ -951,6 +1069,8 @@ async fn main() -> Result<()> {
             );
         }
         indexed_cache_files = Some(index.len());
+        scanned_files = Some(walked_files);
+        scanned_bytes = Some(walked_bytes);
         unreadable_cache_items = Some(unreadable);
         write_progress(progress_path.as_deref(), "scanning", "signalr.gameDetect.scan.complete", json!({}), 20.0, 0, 0)?;
         reporter.emit_progress(20.0, "signalr.gameDetect.scan.complete", json!({}));
@@ -1440,48 +1560,40 @@ async fn main() -> Result<()> {
             // The monitor thread below reads it every 500ms and publishes progress
             // so the UI stays live even on million-URL buckets.
             let url_counter = Arc::new(AtomicUsize::new(0));
-            let stop_monitor = Arc::new(AtomicBool::new(false));
-            let monitor_handle = {
+            let monitor = {
                 let url_counter = Arc::clone(&url_counter);
-                let stop_monitor = Arc::clone(&stop_monitor);
                 let reporter = Arc::clone(&reporter);
                 let progress_path_for_monitor = progress_path.clone();
                 let service_name_for_monitor = service_name.clone();
-                thread::spawn(move || {
-                    while !stop_monitor.load(Ordering::Relaxed) && !cancel::is_canceled() {
-                        thread::sleep(Duration::from_millis(500));
-                        if stop_monitor.load(Ordering::Relaxed) || cancel::is_canceled() {
-                            break;
-                        }
-                        let done = url_counter.load(Ordering::Relaxed);
-                        let fraction = if total_urls == 0 {
-                            1.0
-                        } else {
-                            (done as f64 / total_urls as f64).min(1.0)
-                        };
-                        let percent = service_base_percent + service_span * fraction;
-                        let context = json!({
-                            "processed": services_processed,
-                            "total": total_services,
-                            "service": service_name_for_monitor,
-                            "urlsProcessed": done,
-                            "urlsTotal": total_urls,
-                        });
-                        let _ = write_progress(
-                            progress_path_for_monitor.as_deref(),
-                            "services",
-                            "signalr.gameDetect.services.progress",
-                            context.clone(),
-                            percent,
-                            services_processed,
-                            total_services,
-                        );
-                        reporter.emit_progress(
-                            percent,
-                            "signalr.gameDetect.services.progress",
-                            context,
-                        );
-                    }
+                spawn_progress_monitor(move || {
+                    let done = url_counter.load(Ordering::Relaxed);
+                    let fraction = if total_urls == 0 {
+                        1.0
+                    } else {
+                        (done as f64 / total_urls as f64).min(1.0)
+                    };
+                    let percent = service_base_percent + service_span * fraction;
+                    let context = json!({
+                        "processed": services_processed,
+                        "total": total_services,
+                        "service": service_name_for_monitor,
+                        "urlsProcessed": done,
+                        "urlsTotal": total_urls,
+                    });
+                    let _ = write_progress(
+                        progress_path_for_monitor.as_deref(),
+                        "services",
+                        "signalr.gameDetect.services.progress",
+                        context.clone(),
+                        percent,
+                        services_processed,
+                        total_services,
+                    );
+                    reporter.emit_progress(
+                        percent,
+                        "signalr.gameDetect.services.progress",
+                        context,
+                    );
                 })
             };
 
@@ -1516,8 +1628,7 @@ async fn main() -> Result<()> {
                 )
             };
 
-            stop_monitor.store(true, Ordering::Relaxed);
-            let _ = monitor_handle.join();
+            drop(monitor);
 
             // Emit a final completion tick for this service so the UI hits the
             // band's top edge before the next service starts.
@@ -1623,6 +1734,8 @@ async fn main() -> Result<()> {
         total_games_detected: detected_games.len(),
         total_services_detected: detected_services.len(),
         indexed_cache_files,
+        scanned_files,
+        scanned_bytes,
         unreadable_cache_items,
         games: detected_games,
         services: detected_services,
@@ -1690,6 +1803,29 @@ mod tests {
     use super::*;
     use clap::CommandFactory;
     use lancache_processor::cache_structural_scanner::MIN_STABLE_AGE_SECONDS;
+
+    #[test]
+    fn a_riotgames_game_stores_its_key_in_the_riot_column() {
+        for service in ["riot", "riotgames"] {
+            let mut info = GameCacheInfo {
+                steam_app_id: 0,
+                game_name: "League of Legends".to_string(),
+                is_unresolved_depot: false,
+                cache_files_found: 1,
+                total_size_bytes: 1,
+                depot_ids: Vec::new(),
+                sample_urls: Vec::new(),
+                service: Some(service.to_string()),
+                epic_app_id: None,
+                battle_net_app_id: None,
+                riot_app_id: None,
+                xbox_app_id: None,
+                slice_sizes: None,
+            };
+            set_store_app_id(&mut info, service, "league_of_legends");
+            assert_eq!(info.riot_app_id.as_deref(), Some("league_of_legends"), "{service}");
+        }
+    }
 
     fn write_cache_file(root: &Path, digest: u128, key: &str, body: &str) {
         let path = cache_utils::cache_path_for_digest(root, digest);
@@ -1848,8 +1984,9 @@ mod tests {
         write_cache_file(&root, 9, &format!("{base}bytes=52428800-53477375"), "slice");
         let index = HashMap::from([(9u128, 12u64)]);
 
-        // A regional Blizzard service keeps its product code in the Battle.net column too.
-        for service in ["blizzard", "blizzard-eu"] {
+        // A regional or `battlenet`-named Blizzard service keeps its product code in the
+        // Battle.net column too.
+        for service in ["blizzard", "blizzard-eu", "battlenet"] {
             let mut late = LateAttribution::default();
             register_late_owner(
                 &mut late,
@@ -1943,6 +2080,8 @@ mod tests {
             total_games_detected: 0,
             total_services_detected: 0,
             indexed_cache_files: None,
+            scanned_files: None,
+            scanned_bytes: None,
             unreadable_cache_items: None,
             games: Vec::new(),
             services: Vec::new(),
@@ -1957,6 +2096,8 @@ mod tests {
         let json = serde_json::to_string(&report).unwrap();
 
         assert!(!json.contains("unmapped_services"), "{json}");
+        assert!(!json.contains("scanned_files"), "{json}");
+        assert!(!json.contains("scanned_bytes"), "{json}");
     }
 
     /// The report the host reads carries per-row counts and sizes and nothing per-file. A path
@@ -1968,6 +2109,8 @@ mod tests {
             total_games_detected: 1,
             total_services_detected: 1,
             indexed_cache_files: Some(2),
+            scanned_files: Some(3),
+            scanned_bytes: Some(8192),
             unreadable_cache_items: None,
             games: vec![GameCacheInfo {
                 steam_app_id: 440,
@@ -2007,6 +2150,8 @@ mod tests {
         assert!(json.contains("\"cache_files_found\":3"), "{json}");
         assert!(json.contains("\"total_size_bytes\":96"), "{json}");
         assert!(json.contains("\"indexed_cache_files\":2"), "{json}");
+        assert!(json.contains("\"scanned_files\":3"), "{json}");
+        assert!(json.contains("\"scanned_bytes\":8192"), "{json}");
         assert!(!json.contains("cache_file_paths"), "{json}");
     }
 
@@ -2027,7 +2172,8 @@ mod tests {
             &fs::metadata(cache_utils::cache_path_for_digest(&other_disk, digest)).unwrap(),
         );
 
-        let (index, _) = scan_cache_directory(&root);
+        let (index, _, _, _) =
+            scan_cache_directory(&root, None, &Arc::new(ProgressReporter::new(false)));
 
         assert_eq!(index.get(&digest), Some(&on_disk));
     }
@@ -2042,11 +2188,84 @@ mod tests {
         // A 2-hex folder linked to a disk that is not mounted may hold cache files the walk cannot read.
         std::os::unix::fs::symlink(temp.path().join("unmounted"), root.join("cd")).unwrap();
 
-        let (index, unreadable) = scan_cache_directory(&root);
+        let (index, unreadable, _, _) =
+            scan_cache_directory(&root, None, &Arc::new(ProgressReporter::new(false)));
 
         assert_eq!(index.len(), 1);
         assert_eq!(unreadable, 1);
     }
+
+    /// The walk's card counts files and GB while the walk runs, at the walk's own 5%, and the
+    /// walk returns only after its last tick is written, so nothing rewrites the file afterward.
+    #[test]
+    fn the_cache_walk_writes_a_growing_count_and_returns_after_its_last_tick() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let progress = temp.path().join("progress.json");
+        // The test tick is 2 ms; a walk over this many files spans several of them.
+        let file_count = 20_000;
+        for digest in 1..=file_count as u128 {
+            write_cache_file(&root, digest, "steam/depot/1/chunk/a", "body");
+        }
+        fs::write(
+            cache_utils::cache_path_for_digest(&root, 1).with_file_name("not-an-md5-name"),
+            "body",
+        )
+        .unwrap();
+
+        let walking = Arc::new(AtomicBool::new(true));
+        let watcher = {
+            let walking = Arc::clone(&walking);
+            let progress = progress.clone();
+            thread::spawn(move || {
+                let mut counts: Vec<u64> = Vec::new();
+                while walking.load(Ordering::Relaxed) {
+                    let Ok(text) = fs::read_to_string(&progress) else {
+                        continue;
+                    };
+                    let written: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    assert_eq!(written["stageKey"], "signalr.gameDetect.scan.counting");
+                    assert_eq!(written["percentComplete"], 5.0);
+                    assert!(written["context"]["gbScanned"].is_f64(), "{written}");
+                    let files = written["context"]["filesScanned"].as_u64().unwrap();
+                    if counts.last() != Some(&files) {
+                        counts.push(files);
+                    }
+                }
+                counts
+            })
+        };
+
+        let (index, _, scanned_files, scanned_bytes) = scan_cache_directory(
+            &root,
+            Some(&progress),
+            &Arc::new(ProgressReporter::new(false)),
+        );
+        walking.store(false, Ordering::Relaxed);
+        let counts = watcher.join().unwrap();
+
+        // Every file entry counts, the foreign name included; bytes are the indexed files' sizes.
+        assert_eq!(index.len(), file_count);
+        assert_eq!(scanned_files, file_count + 1);
+        assert_eq!(scanned_bytes, index.values().sum::<u64>());
+        let during_walk: Vec<&u64> = counts.iter().filter(|&&files| files < scanned_files as u64).collect();
+        assert!(during_walk.len() >= 2, "counts seen while walking: {counts:?}");
+        assert!(counts.windows(2).all(|pair| pair[0] < pair[1]), "{counts:?}");
+
+        let last_tick = fs::read_to_string(&progress).unwrap();
+        let written: serde_json::Value = serde_json::from_str(&last_tick).unwrap();
+        assert_eq!(written["stageKey"], "signalr.gameDetect.scan.counting");
+        assert_eq!(written["context"]["filesScanned"], scanned_files);
+        assert_eq!(
+            written["context"]["gbScanned"],
+            (scanned_bytes as f64 / 1_073_741_824.0 * 10.0).round() / 10.0
+        );
+        assert_eq!(written_percent(&progress), 5.0);
+        // Many test ticks long: a monitor still running would rewrite the file's timestamp.
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(fs::read_to_string(&progress).unwrap(), last_tick);
+    }
+
     fn set_age(path: &Path, modified: SystemTime) {
         fs::File::options()
             .write(true)

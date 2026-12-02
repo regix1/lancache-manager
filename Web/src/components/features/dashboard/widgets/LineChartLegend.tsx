@@ -29,7 +29,7 @@ const LineChartLegend: React.FC<LineChartLegendProps> = memo(({ items, onToggle,
         <Tooltip key={`${item.label}-${index}`} content={item.label} position="top">
           <button
             type="button"
-            className={`line-trend-legend-item${item.hidden ? ' is-hidden' : ''}`}
+            className={`line-trend-legend-item pointer-target-44${item.hidden ? ' is-hidden' : ''}`}
             aria-pressed={!item.hidden}
             aria-label={item.label}
             onClick={() => onToggle(index)}

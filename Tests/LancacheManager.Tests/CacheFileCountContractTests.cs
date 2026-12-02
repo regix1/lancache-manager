@@ -114,6 +114,7 @@ public sealed partial class CacheFileCountContractTests
         AssertMatches(GameCountRouteRegex(), source, "the route that counts a Steam game");
         AssertMatches(EpicGameCountRouteRegex(), source, "the route that counts an Epic game");
         AssertMatches(NamedGameCountRouteRegex(), source, "the route that counts a named game");
+        AssertMatches(UnmappedCountRouteRegex(), source, "the route that counts unmapped files");
         AssertMatches(CountStatusRouteRegex(), source, "the route that polls a count");
     }
 
@@ -612,6 +613,9 @@ public sealed partial class CacheFileCountContractTests
 
     [GeneratedRegex(@"/cache/count/game/named/\$\{\s*encodeURIComponent\(\s*service\s*\)\s*\}/\$\{\s*encodeURIComponent\(\s*gameName\s*\)\s*\}")]
     private static partial Regex NamedGameCountRouteRegex();
+
+    [GeneratedRegex(@"/cache/count/unmapped")]
+    private static partial Regex UnmappedCountRouteRegex();
 
     [GeneratedRegex(@"/cache/count/\$\{\s*encodeURIComponent\(\s*operationId\s*\)\s*\}/status")]
     private static partial Regex CountStatusRouteRegex();

@@ -1,4 +1,12 @@
-import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
+import React, {
+  useState,
+  useEffect,
+  useCallback,
+  useRef,
+  useDeferredValue,
+  lazy,
+  Suspense
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import type { DepotMappingCompleteEvent } from '@contexts/SignalRContext/types';
@@ -15,6 +23,7 @@ import ConnectionLostBanner from '@components/layout/ConnectionLostBanner';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { LoadingState } from '@components/ui/ManagerCard';
 import { Alert } from '@components/ui/Alert';
+import { Button } from '@components/ui/Button';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
 import UniversalNotificationBar from '@components/common/UniversalNotificationBar';
 import DepotInitializationModal from '@components/modals/setup/DepotInitializationModal';
@@ -32,6 +41,7 @@ import preferencesService from '@services/preferences.service';
 import type { ServiceScheduleInfo } from '@components/features/management/schedules/types';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { MODAL_EXIT_MS, useExitPresence } from '@hooks/useExitPresence';
+import { useAppVersionReload } from '@hooks/useAppVersionReload';
 
 const Dashboard = lazy(() => import('@components/features/dashboard/Dashboard'));
 const DownloadsTab = lazy(() => import('@components/features/downloads/DownloadsTab'));
@@ -69,6 +79,9 @@ const AppContent: React.FC = () => {
   const isMemoryRoute = window.location.pathname === '/memory';
 
   const [activeTab, setActiveTab] = useState('dashboard');
+  // The navigation follows the click at once; the page area follows this deferred copy, so while a
+  // page's code is still loading the previous page stays drawn instead of a loading skeleton.
+  const shownTab = useDeferredValue(activeTab);
   const [editingAccess, setEditingAccess] = useState(
     () => new URLSearchParams(window.location.search).get('accessSetup') === '1'
   );
@@ -110,6 +123,7 @@ const AppContent: React.FC = () => {
     undefined
   );
   const signalR = useSignalR();
+  const newVersionRunning = useAppVersionReload(signalR.isConnected);
   const hydratedThemeSessionRef = useRef<string | null>(null);
   // True while the scan or download the user picked is still running. The server keeps
   // reporting that a full scan is needed until that work finishes, so without this the
@@ -502,10 +516,10 @@ const AppContent: React.FC = () => {
   const renderContent = () => {
     // Tabs that should show the active event border
     const eventBorderTabs = ['dashboard', 'downloads', 'clients'];
-    const shouldShowEventBorder = eventBorderTabs.includes(activeTab);
+    const shouldShowEventBorder = eventBorderTabs.includes(shownTab);
 
     const TabComponent = (() => {
-      switch (activeTab) {
+      switch (shownTab) {
         case 'dashboard':
           return Dashboard;
         case 'downloads':
@@ -539,7 +553,7 @@ const AppContent: React.FC = () => {
       <>
         {/* The Docker box hides under the connection banner; its page container is then empty,
             and empty:hidden takes the container's padding away with it. */}
-        {activeTab === 'prefill' && dockerLoadError !== null ? (
+        {shownTab === 'prefill' && dockerLoadError !== null ? (
           <div className="container mx-auto px-3 sm:px-4 py-4 sm:py-6 empty:hidden">
             <ErrorBlock
               title={t('app.prefill.dockerCheckFailed')}
@@ -548,8 +562,8 @@ const AppContent: React.FC = () => {
               onRetry={() => refreshDockerStatus()}
             />
           </div>
-        ) : activeTab === 'prefill' && !isDockerAvailable ? (
-          <div className="container mx-auto px-3 sm:px-4 py-4 sm:py-6 animate-fadeIn">
+        ) : shownTab === 'prefill' && !isDockerAvailable ? (
+          <div className="container mx-auto px-3 sm:px-4 py-4 sm:py-6">
             <Alert color="warning" title={t('app.prefill.dockerNotAvailable.title')}>
               <p className="text-sm mb-3">{t('app.prefill.dockerNotAvailable.description')}</p>
 
@@ -573,7 +587,7 @@ const AppContent: React.FC = () => {
               <p className="text-sm">{t('app.prefill.dockerNotAvailable.helpGeneric')}</p>
             </Alert>
           </div>
-        ) : activeTab === 'prefill' && isBanned ? (
+        ) : shownTab === 'prefill' && isBanned ? (
           <div className="container mx-auto px-3 sm:px-4 py-4 sm:py-6">
             <div className="rounded-xl p-6 text-center bg-themed-error border border-[var(--theme-error)]">
               <div className="flex flex-col items-center gap-4">
@@ -606,11 +620,11 @@ const AppContent: React.FC = () => {
               </div>
             </div>
           </div>
-        ) : activeTab === 'management' ? (
+        ) : shownTab === 'management' ? (
           <ManagementTab />
-        ) : activeTab === 'users' ? (
+        ) : shownTab === 'users' ? (
           <UserTab />
-        ) : activeTab === 'authenticate' ? (
+        ) : shownTab === 'authenticate' ? (
           <AuthenticateTab />
         ) : (
           wrapWithEventBorder(<TabComponent />)
@@ -771,28 +785,48 @@ const AppContent: React.FC = () => {
         {authMode === 'authenticated' && <UniversalNotificationBar />}
         <ConnectionLostBanner />
         <main className="container mx-auto px-4 py-6 flex-grow">
+          {newVersionRunning && (
+            <Alert
+              color="info"
+              className="mb-4"
+              action={
+                <Button
+                  type="button"
+                  variant="filled"
+                  color="primary"
+                  size="sm"
+                  className="pointer-target-44"
+                  onClick={() => window.location.reload()}
+                >
+                  {t('appVersion.reload')}
+                </Button>
+              }
+            >
+              <p className="text-sm">{t('appVersion.newVersion')}</p>
+            </Alert>
+          )}
           <div className="app-content-area">
             <Suspense
               fallback={
                 <LoadingState
                   shape={
-                    activeTab === 'dashboard'
+                    shownTab === 'dashboard'
                       ? 'dashboard'
-                      : activeTab === 'downloads'
+                      : shownTab === 'downloads'
                         ? 'downloads'
-                        : activeTab === 'events'
+                        : shownTab === 'events'
                           ? 'calendar'
-                          : activeTab === 'clients'
+                          : shownTab === 'clients'
                             ? 'table'
-                            : activeTab === 'authenticate'
+                            : shownTab === 'authenticate'
                               ? 'form'
-                              : activeTab === 'management'
+                              : shownTab === 'management'
                                 ? 'settings'
-                                : activeTab === 'users'
+                                : shownTab === 'users'
                                   ? 'list'
                                   : 'cards'
                   }
-                  rows={activeTab === 'dashboard' ? 8 : 5}
+                  rows={shownTab === 'dashboard' ? 8 : 5}
                 />
               }
             >

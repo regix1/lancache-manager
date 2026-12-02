@@ -2,7 +2,7 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { HardDrive, FolderOpen } from 'lucide-react';
 import { formatBytes, formatCount } from '@utils/formatters';
-import { getServiceDisplayName } from '@utils/serviceDisplayName';
+import { formatServiceLabel } from '@utils/serviceDisplayName';
 import type { ServiceCacheInfo, CacheEntityVariant, DatasourceInfo } from '../../../../types';
 import ExpandableItemCard, { type ExpandableItemStat } from './ExpandableItemCard';
 import ExpandableList from './ExpandableList';
@@ -86,7 +86,7 @@ const ServiceCard: React.FC<ServiceCardProps> = ({
   return (
     <ExpandableItemCard
       id={service.service_name}
-      title={getServiceDisplayName(service.service_name)}
+      title={formatServiceLabel(service.service_name)}
       titleClassName="mgmt-row__title mgmt-row__title--service"
       subtitle={subtitle}
       stats={stats}
@@ -105,7 +105,7 @@ const ServiceCard: React.FC<ServiceCardProps> = ({
       selected={selected}
       onSelectToggle={onSelectToggle}
       selectLabel={t('management.batchSelect.selectItem', {
-        name: getServiceDisplayName(service.service_name)
+        name: formatServiceLabel(service.service_name)
       })}
     >
       {/* Sample URLs */}

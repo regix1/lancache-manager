@@ -296,7 +296,7 @@ export interface ClientExclusionRule {
   ip: string;
   mode: ClientExclusionMode;
   traffic: ClientExclusionTraffic;
-  /** Empty means every service; only a prefill rule narrows by service. */
+  /** Empty means every service. No control edits it, so a save sends it as it was read. */
   services: PersistentPrefillServiceId[];
 }
 
@@ -310,11 +310,8 @@ export interface StatsExclusionsResponse {
    * it has none, and in a save's answer.
    */
   lastRunBeforeAddressesUtc?: string;
-  /**
-   * Every address a prefill run was recorded under, the only ones a one-address prefill rule can
-   * match; empty in a save's answer.
-   */
-  prefillRunAddresses: string[];
+  /** Names the stored rules; a save sends the one it was built from, and an older one is refused. */
+  version: string;
 }
 
 export interface ProcessingStatus {
@@ -433,6 +430,8 @@ export interface DatasourceServiceCounts {
   logsPath: string;
   logsWritable: boolean;
   enabled: boolean;
+  /** True when this datasource's log counts could not be read; `serviceCounts` is then empty. */
+  countFailed: boolean;
   serviceCounts: Record<string, number>;
 }
 

@@ -262,6 +262,13 @@ public interface IStateService
     void SetDefaultPrefillOperatingSystems(List<string> osList);
     string GetDefaultPrefillMaxConcurrency();
     void SetDefaultPrefillMaxConcurrency(string value);
+    string GetDefaultPrefillMode();
+    void SetDefaultPrefillMode(string mode);
+
+    // Cache generation: the id of the cache record the prefill daemons compare against
+    string? GetCacheGeneration();
+    Task BumpCacheGenerationAsync(CancellationToken cancellationToken = default);
+    Task<T> RunWithCacheGenerationAsync<T>(Func<string?, Task<T>> operation, CancellationToken cancellationToken = default);
 
     // Epic Guest Prefill Permission Methods
     bool GetEpicGuestPrefillEnabledByDefault();

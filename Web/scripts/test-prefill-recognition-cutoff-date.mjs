@@ -11,7 +11,7 @@ import { appTranslator as translator } from './transpile-module.mjs';
  */
 
 const LOCALES = new URL('../src/i18n/locales/', import.meta.url);
-const KEY = 'management.sections.clients.prefill.cannotRecognize';
+const KEY = 'management.sections.clients.prefill.unrecognized.beforeDate';
 
 const names = readdirSync(LOCALES)
   .filter((file) => file.endsWith('.json'))

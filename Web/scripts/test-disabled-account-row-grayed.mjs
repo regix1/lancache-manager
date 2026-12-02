@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import React from 'react';
 import typescript from 'typescript';
 import { featureTree, inert } from './component-tree.mjs';
+import { cssFiles, repository } from './source-contracts.mjs';
 import { bindLifted, liftConstArrow } from './transpile-module.mjs';
 
 /**
@@ -69,16 +71,7 @@ const classesOf = (tree) =>
 
 /** Every rule in the app's stylesheets, as selector and body. */
 const cssRules = () => {
-  const files = [];
-  const walk = (directory) => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const path = new URL(entry.name + (entry.isDirectory() ? '/' : ''), directory);
-      if (entry.isDirectory()) walk(path);
-      else if (entry.name.endsWith('.css')) files.push(path);
-    }
-  };
-  walk(new URL('../src/', import.meta.url));
-  return files.flatMap((file) =>
+  return [...cssFiles(path.join(repository, 'Web', 'src'))].flatMap((file) =>
     [...readFileSync(file, 'utf8').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({
       selector: match[1].replace(/\/\*[\s\S]*?\*\//g, '').trim(),
       body: match[2]

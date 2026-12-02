@@ -8,7 +8,7 @@ import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useBatchQueue } from '@/hooks/useBatchQueue';
 import { finalizeBulkRemovalNotification } from '@components/features/management/game-detection/cacheRemovalHelpers';
 import { classifyGameFromCacheInfo } from '@components/features/management/game-detection/gameRemovalEntity';
-import { getServiceDisplayName } from '@utils/serviceDisplayName';
+import { formatServiceLabel } from '@utils/serviceDisplayName';
 import type {
   EvictionRemovalProgressEvent,
   GameRemovalProgressEvent,
@@ -469,7 +469,7 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
         },
         onItemStart: (entry, index, _total, notifId) => {
           currentIndex = index;
-          const label = getServiceDisplayName(entry.service);
+          const label = formatServiceLabel(entry.service);
           options.onProgress?.({ current: index, total, label });
           updateNotification(notifId, {
             message: t('signalr.logRemoval.removing', { service: label }),

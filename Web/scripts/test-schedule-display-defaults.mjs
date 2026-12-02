@@ -237,6 +237,7 @@ test('the page offers Default only on rows and clears an override through DELETE
       clearScheduleNotificationDisplayMode: async (key) => calls.push(['delete', key]),
       setScheduleNotificationDisplayMode: async (key, mode) => calls.push(['put', key, mode])
     },
+    dropScheduleReads: () => undefined,
     fetchSchedules: async () => calls.push(['refresh']),
     notifyError: (message, error) => calls.push(['error', message, error])
   });

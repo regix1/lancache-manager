@@ -121,6 +121,8 @@
   gap: 0.25rem;
   max-height: 12rem;
   overflow-y: auto;
+  /* The 12 px list gutter, so no path runs under the scrollbar. */
+  padding-right: 0.75rem;
 }
 
 .game-detail-path {

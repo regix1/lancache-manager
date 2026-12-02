@@ -30,6 +30,7 @@ const { applyRun, createRunStoreState, deriveRuns } = await loadNotificationModu
 
 const GAME_DETECTOR = 'src/components/features/management/game-detection/GameCacheDetector.tsx';
 const STORAGE = 'src/components/features/management/sections/StorageSection.tsx';
+const EVICTION_MODE_HOOK = 'src/hooks/useEvictionMode.ts';
 const DATASOURCES = 'src/components/features/management/datasources/DatasourcesInfo.tsx';
 
 let revision = 0;
@@ -178,7 +179,9 @@ test('the detector reloads its results on reconnect and holds nothing', () => {
 });
 
 test('the Storage page reloads its lists and eviction settings on reconnect and holds nothing', () => {
-  const reloads = { evictedItems: 0, orphanedDownloads: 0, evictionSettings: 0 };
+  const reloads = { evictedItems: 0, orphanedDownloads: 0 };
+  // Only the two list reads are bound: a reconnect callback that still read the eviction settings
+  // itself would throw a ReferenceError here.
   const bindings = {
     isAnyEvictedRemovalRunning: false,
     fetchEvictedItems: async () => {
@@ -186,40 +189,40 @@ test('the Storage page reloads its lists and eviction settings on reconnect and 
     },
     fetchOrphanedDownloads: async () => {
       reloads.orphanedDownloads += 1;
-    },
-    loadEvictionSettings: async () => {
-      reloads.evictionSettings += 1;
     }
   };
   bindLifted(reconnectCallback(STORAGE), bindings)();
-  assert.deepEqual(reloads, { evictedItems: 1, orphanedDownloads: 1, evictionSettings: 1 });
+  assert.deepEqual(reloads, { evictedItems: 1, orphanedDownloads: 1 });
 
   bindLifted(reconnectCallback(STORAGE), { ...bindings, isAnyEvictedRemovalRunning: true })();
   assert.deepEqual(
     reloads,
-    { evictedItems: 1, orphanedDownloads: 2, evictionSettings: 2 },
+    { evictedItems: 1, orphanedDownloads: 2 },
     'a running evicted removal still owns the evicted list'
   );
+
+  // The eviction settings the page shows come from `useEvictionMode`, which reads again itself.
+  assert.equal(reconnectCallback(EVICTION_MODE_HOOK), 'reload');
 });
 
 test('an older eviction settings read that fails after a newer one succeeded shows no error', async () => {
-  const state = { modes: [], savedModes: [], errors: [], loading: [] };
+  const state = { modes: [], errors: [], loading: [] };
   const reads = [];
   const loadEvictionSettings = bindLifted(
-    liftHookCallback(STORAGE, 'useCallback', 'getEvictionSettings'),
+    liftHookCallback(EVICTION_MODE_HOOK, 'useCallback', 'getEvictionSettings'),
     {
       mockMode: false,
-      evictionSettingsRequestRef: { current: 0 },
+      requestRef: { current: 0 },
       ApiService: {
         getEvictionSettings: () =>
           new Promise((resolve, reject) => {
             reads.push({ resolve, reject });
           })
       },
-      setEvictionLoading: (value) => state.loading.push(value),
-      setEvictionMode: (value) => state.modes.push(value),
-      setSavedEvictionMode: (value) => state.savedModes.push(value),
-      setEvictionLoadError: (value) => state.errors.push(value),
+      setLoading: (value) => state.loading.push(value),
+      setMode: (value) => state.modes.push(value),
+      setError: (value) => state.errors.push(value),
+      isAbortError: () => false,
       getErrorMessage: (error) => error.message
     }
   );
@@ -232,7 +235,6 @@ test('an older eviction settings read that fails after a newer one succeeded sho
   await older;
 
   assert.deepEqual(state.modes, ['remove']);
-  assert.deepEqual(state.savedModes, ['remove']);
   assert.deepEqual(state.errors, [null], 'the stale failure never reaches the section');
   assert.equal(state.loading.at(-1), false);
 });

@@ -39,6 +39,15 @@ internal static class StateTestMethods
             NullLogger<StateService>.Instance, pathResolver, encryption, steamAuthStorage);
     }
 
+    internal static IConfiguration Configuration(string root, bool authenticationEnabled) =>
+        new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Security:ApiKeyPath"] = Path.Combine(root, "api_key.txt"),
+                ["Security:EnableAuthentication"] = authenticationEnabled ? "true" : "false"
+            })
+            .Build();
+
     /// <summary>
     /// Saves a Cache Size scan, in the file the given cache service reads, at the used space its card
     /// reads now, so the used space alone does not mark it outdated. Returns why a case proves nothing

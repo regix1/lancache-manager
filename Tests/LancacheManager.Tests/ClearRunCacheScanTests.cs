@@ -146,7 +146,7 @@ public sealed class ClearRunCacheScanTests
     }
 
     [Fact]
-    public async Task AClearThatCouldDeleteNoFileKeepsTheFigureAsCurrentAsync()
+    public async Task AClearThatCouldDeleteNoFileStillLeavesTheFigureMarkedAsync()
     {
         var wrong = new List<string>();
         foreach (var datasource in new[] { CanceledClearCacheScanTests.ClearedDatasource, null })
@@ -178,16 +178,17 @@ public sealed class ClearRunCacheScanTests
             var card = await CacheScanAfterRemovalTests.ReadCardAfterRestartAsync(saved);
             if (ended != OperationStatus.Failed)
                 wrong.Add($"{name}: the clear ended {ended} instead of failed with no file deleted, so this case proves nothing");
-            else if (!card.HasCacheScan || card.ScanStale)
+            // The clear marked the figure as it started; a count of no deleted file does not take that back.
+            else if (!card.HasCacheScan || !card.ScanStale)
                 wrong.Add($"{name} whose cleaner could delete no file left the card showing "
-                    + $"{CanceledClearCacheScanTests.Shown(card)}, instead of the scan as current, since nothing on disk changed");
+                    + $"{CanceledClearCacheScanTests.Shown(card)}, instead of the scan marked outdated");
         }
 
         Assert.True(wrong.Count == 0, string.Join("; ", wrong));
     }
 
     [Fact]
-    public async Task AFinishedClearAllWhoseOutcomeSaveFailedIsNotShownOutdatedAsync()
+    public async Task AFinishedClearAllWhoseOutcomeSaveFailedEndsWithABlankCardAsync()
     {
         var root = CanceledClearCacheScanTests.NewRoot("outcome-save-failed");
         await using var harness = await OperationRepairTests.DispatchHarness.CreateAsync(root, unmappedDatasource: true);
@@ -227,10 +228,12 @@ public sealed class ClearRunCacheScanTests
         saved = File.Exists(harness.CachedScanFile) ? await File.ReadAllTextAsync(harness.CachedScanFile) : null;
         var afterRepair = await CacheScanAfterRemovalTests.ReadCardAfterRestartAsync(saved);
 
-        Assert.True(!(onComplete.HasCacheScan && onComplete.ScanStale) && !afterRepair.HasCacheScan,
+        // The clear marked the figure as it started, so until its repair ends the card shows it marked, never as
+        // current; once the repair ends the finished Clear all blanks it.
+        Assert.True(!(onComplete.HasCacheScan && !onComplete.ScanStale) && !afterRepair.HasCacheScan,
             $"a finished Clear all whose outcome save failed once left the card showing "
             + $"{CanceledClearCacheScanTests.Shown(onComplete)} on its Complete event and "
             + $"{CanceledClearCacheScanTests.Shown(afterRepair)} once its repair ended, instead of never the pre-clear "
-            + "figure marked outdated for an emptied cache, and a blank card at the end");
+            + "figure as current for an emptied cache, and a blank card at the end");
     }
 }

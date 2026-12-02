@@ -79,15 +79,15 @@ public class GamesController : ControllerBase
             return scopeError;
         }
 
-        var capabilityError = DenyIfKeyDependentUnavailable(_capabilityService);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
         if (capabilityError != null)
         {
             return capabilityError;
         }
 
         // CRITICAL: Check write permissions BEFORE starting the operation
-        var permissionError = EnsureDirectoriesWritable(
-            _pathResolver, _logger, "remove game from cache", $"[RemoveGameFromCache] AppId {appId}:");
+        var permissionError = await EnsureDirectoriesWritable(
+            _pathResolver, _logger, "remove game from cache", $"[RemoveGameFromCache] AppId {appId}:", cancellationToken);
         if (permissionError != null)
         {
             return permissionError;
@@ -167,15 +167,15 @@ public class GamesController : ControllerBase
             return BadRequest(ApiResponse.Error("Query parameter 'epicAppId' is required and must not be empty."));
         }
 
-        var capabilityError = DenyIfKeyDependentUnavailable(_capabilityService);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
         if (capabilityError != null)
         {
             return capabilityError;
         }
 
         // Check write permissions before starting
-        var permissionError = EnsureDirectoriesWritable(
-            _pathResolver, _logger, "remove Epic game from cache", $"[RemoveEpicGame] '{gameName}':");
+        var permissionError = await EnsureDirectoriesWritable(
+            _pathResolver, _logger, "remove Epic game from cache", $"[RemoveEpicGame] '{gameName}':", cancellationToken);
         if (permissionError != null)
         {
             return permissionError;
@@ -253,15 +253,15 @@ public class GamesController : ControllerBase
             return BadRequest(ApiResponse.Error("Query parameter 'gameKey' is required and must not be empty."));
         }
 
-        var capabilityError = DenyIfKeyDependentUnavailable(_capabilityService);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
         if (capabilityError != null)
         {
             return capabilityError;
         }
 
         // Check write permissions before starting
-        var permissionError = EnsureDirectoriesWritable(
-            _pathResolver, _logger, "remove game from cache", $"[RemoveNamedGame] '{service}' / '{gameName}':");
+        var permissionError = await EnsureDirectoriesWritable(
+            _pathResolver, _logger, "remove game from cache", $"[RemoveNamedGame] '{service}' / '{gameName}':", cancellationToken);
         if (permissionError != null)
         {
             return permissionError;
@@ -572,7 +572,7 @@ public class GamesController : ControllerBase
     [ProducesResponseType(typeof(GameDetectionStartResponse), StatusCodes.Status202Accepted)]
     public async Task<IActionResult> DetectGamesAsync([FromQuery] bool forceRefresh = false, CancellationToken cancellationToken = default)
     {
-        var capabilityError = DenyIfKeyDependentUnavailable(_capabilityService);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
         if (capabilityError != null)
         {
             return capabilityError;

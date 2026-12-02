@@ -32,19 +32,23 @@ import { useManagerLoading } from '@/hooks/useManagerLoading';
 import { useDiskObjectCapability } from '@hooks/useDiskObjectCapability';
 import { useCacheScanBlocked } from '@hooks/useCacheScanBlocked';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
+import { useTimeoutCallback } from '@hooks/useTimeoutCallback';
 import { useRepairEnd } from '@hooks/useRepairEnd';
 import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import { DiskObjectActionGate } from '@components/features/management/DiskObjectActionGate';
 import { NginxReopenActionGate } from '@components/features/management/NginxReopenActionGate';
 import { useErrorHandler, useNotifySuccess } from '@/hooks/useErrorHandler';
+import { useHeldValue } from '@hooks/useHeldValue';
 import { getErrorMessage } from '@utils/error';
-import { getServiceDisplayName } from '@utils/serviceDisplayName';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { formatCount } from '@utils/formatters';
 import { AccordionSection } from '@components/ui/AccordionSection';
 import { HelpDefinition, HelpNote, HelpPopover, HelpSection } from '@components/ui/HelpPopover';
 import { useAccordionGroupItem } from '@contexts/AccordionGroupContext';
 import { CollapsibleRegion } from '@components/ui/CollapsibleRegion';
 import { EnhancedDropdown } from '@components/ui/EnhancedDropdown';
+import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
 import { Checkbox } from '@components/ui/Checkbox';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
@@ -112,6 +116,9 @@ const SHOWN_TABLES: readonly ResetTableKey[] = [
   'CachedCorruptionScans'
 ];
 
+/** How long a failed read of an all-services removal waits before it reads again. */
+const REMOVE_ALL_READ_RETRY_MS = 2000;
+
 const isActiveCorruptionRemoval = (notification: UnifiedNotification): boolean =>
   notification.type === 'corruption_removal' &&
   (notification.status === 'running' ||
@@ -143,7 +150,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     useDirectoryPermissionsContext();
   // Corruption detection and removal map cache files back to logical objects, so every enabled
   // datasource needs one resolved cache-key scheme. Disable both actions with the backend reason.
-  const { available: diskObjectsAvailable, denialReason: diskObjectDenialReason } =
+  const { available: diskObjectsAvailable, denialMessage: diskObjectReason } =
     useDiskObjectCapability();
   const scanGate = useCacheScanBlocked();
 
@@ -235,6 +242,10 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
   const clearSelection = selection.clear;
 
   const [pendingServiceRemoval, setPendingServiceRemoval] = useState<string | null>(null);
+  const shownServiceRemoval = useHeldValue(pendingServiceRemoval);
+  const pendingServiceRemovalRef = useRef(pendingServiceRemoval);
+  pendingServiceRemovalRef.current = pendingServiceRemoval;
+  const [serviceRemovalError, setServiceRemovalError] = useState<FailureAttempt | null>(null);
   const {
     isPending: isServiceRemovalPending,
     anyPending: anyServiceRemovalPending,
@@ -244,6 +255,9 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
   } = useOptimisticPending<string>();
 
   const [pendingRemoveAll, setPendingRemoveAll] = useState(false);
+  const pendingRemoveAllRef = useRef(pendingRemoveAll);
+  pendingRemoveAllRef.current = pendingRemoveAll;
+  const [removeAllError, setRemoveAllError] = useState<FailureAttempt | null>(null);
   // This click's own busy flag. It is not the shared pending set: another removal, and the
   // optimistic-pending timeout, must not drop it.
   const [startingRemoveAll, setStartingRemoveAll] = useState(false);
@@ -264,6 +278,9 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
   };
 
   const [pendingRemoveSelected, setPendingRemoveSelected] = useState(false);
+  const pendingRemoveSelectedRef = useRef(pendingRemoveSelected);
+  pendingRemoveSelectedRef.current = pendingRemoveSelected;
+  const [removeSelectedError, setRemoveSelectedError] = useState<FailureAttempt | null>(null);
   const {
     anyPending: startingRemoveSelected,
     markStarting: markRemoveSelectedStarting,
@@ -344,6 +361,9 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     setPendingServiceRemoval(null);
     setPendingRemoveAll(false);
     setPendingRemoveSelected(false);
+    setServiceRemovalError(null);
+    setRemoveAllError(null);
+    setRemoveSelectedError(null);
     setCachedLoadError(null);
     clearSelection();
   }, [clearSelection]);
@@ -543,6 +563,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     if (!hasInitiallyLoaded) void loadCachedData();
   }, [hasInitiallyLoaded, loadCachedData]);
 
+  const scheduleRemoveAllRead = useTimeoutCallback(REMOVE_ALL_READ_RETRY_MS);
   const releaseRemoveAllIfEnded = async () => {
     const operationId = removeAllOperationIdRef.current;
     if (!startingRemoveAllRef.current || operationId === null) return;
@@ -551,14 +572,23 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
         `${API_BASE}/cache/corruption/remove-all/${encodeURIComponent(operationId)}`,
         ApiService.getFetchOptions({ signal: AbortSignal.timeout(10000) })
       );
-      if (!res.ok) return;
-      const body = (await res.json()) as { running?: boolean };
-      if (removeAllOperationIdRef.current !== operationId || !startingRemoveAllRef.current) return;
-      // Between services and a waiting run with no row yet still answer running.
-      if (body.running === false) releaseRemoveAllClick();
+      if (res.ok) {
+        const body = (await res.json()) as { running?: boolean };
+        if (removeAllOperationIdRef.current !== operationId || !startingRemoveAllRef.current) {
+          return;
+        }
+        // Between services and a waiting run with no row yet still answer running.
+        if (body.running === false) releaseRemoveAllClick();
+        return;
+      }
+      // The session ended, so no later read can be answered either.
+      if (res.status === 401 || res.status === 403) return;
     } catch {
-      // A failed read leaves this click on Removing.
+      // Read again below.
     }
+    // The completion event this click waits for was missed, so only this read can end it: a
+    // failed one reads again until the server answers.
+    scheduleRemoveAllRead(() => void releaseRemoveAllIfEnded());
   };
 
   const resyncSnapshot = () => {
@@ -634,8 +664,6 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     requiresRepeatedMissResources && repeatedMissNginxReopenGate.messageKey
       ? t(repeatedMissNginxReopenGate.messageKey)
       : '';
-  const diskObjectReason =
-    diskObjectDenialReason ?? t('management.capability.diskObjectsUnavailable');
   const corruptionRemovalBusy =
     anyServiceRemovalPending ||
     startingRemoveAll ||
@@ -877,20 +905,22 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
   const selectAllLabel = allVisibleSelected
     ? t('management.batchSelect.deselectAll')
     : t('management.batchSelect.selectAll');
-  const removalBlocked =
+  const baseRemovalBlocked =
     !scanId ||
     projection.total === 0 ||
     mockMode ||
     isRefreshing ||
-    anyServiceRemovalPending ||
     isCorruptionRemovalActive ||
-    startingRemoveAll ||
-    removeAllPostPending ||
-    startingRemoveSelected ||
     authMode !== 'authenticated' ||
     checkingPermissions ||
     hasRemovalPermissionIssue ||
     !nginxReopenAvailable;
+  const removalBlocked =
+    baseRemovalBlocked ||
+    anyServiceRemovalPending ||
+    startingRemoveAll ||
+    removeAllPostPending ||
+    startingRemoveSelected;
   const selectionBlocked =
     !scanId ||
     projection.total === 0 ||
@@ -934,7 +964,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       if (requestEpoch !== resultEpochRef.current) return;
       setDetailErrors((current) => ({ ...current, [service]: getErrorMessage(error) }));
       notifyError(
-        t('management.corruption.errors.loadDetails', { service: getServiceDisplayName(service) }),
+        t('management.corruption.errors.loadDetails', { service: formatServiceLabel(service) }),
         error,
         { silent: true, logLabel: '[CorruptionManager] Failed to load service details' }
       );
@@ -964,25 +994,32 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       return;
     }
     if (removalBlocked || (corruptionCounts[service] ?? 0) === 0) return;
+    setServiceRemovalError(null);
     setPendingServiceRemoval(service);
   };
 
   const confirmServiceRemoval = async () => {
     if (!pendingServiceRemoval || removalBlocked || !scanId) return;
     const service = pendingServiceRemoval;
-    setPendingServiceRemoval(null);
-    markServiceRemovalStarting(service);
+    const request = ApiService.removeCorruptedChunks(service, scanId);
+    markServiceRemovalStarting(service, request);
     try {
       // The server's run row opens the card.
-      await ApiService.removeCorruptedChunks(service, scanId);
+      await request;
+      setPendingServiceRemoval((current) => (current === service ? null : current));
     } catch (error: unknown) {
-      notifyError(
-        t('management.corruption.errors.removeCorrupted', {
-          service: getServiceDisplayName(service)
-        }),
-        error,
-        { logLabel: '[CorruptionManager] Failed to remove service findings' }
-      );
+      console.error('[CorruptionManager] Failed to remove service findings:', error);
+      if (pendingServiceRemovalRef.current === service) {
+        setServiceRemovalError(failedAttempt(getErrorMessage(error)));
+      } else {
+        notifyError(
+          t('management.corruption.errors.removeCorrupted', {
+            service: formatServiceLabel(service)
+          }),
+          error,
+          { logLabel: '[CorruptionManager] Failed to remove service findings' }
+        );
+      }
       clearServiceRemovalPending(service);
     }
   };
@@ -996,7 +1033,6 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     ) {
       return;
     }
-    setPendingRemoveAll(false);
     removeAllOperationIdRef.current = null;
     removeAllSeenCompletionIdsRef.current = new Set();
     removeAllOperationIdsAtClickRef.current = corruptionRemovalRunIds(runs);
@@ -1007,6 +1043,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     setStartingRemoveAll(true);
     try {
       const result = await ApiService.removeAllCorruptedChunks(scanId);
+      setPendingRemoveAll(false);
       if (!result.started) {
         releaseRemoveAllClick();
         return;
@@ -1025,9 +1062,14 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       }
       removeAllPostSettledRef.current = true;
     } catch (error: unknown) {
-      notifyError(t('management.corruption.errors.removeAllCorrupted'), error, {
-        logLabel: '[CorruptionManager] Failed to remove all findings'
-      });
+      console.error('[CorruptionManager] Failed to remove all findings:', error);
+      if (pendingRemoveAllRef.current) {
+        setRemoveAllError(failedAttempt(getErrorMessage(error)));
+      } else {
+        notifyError(t('management.corruption.errors.removeAllCorrupted'), error, {
+          logLabel: '[CorruptionManager] Failed to remove all findings'
+        });
+      }
       releaseRemoveAllClick();
     } finally {
       removeAllPostPendingRef.current = false;
@@ -1037,15 +1079,21 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
 
   const confirmRemoveSelected = async () => {
     if (removalBlocked || !scanId || selectedServices.length === 0) return;
-    setPendingRemoveSelected(false);
-    markRemoveSelectedStarting('removeSelected');
+    const request = ApiService.removeAllCorruptedChunks(scanId, selectedServices);
+    markRemoveSelectedStarting('removeSelected', request);
     try {
-      const result = await ApiService.removeAllCorruptedChunks(scanId, selectedServices);
+      const result = await request;
+      setPendingRemoveSelected(false);
       if (!result.started) clearRemoveSelectedPending('removeSelected');
     } catch (error: unknown) {
-      notifyError(t('management.corruption.errors.removeAllCorrupted'), error, {
-        logLabel: '[CorruptionManager] Failed to remove selected findings'
-      });
+      console.error('[CorruptionManager] Failed to remove selected findings:', error);
+      if (pendingRemoveSelectedRef.current) {
+        setRemoveSelectedError(failedAttempt(getErrorMessage(error)));
+      } else {
+        notifyError(t('management.corruption.errors.removeAllCorrupted'), error, {
+          logLabel: '[CorruptionManager] Failed to remove selected findings'
+        });
+      }
       clearRemoveSelectedPending('removeSelected');
     }
   };
@@ -1317,6 +1365,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
                       removalBlocked || selectedServices.length === 0 || !diskObjectsAvailable
                     }
                     onClick={() => {
+                      setRemoveSelectedError(null);
                       setPendingRemoveSelected(true);
                       close();
                     }}
@@ -1349,6 +1398,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
                     icon={<Trash2 className="w-3.5 h-3.5" />}
                     disabled={removalBlocked || !diskObjectsAvailable}
                     onClick={() => {
+                      setRemoveAllError(null);
                       setPendingRemoveAll(true);
                       close();
                     }}
@@ -1450,7 +1500,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
               <span className="sr-only">{t('management.corruption.loadingCachedData')}</span>
               <div className="space-y-3" aria-hidden="true">
                 <div className="skeleton-shimmer rounded h-5 w-28" />
-                <div className="mgmt-list divided-list">
+                <div className="mgmt-list">
                   {Array.from({ length: 4 }).map((_, i) => (
                     <div key={i} className="mgmt-row flex-wrap">
                       <div className="skeleton-shimmer rounded h-5 w-5 flex-shrink-0" />
@@ -1485,7 +1535,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
                   />
                 </DisabledActionGate>
               </div>
-              <div className="mgmt-list divided-list">
+              <div className="mgmt-list">
                 {projection.rows.map(({ service, count }) => {
                   const isExpanded = expandedService === service;
                   // Each active removal names its own row, so a waiting one keeps its spinner
@@ -1496,7 +1546,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
                         isActiveCorruptionRemoval(removal) && removal.details?.service === service
                     ) || isServiceRemovalPending(service);
                   const selectLabel = t('management.batchSelect.selectItem', {
-                    name: getServiceDisplayName(service)
+                    name: formatServiceLabel(service)
                   });
                   return (
                     <div key={`corruption-${service}`}>
@@ -1522,7 +1572,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
                         </DisabledActionGate>
                         <div className="mgmt-row__body">
                           <p className="mgmt-row__title mgmt-row__title--service truncate">
-                            {getServiceDisplayName(service)}
+                            {formatServiceLabel(service)}
                           </p>
                         </div>
                         <div className="mgmt-row__actions mgmt-corruption-actions flex-wrap justify-end">
@@ -1570,9 +1620,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
                                   color="destructive"
                                   size="xs"
                                 >
-                                  {isRemoving
-                                    ? t('management.corruption.removing')
-                                    : removeServiceLabel}
+                                  {removeServiceLabel}
                                 </Button>
                               </DisabledActionGate>
                             </NginxReopenActionGate>
@@ -1590,10 +1638,10 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
                             aria-label={
                               isExpanded
                                 ? t('management.corruption.collapseDetails', {
-                                    service: getServiceDisplayName(service)
+                                    service: formatServiceLabel(service)
                                   })
                                 : t('management.corruption.expandDetails', {
-                                    service: getServiceDisplayName(service)
+                                    service: formatServiceLabel(service)
                                   })
                             }
                             aria-expanded={isExpanded}
@@ -1612,7 +1660,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
                         {detailErrors[service] !== undefined ? (
                           <ErrorBlock
                             title={t('management.corruption.errors.loadDetails', {
-                              service: getServiceDisplayName(service)
+                              service: formatServiceLabel(service)
                             })}
                             message={detailErrors[service]}
                             retryLabel={t('common.retry')}
@@ -1688,7 +1736,8 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
             ? 'management.corruption.modal.removeAllStructuralConfirm'
             : 'management.corruption.modal.removeAllRepeatedMissConfirm'
         )}
-        confirmDisabled={removalBlocked}
+        loading={removeAllPostPending}
+        confirmDisabled={baseRemovalBlocked || anyServiceRemovalPending || startingRemoveSelected}
       >
         <p className="text-themed-secondary">
           {t(
@@ -1705,6 +1754,15 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
           detectionMethod={detectionMethod}
           scopeNote={t('management.corruption.modal.removalScopeAllServices')}
         />
+        {removeAllError !== null && (
+          <Alert
+            color="error"
+            title={t('management.corruption.errors.removeAllCorrupted')}
+            key={removeAllError.attempt}
+          >
+            {removeAllError.text}
+          </Alert>
+        )}
       </ConfirmationModal>
 
       <ConfirmationModal
@@ -1722,7 +1780,14 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
             : 'management.corruption.modal.removeSelectedRepeatedMissConfirm',
           { count: selectedServices.length }
         )}
-        confirmDisabled={removalBlocked || selectedServices.length === 0}
+        loading={startingRemoveSelected}
+        confirmDisabled={
+          baseRemovalBlocked ||
+          anyServiceRemovalPending ||
+          startingRemoveAll ||
+          removeAllPostPending ||
+          selectedServices.length === 0
+        }
       >
         <p className="text-themed-secondary">
           {t(
@@ -1736,6 +1801,15 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
           )}
         </p>
         <CorruptionRemovalWarning detectionMethod={detectionMethod} />
+        {removeSelectedError !== null && (
+          <Alert
+            color="error"
+            title={t('management.corruption.errors.removeAllCorrupted')}
+            key={removeSelectedError.attempt}
+          >
+            {removeSelectedError.text}
+          </Alert>
+        )}
       </ConfirmationModal>
 
       <ConfirmationModal
@@ -1752,7 +1826,14 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
             ? 'management.corruption.modal.removeInvalidFiles'
             : 'management.corruption.modal.removeSuspects'
         )}
-        confirmDisabled={removalBlocked || !pendingServiceRemoval}
+        loading={shownServiceRemoval !== null && isServiceRemovalPending(shownServiceRemoval)}
+        confirmDisabled={
+          baseRemovalBlocked ||
+          startingRemoveAll ||
+          removeAllPostPending ||
+          startingRemoveSelected ||
+          !pendingServiceRemoval
+        }
       >
         <p className="text-themed-secondary">
           {t(
@@ -1760,21 +1841,28 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
               ? 'management.corruption.modal.confirmRemoveStructural'
               : 'management.corruption.modal.confirmRemoveRepeatedMiss',
             {
-              service: pendingServiceRemoval
-                ? getServiceDisplayName(pendingServiceRemoval)
-                : undefined
+              service: shownServiceRemoval ? formatServiceLabel(shownServiceRemoval) : undefined
             }
           )}
         </p>
         <CorruptionRemovalWarning
           detectionMethod={detectionMethod}
           scopeNote={t('management.corruption.modal.removalScopeService', {
-            count: corruptionCounts[pendingServiceRemoval ?? ''] ?? 0,
-            service: pendingServiceRemoval
-              ? getServiceDisplayName(pendingServiceRemoval)
-              : undefined
+            count: corruptionCounts[shownServiceRemoval ?? ''] ?? 0,
+            service: shownServiceRemoval ? formatServiceLabel(shownServiceRemoval) : undefined
           })}
         />
+        {serviceRemovalError !== null && (
+          <Alert
+            color="error"
+            title={t('management.corruption.errors.removeCorrupted', {
+              service: shownServiceRemoval ? formatServiceLabel(shownServiceRemoval) : undefined
+            })}
+            key={serviceRemovalError.attempt}
+          >
+            {serviceRemovalError.text}
+          </Alert>
+        )}
       </ConfirmationModal>
     </>
   );

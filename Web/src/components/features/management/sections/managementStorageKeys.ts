@@ -13,9 +13,9 @@ export const MANAGEMENT_STORAGE_KEYS = {
 
 /**
  * Name of the `CustomEvent` dispatched by `StorageSection.performEvictionSave`
- * after the server has persisted new eviction settings. Listeners
- * (`DownloadsTab`, `Dashboard`) use it to refresh their in-session
- * `evictedDataMode` without waiting for a remount.
+ * after the server has persisted new eviction settings. Its listener,
+ * `useEvictionMode`, uses it to refresh the in-session `evictedDataMode`
+ * without waiting for a remount.
  */
 export const EVICTION_SETTINGS_CHANGED_EVENT = 'eviction-settings-changed' as const;
 

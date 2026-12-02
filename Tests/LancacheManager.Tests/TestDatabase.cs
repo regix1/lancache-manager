@@ -76,6 +76,24 @@ internal sealed class TestDatabase : IAsyncDisposable
         await context.Database.ExecuteSqlRawAsync("DROP TABLE \"UserPreferences\"");
     }
 
+    /// <summary>
+    /// Options for a scratch database of its own on the same server, for a migration test that migrates from empty.
+    /// The caller creates and drops it; CREATE DATABASE waits for a checkpoint, hence the long timeout and the retries.
+    /// </summary>
+    internal DbContextOptions<AppDbContext> ScratchOptions()
+    {
+        var connection = new NpgsqlConnectionStringBuilder(_connectionString)
+        {
+            Database = $"lancache_migration_tests_{Guid.NewGuid():N}",
+            SearchPath = "public",
+            Pooling = false,
+            CommandTimeout = 120
+        };
+        return new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql(connection.ConnectionString, options =>
+                options.EnableRetryOnFailure(3, TimeSpan.FromSeconds(5), null)).Options;
+    }
+
     public async ValueTask DisposeAsync()
     {
         using (var connection = new NpgsqlConnection(_connectionString))
@@ -143,7 +161,7 @@ internal sealed class TestDatabase : IAsyncDisposable
         }
     }
 
-    private static async Task ExecuteAsync(string connectionString, string sql)
+    internal static async Task ExecuteAsync(string connectionString, string sql)
     {
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync();

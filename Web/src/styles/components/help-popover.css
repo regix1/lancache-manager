@@ -33,7 +33,7 @@
     font-weight: 600;
     line-height: 1.5;
     margin-bottom: 0.375rem;
-    color: var(--theme-text-muted);
+    color: var(--theme-text-primary);
   }
 
   /* Subtle variant background */
@@ -45,12 +45,13 @@
   }
 
   /* Stacks a section's copy, definition list, and notes so a warning at the
-     bottom is not flush with the last line above it. */
+     bottom is not flush with the last line above it. Its text is the size of the
+     popover's own paragraphs (the 12px text-xs on the sections). */
   .help-section-body {
     display: flex;
     flex-direction: column;
     gap: 0.75rem;
-    font-size: var(--font-size-xs);
+    font-size: var(--font-size-sm);
     line-height: 1.5;
     color: var(--theme-text-secondary);
   }

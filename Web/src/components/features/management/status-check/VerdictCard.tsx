@@ -31,6 +31,8 @@ interface VerdictCardProps {
   ribbonInteractive: boolean;
   onRibbonSegmentClick: (service: string) => void;
   onRun: () => void;
+  canceling: boolean;
+  onCancel: () => void;
   /** The resolver-mode picker, drawn beside Run Check with its label. */
   resolverControl?: React.ReactNode;
 }
@@ -74,6 +76,8 @@ const VerdictCard: React.FC<VerdictCardProps> = ({
   ribbonInteractive,
   onRibbonSegmentClick,
   onRun,
+  canceling,
+  onCancel,
   resolverControl
 }) => {
   const { t } = useTranslation();
@@ -381,6 +385,11 @@ const VerdictCard: React.FC<VerdictCardProps> = ({
         </div>
         <div className="status-check-verdict-actions">
           {resolverChoice}
+          {isRunning && (
+            <Button variant="default" size="md" loading={canceling} onClick={onCancel}>
+              {t('common.cancel')}
+            </Button>
+          )}
           <Button variant="filled" color="run" size="md" loading={isRunning} onClick={onRun}>
             {t(`${keys}.runCheck`)}
           </Button>

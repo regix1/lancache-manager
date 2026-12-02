@@ -20,7 +20,7 @@ public sealed class KeySchemeRouteRefusalKeyTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "lm-key-scheme-route-" + Guid.NewGuid().ToString("N"));
 
     [Fact]
-    public void ARouteRefusedForAnUnknownKeyScheme_AnswersTheKeySchemeKey()
+    public async Task ARouteRefusedForAnUnknownKeyScheme_AnswersTheKeySchemeKey()
     {
         Directory.CreateDirectory(_root);
         var paths = new AuthCredentialFormatTests.TempDirPathResolver(_root);
@@ -41,7 +41,7 @@ public sealed class KeySchemeRouteRefusalKeyTests : IDisposable
         var capabilities = new DatasourceCapabilityService(datasources);
         Assert.True(capabilities.CheckAllCanMapLogicalObjects() is not null, "the datasource's key scheme is known, so the test proves nothing");
 
-        object? refusal = CacheRouteGuards.DenyIfKeyDependentUnavailable(capabilities);
+        object? refusal = await CacheRouteGuards.DenyIfKeyDependentUnavailable(capabilities, CancellationToken.None);
 
         var answer = Assert.IsAssignableFrom<ObjectResult>(refusal);
         var body = JsonSerializer.SerializeToElement(answer.Value, JsonSerializerOptions.Web);

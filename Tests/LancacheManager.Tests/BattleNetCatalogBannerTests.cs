@@ -16,6 +16,10 @@ public sealed class BattleNetCatalogBannerTests
     [InlineData("lbra", "Tony Hawk's Pro Skater 3 + 4")]
     [InlineData("lyra", "The Witcher 3: Wild Hunt — Remastered")]
     [InlineData("malb", "Cyberpunk 2077")]
+    [InlineData("wow_classic", "WoW Mists of Pandaria Classic")]
+    [InlineData("wow_classic_era", "WoW Classic")]
+    [InlineData("wowf", "World of Warcraft: Forever")]
+    [InlineData("wow_anniversary", "Burning Crusade Anniversary")]
     public void ProductCodeNamesItsGameWithABanner(string code, string gameName)
     {
         var products = ReadCatalogSection("products");
@@ -30,7 +34,7 @@ public sealed class BattleNetCatalogBannerTests
     [Fact]
     public void WorldOfWarcraftPathNamesWorldOfWarcraftWithItsBanner()
     {
-        // wow, wow_classic, wowf and wow_anniversary all publish the tpr/wow CDN path.
+        // wow, wow_classic, wow_classic_era, wowf and wow_anniversary all publish the tpr/wow CDN path.
         var segment = BattleNetMappingService.ExtractTactSegment("/tpr/wow/data/ab/cd/abcdef");
 
         Assert.Equal("wow", segment);

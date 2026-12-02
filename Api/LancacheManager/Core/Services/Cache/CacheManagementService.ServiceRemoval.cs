@@ -28,7 +28,13 @@ public partial class CacheManagementService
         {
             _logger.LogInformation("[ServiceRemoval] Starting service cache removal for '{Service}'", serviceName);
 
-            _datasourceService.RefreshPermissions();
+            // Re-reading every datasource's folders waits no longer than the log mount answers, so a stalled
+            // mount does not hold the cache lock.
+            await LogMount.AskAsync(() =>
+            {
+                _datasourceService.RefreshPermissions();
+                return true;
+            }, string.Join(", ", _datasourceService.GetDatasources().Select(source => source.LogPath)), cancellationToken);
             var rustBinaryPath = _pathResolver.GetRustServiceRemoverPath();
             var executionPlan = PrepareRemovalExecutionPlan(
                 "[ServiceRemoval]",
@@ -96,6 +102,7 @@ public partial class CacheManagementService
                                     "--skip-db-delete",
                                     "--datasource",
                                     datasource.Name,
+                                    "--newest-log-entry-id=" + newestLogEntryIdBefore,
                                     .. operationId.HasValue ? new[] { "--operation-id", operationId.Value.ToString() } : [],
                                     "--",
                                     datasource.LogPath,
@@ -116,7 +123,10 @@ public partial class CacheManagementService
                             if (onProgress != null)
                             {
                                 await onProgress(
-                                    progressData.PercentComplete,
+                                    ScaleRemovalProgress(
+                                        execution.ExecutionIndex,
+                                        execution.TotalConfiguredDatasources,
+                                        progressData.PercentComplete),
                                     progressData.StageKey,
                                     progressData.Context,
                                     aggregatedReport.CacheFilesDeleted,
@@ -170,6 +180,10 @@ public partial class CacheManagementService
                             operationId.Value,
                             datasource: null,
                             cancellationToken);
+                        // Marked before the log step's purge and history commit: a force stop after this line becomes
+                        // a cancel, which stops a log child that has not published and lets one that has finish with
+                        // the tail; one that came first canceled the token the step checks.
+                        _operationTracker.MarkWorkCommitted(operationId.Value);
                         aggregatedReport.LogEntriesRemoved += await RunRemovalLogStepAsync(
                             operationId.Value,
                             datasource,
@@ -184,7 +198,10 @@ public partial class CacheManagementService
                                 if (onProgress != null)
                                 {
                                     await onProgress(
-                                        purgeProgress.PercentComplete,
+                                        ScaleRemovalProgress(
+                                            execution.ExecutionIndex,
+                                            execution.TotalConfiguredDatasources,
+                                            purgeProgress.PercentComplete),
                                         "signalr.serviceRemove.logs.removing",
                                         null,
                                         aggregatedReport.CacheFilesDeleted,
@@ -200,7 +217,9 @@ public partial class CacheManagementService
                     {
                         // Synthetic completion tick after Rust exits; empty stageKey → registry default.
                         await onProgress(
-                            100,
+                            ScaleRemovalProgress(
+                                execution.ExecutionIndex + 1,
+                                execution.TotalConfiguredDatasources),
                             string.Empty,
                             null,
                             aggregatedReport.CacheFilesDeleted,
@@ -270,9 +289,19 @@ public partial class CacheManagementService
             {
                 // Remove this service from cached service detection results so page reload shows correct data
                 // Direct DbContext delete is deliberate: removal drops the detection row outright instead of the load/upsert flow GameCacheDetectionDataService owns.
-                await dbContext.CachedServiceDetections
-                    .Where(s => s.ServiceName == serviceName)
-                    .ExecuteDeleteAsync();
+                // The evicted-service recovery holds this lock from its read of the history deleted above to its save,
+                // so the delete waits for a row that read is still to save.
+                await GameCacheDetectionDataService.DetectionRowWriteLock.WaitAsync();
+                try
+                {
+                    await dbContext.CachedServiceDetections
+                        .Where(s => s.ServiceName == serviceName)
+                        .ExecuteDeleteAsync();
+                }
+                finally
+                {
+                    GameCacheDetectionDataService.DetectionRowWriteLock.Release();
+                }
                 _logger.LogInformation("[ServiceRemoval] Removed cached service detection entry for: {Service}", serviceName);
 
                 // Prefill records a depot and manifest per app, which is Steam's content model, so every

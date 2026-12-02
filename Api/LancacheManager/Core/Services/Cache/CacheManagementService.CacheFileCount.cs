@@ -72,6 +72,10 @@ public partial class CacheManagementService
                                 "--key-scheme",
                                 _capabilityService.GetKeySchemeWireValue(datasource),
                                 .. RustProcessHelper.SliceSizeArguments(_stateService.GetCacheSliceSizeBytes()),
+                                // The removers keep a file a download of this datasource holds, so the
+                                // count names the datasource as the removal launch does.
+                                "--datasource",
+                                datasource.Name,
                                 .. identityArgument,
                                 "--",
                                 datasource.LogPath,
@@ -193,8 +197,9 @@ public partial class CacheManagementService
         Func<double, string, Task> onProgress,
         CancellationToken cancellationToken)
     {
-        // The remover selects the key, as the removal does; only this count passes the flag because only
-        // the named remover accepts it. `--flag=value` keeps a key that begins with "-" the flag's value.
+        // The remover selects the key and the service, as the removal does; only this count passes the
+        // flags because only the named remover accepts them. `--flag=value` keeps a key that begins with
+        // "-" the flag's value.
         return RunCacheFileCountAsync(
             "[NamedGameCount]",
             _pathResolver.GetRustNamedGameRemoverPath(service),
@@ -202,7 +207,7 @@ public partial class CacheManagementService
             "named_count_output",
             "named_count",
             gameName,
-            ["--game-key=" + gameKey],
+            ["--game-key=" + gameKey, "--service=" + service.ToLowerInvariant()],
             requireWritableLogs: false,
             operationId,
             onProgress,

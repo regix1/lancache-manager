@@ -21,7 +21,7 @@ namespace LancacheManager.Tests;
 /// cookie replaces it. When the database refuses that write, the cookie was already validated against a
 /// database that answered, so the log has to name the step that failed, not an unreachable database.
 /// </summary>
-// Shares the process-wide auth-disabled session (SessionService.cs:44) with SharedSessionReplacesCookieTests,
+// Shares the process-wide auth-disabled session (SessionService._authDisabledAdminSession) with SharedSessionReplacesCookieTests,
 // so it runs in their collection.
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class SharedSessionEndFailureLogTests

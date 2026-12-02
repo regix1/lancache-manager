@@ -43,14 +43,17 @@ const { PicsProgressStep } = await import(
       'lucide-react': moduleUrl('export const Database = () => null, CheckCircle = Database;'),
       '@components/ui/Button': moduleUrl(passThrough('Button')),
       '@components/ui/ProgressBar': moduleUrl(passThrough('ProgressBar')),
-      '@components/common/LoadingSpinner': moduleUrl('export default () => null;'),
       '@contexts/usePicsProgress': moduleUrl(
-        'export const usePicsProgress = () => ({ progress: globalThis.depotStepProgressBox.progress });'
+        'export const usePicsProgress = () => ({ progress: globalThis.depotStepProgressBox.progress, dropProgressReads: () => undefined, refreshProgress: async () => undefined });'
       ),
       '@services/api.service': moduleUrl(
         'export default { cancelSteamKitRebuild: async () => undefined };'
       ),
-      '@utils/error': moduleUrl('export const getErrorMessage = (error) => String(error);')
+      '@services/apiError': moduleUrl('export class ApiError extends Error {}'),
+      '@utils/error': moduleUrl('export const getErrorMessage = (error) => String(error);'),
+      '@utils/failureAttempt': moduleUrl(
+        'let n = 0; export const failedAttempt = (text) => ({ attempt: ++n, text });'
+      )
     },
     { jsx: typescript.JsxEmit.React }
   )
@@ -98,13 +101,8 @@ const advances = (progress) => {
 
 /** Folds one DepotMappingComplete into a state through the context's shipped handler. */
 const complete = (state, event) => {
-  let next = state;
-  const handle = bindLifted(handleCompleteSource, {
-    setProgress: (update) => {
-      next = typeof update === 'function' ? update(next) : update;
-    }
-  });
-  handle({
+  const handle = bindLifted(handleCompleteSource, {});
+  const write = handle({
     serviceKey: 'depotMapping',
     operationId: '6d1f0c3e-2b7a-4f7e-9a51-0b8c2d4e6f10',
     percentComplete: 100,
@@ -112,7 +110,7 @@ const complete = (state, event) => {
     context: {},
     ...event
   });
-  return next;
+  return write(state);
 };
 
 test('a depot scan that fails or is canceled after its bar reached the end does not advance the wizard', () => {

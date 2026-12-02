@@ -75,8 +75,18 @@ const DEFAULT_ANCHOR_GAP_PX = 4;
 /** Position deltas at or below this are rounding noise, not movement. */
 const POSITION_EPSILON_PX = 0.5;
 
-/** The close handler of every panel open right now, app-wide, so opening one can close the others. */
-const openPanels = new Set<() => void>();
+/** A panel open right now: how to close it, its trigger, and its own element. */
+interface OpenPanel {
+  close: () => void;
+  anchorRef: RefObject<HTMLElement | null>;
+  panelRef: RefObject<HTMLElement | null>;
+}
+
+/**
+ * Every panel open right now, app-wide, in the order they opened, so opening one can close the
+ * others and Escape can close the newest one alone.
+ */
+const openPanels = new Set<OpenPanel>();
 
 function isSamePlacement(a: PanelPlacement, b: PanelPlacement): boolean {
   return (
@@ -102,13 +112,26 @@ function placeBelowAnchor(space: PanelSpace, align: 'left' | 'right', gap: numbe
   const spaceBelow = viewportHeight - anchor.bottom;
   const fitsBelow = spaceBelow >= panelHeight + gap + gutter;
   const openUpward = panelHeight > 0 && !fitsBelow && anchor.top > spaceBelow;
-  const desiredTop = openUpward ? anchor.top - panelHeight - gap : anchor.bottom + gap;
-  // Flipping alone only buys the anchor's distance from the edge, so a panel taller
-  // than the room on the side it picked still hangs off the viewport.
-  const top = clampToViewport(desiredTop, panelHeight, viewportHeight, gutter);
+  // A panel taller than the room on the side it picked is cut to that room and scrolls,
+  // rather than being pulled back over its own trigger, where a second tap meant to close
+  // it would land on one of its items instead.
+  const room = Math.max(0, Math.floor((openUpward ? anchor.top : spaceBelow) - gap - gutter));
+  const height = Math.min(panelHeight, room);
+  const top = openUpward ? anchor.top - height - gap : anchor.bottom + gap;
 
-  return { top, left, openUpward };
+  // A custom placement measures its panel at the height it was cut to, which equals the room,
+  // so a height that reaches the room keeps the cut rather than dropping it on every pass.
+  return {
+    top,
+    left,
+    openUpward,
+    availableHeight: panelHeight > 0 && panelHeight >= room ? room : undefined
+  };
 }
+
+// Exported apart from its declaration: a panel with its own horizontal rule still takes the side
+// and the cut from here, and the declaration stays a plain function that tests lift by its text.
+export { placeBelowAnchor };
 
 /**
  * Places a portalled panel against its trigger and keeps it there.
@@ -151,11 +174,22 @@ export function useAnchoredPanel(options: AnchoredPanelOptions): AnchoredPanel {
   const [anchorWidth, setAnchorWidth] = useState(0);
   const { present, closing } = useExitPresence(open, DROPDOWN_EXIT_MS);
   const scrollAtOpen = useRef<{ x: number; y: number } | null>(null);
+  // Set while this hook holds a cut-down height on the panel, so the next placement measures
+  // the panel's full content height instead of the height it was cut to.
+  const cappedRef = useRef(false);
 
   const handleAnchorMove = useCallback(
     (anchor: AnchorRect): void => {
       const panel = panelRef.current;
       const measuredWidth = panel?.offsetWidth ?? 0;
+      // A cut-down panel's own box is the room it was given, so deciding the side from it
+      // would keep a panel on the side it is on even after the page made room elsewhere.
+      const panelHeight =
+        panel === null
+          ? 0
+          : cappedRef.current
+            ? panel.scrollHeight + panel.offsetHeight - panel.clientHeight
+            : panel.offsetHeight;
       const estimatedWidth = measuredWidth > 0 ? measuredWidth : (initialWidth?.(anchor) ?? 0);
       const space: PanelSpace = {
         anchor,
@@ -164,7 +198,7 @@ export function useAnchoredPanel(options: AnchoredPanelOptions): AnchoredPanel {
         // so an upward panel, placed by subtracting its height from the anchor's top,
         // would land on top of the trigger. Both are 0 before the panel mounts.
         panelWidth: Number.isFinite(estimatedWidth) && estimatedWidth >= 0 ? estimatedWidth : 0,
-        panelHeight: panel?.offsetHeight ?? 0,
+        panelHeight,
         // clientWidth/clientHeight over innerWidth/innerHeight: the scrollbar is not
         // space the panel can occupy, and clamping against it leaves the panel under it.
         viewportWidth: document.documentElement.clientWidth || window.innerWidth,
@@ -173,6 +207,17 @@ export function useAnchoredPanel(options: AnchoredPanelOptions): AnchoredPanel {
       };
 
       const placement = place ? place(space) : placeBelowAnchor(space, align, gap);
+      // A custom placement sizes its own panel from `availableHeight`; the default one has
+      // no caller-side code for it, so the cut and the scroll are applied here, and every
+      // menu placed below its trigger gets them.
+      if (!place && panel !== null) {
+        const capped = placement.availableHeight !== undefined;
+        if (capped || cappedRef.current) {
+          panel.style.maxHeight = capped ? `${placement.availableHeight}px` : '';
+          panel.style.overflowY = capped ? 'auto' : '';
+          cappedRef.current = capped;
+        }
+      }
       const next: PanelPlacement = {
         top: placement.top + window.scrollY,
         left: placement.left + window.scrollX,
@@ -254,17 +299,25 @@ export function useAnchoredPanel(options: AnchoredPanelOptions): AnchoredPanel {
     closeRef.current = onClose;
   }, [onClose]);
 
+  // This panel's one entry in `openPanels`, so the open loop and the Escape listener find the same
+  // one. Built on the first render: callers pass refs that live as long as the panel does.
+  const entryRef = useRef<OpenPanel>({ close: () => closeRef.current(), anchorRef, panelRef });
+
   // Only one panel is open at a time. A click-outside handler cannot promise that on its
   // own: a trigger opened from the keyboard sends no pointer event to the open panel.
-  // No panel renders inside another today; one that does must be kept out of this close.
+  // A panel whose trigger sits inside another open panel (a dropdown in an Actions menu) is
+  // drawn on top of it, so the panel holding that trigger stays open under it.
   useEffect(() => {
     if (!open) return;
 
-    const closeSelf = (): void => closeRef.current();
-    for (const closeOther of openPanels) closeOther();
-    openPanels.add(closeSelf);
+    const entry = entryRef.current;
+    for (const other of openPanels) {
+      if (other.panelRef.current?.contains(entry.anchorRef.current)) continue;
+      other.close();
+    }
+    openPanels.add(entry);
     return () => {
-      openPanels.delete(closeSelf);
+      openPanels.delete(entry);
     };
   }, [open]);
 
@@ -273,6 +326,9 @@ export function useAnchoredPanel(options: AnchoredPanelOptions): AnchoredPanel {
 
     const handleEscape = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return;
+      // Every open panel listens. Only the one opened last answers, so Escape closes a list
+      // and leaves the menu it was opened from, and the next Escape closes the menu.
+      if (Array.from(openPanels).pop() !== entryRef.current) return;
       onClose();
       onEscape?.();
     };

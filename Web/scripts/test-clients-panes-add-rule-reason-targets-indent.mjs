@@ -4,46 +4,25 @@ import { pathToFileURL } from 'node:url';
 import { AlertCircle, AlertTriangle, CheckCircle, Info, X } from 'lucide-react';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { answers, menuRow, menuRows, openClients, pickRow } from './tab-page.mjs';
-import {
-  builtStyles,
-  compileTree,
-  make,
-  ordersOf,
-  server,
-  settle,
-  translator,
-  withBrowser
-} from './transpile-module.mjs';
+import { answers, openClients, pickRow } from './tab-page.mjs';
+import { builtStyles, make, server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, on
-// Management > Clients, and checks four things a user sees there: what "Add prefill rule" draws
-// and what Save then sends, that the Hostname lookup pane does not repeat its reason on screen,
-// that the Dismiss button of a message and the phone's Back to list button take a pointer or a
-// finger over their whole target, and that the per-address controls start on the column's left
-// edge. Runs only with PLAYWRIGHT_PATH set to a playwright-core install whose Chromium is
-// downloaded.
-
-const clientsSave = await import(
-  await compileTree('../src/components/features/management/sections/clientsSave.ts')
-);
-const prefillConstants = await import(
-  await compileTree('../src/components/features/prefill/persistentPrefillConstants.ts')
-);
+// Management > Clients, and checks three things a user sees there: that the Hostname lookup pane
+// does not repeat its reason on screen, that the Dismiss button of a message and the phone's Back
+// to list button take a pointer or a finger over their whole target, and that the per-address
+// controls start on the column's left edge. Runs only with PLAYWRIGHT_PATH set to a
+// playwright-core install whose Chromium is downloaded.
 
 const translate = translator('en');
 
 const LIVING_ROOM = 'uitest-living';
-const DESK = 'uitest-desk';
-const DESK_IP = '192.168.1.30';
 
 /**
  * `answers` plus a two-address client whose addresses hold different modes, two unnamed
- * addresses, one named one, and a hostname lookup that could not name them all. `prefillRules`
- * replaces the Any-address prefill rules `answers` stores, and `deskRules` adds rules for the one
- * address of `DESK`.
+ * addresses, one named one, and a hostname lookup that could not name them all.
  */
-const clientsAnswers = ({ prefillRules, deskRules = [] } = {}) => {
+const clientsAnswers = () => {
   const base = answers();
   const at = (seconds) => new Date(Date.now() + seconds * 1000).toISOString();
   const stat = (clientIp, index) => ({
@@ -71,13 +50,11 @@ const clientsAnswers = ({ prefillRules, deskRules = [] } = {}) => {
     '/api/stats/exclusions': {
       ips: ['192.168.1.20', '192.168.1.21'],
       rules: [
-        ...(prefillRules ?? base['/api/stats/exclusions'].rules),
-        ...deskRules,
+        ...base['/api/stats/exclusions'].rules,
         { ip: '192.168.1.20', mode: 'hide', traffic: 'all', services: [] },
         { ip: '192.168.1.21', mode: 'exclude', traffic: 'all', services: [] }
       ],
-      unmeasuredPrefillPlatforms: [],
-      prefillRunAddresses: [DESK_IP]
+      unmeasuredPrefillPlatforms: []
     },
     '/api/stats/clients': [
       '192.168.1.20',
@@ -93,25 +70,6 @@ const clientsAnswers = ({ prefillRules, deskRules = [] } = {}) => {
       reason: 'someUnnamed',
       settings: { resolver: null, guestAccess: false, routerLookup: true, dockerLookup: true }
     }
-  };
-};
-
-/**
- * A `server` handler for `clientsAnswers(stored)` that also answers a rule list PUT the way the
- * server does, with the list it was sent, and pushes each sent list to `sent`.
- */
-const clientsRoute = (sent, stored) => {
-  const serve = server(clientsAnswers(stored));
-  return async (route) => {
-    const request = route.request();
-    if (request.method() === 'PUT' && new URL(request.url()).pathname === '/api/stats/exclusions') {
-      const { rules } = JSON.parse(request.postData());
-      sent.push(rules);
-      return route.fulfill({
-        json: { ips: [], rules, unmeasuredPrefillPlatforms: [], prefillRunAddresses: [] }
-      });
-    }
-    return serve(route);
   };
 };
 
@@ -148,214 +106,6 @@ const missedPoints = ({ selector, side }) => {
   };
 };
 
-/** A stored prefill rule for any address. */
-const anyAddressPrefill = (services, mode) => ({ ip: '', mode, traffic: 'prefill', services });
-
-/** How a sent or drawn prefill rule reads on screen: its title and its mode's label. */
-const ruleReading = (title, modeLabel) => `${title} / ${modeLabel}`;
-
-// Each step acts on the pane's rule rows that carry a menu (`menuRows`), so the client pane's All
-// traffic row, which has none, is never one of them. `row` is an index into those rows, or 'last'.
-
-const addStep = {
-  name: 'Add',
-  run: (page) =>
-    page
-      .locator('.split-view-detail')
-      .getByRole('button', {
-        name: translate('management.sections.clients.addPrefillRule'),
-        exact: true
-      })
-      .click()
-};
-
-const removeStep = (row) => ({
-  name: `remove row ${row}`,
-  run: async (page) => {
-    await menuRow(page, row).locator('.btn-icon-square').click();
-    await page.getByText(translate('common.remove'), { exact: true }).last().click();
-  }
-});
-
-const servicesStep = (row, services) => ({
-  name: `set row ${row} to ${services.length === 0 ? 'All services' : services.join(', ')}`,
-  run: async (page, wrong, label) => {
-    const trigger = menuRow(page, row).locator('button.msd-trigger');
-    await trigger.click();
-    const menu = page.locator('.msd-dropdown');
-    await menu.waitFor();
-    // The menu fades in. Clicking an option that is still moving makes Playwright retry with a
-    // forced scroll that can lift the option under a sticky header, where the click lands on the
-    // header and closes the menu, so let it finish opening first.
-    await page.evaluate(settle);
-    for (const item of prefillConstants.PERSISTENT_PREFILL_SERVICES) {
-      const option = menu.locator('.msd-option', {
-        has: page.getByText(translate(item.labelKey), { exact: true })
-      });
-      const selected = (await option.getAttribute('class')).includes('msd-option-selected');
-      if (selected === services.includes(item.service)) continue;
-      if (await option.isDisabled()) {
-        wrong.push(`${label}: the ${item.service} pick of row ${row} is disabled`);
-        continue;
-      }
-      await option.click();
-    }
-    await trigger.click();
-  }
-});
-
-const modeStep = (row, mode) => ({
-  name: `pick ${mode} on row ${row}`,
-  run: (page) =>
-    menuRow(page, row)
-      .locator(':scope > [role="radiogroup"]')
-      .getByRole('radio', { name: translate(clientsSave.MODE_LABEL_KEYS[mode]), exact: true })
-      .click()
-});
-
-const prefillPane = translate('management.sections.clients.list.prefillTraffic');
-const deskPrefill = { ip: DESK_IP, mode: 'exclude', traffic: 'prefill', services: [] };
-const addCases = (pane, stored) =>
-  [[addStep], ...ordersOf([removeStep(0), addStep])].map((steps) => ({ pane, stored, steps }));
-
-const ruleCases = [
-  // The stored rule is All services, Stats only, the rule a new row starts as.
-  ...addCases(prefillPane, {}),
-  // The user sets the new row to the identity of the row they removed.
-  {
-    pane: prefillPane,
-    stored: {},
-    steps: [removeStep(0), addStep, servicesStep('last', []), modeStep('last', 'exclude')]
-  },
-  // Two rows trade services: Epic moves to Xbox and Steam moves to Epic, in both orders.
-  ...ordersOf([servicesStep(1, ['Xbox']), servicesStep(0, ['Epic'])]).map((steps) => ({
-    pane: prefillPane,
-    stored: {
-      prefillRules: [anyAddressPrefill(['Steam'], 'exclude'), anyAddressPrefill(['Epic'], 'hide')]
-    },
-    steps
-  })),
-  // The client pane's own Add beside a stored all-services prefill rule of that client.
-  ...addCases(DESK, { deskRules: [deskPrefill] })
-];
-
-test(
-  'Add prefill rule never draws a second row for a drawn rule, and Save sends what the rows show',
-  { skip: !process.env.PLAYWRIGHT_PATH },
-  () =>
-    withBrowser(async (browser) => {
-      const removedOnSave = translate('management.sections.clients.pane.removedOnSave');
-      const unsaved = translate('user.panes.unsavedChanges');
-      const wrong = [];
-      for (const { pane, stored, steps } of ruleCases) {
-        const label = `${pane}: ${steps.map((step) => step.name).join(' then ')}`;
-        const sent = [];
-        const { context, page } = await openClients(browser, {
-          width: 1440,
-          language: 'en',
-          stored: { 'management-active-section': 'clients' },
-          route: clientsRoute(sent, stored)
-        });
-        try {
-          await pickRow(page, translate, pane);
-          await menuRows(page).first().waitFor();
-          const drawnBefore = await menuRows(page).count();
-          for (const step of steps) {
-            await step.run(page, wrong, label);
-            await page.evaluate(settle);
-          }
-          const shown = await page.evaluate(() => {
-            const detail = globalThis.document.querySelector('.split-view-detail');
-            const button = detail.querySelector('.save-bar .pane-btn');
-            return {
-              rows: [...detail.querySelectorAll('.clients-exclusion-row')]
-                .filter((row) => row.querySelector('.btn-icon-square') !== null)
-                .map((row) => ({
-                  title: row.querySelector('.user-settings-field-label').textContent.trim(),
-                  line: [...row.querySelectorAll(':scope > p')]
-                    .map((line) => line.textContent.trim())
-                    .join(' '),
-                  mode:
-                    row
-                      .querySelector(':scope > [role="radiogroup"] [aria-checked="true"]')
-                      ?.textContent.trim() ?? null
-                })),
-              bar: detail.querySelector('.save-bar').textContent,
-              saveOff: button.disabled
-            };
-          });
-          const titles = shown.rows.map((row) => row.title);
-          const twice = titles.filter((title, index) => titles.indexOf(title) !== index);
-          if (twice.length > 0) {
-            wrong.push(`${label}: two rows titled "${twice[0]}" are drawn (${titles.join(', ')})`);
-          }
-          const removing = shown.rows.some((row) => row.line === removedOnSave);
-          const barSaysUnsaved = shown.bar.includes(unsaved);
-          if (removing && (shown.saveOff || !barSaysUnsaved)) {
-            wrong.push(
-              `${label}: a row says "${removedOnSave}" but the Save bar shows ` +
-                `${barSaysUnsaved ? 'no' : `no "${unsaved}" and`} ${shown.saveOff ? 'a disabled Save' : 'Save'}`
-            );
-          }
-          if (pane === prefillPane && shown.rows.length > drawnBefore && shown.saveOff) {
-            wrong.push(
-              `${label}: Add drew a new row (${drawnBefore} to ${shown.rows.length}) but Save is disabled, so it sends nothing`
-            );
-          }
-          if (!shown.saveOff) {
-            const put = page
-              .waitForRequest(
-                (request) =>
-                  request.method() === 'PUT' && request.url().endsWith('/api/stats/exclusions'),
-                { timeout: 5000 }
-              )
-              .catch(() => null);
-            await page.locator('.split-view-detail .save-bar .pane-btn').click();
-            await put;
-            await page.evaluate(settle);
-            const rules = sent.at(-1);
-            if (rules === undefined) {
-              wrong.push(`${label}: Save is enabled but sent nothing`);
-            } else if (pane === prefillPane) {
-              const drawn = shown.rows
-                .filter((row) => row.line !== removedOnSave)
-                .map((row) => ruleReading(row.title, row.mode))
-                .sort();
-              const saved = rules
-                .filter((rule) => rule.ip === '' && rule.traffic === 'prefill')
-                .map((rule) =>
-                  ruleReading(
-                    clientsSave.serviceNames(rule.services, translate),
-                    translate(clientsSave.MODE_LABEL_KEYS[rule.mode])
-                  )
-                )
-                .sort();
-              if (JSON.stringify(drawn) !== JSON.stringify(saved)) {
-                wrong.push(
-                  `${label}: the rows show [${drawn.join('; ')}] but Save sent [${saved.join('; ')}]`
-                );
-              }
-            } else if (
-              removing &&
-              rules.some(
-                (rule) =>
-                  rule.ip === DESK_IP &&
-                  rule.traffic === 'prefill' &&
-                  rule.services.length === 0 &&
-                  rule.mode === deskPrefill.mode
-              )
-            ) {
-              wrong.push(`${label}: a row said "${removedOnSave}" but Save kept that rule`);
-            }
-          }
-        } finally {
-          await context.close();
-        }
-      }
-      assert.deepEqual(wrong, [], 'what the Clients panes show and send after these rule edits');
-    })
-);
-
 test(
   'the Hostname lookup pane keeps the reason for unnamed clients in its help, off the pane',
   { skip: !process.env.PLAYWRIGHT_PATH },
@@ -372,7 +122,7 @@ test(
           width,
           language: 'en',
           stored: { 'management-active-section': 'clients' },
-          route: clientsRoute([])
+          route: server(clientsAnswers())
         });
         try {
           await pickRow(
@@ -468,7 +218,7 @@ test(
         width: 390,
         language: 'en',
         stored: { 'management-active-section': 'clients' },
-        route: clientsRoute([])
+        route: server(clientsAnswers())
       });
       try {
         await pickRow(page, translate, LIVING_ROOM);
@@ -508,7 +258,7 @@ test(
           width,
           language: 'en',
           stored: { 'management-active-section': 'clients' },
-          route: clientsRoute([])
+          route: server(clientsAnswers())
         });
         try {
           await pickRow(page, translate, LIVING_ROOM);

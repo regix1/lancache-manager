@@ -11,7 +11,7 @@ import ts from 'typescript';
  *
  * So compare the two shapes directly: the property names out of the C# classes that serialize, and
  * the member names out of the interfaces the browser reads them through. The API serializes with
- * `JsonNamingPolicy.CamelCase` (Program.cs:73), so a C# `DownloadTotals` is a wire `downloadTotals`.
+ * `JsonNamingPolicy.CamelCase` (Program.cs's `AddJsonOptions`), so a C# `DownloadTotals` is a wire `downloadTotals`.
  */
 
 const repoFile = (relativePath) => new URL(`../../${relativePath}`, import.meta.url);

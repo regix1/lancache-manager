@@ -90,6 +90,111 @@
     overflow-wrap: anywhere;
   }
 
+  /* A card's settings menu (SettingsMenu): its rows sit inset from the panel edge with rounded
+     corners, so the chosen row's tint reads as one picked row rather than a band across the panel,
+     and they keep the 44px touch floor on phones like the dropdown options beside them. Other
+     ActionMenus keep the plain rows above. */
+  .am-dropdown.settings-menu {
+    padding: 0.25rem;
+  }
+
+  .am-dropdown.settings-menu button {
+    min-height: 2.25rem;
+    gap: 0.625rem;
+    border-radius: var(--theme-border-radius-sm);
+  }
+
+  .am-dropdown.settings-menu button > svg {
+    width: 1rem;
+    height: 1rem;
+    flex-shrink: 0;
+    color: var(--theme-text-secondary);
+  }
+
+  .am-dropdown.settings-menu button[aria-pressed='true'] {
+    font-weight: 600;
+  }
+
+  .am-dropdown.settings-menu button[aria-pressed='true'] > svg {
+    color: var(--theme-selected-text);
+  }
+
+  .am-dropdown.settings-menu .action-menu-group__label {
+    color: var(--theme-text-secondary);
+  }
+
+  .am-dropdown.settings-menu .action-menu-group + .action-menu-group {
+    margin-top: 0.25rem;
+  }
+
+  .am-dropdown.settings-menu > .border-t {
+    margin: 0.25rem;
+  }
+
+  @media (max-width: 639.98px) {
+    .am-dropdown.settings-menu button {
+      min-height: 2.75rem;
+    }
+  }
+
+  /* A settings menu whose long choice lists sit side by side (ActionMenuColumns): each group is a
+     column with its own scroll box (ActionMenuGroup maxHeight) under a header band in the
+     Dashboard title voice, so the header reads apart from every row, the chosen one included.
+     Only menus that render the columns get these rules. The columns stay side by side on phones:
+     stacked, two scroll boxes and the menu's own cap under the gear would nest three scrolls.
+     The two sections are set apart by space, never a line, and every fill keeps 8px from the
+     panel's edge. */
+  .am-dropdown.settings-menu:has(> .action-menu-columns) {
+    --action-menu-thumb-gutter: 1rem;
+    max-width: calc(100vw - 1rem);
+    padding: 0.5rem;
+  }
+
+  /* The row above the columns ends where they do, so its check lines up with theirs. A cap rather
+     than a width, because the row's own w-full utility outranks this layer. */
+  .am-dropdown.settings-menu:has(> .action-menu-columns) > button {
+    max-width: calc(100% - var(--action-menu-thumb-gutter));
+  }
+
+  .am-dropdown.settings-menu:has(> .action-menu-columns) > .border-t {
+    margin: 0.5rem 0;
+  }
+
+  /* Each column ends in a strip that holds its floating scroll thumb (CustomScrollbar
+     variant="float", 4px wide, 3px from the column's edge), so the header band and the row fills
+     stop 9px short of the thumb instead of running under it. One value feeds both, so the band and
+     the rows keep one right edge. The float thumb is the one every other menu list uses; a rail
+     track here would set this menu apart from the dropdowns beside it. */
+  .action-menu-columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 0.5rem;
+  }
+
+  .action-menu-columns .csb-viewport {
+    padding-right: var(--action-menu-thumb-gutter);
+  }
+
+  .am-dropdown.settings-menu .action-menu-columns > .action-menu-group + .action-menu-group {
+    margin-top: 0;
+  }
+
+  /* A band: the fill alone sets the header apart; a line under it would be a second edge. */
+  .action-menu-columns .action-menu-group__label {
+    margin-right: var(--action-menu-thumb-gutter);
+    padding: 0.5rem 0.75rem;
+    background: var(--theme-bg-tertiary);
+    color: var(--theme-text-secondary);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .am-dropdown.settings-menu .action-menu-columns .action-menu-group__label {
+    margin-bottom: 0.25rem;
+    border-radius: var(--theme-border-radius-sm);
+  }
+
   /* EnhancedDropdown / MultiSelectDropdown — shared trigger surface.
      A closed dropdown is a field, so it takes the same fill and edge as .themed-input
      instead of the neutral button surface: standing in a row beside a text input the two
@@ -489,6 +594,12 @@
     animation: githubButtonBounce 0.4s cubic-bezier(0.4, 0, 0.2, 1);
   }
 
+  @media (prefers-reduced-motion: reduce) {
+    .github-trigger.bouncing {
+      animation: none;
+    }
+  }
+
   /* GitHub Icon Spin Animation */
   @keyframes githubIconSpin {
     0% {
@@ -614,6 +725,12 @@
     100% {
       opacity: 1;
       transform: translateX(0);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .github-repo-item {
+      animation: none;
     }
   }
 
@@ -782,16 +899,8 @@
     border-color: var(--theme-button-bg);
   }
 
-  /* Divider */
+  /* Space, not a line, between the project list and the donation button */
   .github-dropdown-divider {
-    height: 1px;
-    background: linear-gradient(
-      90deg,
-      transparent 0%,
-      var(--theme-border-primary) 20%,
-      var(--theme-border-primary) 80%,
-      transparent 100%
-    );
     margin: 0.25rem 0.75rem;
   }
 
@@ -875,6 +984,12 @@
 
   .heart-pulse {
     animation: heartPulse 1.5s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .heart-pulse {
+      animation: none;
+    }
   }
 
   .github-donation-text {
@@ -1016,6 +1131,16 @@
     }
     100% {
       opacity: 0;
+    }
+  }
+
+  /* The component starts no spin under reduced motion; this stops one already running when the
+     preference turns on. No animationend follows, so the component's reduced-motion effect clears
+     the spin state. */
+  @media (prefers-reduced-motion: reduce) {
+    .github-icon-container.spinning,
+    .github-icon-container.spinning::after {
+      animation: none;
     }
   }
 

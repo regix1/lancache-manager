@@ -1537,7 +1537,7 @@ public sealed class LogsControllerRustFileOperationsTests
             .Invoke(monitor, new object[] { CancellationToken.None })!;
         await alphaCounting.Task.WaitAsync(_wait);
 
-        fixture.Processor.ResetLogPosition("beta");
+        await fixture.Processor.ResetLogPosition("beta");
         release.SetResult();
         await seed.WaitAsync(_wait);
 
@@ -1642,7 +1642,7 @@ public sealed class LogsControllerRustFileOperationsTests
                     fixture.State.SetLogSourcePositions("beta", new Dictionary<string, long> { ["access.log"] = 2 });
                     break;
                 case "reset":
-                    fixture.Processor.ResetLogPosition("beta");
+                    await fixture.Processor.ResetLogPosition("beta");
                     break;
                 case "db-reset":
                     fixture.State.ClearLogProcessingPositions();
@@ -1826,6 +1826,8 @@ public sealed class LogsControllerRustFileOperationsTests
             return Task.FromResult(response);
         }
 
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct) => section();
+
         public Task<OperationConflictResponse?> StartUnlessBusyAsync(
             OperationType type,
             ConflictScope scope,
@@ -1848,7 +1850,7 @@ public sealed class LogsControllerRustFileOperationsTests
             .Invoke(processor, new object[] { value });
     }
 
-    private sealed class ControllerFixture : IDisposable
+    internal sealed class ControllerFixture : IDisposable
     {
         private readonly string _root;
         private readonly ServiceProvider _services;
@@ -2056,7 +2058,7 @@ public sealed class LogsControllerRustFileOperationsTests
         }
     }
 
-    private sealed class FakeRustProcessHelper : RustProcessHelper
+    internal sealed class FakeRustProcessHelper : RustProcessHelper
     {
         public FakeRustProcessHelper(IPathResolver pathResolver)
             : base(
@@ -2100,7 +2102,7 @@ public sealed class LogsControllerRustFileOperationsTests
     /// One host nginx writer over the test logs. Its reopen completes <see cref="ReopenReached"/>
     /// and then waits for <see cref="ReleaseReopen"/>.
     /// </summary>
-    private sealed class ReopenWaitingNginx : NginxLogRotationService
+    internal sealed class ReopenWaitingNginx : NginxLogRotationService
     {
         public ReopenWaitingNginx(IPathResolver pathResolver)
             : base(

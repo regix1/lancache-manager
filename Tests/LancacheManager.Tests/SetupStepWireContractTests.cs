@@ -18,7 +18,7 @@ namespace LancacheManager.Tests;
 /// with its two switch arms, and the <c>InitStep</c> union the client sends. Adding a step to one side
 /// only is silent at compile time and only shows up at runtime, because
 /// <c>SetupStepJsonConverter.Read</c> maps an unrecognized string to <see cref="SetupStep.Unknown"/>
-/// instead of throwing and <c>SystemController.cs:356-360</c> then answers 400. The client retries the
+/// instead of throwing and <c>SystemController.UpdateSetupStatus</c> then answers 400. The client retries the
 /// write and the wizard step it could not record still renders, so the flow looks like it works.
 ///
 /// These tests read the client union out of the source file and drive both directions across it, so a

@@ -1,145 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createComponent, reactUrl } from './component-hooks.mjs';
-import { appTranslator as translator, compileToUrl, moduleUrl } from './transpile-module.mjs';
+import {
+  complete,
+  describeEpicMappingRun,
+  mount,
+  progress,
+  settle,
+  started,
+  startServer
+} from './epic-mapping-run.mjs';
+import { appTranslator as translator } from './transpile-module.mjs';
 
 /**
  * The Epic mapping run the sign-in dialog and the setup step show. The hook runs for real against a stub React, a
  * stub hub and a stub api: it follows one operation by id, keeps an ending until the form clears it, and reads the
  * run's state after a reconnect.
  */
-
-const hubUrl = moduleUrl(`
-const handlers = new Map();
-const hub = {
-  on: (event, handler) => { handlers.set(event, [...(handlers.get(event) ?? []), handler]); },
-  off: (event, handler) => { handlers.set(event, (handlers.get(event) ?? []).filter((entry) => entry !== handler)); }
-};
-globalThis.__resetHub = () => handlers.clear();
-globalThis.__emit = (event, payload) => { (handlers.get(event) ?? []).slice().forEach((handler) => handler(payload)); };
-export const useSignalR = () => { hub.isConnected = globalThis.__socketLive; return hub; };
-`);
-await import(hubUrl);
-
-const apiStubUrl = moduleUrl(`
-export default {
-  getEpicScheduleStatus: async () => {
-    const server = globalThis.__server;
-    server.scheduleReads += 1;
-    // The answer is what the server held when the read arrived, also when it reaches the browser later.
-    const answer = server.schedule;
-    if (server.scheduleGate) await server.scheduleGate;
-    if (server.scheduleFailing) throw new Error('schedule status unavailable');
-    return answer;
-  },
-  getTrackedOperation: async (id) => {
-    const server = globalThis.__server;
-    server.trackedReads.push(id);
-    if (server.trackedGate) await server.trackedGate;
-    return server.tracked;
-  },
-  getEpicMappingAuthStatus: async () => {
-    const server = globalThis.__server;
-    server.authReads += 1;
-    if (server.authFailing) throw new Error('auth status unavailable');
-    return server.auth;
-  }
-};
-`);
-
-const { useEpicMappingRun, describeEpicMappingRun } = await import(
-  await compileToUrl('../src/hooks/useEpicMappingRun.ts', {
-    react: reactUrl,
-    '@services/api.service': apiStubUrl,
-    '@contexts/SignalRContext/useSignalR': hubUrl,
-    './useReconnectRefetch': await compileToUrl('../src/hooks/useReconnectRefetch.ts', {
-      react: reactUrl
-    })
-  })
-);
-
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-
-const startServer = (schedule) => {
-  globalThis.__resetHub();
-  globalThis.__socketLive = true;
-  globalThis.__server = {
-    scheduleReads: 0,
-    scheduleFailing: false,
-    scheduleGate: null,
-    // The server leaves a null operation id out of the answer, so the default sends no key.
-    schedule: { isProcessing: false, progressPercent: 0, ...schedule },
-    trackedReads: [],
-    trackedGate: null,
-    tracked: null,
-    authReads: 0,
-    authFailing: false,
-    auth: { isAuthenticated: true, gamesDiscovered: 0 }
-  };
-  return globalThis.__server;
-};
-
-const mount = async (armed = false) => {
-  const component = createComponent();
-  let isArmed = armed;
-  let out = null;
-  const render = () => {
-    out = component.render(() => useEpicMappingRun(isArmed));
-    return out;
-  };
-  render();
-  await settle();
-  render();
-  return {
-    render,
-    arm: (value) => {
-      isArmed = value;
-      render();
-      render();
-    },
-    phase: () => {
-      const result = render();
-      return (result.run ?? result).phase;
-    },
-    clear: () => {
-      out.clear?.();
-      render();
-    },
-    reconnect: async () => {
-      globalThis.__socketLive = false;
-      render();
-      globalThis.__socketLive = true;
-      render();
-      await settle();
-    }
-  };
-};
-
-const started = (operationId) => ({
-  serviceKey: 'epic',
-  operationId,
-  stageKey: 'signalr.epicMapping.starting',
-  context: null
-});
-const progress = (operationId, percentComplete) => ({
-  serviceKey: 'epic',
-  operationId,
-  status: 'running',
-  stageKey: 'signalr.epicMapping.applyingMappings',
-  percentComplete,
-  context: null
-});
-const complete = (operationId, ending) => ({
-  serviceKey: 'epic',
-  operationId,
-  success: ending === 'done',
-  stageKey: ending === 'done' ? 'signalr.epicMapping.completed' : 'signalr.epicMapping.failed',
-  percentComplete: 100,
-  error: null,
-  context: null,
-  canceled: false,
-  status: ending === 'done' ? 'completed' : 'failed'
-});
 
 test('a run found running at mount follows its own events to the end', async () => {
   startServer({ isProcessing: true, operationId: 'x', progressPercent: 40 });

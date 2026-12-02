@@ -68,6 +68,12 @@ interface UseCompletedRemovalPruningArgs {
   setGames: Dispatch<SetStateAction<GameCacheInfo[]>>;
   setServices: Dispatch<SetStateAction<ServiceCacheInfo[]>>;
   removalTargetRef?: MutableRefObject<CacheRemovalTarget | null>;
+  /**
+   * Runs before a prune writes. A list read still out answers with the removed entry, so the page
+   * drops that answer here and ends the loading and failure it would have ended; the reload each
+   * removal schedules reads the list again.
+   */
+  dropOlderReads: () => void;
 }
 
 export function useScheduledRemovalRefresh(
@@ -90,7 +96,8 @@ export function useScheduledRemovalRefresh(
 export function useCompletedRemovalPruning({
   setGames,
   setServices,
-  removalTargetRef
+  removalTargetRef,
+  dropOlderReads
 }: UseCompletedRemovalPruningArgs): void {
   const { on, off } = useSignalR();
   const { runs } = useNotifications();
@@ -109,18 +116,21 @@ export function useCompletedRemovalPruning({
         serviceName: run?.details?.service,
         gameKey: run?.details?.gameKey
       };
+      dropOlderReads();
       setGames((prev) => pruneGamesByRemovalTarget(prev, target));
     };
 
     const handleServiceRemovalComplete = (event: ServiceRemovalCompleteEvent) => {
       if (!event.success || event.canceled === true || event.entityKept === true) return;
       const target: CacheRemovalTarget = { serviceName: event.serviceName };
+      dropOlderReads();
       setServices((prev) => pruneServicesByRemovalTarget(prev, target));
     };
 
     const handleEvictionRemovalComplete = (event: EvictionRemovalCompleteEvent) => {
       if (!event.success || event.canceled === true || !removalTargetRef?.current) return;
       const removalTarget = removalTargetRef.current;
+      dropOlderReads();
       setGames((prev) => pruneGamesByRemovalTarget(prev, removalTarget));
       setServices((prev) => pruneServicesByRemovalTarget(prev, removalTarget));
       removalTargetRef.current = null;
@@ -134,7 +144,7 @@ export function useCompletedRemovalPruning({
       off('ServiceRemovalComplete', handleServiceRemovalComplete);
       off('EvictionRemovalComplete', handleEvictionRemovalComplete);
     };
-  }, [on, off, runs, removalTargetRef, setGames, setServices]);
+  }, [on, off, runs, removalTargetRef, setGames, setServices, dropOlderReads]);
 }
 
 // The server's run row opens the removal's card. A request the server never accepted has no

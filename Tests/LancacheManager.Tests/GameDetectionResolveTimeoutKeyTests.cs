@@ -12,7 +12,7 @@ namespace LancacheManager.Tests;
 /// own after 60 seconds when the database does not answer. The run then ends failed, and the card
 /// names that reason with a key both shipped languages translate, never the generic "Operation
 /// failed", which drops the reason. The run is the shipped detection service on the detection race
-/// tests' harness (GameDetectionVisibilityRaceTests.cs:455, private there, so it is reached by
+/// tests' harness (GameDetectionVisibilityRaceTests.DetectionRun, private there, so it is reached by
 /// reflection); the database the naming step opens never answers, and the step's own timer is made
 /// to fire at once instead of after 60 seconds.
 /// </summary>
@@ -38,7 +38,7 @@ public sealed class GameDetectionResolveTimeoutKeyTests
         var ended = await waiting.WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(OperationStatus.Failed, ended.Status);
-        // The ending key the card and its notification translate (GameCacheDetectionService.cs:1154).
+        // The ending key the card and its notification translate (set by GameCacheDetectionService.FinalizeDetectionAsync).
         var shown = Assert.IsType<GameDetectionMetrics>(ended.Metadata).CompletionStageKey;
         Assert.True(
             shown != GenericFailureKey && shown is { } key && LocaleKeys.TranslatedInBothLocales(key),

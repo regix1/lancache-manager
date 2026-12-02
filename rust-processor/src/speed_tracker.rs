@@ -61,6 +61,10 @@ struct SpeedLogEntry {
     /// for the riot service (None otherwise). Riot bundle URLs have no slug, so the
     /// host subdomain (lol/valorant/bacon) is the only live per-game discriminator.
     cdn_host: Option<String>,
+    /// Blizzard TACT product the request names (the parser's `LogEntry::tact_product`); only set
+    /// for the blizzard service. Several products share one CDN path, so the URL alone cannot tell
+    /// them apart.
+    tact_product: Option<String>,
     source_root: PathBuf,
     datasources: Vec<String>,
     transport_delay_secs: f64,
@@ -262,6 +266,7 @@ fn parse_speed_entry(
         is_cache_hit: entry.cache_status.eq_ignore_ascii_case("HIT"),
         request_url: entry.url,
         cdn_host: entry.cdn_host,
+        tact_product: entry.tact_product,
         source_root: source.root.clone(),
         datasources: source.datasources.clone(),
         transport_delay_secs: 0.0,
@@ -1095,44 +1100,57 @@ impl SpeedTracker {
                         None,
                     );
                 }
-            } else if service.contains("blizzard") || service.contains("battle") {
-                let mut game_counts: HashMap<(String, String), usize> = HashMap::new();
+            } else if service_utils::is_blizzard_service(&service) {
+                // One flow per game the entries name: World of Warcraft products share one CDN
+                // path, so one client can download two of them side by side. Entries that name
+                // no game (shared config paths, unknown segments) count under the most common
+                // game, else the client's last named game, else the shared label.
+                let mut games: HashMap<(String, String), Vec<SpeedLogEntry>> = HashMap::new();
+                let mut unnamed = Vec::new();
                 let mut shared_label = None;
-                for entry in &entries {
-                    if let Some(segment) = tact_products::extract_tact_product(&entry.request_url) {
-                        match tact_products::resolve_tact_segment(&segment) {
-                            tact_products::TactResolution::Game { code, name } => {
-                                *game_counts.entry((code, name)).or_insert(0) += 1;
-                            }
-                            tact_products::TactResolution::Shared { code, name: label } => {
-                                shared_label = Some((code, label));
-                            }
-                            tact_products::TactResolution::Unknown => {}
+                for entry in entries {
+                    match entry
+                        .tact_product
+                        .as_deref()
+                        .map(tact_products::resolve_tact_segment)
+                    {
+                        Some(tact_products::TactResolution::Game { code, name }) => {
+                            games.entry((code, name)).or_default().push(entry);
                         }
+                        Some(tact_products::TactResolution::Shared { code, name: label }) => {
+                            shared_label = Some((code, label));
+                            unnamed.push(entry);
+                        }
+                        _ => unnamed.push(entry),
                     }
                 }
-                let (code, group_name) = game_counts
-                    .into_iter()
-                    .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
-                    .map(|(game, _)| game)
+                let unnamed_game = games
+                    .iter()
+                    .max_by(|a, b| a.1.len().cmp(&b.1.len()).then_with(|| a.0.cmp(b.0)))
+                    .map(|(game, _)| game.clone())
                     .or_else(|| self.existing_named_game(&source_root, &client_ip, &service))
-                    .or(shared_label)
-                    .unzip();
-                let content = code
-                    .map(ContentKey::BattleNet)
-                    .unwrap_or(ContentKey::Service);
-                let game_name = group_name.unwrap_or_else(|| get_service_display_name(&service));
-                self.record_flow(
-                    FlowKey {
-                        source_root,
-                        client_ip,
-                        service,
-                        content,
-                    },
-                    entries,
-                    Some(game_name),
-                    None,
-                );
+                    .or(shared_label);
+                let groups = games
+                    .into_iter()
+                    .map(|(game, entries)| (Some(game), entries))
+                    .chain((!unnamed.is_empty()).then_some((unnamed_game, unnamed)));
+                for (game, entries) in groups {
+                    let (code, game_name) = game.unzip();
+                    let content = code
+                        .map(ContentKey::BattleNet)
+                        .unwrap_or(ContentKey::Service);
+                    self.record_flow(
+                        FlowKey {
+                            source_root: source_root.clone(),
+                            client_ip: client_ip.clone(),
+                            service: service.clone(),
+                            content,
+                        },
+                        entries,
+                        Some(game_name.unwrap_or_else(|| get_service_display_name(&service))),
+                        None,
+                    );
+                }
             } else if service.contains("riot") {
                 let mut groups: HashMap<Option<(String, String)>, Vec<SpeedLogEntry>> =
                     HashMap::new();
@@ -1990,6 +2008,7 @@ mod tests {
             is_cache_hit: false,
             request_url: String::new(),
             cdn_host: None,
+            tact_product: None,
             source_root: PathBuf::from("test-root"),
             datasources: vec!["test".to_string()],
             transport_delay_secs: 0.0,
@@ -2016,6 +2035,7 @@ mod tests {
             is_cache_hit: true,
             request_url: "/content/file.bin".to_string(),
             cdn_host: None,
+            tact_product: None,
             source_root: PathBuf::from(root),
             datasources: vec![datasource.to_string()],
             transport_delay_secs: 0.0,
@@ -3120,6 +3140,61 @@ mod tests {
         assert_eq!(game.total_bytes, 1000);
         assert_eq!(game.last_seen_utc, snapshot.timestamp_utc);
         assert_eq!(snapshot.entries_in_window, 1);
+    }
+
+    // Two products on the shared /tpr/wow path from one client are two games, told apart by the
+    // product each request names.
+    #[tokio::test]
+    async fn two_world_of_warcraft_products_from_one_client_are_two_games() {
+        let base = Utc::now();
+        let mut tracker = lazy_tracker(Vec::new());
+        for (index, (product, bytes)) in [
+            ("wow", 1000),
+            ("wow", 1000),
+            ("wow_classic", 3000),
+            ("wow_classic", 3000),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tracker.entries.push_back(SpeedLogEntry {
+                request_url: format!("/tpr/wow/data/0{index}/aa/0{index}aa11"),
+                tact_product: Some(product.to_string()),
+                ..flow_entry(
+                    base.naive_utc(),
+                    base.naive_utc(),
+                    "10.0.0.7",
+                    "blizzard",
+                    "root-a",
+                    "Primary",
+                    bytes,
+                )
+            });
+        }
+
+        let snapshot = tracker.calculate_snapshot(base).await;
+        let mut games: Vec<(Option<String>, Option<String>, i64)> = snapshot
+            .game_speeds
+            .into_iter()
+            .map(|game| (game.battle_net_app_id, game.game_name, game.total_bytes))
+            .collect();
+        games.sort();
+        assert_eq!(
+            games,
+            [
+                (
+                    Some("wow".to_string()),
+                    Some("World of Warcraft".to_string()),
+                    2000,
+                ),
+                (
+                    Some("wow_classic".to_string()),
+                    Some("WoW Mists of Pandaria Classic".to_string()),
+                    6000,
+                ),
+            ],
+            "one client's wow and wow_classic downloads were not shown as two games",
+        );
     }
 
     // A buffered bare-metal log delivers five seconds of completions in one flush. Every sample

@@ -146,5 +146,8 @@ public class CanceledWaitingHistoryUpgradeTests
         public Task<OperationConflictResponse?> StartUnlessBusyAsync(
             OperationType type, ConflictScope scope, Func<Task<Guid?>> start, CancellationToken ct, OperationRequestKey requestKey)
             => queue.StartUnlessBusyAsync(type, scope, start, ct, requestKey);
+
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct)
+            => queue.RunLockedAsync(section, ct);
     }
 }

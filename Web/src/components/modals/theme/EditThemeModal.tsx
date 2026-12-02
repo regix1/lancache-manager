@@ -11,8 +11,14 @@ import { ConfirmationModal } from '../../common/ConfirmationModal';
 import { CustomScrollbar } from '../../ui/CustomScrollbar';
 import ThemeEditorForm from '../../features/management/theme/ThemeEditorForm';
 import { ThemeFields } from './ThemeFields';
-import { THEME_MODAL_CONTROL_SIZE, THEME_PREVIEW_SETTLE_MS, toPreviewTheme } from './constants';
+import {
+  PREVIEW_THEME_ID,
+  THEME_MODAL_CONTROL_SIZE,
+  THEME_PREVIEW_SETTLE_MS,
+  toPreviewTheme
+} from './constants';
 import { useColorHistory } from '@hooks/useColorHistory';
+import { useErrorHandler } from '@/hooks/useErrorHandler';
 import { useScrollAreaHeight } from '@hooks/useScrollAreaHeight';
 import { type Theme, type EditableTheme } from '../../features/management/theme/types';
 import themeService from '@services/theme.service';
@@ -42,6 +48,7 @@ const EditThemeModal: React.FC<EditThemeModalProps> = ({
   loading
 }) => {
   const { t } = useTranslation();
+  const { notifyError } = useErrorHandler();
   const colorHistory = useColorHistory(`color_history_${editingTheme?.meta.id}`);
   const [pane, setPane] = useState<ThemePane>('basics');
   const [hasEdits, setHasEdits] = useState(false);
@@ -78,6 +85,11 @@ const EditThemeModal: React.FC<EditThemeModalProps> = ({
     return () => clearTimeout(timer);
   }, [opened, editedTheme]);
 
+  const onRestoreFailedRef = useRef<(err: unknown) => void>(() => undefined);
+  onRestoreFailedRef.current = (err: unknown) => {
+    notifyError(t('management.themes.notifications.restoreFailed'), err);
+  };
+
   // Preview restyles the running app, so the theme that was applied when the modal opened is put
   // back on every way out: Cancel, the header X, the backdrop, Escape, and the close that follows
   // a successful save. Declared after the preview effect so its pending apply is canceled first.
@@ -87,7 +99,9 @@ const EditThemeModal: React.FC<EditThemeModalProps> = ({
     return () => {
       if (!previewAppliedRef.current) return;
       previewAppliedRef.current = false;
-      void themeService.setTheme(restoreThemeId);
+      themeService.restoreTheme(restoreThemeId, PREVIEW_THEME_ID).catch((err: unknown) => {
+        onRestoreFailedRef.current(err);
+      });
     };
   }, [opened]);
 
@@ -200,7 +214,8 @@ const EditThemeModal: React.FC<EditThemeModalProps> = ({
               size={THEME_MODAL_CONTROL_SIZE}
               leftSection={<Save className="w-4 h-4" />}
               onClick={onSave}
-              disabled={!editedTheme.name || !isAdmin || loading}
+              loading={loading}
+              disabled={!editedTheme.name || !isAdmin}
               className="themed-button-primary"
             >
               {t('modals.theme.edit.saveButton')}

@@ -9,6 +9,7 @@ import type {
   MappingStageContext
 } from '@contexts/SignalRContext/types';
 import { useReconnectRefetch } from './useReconnectRefetch';
+import { useTimeoutCallback } from './useTimeoutCallback';
 
 /** `unknown` until the server said whether a mapping runs: a status read that failed decides nothing. */
 export type EpicMappingPhase = 'unknown' | 'none' | 'running' | 'done' | 'failed' | 'canceled';
@@ -28,6 +29,9 @@ interface EpicMappingRunState {
   clear: () => void;
 }
 
+// How long a failed status read waits before it reads again.
+const READ_RETRY_MS = 2000;
+
 const NO_RUN: EpicMappingRun = { phase: 'none', percent: 0, stageKey: null, context: null };
 
 const endedRun = (event: EpicMappingCompleteEvent): EpicMappingRun => ({
@@ -43,12 +47,17 @@ const endedRun = (event: EpicMappingCompleteEvent): EpicMappingRun => ({
  * it is mounted while a mapping already runs. The server is busy before it stores the id (the code exchange, the
  * start of a scheduled refresh), so a busy status without one is read again once that mapping starts. After a
  * reconnect it reads how that operation stands, since an end event sent while the socket was down is not replayed.
+ * Once the code is accepted the server names its mapping until that mapping is released, so a status without an id
+ * then means the mapping ended unseen: it takes the end event the page held, and with none it is not reported as
+ * success, since the server's answer is the same for a finished and a failed mapping.
  */
-export function useEpicMappingRun(armed: boolean): EpicMappingRunState {
+export function useEpicMappingRun(armed: boolean, codeAccepted: boolean): EpicMappingRunState {
   const { on, off, isConnected } = useSignalR();
   const [run, setRun] = useState<EpicMappingRun>({ ...NO_RUN, phase: 'unknown' });
   const armedRef = useRef(armed);
   armedRef.current = armed;
+  const acceptedRef = useRef(codeAccepted);
+  acceptedRef.current = codeAccepted;
   // The operation this run follows; null until one is named.
   const operationRef = useRef<string | null>(null);
   // An ending that arrived while nothing was followed, for the status read that then names that operation.
@@ -74,13 +83,33 @@ export function useEpicMappingRun(armed: boolean): EpicMappingRunState {
     setRun(NO_RUN);
   }, [armed, clear]);
 
+  const scheduleRead = useTimeoutCallback(READ_RETRY_MS);
+
+  // An ending sent while the socket was down is not replayed, so once a code is sent or a run is
+  // followed only these reads can end the wait: a failed one reads again until the server answers.
   const readRun = useCallback(() => {
     const followed = operationRef.current;
     if (followed === null) {
       startedDuringReadRef.current = false;
+      // A read sent before the code was accepted can answer from the code exchange, before the mapping has an id.
+      const sentAfterAcceptance = acceptedRef.current;
       void ApiService.getEpicScheduleStatus()
         .then((status) => {
           if (operationRef.current !== null) return;
+          if (sentAfterAcceptance && status.operationId === undefined) {
+            waitingRef.current = false;
+            const held = lastCompleteRef.current;
+            setRun((existing) => {
+              if (existing.phase !== 'none') return existing;
+              if (held !== null) return endedRun(held);
+              return {
+                ...existing,
+                phase: 'failed',
+                stageKey: 'signalr.epicMapping.mappingFailed'
+              };
+            });
+            return;
+          }
           const busyWithoutId = status.isProcessing && status.operationId === undefined;
           if (busyWithoutId && startedDuringReadRef.current) {
             readRun();
@@ -106,6 +135,7 @@ export function useEpicMappingRun(armed: boolean): EpicMappingRunState {
         })
         .catch((error: unknown) => {
           console.warn('Epic mapping status unavailable:', error);
+          if (armedRef.current) scheduleRead(readRun);
         });
       return;
     }
@@ -145,6 +175,16 @@ export function useEpicMappingRun(armed: boolean): EpicMappingRunState {
             });
           return;
         }
+        // A signed-out scheduled run collects nothing and ends skipped, which the live ending also
+        // reports as done with this stage.
+        if (answer.status === 'skipped') {
+          finish({
+            phase: 'done',
+            stageKey: 'signalr.epicMapping.skippedNotSignedIn',
+            context: null
+          });
+          return;
+        }
         // The server keeps an ended run's status for a few minutes; a run it no longer knows ended unseen.
         finish(
           answer.status === 'canceled'
@@ -154,12 +194,18 @@ export function useEpicMappingRun(armed: boolean): EpicMappingRunState {
       })
       .catch((error: unknown) => {
         console.warn('Epic mapping operation unavailable:', error);
+        if (operationRef.current === followed) scheduleRead(readRun);
       });
-  }, []);
+  }, [scheduleRead]);
 
   useEffect(() => {
     readRun();
   }, [readRun]);
+
+  // The accepting answer can come after the mapping already ended (from the sign-in's ending push), with no reconnect to read it.
+  useEffect(() => {
+    if (codeAccepted) readRun();
+  }, [codeAccepted, readRun]);
 
   useReconnectRefetch(isConnected, readRun);
 

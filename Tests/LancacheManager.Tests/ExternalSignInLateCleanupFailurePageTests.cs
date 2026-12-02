@@ -22,7 +22,7 @@ namespace LancacheManager.Tests;
 /// ending the sessions the saved sign-in mode refuses. A database failure in either must end on the app's own
 /// sign-in-unavailable page. The callback is delivered by ExternalSignInDatabaseOutageTests.cs.
 /// </summary>
-// The first sign-in retires the shared session, which is process-wide (SessionService.cs:44).
+// The first sign-in retires the shared session, which is process-wide (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class ExternalSignInLateCleanupFailurePageTests : IDisposable
 {
@@ -116,7 +116,7 @@ public sealed class ExternalSignInLateCleanupFailurePageTests : IDisposable
         Assert.True(wrong.Count == 0, string.Join("; ", wrong));
     }
 
-    private static ExternalSignInService SignIns(AccessService access, IDbContextFactory<AppDbContext> contexts,
+    internal static ExternalSignInService SignIns(AccessService access, IDbContextFactory<AppDbContext> contexts,
         StateService state, ISignalRNotificationService notifications)
         => new(
             access,

@@ -166,7 +166,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   const isCacheRemovalActive = useCacheRemovalActive();
   // Bulk removal needs one resolved cache-key scheme for every enabled datasource so a
   // cross-datasource request cannot partially succeed.
-  const { available: diskObjectsAvailable, denialReason: diskObjectDenialReason } =
+  const { available: diskObjectsAvailable, denialMessage: diskObjectDenialMessage } =
     useDiskObjectCapability();
 
   // Track local starting state for immediate UI feedback before SignalR events arrive
@@ -452,17 +452,26 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     }
   });
 
+  // A read out when a removal ends holds the removed entry; the prune drops it.
+  const dropOlderDetectionReads = useCallback(() => {
+    cachedDetectionRequestRef.current += 1;
+    setLoadError(null);
+  }, []);
   useCompletedRemovalPruning({
     setGames,
-    setServices
+    setServices,
+    dropOlderReads: dropOlderDetectionReads
   });
 
   useEffect(() => {
+    // A read still out holds the rows from before the reset, so the reset moves the read counter
+    // first and that answer is dropped. The dropped read can no longer clear the section's failure,
+    // so the reset clears it.
     const handleDatabaseResetComplete = (event: DatabaseResetCompleteEvent) => {
       if (!event.success) return;
-      setGames([]);
-      setServices([]);
-      setUnmappedServices(null);
+      cachedDetectionRequestRef.current += 1;
+      clearCachedDetectionSnapshot();
+      setLoadError(null);
       refreshSetupStatus();
     };
 
@@ -488,7 +497,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
       off('DatabaseResetProgress', handleDatabaseResetProgress);
       off('LogProcessingComplete', handleLogProcessingComplete);
     };
-  }, [on, off, refreshSetupStatus, mockMode, syncCachedDetection]);
+  }, [on, off, refreshSetupStatus, mockMode, syncCachedDetection, clearCachedDetectionSnapshot]);
 
   // Reloads results whoever started the scan: this page, a schedule or another browser tab.
   useEffect(() => {
@@ -510,10 +519,12 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     };
 
     on('GameRemovalComplete', handleGameRemovalComplete);
+    on('ServiceRemovalComplete', handleGameRemovalComplete);
     on('EvictionRemovalComplete', handleGameRemovalComplete);
     on('UnmappedFileRemovalComplete', handleGameRemovalComplete);
     return () => {
       off('GameRemovalComplete', handleGameRemovalComplete);
+      off('ServiceRemovalComplete', handleGameRemovalComplete);
       off('EvictionRemovalComplete', handleGameRemovalComplete);
       off('UnmappedFileRemovalComplete', handleGameRemovalComplete);
     };
@@ -731,8 +742,9 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
       const entity = classifyGameFromCacheInfo(game);
       if (entity.kind === 'epicGame') {
         // Rejected, not thrown: the rejection handler below shows the failure in the open dialog.
+        // The reason is the key, untranslated, so a language switch cannot restart the count.
         if (!entity.epicAppId) {
-          return Promise.reject(new Error(t(FAILED_TO_REMOVE_GAME_I18N_KEY)));
+          return Promise.reject(new Error(FAILED_TO_REMOVE_GAME_I18N_KEY));
         }
         return ApiService.startEpicGameCacheFileCount(game.game_name, entity.epicAppId);
       }
@@ -848,7 +860,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         cancelCount(startedOperationId);
       }
     };
-  }, [gameToRemove, serviceToRemove, unmappedRemovalOpen, countAttempt, t]);
+  }, [gameToRemove, serviceToRemove, unmappedRemovalOpen, countAttempt]);
 
   // Translated at render rather than inside the effect, so switching language cannot restart a
   // walk that has been running for minutes.
@@ -1204,9 +1216,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
                 <ActionMenuDivider />
                 <DiskObjectActionGate
                   available={diskObjectsAvailable}
-                  tooltip={
-                    diskObjectDenialReason ?? t('management.capability.diskObjectsUnavailable')
-                  }
+                  tooltip={diskObjectDenialMessage}
                   position="left"
                   className="block w-full"
                 >
@@ -1240,9 +1250,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
 
                 <DiskObjectActionGate
                   available={diskObjectsAvailable}
-                  tooltip={
-                    diskObjectDenialReason ?? t('management.capability.diskObjectsUnavailable')
-                  }
+                  tooltip={diskObjectDenialMessage}
                   position="left"
                   className="block w-full"
                 >

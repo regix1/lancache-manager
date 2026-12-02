@@ -783,7 +783,7 @@ public sealed class RepairOrderStressTests(ITestOutputHelper output)
 
         private async Task PassAsync(string datasource, bool manual)
         {
-            // A live import pass registers as RustLogProcessorService.cs:1092-1099 does, so the log lock gives
+            // A live import pass registers as RustLogProcessorService.StartProcessingAsync does, so the log lock gives
             // it the live import's turn beside a reopen; a manual batch registers as a plain run.
             var passId = manual
                 ? _harness.Tracker.RegisterOperation(
@@ -1288,7 +1288,7 @@ public sealed class RepairOrderStressTests(ITestOutputHelper output)
         {
             var harness = _harness;
             var tracker = harness.Repairs.Tracker;
-            // A live import pass registers as RustLogProcessorService.cs:1092-1099 does, so the log lock gives
+            // A live import pass registers as RustLogProcessorService.StartProcessingAsync does, so the log lock gives
             // it the live import's turn beside a reopen; a manual batch registers as a plain run.
             var passId = manual
                 ? tracker.RegisterOperation(OperationType.LogProcessing, "Manual log batch", new CancellationTokenSource())

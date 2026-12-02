@@ -14,10 +14,10 @@ import {
 
 const timezoneUrl = await compileTree('../src/utils/timezone.ts');
 const { setServerTimezone } = await import(timezoneUrl);
-const { formatTimestamp } = await import(
+const { formatTimestamp, resolveDisplayLocale } = await import(
   await compileTree('../src/utils/dateTimeFormat.ts', {
     './timezone': timezoneUrl,
-    '@/i18n': moduleUrl('export default { t: key => key };')
+    '@/i18n': moduleUrl("export default { language: 'en', t: key => key };")
   })
 );
 const {
@@ -134,7 +134,7 @@ test('every run state renders its start using the selected reader clock and time
   setServerTimezone('Europe/Berlin');
   for (const state of ['downloading', 'reconnecting', 'completed', 'canceled', 'failed']) {
     for (const setting of ['server-24h', 'server-12h', 'local-24h', 'local-12h', 'utc']) {
-      const expected = new Date(startedAt).toLocaleString(undefined, {
+      const expected = new Date(startedAt).toLocaleString(resolveDisplayLocale(), {
         dateStyle: 'medium',
         timeStyle: 'short',
         timeZone:

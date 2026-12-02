@@ -243,8 +243,9 @@ impl HttpDetailedParser {
         let service = service_utils::normalize_service_name(service_hint);
         let timestamp = parser::parse_nginx_timestamp(record.time, self.local_tz)?;
 
+        let service_lower = service.to_lowercase();
         let raw_url = record.url.to_string();
-        let url = LogParser::normalize_url(&raw_url);
+        let url = LogParser::normalize_url(&service_lower, &raw_url);
 
         let cache_status = if record.cache_status == "-" {
             "UNKNOWN".to_string()
@@ -252,7 +253,6 @@ impl HttpDetailedParser {
             record.cache_status.to_string()
         };
 
-        let service_lower = service.to_lowercase();
         let depot_id = if service_lower == "steam" {
             self.depot_regex
                 .captures(&url)
@@ -262,15 +262,15 @@ impl HttpDetailedParser {
             None
         };
 
-        let tact_product = if service_lower == "blizzard" {
-            tact_products::extract_tact_product(&url)
+        let tact_product = if service_utils::is_blizzard_service(&service_lower) {
+            tact_products::extract_tact_product(&url, record.user_agent)
         } else {
             None
         };
 
         // Riot bundle URLs carry no product slug; the $host field is the only per-game
         // discriminator, exactly as the cachelog parser reads it from the quoted tail.
-        let cdn_host = if service_lower == "riot" {
+        let cdn_host = if service_utils::is_riot_service(&service_lower) {
             (record.host != "-" && !record.host.is_empty()).then(|| record.host.to_lowercase())
         } else {
             None
@@ -797,6 +797,29 @@ mod tests {
         assert_eq!(
             p.parse_line(&no_host, "riot").expect("riot line").cdn_host,
             None
+        );
+    }
+
+    #[test]
+    fn riotgames_uses_host_field_like_riot() {
+        let p = detailed_parser();
+        let line = detailed_line(
+            "1.1.1.1",
+            "GET",
+            "/channels/public/bundles/a.bundle",
+            "-",
+            200,
+            1,
+            "HIT",
+            "LOL.dyn.riotcdn.net",
+            "ua",
+        );
+        assert_eq!(
+            p.parse_line(&line, "riotgames")
+                .expect("riotgames line")
+                .cdn_host
+                .as_deref(),
+            Some("lol.dyn.riotcdn.net")
         );
     }
 

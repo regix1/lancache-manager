@@ -20,9 +20,14 @@ internal static class CacheRouteGuards
     /// revalidate again at execution time — this check is presentation, not the safety net. The
     /// refusal names its reason by key, so the page shows it in the reader's language.
     /// </summary>
-    internal static BadRequestObjectResult? DenyIfKeyDependentUnavailable(DatasourceCapabilityService capabilityService)
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing method name is retained.")]
+    internal static async Task<BadRequestObjectResult?> DenyIfKeyDependentUnavailable(
+        DatasourceCapabilityService capabilityService,
+        CancellationToken cancellationToken)
     {
-        var denial = capabilityService.CheckAllCanMapLogicalObjects();
+        // The check lists every datasource's sources on the log mount, which a stalled mount never answers.
+        var denial = await LogMount.AskAsync(
+            capabilityService.CheckAllCanMapLogicalObjects, capabilityService.EnabledLogPaths(), cancellationToken);
         return denial == null
             ? null
             : new BadRequestObjectResult(new ErrorResponse
@@ -37,14 +42,17 @@ internal static class CacheRouteGuards
     /// Returns a BadRequest result with the PUID/PGID error message if either directory is
     /// read-only, or null when both are writable. Logs a warning with the given context.
     /// </summary>
-    internal static BadRequestObjectResult? EnsureDirectoriesWritable(
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing method name is retained.")]
+    internal static async Task<BadRequestObjectResult?> EnsureDirectoriesWritable(
         IPathResolver pathResolver,
         ILogger logger,
         string operationDescription,
-        string logContext)
+        string logContext,
+        CancellationToken cancellationToken)
     {
         var cacheWritable = pathResolver.IsCacheWritable();
-        var logsWritable = pathResolver.IsLogsWritable();
+        // The probe writes into the log mount, which a stalled mount never answers.
+        var logsWritable = await LogMount.AskAsync(pathResolver.IsLogsWritable, pathResolver.GetLogsDirectory(), cancellationToken);
 
         if (cacheWritable && logsWritable)
             return null;

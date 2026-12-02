@@ -113,6 +113,17 @@ export const Tooltip: React.FC<TooltipProps> = ({
   const [hoverHeldByMenu, setHoverHeldByMenu] = useState(false);
   // Tab reached the trigger while a menu was open, so this box waits for the menu to close.
   const [focusHeldByMenu, setFocusHeldByMenu] = useState(false);
+  // The box came up from a tap on a touch layout. The browser follows a tap with mouse events from
+  // wherever its pointer last was, and the leave among them must not take the box away again: it
+  // stays until the next tap elsewhere, a scroll or Escape.
+  const openedByTapRef = useRef(false);
+
+  // However the box went away, the next one comes up by hover or a new tap, never by this tap.
+  useEffect(() => {
+    if (!show) {
+      openedByTapRef.current = false;
+    }
+  }, [show]);
 
   // Listen for tooltips setting changes
   useEffect(() => {
@@ -214,11 +225,14 @@ export const Tooltip: React.FC<TooltipProps> = ({
     };
   }, [show]);
 
-  // Default children with conditional cursor style
+  // The default icon opens on a tap on a phone, so its wrapper carries the 44px tap overlay,
+  // which an svg cannot draw itself.
   const defaultChildren = (
-    <Info
-      className={`w-5 h-5 text-themed-muted p-1.5 -m-1.5 ${tooltipsDisabled ? '' : 'cursor-help'}`}
-    />
+    <span className="pointer-target-44 inline-flex">
+      <Info
+        className={`w-5 h-5 text-themed-muted p-1.5 -m-1.5 ${tooltipsDisabled ? '' : 'cursor-help'}`}
+      />
+    </span>
   );
   const childContent = children ?? defaultChildren;
 
@@ -396,6 +410,8 @@ export const Tooltip: React.FC<TooltipProps> = ({
       showTimeoutRef.current = null;
     }
 
+    if (openedByTapRef.current) return;
+
     // Hide after a grace period rather than at once, so the pointer can travel the gap into the box.
     hideTimeoutRef.current = setTimeout(() => {
       setShow(false);
@@ -435,6 +451,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
                 setY(rect.top);
               }
             }
+            openedByTapRef.current = !show;
             setShow(!show);
           }
         }}

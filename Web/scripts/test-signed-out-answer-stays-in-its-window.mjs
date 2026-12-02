@@ -9,8 +9,8 @@ import { moduleUrl } from './transpile-module.mjs';
 /**
  * Two windows of one browser share one session cookie, and that session stays live. While the
  * database is down, the server cannot look the session up, so every request is treated as signed
- * out: the status read answers 200 signed out (`SessionAuthenticationHandler.cs:93-110` returns no
- * result, and `AuthController.cs:92` answers with the null session), and a hub negotiate gets a 401.
+ * out: the status read answers 200 signed out (`SessionAuthenticationHandler.HandleAuthenticateAsync` returns no
+ * result, and `AuthController.GetAuthStatus` answers with the null session), and a hub negotiate gets a 401.
  * Sockets that are already open stay open. When an API call in window A gets a 401 during that
  * outage, window A reads its status and is told it is signed out. Window B is still signed in on
  * the live session with its socket open, and it must stay that way: after the database is back,

@@ -19,7 +19,7 @@ interface EventFrameProps {
 
 /**
  * Bordered frame whose top edge is a filled label bar carrying the event name
- * and live tag. Bar and border are normal flow, so the frame tracks content
+ * and live tag (the tag's word says live, so the bar carries no dot). Bar and border are normal flow, so the frame tracks content
  * height and the label stays aligned at every viewport width.
  */
 const EventFrame: React.FC<EventFrameProps> = ({ children, color, label, allEvents }) => {
@@ -30,7 +30,6 @@ const EventFrame: React.FC<EventFrameProps> = ({ children, color, label, allEven
 
   const bar = (
     <div className="event-frame-bar">
-      <span className="event-frame-bar-dot event-frame-live-dot" />
       <span className="event-frame-bar-name">{label}</span>
       <span className="event-frame-bar-tag">{t('eventFrame.badge')}</span>
     </div>

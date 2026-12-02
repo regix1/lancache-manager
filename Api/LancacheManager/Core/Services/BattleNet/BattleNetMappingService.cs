@@ -64,14 +64,18 @@ public class BattleNetMappingService
         try
         {
             await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+            // The SQL form of BannerSource.NormalizeService's Blizzard test (`blizzard-eu`,
+            // `battlenet` and `battle.net` are Blizzard too).
             const string blizzardServicePattern = "%blizzard%";
+            const string battleServicePattern = "%battle%";
 
             // Summarize the candidates before loading them: the log pass calls this after every run,
             // and on a cache with no Blizzard traffic there is never anything to name. An active
             // download's end moves on every pass, so only inactive candidates contribute an end; the
             // final URL of a session that ended is still examined once.
             var candidates = await db.Downloads
-                .Where(d => EF.Functions.Like(d.Service, blizzardServicePattern)
+                .Where(d => (EF.Functions.Like(d.Service, blizzardServicePattern)
+                             || EF.Functions.Like(d.Service, battleServicePattern))
                             && d.GameName == null
                             && d.LastUrl != null)
                 .GroupBy(d => 1)
@@ -108,7 +112,8 @@ public class BattleNetMappingService
             }
 
             var unresolvedDownloads = await db.Downloads
-                .Where(d => EF.Functions.Like(d.Service, blizzardServicePattern)
+                .Where(d => (EF.Functions.Like(d.Service, blizzardServicePattern)
+                             || EF.Functions.Like(d.Service, battleServicePattern))
                             && d.GameName == null
                             && d.LastUrl != null)
                 .ToListAsync(ct);

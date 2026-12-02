@@ -120,7 +120,7 @@ const CalendarSettingsPopover: React.FC<CalendarSettingsPopoverProps> = ({
             }}
           >
             {/* Header */}
-            <div className="px-4 py-3 flex items-center justify-between bg-[var(--theme-bg-tertiary)] border-b border-[var(--theme-border-secondary)]">
+            <div className="px-4 py-3 flex items-center justify-between bg-[var(--theme-bg-tertiary)]">
               <div className="flex items-center gap-2">
                 <Settings className="w-4 h-4 text-[var(--theme-primary)]" />
                 <span className="text-sm font-semibold text-[var(--theme-text-primary)]">
@@ -143,8 +143,8 @@ const CalendarSettingsPopover: React.FC<CalendarSettingsPopoverProps> = ({
               </Button>
             </div>
 
-            {/* Settings — hairlines from .divided-list; row py-2.5 keeps gap without space-y */}
-            <div className="px-4 py-2 divided-list overflow-y-auto flex-1 min-h-0">
+            {/* Settings — each row's py-2.5 is the space between rows */}
+            <div className="px-4 py-2 overflow-y-auto flex-1 min-h-0">
               {/* Event Opacity */}
               <div className="flex items-start justify-between gap-3 py-2.5">
                 <div className="flex items-start gap-2.5 min-w-0">
@@ -327,7 +327,7 @@ const CalendarSettingsPopover: React.FC<CalendarSettingsPopoverProps> = ({
             </div>
 
             {/* Footer hint */}
-            <div className="px-4 py-2.5 text-[11px] bg-[var(--theme-bg-secondary)] text-[var(--theme-text-muted)] border-t border-[var(--theme-border-secondary)]">
+            <div className="px-4 py-2.5 text-[11px] bg-[var(--theme-bg-secondary)] text-[var(--theme-text-muted)]">
               {t('events.calendar.settings.autoSave')}
             </div>
           </div>,

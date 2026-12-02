@@ -36,11 +36,9 @@ public partial class XboxCatalogMappingService : ConfigurableScheduledService
     private readonly ISignalRNotificationService _notifications;
     private readonly IUnifiedOperationTracker _operationTracker;
 
-    private MappingOperationReporter? _currentMappingReporter;
-
     // Serializes the Xbox catalog-mapping producers: the scheduled tick, manual refresh, and a sign-in from its approval
-    // wait until its catalog is merged and named. Only the sign-in's banner pass runs outside it, so a refresh may run
-    // beside that pass.
+    // wait until its account is saved. The sign-in's title read, merge, naming and banner pass run outside it, so a
+    // refresh may run beside them; XboxMappingService's merge gate keeps the two merges apart.
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
 
     // Service-lifetime token: links the fire-and-forget on-authentication refresh to shutdown so a

@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
 using LancacheManager.Models;
 using LancacheManager.Core.Services;
@@ -6,6 +7,7 @@ using LancacheManager.Middleware;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Filters;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -27,6 +29,14 @@ public class UserPreferencesController : ControllerBase
     private readonly ISignalRNotificationService _notifications;
     private readonly SessionService _sessionService;
     private readonly StateService _stateService;
+
+    // Held across a preference store and the start of its push, here, on the session rate route and around a
+    // preferences reset's push, so a session's pushes start in the order its rows were stored; otherwise two
+    // saves together can leave a session's windows on the value the server no longer holds. The save never
+    // waits for the push to end.
+    internal static readonly SemaphoreSlim PreferencesWriteLock = new(1, 1);
+
+    internal Func<Task>? RateLockRead { get; init; }
 
     public UserPreferencesController(
         ILogger<UserPreferencesController> logger,
@@ -91,16 +101,24 @@ public class UserPreferencesController : ControllerBase
         // What the server stored is not always what arrived: the clock columns are settled against each
         // other and an unrecognized refresh rate is dropped. Sending the request body on would tell every
         // client the values were taken as written.
-        var stored = await _preferencesService.SavePreferencesAsync(
-            sessionId,
-            preferences,
-            preserveAdminFields: session.SessionType != SessionType.Admin,
-            guestRefreshRateLocked: session.SessionType == SessionType.Guest && _stateService.GetGuestRefreshRateLocked());
-        if (stored != null)
+        await PreferencesWriteLock.WaitAsync();
+        try
         {
-            RedactForBroadcast(stored);
-            await _notifications.NotifyAllAsync(SignalREvents.UserPreferencesUpdated, new { sessionId, preferences = stored });
-            return Ok(MessageResponse.Ok("Preferences saved successfully"));
+            var stored = await _preferencesService.SavePreferencesAsync(
+                sessionId,
+                preferences,
+                preserveAdminFields: session.SessionType != SessionType.Admin,
+                guestRefreshRateLocked: session.SessionType == SessionType.Guest && _stateService.GetGuestRefreshRateLocked());
+            if (stored != null)
+            {
+                RedactForBroadcast(stored);
+                PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.UserPreferencesUpdated, new { sessionId, preferences = stored }));
+                return Ok(MessageResponse.Ok("Preferences saved successfully"));
+            }
+        }
+        finally
+        {
+            PreferencesWriteLock.Release();
         }
 
         return StatusCode(500, new MessageResponse { Success = false, Message = "Error saving preferences" });
@@ -125,11 +143,15 @@ public class UserPreferencesController : ControllerBase
     /// Updates a single preference by key for the caller's own session.
     /// </summary>
     /// <remarks>
-    /// Only an admin may write admin-only keys.
+    /// Only an admin may write admin-only keys. <paramref name="saveId"/> is the saving window's id for
+    /// this write, copied into the push so that window can tell its own announcement from another writer's.
     /// </remarks>
     [HttpPatch("{key}")]
     [ProducesResponseType(typeof(MessageResponse), StatusCodes.Status200OK)]
-    public async Task<IActionResult> UpdatePreferenceAsync(string key, [FromBody] JsonElement value)
+    public async Task<IActionResult> UpdatePreferenceAsync(
+        string key,
+        [FromBody] JsonElement value,
+        [FromQuery, StringLength(64)] string? saveId = null)
     {
         var session = GetSession();
         if (session == null)
@@ -155,13 +177,41 @@ public class UserPreferencesController : ControllerBase
                 sessionId, session.SessionType == SessionType.Guest && _stateService.GetGuestRefreshRateLocked()))
             return Forbid();
 
-        var preferences = await _preferencesService.UpdatePreferenceAsync(sessionId, preferenceKey, value);
-
-        if (preferences != null)
+        if (RateLockRead is not null)
         {
-            RedactForBroadcast(preferences);
-            await _notifications.NotifyAllAsync(SignalREvents.UserPreferencesUpdated, new { sessionId, preferences });
-            return Ok(MessageResponse.Ok("Preference updated successfully"));
+            await RateLockRead();
+        }
+
+        // The check above answers the page; the write itself keeps a lock committed after it, and is
+        // refused the same way.
+        await PreferencesWriteLock.WaitAsync();
+        try
+        {
+            UserPreferencesDto? preferences;
+            try
+            {
+                preferences = await _preferencesService.UpdatePreferenceAsync(
+                    sessionId,
+                    preferenceKey,
+                    value,
+                    preserveAdminFields: session.SessionType != SessionType.Admin,
+                    guestRefreshRateLocked: session.SessionType == SessionType.Guest && _stateService.GetGuestRefreshRateLocked());
+            }
+            catch (ForbiddenException)
+            {
+                return Forbid();
+            }
+
+            if (preferences != null)
+            {
+                RedactForBroadcast(preferences);
+                PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.UserPreferencesUpdated, new { sessionId, preferences, saveId }));
+                return Ok(MessageResponse.Ok("Preference updated successfully"));
+            }
+        }
+        finally
+        {
+            PreferencesWriteLock.Release();
         }
 
         // A bad key was already rejected at the ParseFromString check above, and a missing session at the
@@ -190,13 +240,21 @@ public class UserPreferencesController : ControllerBase
 
         var sessionId = session.Id;
 
-        var preferences = await _preferencesService.UpdateClockPreferencesAsync(sessionId, clock);
-
-        if (preferences != null)
+        await PreferencesWriteLock.WaitAsync();
+        try
         {
-            RedactForBroadcast(preferences);
-            await _notifications.NotifyAllAsync(SignalREvents.UserPreferencesUpdated, new { sessionId, preferences });
-            return Ok(MessageResponse.Ok("Preference updated successfully"));
+            var preferences = await _preferencesService.UpdateClockPreferencesAsync(sessionId, clock);
+
+            if (preferences != null)
+            {
+                RedactForBroadcast(preferences);
+                PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.UserPreferencesUpdated, new { sessionId, preferences }));
+                return Ok(MessageResponse.Ok("Preference updated successfully"));
+            }
+        }
+        finally
+        {
+            PreferencesWriteLock.Release();
         }
 
         return StatusCode(500, new MessageResponse { Success = false, Message = "Error updating preference" });
@@ -251,15 +309,23 @@ public class UserPreferencesController : ControllerBase
         }
 
         // A user-role caller reaches only its own account's sessions, whose unset lock leaves the rate free.
-        var stored = await _preferencesService.SavePreferencesAsync(
-            sessionId,
-            preferences,
-            preserveAdminFields: GetSession()!.SessionType != SessionType.Admin);
-        if (stored != null)
+        await PreferencesWriteLock.WaitAsync();
+        try
         {
-            RedactForBroadcast(stored);
-            await _notifications.NotifyAllAsync(SignalREvents.UserPreferencesUpdated, new { sessionId, preferences = stored });
-            return Ok(MessageResponse.Ok("Preferences saved successfully"));
+            var stored = await _preferencesService.SavePreferencesAsync(
+                sessionId,
+                preferences,
+                preserveAdminFields: GetSession()!.SessionType != SessionType.Admin);
+            if (stored != null)
+            {
+                RedactForBroadcast(stored);
+                PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.UserPreferencesUpdated, new { sessionId, preferences = stored }));
+                return Ok(MessageResponse.Ok("Preferences saved successfully"));
+            }
+        }
+        finally
+        {
+            PreferencesWriteLock.Release();
         }
 
         // The save finds no session when it was removed between the caller's read and this write.

@@ -2,16 +2,16 @@
 
 The app exposes Prometheus metrics on `/metrics`. Scrape them, build dashboards in Grafana or any Prometheus-compatible stack, alert on cache hit ratio - whatever you need. The metrics URL and refresh settings also surface in **Management → Integrations**.
 
-!!! note "Prefill traffic follows the prefill traffic rules, the same as on the dashboard"
+!!! note "Prefill traffic follows the Prefill traffic setting, the same as on the dashboard"
 
     The prefill daemon downloads through the cache like any other client. `/metrics` and the dashboard handle its traffic the same way, and the two agree:
 
-    | Prefill traffic rule | Prefill runs on `/metrics` |
+    | Prefill traffic setting | Prefill runs on `/metrics` |
     |---|---|
-    | None matches the run | Counted in every series. A prefill run is nearly all MISS bytes, so it pulls every hit-ratio series down for a while. |
-    | One matches the run, in either mode | Left out of every download series except `lancache_cache_miss_bytes_total` and the cache growth series, which still count them, since a prefill still fills the cache. |
+    | **Count** | Counted in every series. A prefill run is nearly all MISS bytes, so it pulls every hit-ratio series down for a while. |
+    | **Stats only** or **Hidden** | Left out of every download series except `lancache_cache_miss_bytes_total` and the cache growth series, which still count them, since a prefill still fills the cache. |
 
-    The rules are set in the **Prefill traffic** pane and in each client's pane on **Management → Clients**. When a run's address is shared with other devices (Docker Desktop, or a cache on another machine), another device downloading the same service during a prefill is counted as prefill too. [Prefill traffic rules](troubleshooting.md#prefill-traffic-rules) lists the rule fields, which runs are marked and when they cannot be marked.
+    The setting is in the **Prefill traffic** pane on **Management → Clients**. When a run's address is shared with other devices (Docker Desktop, or a cache on another machine), another device downloading the same service during a prefill is counted as prefill too. [Prefill traffic](troubleshooting.md#prefill-traffic-rules) lists the choices, which runs are marked and when they cannot be marked.
 
 !!! warning "Client rules now apply to `/metrics`"
 
@@ -19,7 +19,7 @@ The app exposes Prometheus metrics on `/metrics`. Scrape them, build dashboards 
 
     If you have any client set to one of those modes, those series drop on the release carrying this change. Your history is not rewritten, but every value from that point on is lower than the equivalent value before it. Re-check any `rate()` panel or alert threshold you tuned against the old numbers.
 
-    To keep prefill traffic out of Prometheus, add a rule in the **Prefill traffic** pane, or a rule from **Add prefill rule** in the client's pane, instead of changing its **All traffic** row. An all-traffic rule also takes the client out of `lancache_cache_miss_bytes_total`.
+    To keep prefill traffic out of Prometheus, pick **Stats only** or **Hidden** in the **Prefill traffic** pane instead of changing the client's **All traffic** row. An all-traffic rule also takes the client out of `lancache_cache_miss_bytes_total`.
 
 ### Available metrics
 

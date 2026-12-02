@@ -22,6 +22,16 @@
   min-width: 0;
 }
 
+/* A .cluster of removable chips that wraps onto more lines. On a phone each remove button's 44px
+   pointer target (.pointer-target-44) reaches 8px past its 28px chip, so the lines sit 16px apart
+   and no target lies over the remove button of the chip above. Compounded with .cluster so it
+   outranks that class's gap whatever order the stylesheets load in. */
+@media (max-width: 639.98px) {
+  .cluster.ip-chip-list {
+    row-gap: 1rem;
+  }
+}
+
 /* A word of context after the address, quieter than it and never squeezed out by it, so the
    chip still reads correctly when the address itself has been truncated. */
 .ip-chip__note {
@@ -84,9 +94,15 @@
   color: inherit;
   opacity: 0.7;
   cursor: pointer;
+  /* A clear outline at rest, so the focus ring (.focus-ring) fades in rather than appearing. */
+  outline: 2px solid transparent;
+  outline-offset: 2px;
   transition:
     background-color 0.15s ease,
-    opacity 0.15s ease;
+    color 0.15s ease,
+    opacity 0.15s ease,
+    outline-color 0.15s ease,
+    transform 0.12s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 @media (hover: hover) {
@@ -96,11 +112,24 @@
   }
 }
 
+/* The house press (.button-press): the x gives under the pointer and springs back on release. */
 .ip-chip__remove:active:not(:disabled) {
   opacity: 0.85;
+  transform: scale(0.95);
 }
 
 .ip-chip__remove:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ip-chip,
+  .ip-chip__remove {
+    transition: none;
+  }
+
+  .ip-chip__remove:active:not(:disabled) {
+    transform: none;
+  }
 }

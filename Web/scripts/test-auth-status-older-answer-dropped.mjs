@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { turn } from './component-hooks.mjs';
+import { hookStore, turn } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
 import { compileToUrl, make, moduleUrl } from './transpile-module.mjs';
 
@@ -133,43 +133,7 @@ const mountAuth = async (browser) => {
     }
   };
 
-  const slots = [];
-  let cursor = 0;
-  let effects = [];
-  const hooks = {
-    useState: (initial) => {
-      const index = cursor++;
-      const slot = (slots[index] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => {
-      const index = cursor++;
-      return (slots[index] ??= { current: initial });
-    },
-    useMemo: (build) => {
-      cursor++;
-      return build();
-    },
-    useCallback: (callback) => {
-      cursor++;
-      return callback;
-    },
-    useEffect: (effect) => {
-      cursor++;
-      effects.push(effect);
-    },
-    useLayoutEffect: (effect) => {
-      cursor++;
-      effects.push(effect);
-    }
-  };
+  const { hooks, draw } = hookStore();
   const AuthState = make(AUTH_CONTEXT, 'AuthProvider', {
     ...withStubs(AUTH_CONTEXT, {}),
     React: { ...React, ...hooks },
@@ -192,14 +156,9 @@ const mountAuth = async (browser) => {
   });
 
   /** What the provider hands the app now. */
-  const auth = () => {
-    cursor = 0;
-    effects = [];
-    return AuthState({ children: null }).props.value;
-  };
+  const auth = () => draw(() => AuthState({ children: null })).props.value;
 
   auth();
-  effects.forEach((effect) => effect());
   await settle();
   browser.answerStatus(browser.take('/api/auth/status'));
   await settle();

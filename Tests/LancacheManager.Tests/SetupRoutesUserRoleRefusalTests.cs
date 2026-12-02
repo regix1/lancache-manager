@@ -12,7 +12,7 @@ namespace LancacheManager.Tests;
 /// one the handler turns down on its input once its caller check lets it through, so a request that
 /// gets past that check changes no database role and writes no file.
 /// </summary>
-// The host boots the app on the suite's shared database and shared session (SessionService.cs:45).
+// The host boots the app on the suite's shared database and shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class SetupRoutesUserRoleRefusalTests
 {
@@ -50,7 +50,7 @@ public sealed class SetupRoutesUserRoleRefusalTests
 
     /// <summary>
     /// The password sign-in the user-role tests already use, private to
-    /// InstallSettingsUserRoleRefusalTests.cs:92, run through reflection rather than copied.
+    /// InstallSettingsUserRoleRefusalTests.SignInAsync, run through reflection rather than copied.
     /// </summary>
     private static Task<HttpClient> SignInAsync(EndpointAuthorizationHost host, (string Username, string Password) account)
         => (Task<HttpClient>)typeof(InstallSettingsUserRoleRefusalTests)

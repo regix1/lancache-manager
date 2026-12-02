@@ -38,7 +38,7 @@ const ClientListItem: React.FC<ClientListItemProps> = ({ client }) => {
   // row's own address rides alongside it and the rows stay tellable apart without hovering.
   const showMemberIp = isSeparatedMemberRow(client);
 
-  // The dashed underline is the affordance for "this label stands in for the address", so it
+  // The help cursor is the affordance for "this label stands in for the address", so it
   // appears only when a nickname is displayed instead of the raw IP. Grouped rows always carry
   // the group's nickname as displayName, so this one check covers them too.
   const hasNicknameLabel = !!client.displayName;
@@ -63,13 +63,7 @@ const ClientListItem: React.FC<ClientListItemProps> = ({ client }) => {
         {client.isGrouped && <Users className="w-4 h-4 text-themed-muted flex-shrink-0" />}
         {/* min-w-0 on the trigger keeps the wrapper shrinkable so the label still ellipsizes */}
         <Tooltip content={identityTooltipContent} className="inline-flex min-w-0">
-          <span
-            className={
-              hasNicknameLabel
-                ? 'cursor-help border-b border-dashed border-themed-muted truncate'
-                : 'truncate'
-            }
-          >
+          <span className={hasNicknameLabel ? 'cursor-help truncate' : 'truncate'}>
             {displayLabel}
           </span>
         </Tooltip>
@@ -205,7 +199,7 @@ const ClientsTab: React.FC = () => {
   }, [clientStats, sortBy, sortDirection]);
 
   return (
-    <div className="space-y-6 animate-fadeIn">
+    <div className="space-y-6">
       <Card>
         <div className="mgmt-toolbar mb-4">
           <h3 className="text-lg font-semibold flex items-center gap-2 text-themed-primary">
@@ -245,7 +239,7 @@ const ClientsTab: React.FC = () => {
         )}
 
         {loading ? (
-          <div className="well-surface clients-well divided-list" aria-hidden="true">
+          <div className="well-surface clients-well" aria-hidden="true">
             {Array.from({ length: 8 }, (_, i) => (
               <div key={i} className="clients-grid">
                 <div className="clients-cell clients-cell--client">
@@ -273,7 +267,7 @@ const ClientsTab: React.FC = () => {
             ))}
           </div>
         ) : sortedClients.length > 0 ? (
-          <div className="well-surface clients-well divided-list">
+          <div className="well-surface clients-well">
             <div className="clients-grid clients-grid--header">
               <div className="clients-cell clients-cell--client">{t('clients.table.client')}</div>
               <div className="clients-cell clients-cell--num">

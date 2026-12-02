@@ -18,6 +18,12 @@ export function glideScroll(owner: HTMLElement, to: number, onDone?: () => void)
   }
   const startedAt = performance.now();
   const advance = (now: number): void => {
+    // Reduced motion turned on mid-glide ends it where it was going, as it would have at the start.
+    if (prefersReducedMotion()) {
+      owner.scrollTop = to;
+      onDone?.();
+      return;
+    }
     // A frame's timestamp can precede startedAt.
     const elapsed = Math.min(1, Math.max(0, (now - startedAt) / GLIDE_MS));
     owner.scrollTop = from + (to - from) * (1 - (1 - elapsed) ** 3);

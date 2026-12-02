@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { hookStore, turn } from './component-hooks.mjs';
+import { eventHub, hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, inert } from './component-tree.mjs';
-import { compileToUrl, compileTree, moduleUrl, ordersOf } from './transpile-module.mjs';
+import {
+  DEFAULT_PREFERENCES,
+  PREFILL_SERVICES,
+  mountSessionPreferencesPane
+} from './session-preferences-pane.mjs';
+import { ordersOf } from './transpile-module.mjs';
 
 /**
  * The rows of a session's "Preferences for this session" pane save together with one Save button,
@@ -18,7 +23,6 @@ import { compileToUrl, compileTree, moduleUrl, ordersOf } from './transpile-modu
  * `test-saving-controls-show-the-click.mjs` and `test-user-role-hides-install-controls.mjs`.
  */
 
-const PANE = 'src/components/features/user/SessionPreferences.tsx';
 const PREFERENCES_SECTION = 'user.panes.sections.prefs';
 const PREFILL_SECTION = 'activeSessions.prefill.title';
 const SHARP_CORNERS = 'user.guest.preferences.sharpCorners.label';
@@ -31,19 +35,6 @@ const RATES = {
   RELAXED: 30000,
   SLOW: 60000
 };
-
-const { DEFAULT_PREFERENCES } = await import(await compileToUrl('../src/types/userPreferences.ts'));
-const { PREFILL_SERVICES, prefillServiceRecord } = await import(
-  await compileTree(
-    '../src/components/features/prefill/hooks/prefillServiceConfig.ts',
-    Object.fromEntries(
-      ['SteamIcon', 'EpicIcon', 'BlizzardIcon', 'RiotIcon', 'XboxIcon'].map((name) => [
-        `@components/ui/${name}`,
-        moduleUrl(`export const ${name} = () => null;`)
-      ])
-    )
-  )
-);
 
 /** A stored preferences row as the server sends it, with every admin-only column empty. */
 const storedRow = (changes = {}) => ({
@@ -66,22 +57,6 @@ const textOf = (node) =>
         ? textOf(node.props.children)
         : '';
 
-/** A SignalR hub that keeps every handler and hands an event to all of them. */
-const handlerHub = () => {
-  const handlers = new Map();
-  return {
-    on: (name, handler) => {
-      if (!handlers.has(name)) handlers.set(name, new Set());
-      handlers.get(name).add(handler);
-    },
-    off: (name, handler) => handlers.get(name)?.delete(handler),
-    deliver: (name, event) => {
-      for (const handler of handlers.get(name) ?? []) handler(event);
-    },
-    isConnected: true
-  };
-};
-
 const shippedFetch = globalThis.fetch;
 const shippedWindow = globalThis.window;
 test.afterEach(() => {
@@ -94,8 +69,6 @@ test.afterEach(() => {
  * write stays open until the test releases it, and a released write is what the server stores.
  */
 const mountPane = async (session, row) => {
-  const { hooks, draw } = hookStore();
-  const hub = handlerHub();
   const server = { stored: storedRow(row) };
   const writes = [];
   const held = (name, args, store) =>
@@ -129,60 +102,19 @@ const mountPane = async (session, row) => {
         key in target ? target[key] : (...args) => held(String(key), args, () => undefined)
     }
   );
-  // The guest's thread defaults are read with fetch; they never answer, so the rows show no default.
-  globalThis.fetch = () => new Promise(() => undefined);
-  const ToggleSwitch = inert('ToggleSwitch');
-  const Button = inert('Button');
-  const PaneSection = inert('PaneSection');
-  const PaneSettingRow = inert('PaneSettingRow');
-  const SaveBar = inert('SaveBar');
-  const LoadingSpinner = inert('LoadingSpinner');
-  const { Root: Pane } = await featureTree(PANE, 'SessionPreferences', {
-    React: { ...React, ...hooks },
-    ...hooks,
-    useTranslation: () => ({ t: (key) => key }),
-    useSignalR: () => hub,
-    useAuth: () => ({ sessionType: 'admin' }),
-    useRefreshRate: () => ({ systemRate: 'STANDARD' }),
-    useReconnectRefetch: () => undefined,
-    useErrorHandler: () => ({ notifyError: () => undefined }),
-    useDefaultGuestPreferences: () => ({ prefs: { allowedTimeFormats: [] } }),
-    getErrorMessage: (error) => error.message,
-    assertOk: async () => undefined,
-    isAccountHolder: (sessionType) => sessionType === 'admin' || sessionType === 'user',
-    ApiService: api,
-    // The pane is another session's, so the viewer's own theme store is never reached.
-    themeService: {},
-    DEFAULT_PREFERENCES,
-    PREFILL_SERVICES,
-    prefillServiceRecord,
+  // The guest's thread defaults are read with fetch, which the mount holds forever, so the rows
+  // show no default.
+  const {
+    view,
+    settle,
+    hub,
     ToggleSwitch,
     Button,
     PaneSection,
     PaneSettingRow,
     SaveBar,
     LoadingSpinner
-  });
-  const props = {
-    session,
-    availableThemes: [{ id: 'dark-default', name: 'Dark' }],
-    defaultGuestTheme: 'dark-default',
-    defaultGuestRefreshRate: 'STANDARD',
-    guestDefaultsLoaded: true,
-    guestThreadDefaults: {
-      values: prefillServiceRecord(() => null),
-      error: null,
-      retrying: false,
-      retry: async () => undefined
-    }
-  };
-  const view = () => draw(() => Pane(props));
-  const settle = async () => {
-    for (let step = 0; step < 10; step += 1) {
-      await turn();
-      view();
-    }
-  };
+  } = await mountSessionPreferencesPane({ session, viewer: 'admin', api });
   const section = (tree, title) =>
     elementsIn(tree).filter(
       (element) => element.type === PaneSection && element.props.title === title
@@ -330,7 +262,7 @@ test("a session's preference rows wait for one Save, keep a pushed change, and o
  * The shipped refresh-rate provider for one signed-in role, fed the session preferences given.
  * Settings reads answer at once; a pick's save stays open until the test answers it.
  */
-const mountRefreshRates = async (auth, currentPreferences, hub = handlerHub()) => {
+const mountRefreshRates = async (auth, currentPreferences, hub = eventHub()) => {
   const { hooks, draw } = hookStore();
   const ContextValue = inert('ContextValue');
   const requests = [];
@@ -442,7 +374,7 @@ test("an account session's pane offers the guest's rows, and the account's windo
  * refresh-rate provider reads, both on one hub.
  */
 const mountGuestWindow = async (stored) => {
-  const hub = handlerHub();
+  const hub = eventHub();
   const { hooks, draw } = hookStore();
   const PreferencesValue = inert('PreferencesValue');
   const requests = [];

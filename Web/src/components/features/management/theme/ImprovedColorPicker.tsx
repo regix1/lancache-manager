@@ -8,7 +8,12 @@ import { Tooltip } from '@components/ui/Tooltip';
 import { Slider } from '@components/ui/Slider';
 import Badge from '@components/ui/Badge';
 import { Button } from '@components/ui/Button';
-import { useAnchoredPanel, type PanelPlacement, type PanelSpace } from '@hooks/useAnchoredPanel';
+import {
+  placeBelowAnchor,
+  useAnchoredPanel,
+  type PanelPlacement,
+  type PanelSpace
+} from '@hooks/useAnchoredPanel';
 import { clampToViewport, MENU_GUTTER_PX } from '@utils/viewportClamp';
 import { hexToRgba, readColorChannels } from '@services/themeSchema';
 import '@/styles/features/theme-editor-form.css';
@@ -91,28 +96,38 @@ export const ImprovedColorPicker: React.FC<ImprovedColorPickerProps> = ({
 
   /**
    * The picker sits BESIDE its swatch rather than under it, so the shared below/above
-   * placement does not apply. It prefers the right, falls back to the left, and clamps
-   * on both axes: a swatch low in a long theme form used to hang the picker off the
-   * bottom of the screen, because only the horizontal edge was ever pulled back.
+   * placement applies only when neither side has room. It prefers the right, falls back
+   * to the left, and is kept on screen on both axes: a swatch low in a long theme form
+   * used to hang the picker off the bottom of the screen, because only the horizontal
+   * edge was ever pulled back.
    */
   const place = useCallback((space: PanelSpace): PanelPlacement => {
     const { anchor, panelWidth, panelHeight, viewportWidth, viewportHeight, gutter } = space;
     const pickerWidth = panelWidth || PICKER_WIDTH_PX;
     const spaceOnRight = viewportWidth - anchor.right;
 
-    // Prefer the right of the swatch, fall back to its left. Neither side is
-    // guaranteed to fit on a narrow screen, where a swatch close to the left edge
-    // leaves less than the picker's width beside it, so the chosen edge is then
-    // pulled back onto the screen.
-    const desiredLeft =
-      spaceOnRight > pickerWidth + RIGHT_SIDE_MARGIN_PX
-        ? anchor.right + SWATCH_GAP_PX
-        : anchor.left - pickerWidth - SWATCH_GAP_PX;
+    // Prefer the right of the swatch, fall back to its left.
+    const fitsRight = spaceOnRight > pickerWidth + RIGHT_SIDE_MARGIN_PX;
+    const leftOfSwatch = anchor.left - pickerWidth - SWATCH_GAP_PX;
+    // Room on neither side: pulling the picker back onto the screen would lay it over its own
+    // swatch, so it opens below or above the swatch instead, cut to the room there.
+    if (!fitsRight && leftOfSwatch < gutter) {
+      return placeBelowAnchor(space, 'left', SWATCH_GAP_PX);
+    }
 
+    // Beside the swatch the whole viewport height is its room: a taller picker is cut to it
+    // and scrolls rather than hanging past the edge.
+    const room = Math.max(0, Math.floor(viewportHeight - 2 * gutter));
     return {
-      left: clampToViewport(desiredLeft, pickerWidth, viewportWidth, gutter),
-      top: clampToViewport(anchor.top, panelHeight, viewportHeight, gutter),
-      openUpward: false
+      left: clampToViewport(
+        fitsRight ? anchor.right + SWATCH_GAP_PX : leftOfSwatch,
+        pickerWidth,
+        viewportWidth,
+        gutter
+      ),
+      top: clampToViewport(anchor.top, Math.min(panelHeight, room), viewportHeight, gutter),
+      openUpward: false,
+      availableHeight: panelHeight > 0 && panelHeight >= room ? room : undefined
     };
   }, []);
 
@@ -242,7 +257,11 @@ export const ImprovedColorPicker: React.FC<ImprovedColorPickerProps> = ({
                 style={{
                   left: position.left,
                   top: position.top,
-                  pointerEvents: closing ? 'none' : undefined
+                  pointerEvents: closing ? 'none' : undefined,
+                  // Cut to its room: the whole picker scrolls rather than running off screen.
+                  ...(position.availableHeight !== undefined
+                    ? { maxHeight: position.availableHeight, overflowY: 'auto' as const }
+                    : {})
                 }}
               >
                 <div className="flex items-center justify-between mb-2">

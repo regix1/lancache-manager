@@ -170,7 +170,7 @@
     background-color: var(--theme-bg-surface);
   }
 
-  .btn-field-surface:not(.is-open):not(:disabled):hover {
+  .btn-field-surface:not(.is-open):not(:disabled):not([aria-disabled='true']):hover {
     background-color: var(--theme-bg-surface-hover);
   }
 

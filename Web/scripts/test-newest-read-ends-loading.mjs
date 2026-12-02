@@ -48,6 +48,7 @@ const startTwoProgressReads = () => {
       if (loading === false) written.loadingLowered += 1;
     },
     progressRequestRef: { current: 0 },
+    writesSinceReadRef: { current: null },
     console
   });
   const older = fetchProgress();

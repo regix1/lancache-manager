@@ -141,7 +141,7 @@ function CacheEntityList<TItem>({
             />
           )}
 
-          <div className="mgmt-list divided-list">
+          <div className="mgmt-list">
             {paginatedItems.map((item) => {
               const itemId = getItemKey(item);
               return (

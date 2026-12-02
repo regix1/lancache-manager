@@ -7,10 +7,11 @@ namespace LancacheManager.Tests;
 
 /// <summary>
 /// The corrupted-chunk removals (one service, and every service of a scan) and the unmapped-file
-/// removal each keep the saved Cache Size scan. The unmapped-file removal deletes some cache files, so
-/// the dashboard card shows the scan marked outdated until the next scan; the corruption runs here end
-/// before they delete any file, so the card shows it unmarked. The removals run on the fixtures their own contract
-/// tests use: RemovalRun in CorruptionRemovalContractTests.cs and Run in UnmappedFileRemovalTests.cs.
+/// removal each keep the saved Cache Size scan and mark it outdated when they start, so the dashboard card
+/// shows the scan marked outdated until the next scan, whatever count of deleted files the removal reports:
+/// the corruption runs here end before they delete any file, and the unmapped-file removal deletes some. The
+/// removals run on the fixtures their own contract tests use: RemovalRun in CorruptionRemovalContractTests.cs
+/// and Run in UnmappedFileRemovalTests.cs.
 /// </summary>
 public sealed class CorruptedAndUnmappedRemovalCacheScanTests
 {
@@ -22,7 +23,7 @@ public sealed class CorruptedAndUnmappedRemovalCacheScanTests
     }
 
     [Fact]
-    public async Task ACorruptedChunkOrUnmappedFileRemovalMarksTheScanOnlyWhenItDeletedFilesAsync()
+    public async Task ACorruptedChunkOrUnmappedFileRemovalMarksTheScanWhateverItsCountSaysAsync()
     {
         var wrong = new List<string>();
         foreach (var removal in Enum.GetValues<CleanupRemoval>())
@@ -37,9 +38,9 @@ public sealed class CorruptedAndUnmappedRemovalCacheScanTests
             else if (removal != CleanupRemoval.UnmappedFiles)
             {
                 // The corruption run is ended as soon as it starts, before its program deletes any file.
-                if (!card!.HasCacheScan || card.ScanStale)
-                    wrong.Add($"{removal}: after a removal that ended before deleting any file the card showed scan "
-                        + $"{card.HasCacheScan}, outdated {card.ScanStale}, instead of the last scan's figure unmarked");
+                if (!card!.HasCacheScan || !card.ScanStale)
+                    wrong.Add($"{removal}: after a removal that started and ended before deleting any file the card showed scan "
+                        + $"{card.HasCacheScan}, outdated {card.ScanStale}, instead of the last scan's figure marked outdated, since it started");
             }
             else if (!card!.HasCacheScan || !card.ScanStale)
             {

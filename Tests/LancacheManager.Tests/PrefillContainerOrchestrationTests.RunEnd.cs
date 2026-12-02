@@ -21,7 +21,7 @@ public sealed partial class PrefillContainerOrchestrationTests
 {
     /// <summary>
     /// A cancel whose request is aborted while the daemon has not answered is the caller leaving, not a lost
-    /// connection: the session stays ready for the next Start, and the next recovery pass sends the cancel again.
+    /// connection: the cancel still reaches the daemon and the session stays ready for the next Start.
     /// </summary>
     [Fact]
     public async Task ACancelWhoseCallerLeavesKeepsTheSessionReady()
@@ -34,8 +34,13 @@ public sealed partial class PrefillContainerOrchestrationTests
         using var caller = new CancellationTokenSource();
         client.AbortCancelFor = caller;
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+        var thrown = await Record.ExceptionAsync(
             () => fixture.Daemon.CancelPrefillRunAsync(fixture.Session.Id, run.PrefillRunId, true, caller.Token));
+
+        Assert.True(caller.IsCancellationRequested, "the caller never left during the send, so this case proves nothing");
+        // The cancel reached the daemon on this send; only the caller's own wait for the run's next state ended.
+        Assert.True(thrown is null or OperationCanceledException, $"the cancel failed with {thrown}");
+        Assert.Equal([run.PrefillRunId], client.Canceled);
 
         Assert.False(fixture.Session.Recovering);
         Assert.False(run.Recovering);
@@ -314,7 +319,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task ClearLogins_WhileARunNeverEnds_RemovesTheContainerAndItsLogin()
     {
-        var database = new PooledDbFactory(new DbContextOptionsBuilder<AppDbContext>()
+        var database = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"prefill_orchestration_{Guid.NewGuid():N}")
             .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning))
             .Options);
@@ -345,10 +350,10 @@ public sealed partial class PrefillContainerOrchestrationTests
     }
 
     private async Task<(TestSteamDaemon Daemon, DaemonSession Session, DaemonRun Run, RecordingContainerGateway Gateway,
-        PooledDbFactory Database, RecordingNotificationProxy Recorder)> StoppableSessionWithARunAsync()
+        TestDbContextFactory Database, RecordingNotificationProxy Recorder)> StoppableSessionWithARunAsync()
     {
         // Ending a run saves it inside a transaction, which the in-memory store only warns about.
-        var database = new PooledDbFactory(new DbContextOptionsBuilder<AppDbContext>()
+        var database = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"prefill_orchestration_{Guid.NewGuid():N}")
             .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning))
             .Options);
@@ -403,7 +408,9 @@ internal class CallerAbortRunClient : RunClient
         {
             AbortCancelFor = null;
             caller.Cancel();
-            return Task.FromCanceled<DaemonRunSnapshot>(caller.Token);
+            // The send ends with the caller only when it was handed the caller's token.
+            if (args?[2] is CancellationToken sent && sent.IsCancellationRequested)
+                return Task.FromCanceled<DaemonRunSnapshot>(sent);
         }
         return base.Invoke(targetMethod, args);
     }

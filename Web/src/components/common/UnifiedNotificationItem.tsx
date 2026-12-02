@@ -13,6 +13,7 @@ import {
   isTerminalNotificationStatus
 } from '@contexts/notifications/notificationStatus';
 import { NOTIFICATION_TITLE_KEYS } from '@contexts/notifications/notificationTitleKeys';
+import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { CANCEL_CONFIG_BY_TYPE, getNotificationVariant, willForceStop } from './notificationCancel';
 import './UnifiedNotificationItem.css';
 
@@ -361,7 +362,7 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
         <span className="background-task-control-row__name text-themed-primary">
           {titleKey && t(titleKey)}
           {notification.details?.service && (
-            <span className="capitalize"> · {notification.details.service}</span>
+            <span> · {formatServiceLabel(notification.details.service)}</span>
           )}
           {notification.details?.gameName && <> · {notification.details.gameName}</>}
         </span>
@@ -386,7 +387,7 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
             size="sm"
             className="background-task-control-row__cancel text-themed-secondary delete-hover"
             loading={notification.details?.cancelPending}
-            disabled={notification.details?.cancelRequested && !canForceStop}
+            aria-disabled={(notification.details?.cancelRequested && !canForceStop) || undefined}
             aria-busy={notification.details?.cancelPending === true}
             aria-label={t(
               canForceStop
@@ -515,8 +516,11 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
               position="left"
             >
               <button
-                onClick={() => onCancel(notification)}
-                disabled={notification.details?.cancelPending}
+                onClick={() => {
+                  if (notification.details?.cancelPending) return;
+                  onCancel(notification);
+                }}
+                aria-disabled={notification.details?.cancelPending || undefined}
                 className="flex h-11 w-11 min-h-11 min-w-11 items-center justify-center rounded transition-colors hover:bg-themed-hover motion-reduce:transition-none"
                 aria-label={
                   willForceStop(notification)
@@ -536,7 +540,7 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
           <Button
             size="sm"
             className="pointer-target-44"
-            disabled={retryPending}
+            loading={retryPending}
             onClick={() => {
               setRetryPending(true);
               void onRetryRepair(notification).then((accepted) => setRetryPending(accepted));

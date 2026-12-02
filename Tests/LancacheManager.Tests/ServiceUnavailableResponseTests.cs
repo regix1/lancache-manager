@@ -111,7 +111,7 @@ public class ServiceUnavailableResponseTests
         var dbOptions = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"service_unavailable_{Guid.NewGuid():N}")
             .Options;
-        var dbFactory = new InMemoryDbContextFactory(dbOptions);
+        var dbFactory = new TestDbContextFactory(dbOptions);
 
         return new SteamDaemonService(
             NullLogger<SteamDaemonService>.Instance,
@@ -154,21 +154,6 @@ public class ServiceUnavailableResponseTests
 
     /// <summary>The parts of the middleware's reply this file asserts on.</summary>
     private sealed record ErrorResponse(int StatusCode, string Error, string? StageKey);
-
-    private sealed class InMemoryDbContextFactory : IDbContextFactory<AppDbContext>
-    {
-        private readonly DbContextOptions<AppDbContext> _options;
-
-        public InMemoryDbContextFactory(DbContextOptions<AppDbContext> options)
-        {
-            _options = options;
-        }
-
-        public AppDbContext CreateDbContext() => new AppDbContext(_options);
-
-        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(new AppDbContext(_options));
-    }
 
     private sealed class StaticOptionsMonitor<T> : IOptionsMonitor<T>
     {

@@ -109,7 +109,7 @@ test('a deleted event does not come back from a late answer', async () => {
   labels.unmount();
 });
 
-test('a clear-all drops the late answer and does not refetch', async () => {
+test('a clear-all drops the late answer and reads the labels again', async () => {
   const labels = mountLabels();
   labels.value().fetchAssociations([1]);
   labels.requests[0].resolve(answer(1, 5));
@@ -122,16 +122,66 @@ test('a clear-all drops the late answer and does not refetch', async () => {
   const held = labels.requests.at(-1);
   labels.handlers.get('EventsCleared')();
   labels.value().fetchAssociations([1]);
-  if (labels.requests.length > requestsBefore + 1) {
-    labels.requests.at(-1).resolve(answer(1, 5));
-    await turn();
-  }
+  assert.equal(
+    labels.requests.length,
+    requestsBefore + 2,
+    'the clear did not ask for labels again'
+  );
+  labels.requests.at(-1).resolve({ 1: { events: [] } });
+  await turn();
   held.resolve(answer(2, 5));
   await turn();
 
   assert.deepEqual(labels.eventsOn(1), []);
   assert.deepEqual(labels.eventsOn(2), []);
-  assert.equal(labels.value().refreshVersion, versionBefore, 'the clear started a refetch');
-  assert.equal(labels.requests.length, requestsBefore + 1, 'the clear asked for labels again');
+  assert.equal(
+    labels.value().refreshVersion,
+    versionBefore + 1,
+    'the views are not told to refetch'
+  );
+  labels.unmount();
+});
+
+/**
+ * A reset deletes the events, keeps deleting its other tables, commits, and only then sends
+ * `EventsCleared`. An event created in that window is kept by the server and its `EventCreated`
+ * reaches the page first, so the rows must end on the server's labels, keeping the drawn ones until
+ * the new answer replaces them.
+ */
+test('an event created while a reset runs keeps its label on the download rows', async () => {
+  const labels = mountLabels();
+  labels.value().fetchAssociations([1]);
+  labels.requests[0].resolve(answer(1, 7));
+  await turn();
+  assert.deepEqual(labels.eventsOn(1), [7], 'the row drew its label first');
+
+  // The read after the create still sees the event the uncommitted delete removes.
+  labels.handlers.get('EventCreated')(label(8));
+  labels.value().fetchAssociations([1]);
+  labels.requests.at(-1).resolve({ 1: { events: [label(7), label(8)] } });
+  await turn();
+
+  const requestsBefore = labels.requests.length;
+  labels.handlers.get('EventsCleared')();
+  await turn();
+  assert.deepEqual(
+    labels.eventsOn(1),
+    [7, 8],
+    'the clear wiped the labels before the read that replaces them answered'
+  );
+
+  labels.value().fetchAssociations([1]);
+  assert.equal(
+    labels.requests.length,
+    requestsBefore + 1,
+    'the row did not read its labels again after the clear'
+  );
+  labels.requests.at(-1).resolve(answer(1, 8));
+  await turn();
+  assert.deepEqual(
+    labels.eventsOn(1),
+    [8],
+    'the label of an event created during the reset is missing until a reload'
+  );
   labels.unmount();
 });

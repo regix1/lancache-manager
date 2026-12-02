@@ -692,7 +692,7 @@ public class ConfigurableScheduledServiceManualRunTests
         }
     }
 
-    private sealed class GatedConfigurableProbeService : ConfigurableScheduledService
+    internal sealed class GatedConfigurableProbeService : ConfigurableScheduledService
     {
         private readonly TaskCompletionSource _firstRunStarted =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -712,6 +712,8 @@ public class ConfigurableScheduledServiceManualRunTests
         // Set, the first run fails at once and its retry follows without a back-off.
         public bool FailFirstRun { get; init; }
         protected override TimeSpan ErrorRetryDelay => FailFirstRun ? TimeSpan.Zero : base.ErrorRetryDelay;
+        // Set, a person cancels the first run's card and the run ends by throwing the cancel.
+        public bool CancelFirstRun { get; init; }
         public new Task<bool> HasPendingRunAsync() => base.HasPendingRunAsync();
         public Task<bool> SleepAsync(TimeSpan delay, CancellationToken token) => InterruptibleDelayAsync(delay, token);
         public int RunCount => Volatile.Read(ref _runCount);
@@ -740,6 +742,11 @@ public class ConfigurableScheduledServiceManualRunTests
             {
                 _firstRunStarted.TrySetResult();
                 if (FailFirstRun) throw new InvalidOperationException("The first run fails");
+                if (CancelFirstRun)
+                {
+                    CurrentRunNotice.Cancel(null, Guid.Empty);
+                    throw new OperationCanceledException();
+                }
                 await _releaseFirstRun.Task.WaitAsync(TimeSpan.FromSeconds(5), stoppingToken);
             }
             else if (run == 2)

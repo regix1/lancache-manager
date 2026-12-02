@@ -103,6 +103,7 @@ public sealed class DefaultGuestPreferencesTests : IDisposable
 
         await controller.SetDefaultGuestClockAsync(new ClockPreferences { UseUtcTimezone = true });
 
+        // The save starts its push before it answers, so the list is complete here.
         var announced = Assert.Single(notifications.Events);
         Assert.Equal(SignalREvents.DefaultGuestPreferencesChanged, announced.EventName);
 
@@ -130,7 +131,8 @@ public sealed class DefaultGuestPreferencesTests : IDisposable
         var (controller, _) = CreateController<RecordingNotifications>(CreateStateService(_root));
 
         var result = await controller.SetDefaultGuestPreferenceAsync(
-            key, new SetBoolPreferenceRequest { Value = true });
+            key, new SetBoolPreferenceRequest { Value = true },
+            DispatchProxy.Create<IDashboardBatchService, NullReturningProxy>());
 
         Assert.IsType<BadRequestObjectResult>(result);
     }
@@ -145,28 +147,33 @@ public sealed class DefaultGuestPreferencesTests : IDisposable
         var (controller, notifications) = CreateController<RecordingNotifications>(CreateStateService(_root));
 
         var result = await controller.SetDefaultGuestPreferenceAsync(
-            key, new SetBoolPreferenceRequest { Value = true });
+            key, new SetBoolPreferenceRequest { Value = true },
+            DispatchProxy.Create<IDashboardBatchService, NullReturningProxy>());
 
         Assert.IsType<OkObjectResult>(result);
         var announced = Assert.Single(notifications.Events);
-        Assert.Equal(key, ReadPayload<string>(announced.Payload, "key"));
+        Assert.Equal(key,ReadPayload<string>(announced.Payload, "key"));
     }
 
     // Two admins saving the same field together: the second save's announcement may not overtake the
-    // first's, or every screen ends on the value the server no longer holds.
+    // first's, or every screen ends on the value the server no longer holds. A window that stopped reading
+    // holds every send until it is dropped, then gets them in the order they were sent.
     [Fact]
     public async Task TwoPreferenceSavesTogether_AnnounceInTheOrderTheyWereStored()
     {
         var stateService = CreateStateService(_root);
         var (controller, notifications) = CreateController<HeldNotifications>(stateService);
+        notifications.HoldsEverySend = true;
 
         var first = controller.SetDefaultGuestPreferenceAsync(
-            "sharpCorners", new SetBoolPreferenceRequest { Value = true });
+            "sharpCorners", new SetBoolPreferenceRequest { Value = true },
+            DispatchProxy.Create<IDashboardBatchService, NullReturningProxy>());
         await notifications.FirstEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         var second = controller.SetDefaultGuestPreferenceAsync(
-            "sharpCorners", new SetBoolPreferenceRequest { Value = false });
-        notifications.ReleaseFirst.SetResult();
+            "sharpCorners", new SetBoolPreferenceRequest { Value = false },
+            DispatchProxy.Create<IDashboardBatchService, NullReturningProxy>());
         await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));
+        notifications.ReleaseHeld();
 
         var delivered = notifications.Delivered.Select(e => ReadPayload<bool>(e.Payload, "value")).ToList();
         Assert.Equal(new[] { true, false }, delivered);
@@ -178,17 +185,39 @@ public sealed class DefaultGuestPreferencesTests : IDisposable
     {
         var stateService = CreateStateService(_root);
         var (controller, notifications) = CreateController<HeldNotifications>(stateService);
+        notifications.HoldsEverySend = true;
 
         var first = controller.SetDefaultGuestRefreshRateAsync(new SetRefreshRateRequest { RefreshRate = "LIVE" });
         await notifications.FirstEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         var second = controller.SetDefaultGuestRefreshRateAsync(new SetRefreshRateRequest { RefreshRate = "SLOW" });
-        notifications.ReleaseFirst.SetResult();
         await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));
+        notifications.ReleaseHeld();
 
         var delivered = notifications.Delivered.Select(e => ReadPayload<string>(e.Payload, "refreshRate")).ToList();
         Assert.Equal(new[] { "LIVE", "SLOW" }, delivered);
         Assert.Equal(stateService.GetDefaultGuestRefreshRate(), delivered[^1]);
     }
+
+    // The install-wide rate route shares this controller. Its push names the save the window sent, so that
+    // window can tell its own announcement from another admin's.
+    [Fact]
+    public async Task InstallWideRateSave_AnnouncesTheSaveIdItWasSentWith()
+    {
+        var (controller, notifications) = CreateController<RecordingNotifications>(CreateStateService(_root));
+
+        await controller.SetRefreshRateAsync(new SetRefreshRateRequest { RefreshRate = "live", SaveId = "window-a-2" });
+
+        var announced = Assert.Single(notifications.Events);
+        Assert.Equal(SignalREvents.SystemRefreshRateChanged, announced.EventName);
+        Assert.Equal("LIVE", ReadPayload<string>(announced.Payload, "refreshRate"));
+        Assert.Equal("window-a-2", ReadPayload<string>(announced.Payload, "saveId"));
+    }
+
+    /// <summary>
+    /// A held send may be delivered after the step that released it returns. Waits, a bounded time, until the pushes
+    /// a check reads have been delivered; the check that follows still fails when one is missing.
+    /// </summary>
+    internal static bool WaitForPushes(Func<bool> sent) => SpinWait.SpinUntil(sent, TimeSpan.FromSeconds(5));
 
     internal static T ReadPayload<T>(object? payload, string name)
     {
@@ -198,7 +227,7 @@ public sealed class DefaultGuestPreferencesTests : IDisposable
         return Assert.IsType<T>(property.GetValue(payload));
     }
 
-    private static (SystemController Controller, TNotifications Notifications) CreateController<TNotifications>(
+    internal static (SystemController Controller, TNotifications Notifications) CreateController<TNotifications>(
         StateService stateService) where TNotifications : DispatchProxy
     {
         var notifications = DispatchProxy.Create<ISignalRNotificationService, TNotifications>();
@@ -239,11 +268,18 @@ public sealed class DefaultGuestPreferencesTests : IDisposable
 internal class HeldNotifications : DispatchProxy
 {
     private readonly List<CapturedEvent> _delivered = new();
+    private readonly List<(CapturedEvent Sent, TaskCompletionSource Sending)> _held = new();
     private int _sends;
 
     public TaskCompletionSource FirstEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public TaskCompletionSource ReleaseFirst { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>
+    /// When set, every broadcast is held, not only the first, the way one window that stopped reading holds every
+    /// send to all connections, until <see cref="ReleaseHeld"/> delivers them in the order they were sent.
+    /// </summary>
+    public bool HoldsEverySend { get; set; }
 
     public IReadOnlyList<CapturedEvent> Delivered
     {
@@ -257,6 +293,23 @@ internal class HeldNotifications : DispatchProxy
     {
         Assert.Equal(nameof(ISignalRNotificationService.NotifyAllAsync), targetMethod?.Name);
         var sent = new CapturedEvent(Assert.IsType<string>(args![0]), args[1]);
+        if (HoldsEverySend)
+        {
+            lock (_delivered)
+            {
+                if (!ReleaseFirst.Task.IsCompleted)
+                {
+                    var sending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _held.Add((sent, sending));
+                    FirstEntered.TrySetResult();
+                    return sending.Task;
+                }
+
+                _delivered.Add(sent);
+                return Task.CompletedTask;
+            }
+        }
+
         if (Interlocked.Increment(ref _sends) == 1)
         {
             FirstEntered.SetResult();
@@ -265,6 +318,21 @@ internal class HeldNotifications : DispatchProxy
 
         Deliver(sent);
         return Task.CompletedTask;
+    }
+
+    /// <summary>The stopped window is dropped: the held broadcasts go out in the order they were sent.</summary>
+    public void ReleaseHeld()
+    {
+        List<TaskCompletionSource> sending;
+        lock (_delivered)
+        {
+            ReleaseFirst.TrySetResult();
+            _delivered.AddRange(_held.Select(held => held.Sent));
+            sending = _held.Select(held => held.Sending).ToList();
+            _held.Clear();
+        }
+
+        sending.ForEach(held => held.TrySetResult());
     }
 
     private async Task DeliverWhenReleasedAsync(CapturedEvent sent)

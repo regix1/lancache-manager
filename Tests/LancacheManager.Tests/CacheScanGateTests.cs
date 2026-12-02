@@ -512,12 +512,11 @@ public sealed class CacheScanGateTests
     }
 
     /// <summary>
-    /// A refused eviction scan announces the gate's own sentence and sends no stage key beside it.
-    /// The reader prefers the sentence, so a key there could never render, and one that can never
-    /// render still obliges every locale to carry a translated line nobody sees.
+    /// A refused eviction scan announces the gate's own sentence, with the generic skip key beside it
+    /// so every terminal the browser reads carries a key.
     /// </summary>
     [Fact]
-    public async Task RefusedEvictionScanAnnouncesTheReasonAndNoStageKeyAsync()
+    public async Task RefusedEvictionScanAnnouncesTheReasonAsync()
     {
         var service = (CacheReconciliationService)RuntimeHelpers.GetUninitializedObject(typeof(CacheReconciliationService));
         var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
@@ -543,7 +542,7 @@ public sealed class CacheScanGateTests
 
         Assert.True(terminal.Skipped);
         Assert.Equal(reason, terminal.Error);
-        Assert.Null(terminal.StageKey);
+        Assert.Equal("signalr.generic.skipped", terminal.StageKey);
     }
 
     /// <summary>
@@ -575,9 +574,8 @@ public sealed class CacheScanGateTests
         var payload = new EvictionScanComplete(
             Success: true,
             OperationId: Guid.NewGuid(),
-            // Built the way the service builds it: the reason below is what the card renders, so
-            // there is no stage key beside it.
-            StageKey: null,
+            // Built the way the service builds it: the generic skip key beside the reason the card renders.
+            StageKey: "signalr.generic.skipped",
             Processed: 0,
             Evicted: 0,
             UnEvicted: 0,

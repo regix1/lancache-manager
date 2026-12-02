@@ -839,7 +839,7 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
               }}
             >
               {/* Header */}
-              <div className="flex items-center justify-between px-3 py-2.5 border-b border-[var(--theme-border-secondary)] bg-[var(--theme-bg-tertiary)]">
+              <div className="flex items-center justify-between px-3 py-2.5 bg-[var(--theme-bg-tertiary)]">
                 <div className="flex items-center gap-2">
                   <div className="w-6 h-6 rounded-md flex items-center justify-center text-xs font-bold bg-[var(--theme-primary)] text-[var(--theme-primary-text)]">
                     {renderedDay.day}
@@ -870,7 +870,7 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
               </div>
 
               {/* Events count */}
-              <div className="px-3 py-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--theme-text-muted)] border-b border-[var(--theme-border-secondary)]">
+              <div className="px-3 py-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--theme-text-muted)]">
                 {t('events.calendar.eventCount', { count: dayEvents.length })}
               </div>
 

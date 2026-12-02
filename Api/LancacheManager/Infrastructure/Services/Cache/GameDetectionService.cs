@@ -135,6 +135,13 @@ public class GameDetectionService : ScheduledBackgroundService
             var rustBinaryPath = _pathResolver.GetRustGameDetectorPath();
             if (!File.Exists(rustBinaryPath))
             {
+                if (CurrentRunNotice.Trigger == RunTrigger.Manual)
+                {
+                    throw new FileNotFoundException(
+                        $"Game cache detector binary not found at {rustBinaryPath}. Please ensure the Rust binaries are built.",
+                        rustBinaryPath);
+                }
+
                 _logger.LogWarning("[GameDetection] Game detection binary not found at {Path}, game detection disabled", rustBinaryPath);
                 return;
             }
@@ -209,7 +216,7 @@ public class GameDetectionService : ScheduledBackgroundService
         {
             _logger.LogInformation("[GameDetection] Startup detection held for a download: {Reason}", ex.Message);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (CurrentRunNotice.Trigger != RunTrigger.Manual)
         {
             _logger.LogError(ex, "[GameDetection] Error during startup game detection scan");
         }

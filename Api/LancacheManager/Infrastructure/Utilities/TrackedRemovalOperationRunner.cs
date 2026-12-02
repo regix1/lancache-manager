@@ -118,8 +118,9 @@ internal static class TrackedRemovalOperationRunner
                     await progressEmitGate.FlushAsync();
                 }
 
-                cancellationToken.ThrowIfCancellationRequested();
-
+                // No cancel check here: the work returned its report only after its last delete committed, so
+                // a cancel that lands now would report a removal that already happened as canceled.
+                operationTracker.MarkWorkCommitted(operationId);
                 var finalizingAccepted = false;
                 operationTracker.UpdateProgress(operationId, 100.0, config.FinalizingStageKey,
                     onProgress: _ => finalizingAccepted = true);

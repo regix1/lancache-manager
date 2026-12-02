@@ -17,8 +17,6 @@
 
   .prefill-runs .prefill-progress-card {
     background: var(--theme-bg-secondary);
-    border-color: var(--theme-border-secondary);
-    box-shadow: none;
   }
 
   [data-theme='light'] .prefill-runs .prefill-progress-card {
@@ -74,32 +72,6 @@
     background-color: var(--log-line-color);
   }
 
-  /* Network Status Section - overall status icon container. Tone comes from a literal
-     class chosen in the component, so no inline style bridge is needed. */
-  .prefill-network-status-box--success {
-    background-color: var(--theme-success-subtle);
-  }
-
-  .prefill-network-status-box--success .prefill-network-status-icon {
-    color: var(--theme-success);
-  }
-
-  .prefill-network-status-box--info {
-    background-color: var(--theme-info-subtle);
-  }
-
-  .prefill-network-status-box--info .prefill-network-status-icon {
-    color: var(--theme-info);
-  }
-
-  .prefill-network-status-box--warning {
-    background-color: var(--theme-warning-subtle);
-  }
-
-  .prefill-network-status-box--warning .prefill-network-status-icon {
-    color: var(--theme-warning);
-  }
-
   /* Network Status - grouped check wells. Compounds .well-surface so these overrides win
      regardless of bundle order (prod strips @layer). */
   .well-surface.prefill-network-well {
@@ -131,6 +103,14 @@
 
   .prefill-network-hint-toggle:hover {
     color: var(--theme-text-primary);
+  }
+
+  /* A run card sits inside the Prefill card and in the Prefill Sessions lists: a neutral edge,
+     never an accent, and no shadow. Compounds .themed-card so it wins over the card's own edge
+     regardless of bundle order. */
+  .prefill-progress-card.themed-card {
+    border-color: var(--theme-border-secondary);
+    box-shadow: none;
   }
 
   /* Progress Card - Progress bar widths (dynamic) */
@@ -193,45 +173,6 @@
     pointer-events: none;
   }
 
-  /* Split card: Select (left) paired with Start (right) as two halves of ONE surface. */
-  .cmd-split {
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: 1rem;
-  }
-
-  .cmd-split-left,
-  .cmd-split-right {
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-    min-width: 0;
-  }
-
-  /* Hairline between the two halves: horizontal when stacked, vertical when side by side. */
-  .cmd-split-left {
-    padding-bottom: 1rem;
-    border-bottom: 1px solid var(--theme-border-primary);
-  }
-
-  @media (min-width: 1024px) {
-    .cmd-split {
-      grid-template-columns: minmax(0, 46fr) minmax(0, 54fr);
-      gap: 1.25rem;
-    }
-
-    .cmd-split-left {
-      padding-bottom: 0;
-      padding-right: 1.25rem;
-      border-bottom: none;
-      border-right: 1px solid var(--theme-border-primary);
-    }
-  }
-
-  .cmd-split-summary {
-    line-height: 1.4;
-  }
-
   /* Command button tile - the individual action buttons */
   .cmd-tile {
     position: relative;
@@ -266,17 +207,6 @@
     cursor: not-allowed;
   }
 
-  /* Primary command tile - elevated, prominent look */
-  .cmd-tile--primary {
-    background: var(--theme-action-process-subtle);
-    border-color: var(--theme-action-process-muted);
-  }
-
-  .cmd-tile--primary:hover:not(:disabled) {
-    background: var(--theme-action-process-muted);
-    border-color: var(--theme-action-process-strong);
-  }
-
   /* Destructive command tile */
   .cmd-tile--destructive {
     border-color: var(--theme-border-primary);
@@ -291,20 +221,6 @@
      radius stays fixed at 0.5rem (independent of the theme radius token). */
   .icon-box.cmd-tile-icon {
     border-radius: var(--theme-border-radius);
-  }
-
-  /* Settings inline panel - integrated look */
-  .cmd-settings-field {
-    display: flex;
-    flex-direction: column;
-    gap: 0.375rem;
-  }
-
-  /* Base type from shared .caps-label; this label reads one step larger (sm) with
-     tighter tracking than the default. */
-  .caps-label.cmd-settings-label {
-    font-size: var(--font-size-sm);
-    letter-spacing: 0.025em;
   }
 
   /* Command tiles settle in with the same quiet opacity fade the rest of the app
@@ -327,7 +243,7 @@
 
   /* ===== MOBILE / TOUCH ===== */
 
-  /* Touch targets: tiles, the section kebab, and the settings dropdown triggers all reach
+  /* Touch targets: tiles, the section kebab, and the settings row controls all reach
      44px on touch layouts. The dropdown triggers ship a fixed h-10 utility, so height is
      released to auto before the minimum applies. Scoped under .cmd-center so shared
      dropdowns elsewhere keep their size. */
@@ -336,7 +252,7 @@
       min-height: 44px;
     }
 
-    .cmd-center .cmd-settings-field button {
+    .cmd-center .stat-pair__value button:not(.segmented-control-button) {
       height: auto;
       min-height: 44px;
     }
@@ -344,44 +260,6 @@
     .prefill-network-hint-toggle {
       min-height: 44px;
       padding: 0.25rem 0.375rem;
-    }
-  }
-
-  /* ===== RUNNING-STATE LOG PROMOTION (below xl only) ===== */
-
-  /* While a job is running on a stacked layout, the two grid columns flatten so every
-     section becomes a grid item, and the activity log is ordered directly after the
-     progress card. This keeps live log lines within reach of the progress bar instead of
-     below the whole command center. Wrapper margins are zeroed because the grid gap
-     already spaces the flattened items. */
-  @media (max-width: 1279.98px) {
-    .prefill-layout--running .prefill-col-controls,
-    .prefill-layout--running .prefill-col-log {
-      display: contents;
-    }
-
-    .prefill-layout--running .prefill-col-controls > :not([hidden]) ~ :not([hidden]) {
-      margin-top: 0;
-    }
-
-    .prefill-layout--running .prefill-sec-auth {
-      order: 1;
-    }
-
-    .prefill-layout--running .prefill-sec-progress {
-      order: 3;
-    }
-
-    .prefill-layout--running .prefill-log-card {
-      order: 4;
-    }
-
-    .prefill-layout--running .prefill-sec-commands {
-      order: 5;
-    }
-
-    .prefill-layout--running .prefill-sec-network {
-      order: 6;
     }
   }
 
@@ -515,7 +393,6 @@
 
   .prefill-run-details-content {
     padding: 0.25rem 0 0.125rem 1.375rem;
-    border-left: 1px solid var(--theme-border-secondary);
   }
 
   .prefill-run-detail-grid {

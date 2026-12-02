@@ -164,6 +164,7 @@ public partial class DashboardBatchService : IDashboardBatchService
         long? eventId,
         string? timeZoneId,
         bool includeClientHostnames,
+        bool includeClientNicknames,
         CancellationToken ct,
         string? service = null,
         string? client = null)
@@ -190,9 +191,9 @@ public partial class DashboardBatchService : IDashboardBatchService
         var requiredGenerations = (Live: liveCacheGeneration, Detection: detectionCacheGeneration);
 
         // The zone is in the key because it changes the hourly buckets in the response body.
-        // Whether client names may appear is part of the key, not a filter applied afterwards: one
-        // cached body is handed to every reader, so a guest must never be served the entry an
-        // account holder warmed.
+        // Whether client names and nicknames may appear is part of the key, not a filter applied
+        // afterwards: one cached body is handed to every reader, so a guest must never be served the
+        // entry an account holder warmed.
         // The download filters are in the key for the same reason the zone is: they change the body,
         // so a reader that picked a client must not be handed the entry an unfiltered reader warmed.
         // The two client-visibility lists sit beside evictedMode for the same reason, and because
@@ -203,8 +204,8 @@ public partial class DashboardBatchService : IDashboardBatchService
         // The prefill rules are in both keys so an answer computed under the old rules is never
         // served or joined after they change, even before the cache is cleared. Each rule key is
         // joined with ';', which no rule key contains.
-        var batchKey = $"dashboard-batch:{startTime}:{endTime}:{eventId}:{evictedMode}:{prefillRuleKeys}:{readerTimeZoneId}:{includeClientHostnames}:{service}:{client}:{string.Join(",", hiddenClientIps)}|{string.Join(",", statsExcludedOnlyIps)}";
-        var cacheKey = $"dashboard-batch:{startTime}:{endTime}:{eventId}:{evictedMode}:{prefillRuleKeys}:{readerTimeZoneId}:{liveCacheGeneration}:{detectionCacheGeneration}:{includeClientHostnames}:{service}:{client}:{string.Join(",", hiddenClientIps)}|{string.Join(",", statsExcludedOnlyIps)}";
+        var batchKey = $"dashboard-batch:{startTime}:{endTime}:{eventId}:{evictedMode}:{prefillRuleKeys}:{readerTimeZoneId}:{includeClientHostnames}:{includeClientNicknames}:{service}:{client}:{string.Join(",", hiddenClientIps)}|{string.Join(",", statsExcludedOnlyIps)}";
+        var cacheKey = $"dashboard-batch:{startTime}:{endTime}:{eventId}:{evictedMode}:{prefillRuleKeys}:{readerTimeZoneId}:{liveCacheGeneration}:{detectionCacheGeneration}:{includeClientHostnames}:{includeClientNicknames}:{service}:{client}:{string.Join(",", hiddenClientIps)}|{string.Join(",", statsExcludedOnlyIps)}";
 
         const int MaxContestedFlightAttempts = 2;
         var attempt = 0;
@@ -224,7 +225,7 @@ public partial class DashboardBatchService : IDashboardBatchService
             var liveCacheEviction = Volatile.Read(ref _liveCacheEviction).Token;
             var detectionCacheEviction = Volatile.Read(ref _detectionCacheEviction).Token;
 
-            cacheKey = $"dashboard-batch:{startTime}:{endTime}:{eventId}:{evictedMode}:{prefillRuleKeys}:{readerTimeZoneId}:{liveCacheGeneration}:{detectionCacheGeneration}:{includeClientHostnames}:{service}:{client}:{string.Join(",", hiddenClientIps)}|{string.Join(",", statsExcludedOnlyIps)}";
+            cacheKey = $"dashboard-batch:{startTime}:{endTime}:{eventId}:{evictedMode}:{prefillRuleKeys}:{readerTimeZoneId}:{liveCacheGeneration}:{detectionCacheGeneration}:{includeClientHostnames}:{includeClientNicknames}:{service}:{client}:{string.Join(",", hiddenClientIps)}|{string.Join(",", statsExcludedOnlyIps)}";
 
             if (_memoryCache.TryGetValue(cacheKey, out DashboardBatchResponse? cachedResponse) && cachedResponse != null)
             {
@@ -241,7 +242,7 @@ public partial class DashboardBatchService : IDashboardBatchService
                     cacheKey, startTime, endTime, eventIdList, readerTimeZoneId,
                     hiddenClientIps, statsExcludedOnlyIps, evictedMode, prefillRules, hiddenPrefillRules,
                     isLive, liveCacheGeneration, detectionCacheGeneration,
-                    liveCacheEviction, detectionCacheEviction, includeClientHostnames,
+                    liveCacheEviction, detectionCacheEviction, includeClientHostnames, includeClientNicknames,
                     service, client, ct);
                 return WithCurrentActivity(response, response.Cache);
             }
@@ -253,7 +254,7 @@ public partial class DashboardBatchService : IDashboardBatchService
                     batchKey, flight, cacheKey, startTime, endTime, eventIdList, readerTimeZoneId,
                     hiddenClientIps, statsExcludedOnlyIps, evictedMode, prefillRules, hiddenPrefillRules,
                     isLive, liveCacheGeneration, detectionCacheGeneration,
-                    liveCacheEviction, detectionCacheEviction, includeClientHostnames,
+                    liveCacheEviction, detectionCacheEviction, includeClientHostnames, includeClientNicknames,
                     service, client));
             var stored = _inflight.GetOrAdd(batchKey, candidate);
             var mine = ReferenceEquals(stored, candidate);
@@ -299,7 +300,12 @@ public partial class DashboardBatchService : IDashboardBatchService
             try
             {
                 var response = await stored.Build.Value.WaitAsync(ct);
-                return WithCurrentActivity(response, response.Cache);
+                // A joined build read the cache card when it started, and a failed or canceled
+                // clear marks the scan outdated without expiring the build, so a joiner re-reads
+                // the card as a cache hit does.
+                return mine
+                    ? WithCurrentActivity(response, response.Cache)
+                    : await WithFreshCacheInfoAsync(response, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -335,7 +341,7 @@ public partial class DashboardBatchService : IDashboardBatchService
         List<ClientExclusionRule> prefillRules, List<ClientExclusionRule> hiddenPrefillRules,
         bool isLive, long liveCacheGeneration, long detectionCacheGeneration,
         CancellationToken liveCacheEviction, CancellationToken detectionCacheEviction,
-        bool includeClientHostnames,
+        bool includeClientHostnames, bool includeClientNicknames,
         string? service, string? client)
     {
         try
@@ -344,7 +350,7 @@ public partial class DashboardBatchService : IDashboardBatchService
                 cacheKey, startTime, endTime, eventIdList, readerTimeZoneId,
                 hiddenClientIps, statsExcludedOnlyIps, evictedMode, prefillRules, hiddenPrefillRules,
                 isLive, liveCacheGeneration, detectionCacheGeneration,
-                liveCacheEviction, detectionCacheEviction, includeClientHostnames,
+                liveCacheEviction, detectionCacheEviction, includeClientHostnames, includeClientNicknames,
                 service, client, flight.Cancellation.Token);
         }
         finally
@@ -367,7 +373,7 @@ public partial class DashboardBatchService : IDashboardBatchService
         List<ClientExclusionRule> prefillRules, List<ClientExclusionRule> hiddenPrefillRules,
         bool isLive, long liveCacheGeneration, long detectionCacheGeneration,
         CancellationToken liveCacheEviction, CancellationToken detectionCacheEviction,
-        bool includeClientHostnames,
+        bool includeClientHostnames, bool includeClientNicknames,
         string? service, string? client,
         CancellationToken ct)
     {
@@ -376,7 +382,7 @@ public partial class DashboardBatchService : IDashboardBatchService
         long usedCacheSize = cacheResult?.UsedCacheSize ?? 0;
 
         // Launch remaining queries fully in parallel. Each section creates its own context.
-        var clientsTask = SafeExecuteAsync("clients", () => GetClientStatsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, includeClientHostnames, ct), ct);
+        var clientsTask = SafeExecuteAsync("clients", () => GetClientStatsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, includeClientHostnames, includeClientNicknames, ct), ct);
         var servicesTask = SafeExecuteAsync("services", () => GetServiceStatsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, ct), ct);
         var dashboardTask = SafeExecuteAsync("dashboard", () => GetDashboardStatsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, ct), ct);
         var downloadTotalsTask = SafeExecuteAsync("downloadTotals", () => GetDownloadTotalsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules, ct), ct);
@@ -571,7 +577,8 @@ public partial class DashboardBatchService : IDashboardBatchService
         long? startTime, long? endTime,
         List<long> eventIdList,
         List<string> hiddenClientIps, string evictedMode,
-        List<string> statsExcludedOnlyIps, List<ClientExclusionRule> prefillRules, bool includeClientHostnames, CancellationToken ct)
+        List<string> statsExcludedOnlyIps, List<ClientExclusionRule> prefillRules, bool includeClientHostnames,
+        bool includeClientNicknames, CancellationToken ct)
     {
         await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
         var maxLimit = _apiOptions.Value.MaxClientsPerRequest;
@@ -590,9 +597,12 @@ public partial class DashboardBatchService : IDashboardBatchService
 
         // IClientGroupsService is Scoped (its AppDbContext is) and this service is a singleton,
         // so the nickname mapping is read through a per-call scope, like the live downloads path.
-        Dictionary<string, ClientGroupAssignment> ipToGroupMapping;
-        using (var scope = _scopeFactory.CreateScope())
+        // A reader who may not see nicknames gets no mapping, so each address keeps its own row
+        // under its host name or address.
+        var ipToGroupMapping = new Dictionary<string, ClientGroupAssignment>();
+        if (includeClientNicknames)
         {
+            using var scope = _scopeFactory.CreateScope();
             var clientGroupsService = scope.ServiceProvider.GetRequiredService<IClientGroupsService>();
             ipToGroupMapping = await clientGroupsService.GetIpMappingAsync(ct);
         }

@@ -2,6 +2,7 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Infrastructure.Services.Base;
+using LancacheManager.Infrastructure.Utilities;
 
 namespace LancacheManager.Core.Services;
 
@@ -50,7 +51,7 @@ public class DirectoryPermissionMonitorService : ScheduledBackgroundService
         foreach (var ds in datasources)
         {
             var cacheAccess = GetWriteAccess(ds.CachePath);
-            var logsAccess = GetWriteAccess(ds.LogPath);
+            var logsAccess = await LogMount.AskAsync(() => GetWriteAccess(ds.LogPath), ds.LogPath, stoppingToken);
 
             _lastKnownState[ds.Name] = (
                 CacheWritable: cacheAccess == DirectoryWriteAccess.Writable,
@@ -82,11 +83,14 @@ public class DirectoryPermissionMonitorService : ScheduledBackgroundService
     {
         var datasources = _datasourceService.GetDatasources();
         var hasChanges = false;
+        // Kept only once the refresh and the push below have run: a log mount that stops answering partway
+        // leaves the last answered state, so the next run still sees the change.
+        var currentState = new Dictionary<string, (bool CacheWritable, bool LogsWritable)>();
 
         foreach (var ds in datasources)
         {
             var cacheAccess = GetWriteAccess(ds.CachePath);
-            var logsAccess = GetWriteAccess(ds.LogPath);
+            var logsAccess = await LogMount.AskAsync(() => GetWriteAccess(ds.LogPath), ds.LogPath, stoppingToken);
             var currentCacheWritable = cacheAccess == DirectoryWriteAccess.Writable;
             var currentLogsWritable = logsAccess == DirectoryWriteAccess.Writable;
 
@@ -108,19 +112,28 @@ public class DirectoryPermissionMonitorService : ScheduledBackgroundService
                 hasChanges = true;
             }
 
-            _lastKnownState[ds.Name] = (CacheWritable: currentCacheWritable, LogsWritable: currentLogsWritable);
+            currentState[ds.Name] = (CacheWritable: currentCacheWritable, LogsWritable: currentLogsWritable);
         }
 
         if (hasChanges)
         {
             // Update cached permission flags on DatasourceService
-            _datasourceService.RefreshPermissions();
+            await LogMount.AskAsync(() =>
+            {
+                _datasourceService.RefreshPermissions();
+                return true;
+            }, string.Join(", ", datasources.Select(source => source.LogPath)), stoppingToken);
 
             // Broadcast permission change to all connected clients. Guests receive it too, so it carries no
             // writability: each account holder's page reloads the details from GET /api/system/permissions.
             await _signalRNotificationService.NotifyAllAsync(
                 SignalREvents.DirectoryPermissionsChanged,
                 new { timestamp = DateTime.UtcNow });
+        }
+
+        foreach (var (name, state) in currentState)
+        {
+            _lastKnownState[name] = state;
         }
     }
 

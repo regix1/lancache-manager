@@ -4,7 +4,6 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
-using Npgsql;
 
 namespace LancacheManager.Tests;
 
@@ -23,7 +22,7 @@ public sealed class BannerKeyUpgradeTests
     public async Task Upgrade_KeepsABannerWhoseTitleHasOneKeyAndDeletesTheOthersAsync()
     {
         await using var fixture = await TestDatabase.CreateAsync();
-        await using var context = ScratchDatabase(fixture);
+        await using var context = new AppDbContext(fixture.ScratchOptions());
         try
         {
             await context.GetService<IMigrator>().MigrateAsync(MigrationBeforeTheUpgrade);
@@ -61,7 +60,7 @@ public sealed class BannerKeyUpgradeTests
     public async Task Upgrade_MarksEveryEpicBannerDueForRefreshAndLeavesSteamBannersAsync()
     {
         await using var fixture = await TestDatabase.CreateAsync();
-        await using var context = ScratchDatabase(fixture);
+        await using var context = new AppDbContext(fixture.ScratchOptions());
         try
         {
             await context.GetService<IMigrator>().MigrateAsync(MigrationBeforeTheUpgrade);
@@ -121,21 +120,5 @@ public sealed class BannerKeyUpgradeTests
         Assert.Contains("9N1", (IDictionary<string, long>)listed.Images["xbox"]);
         Assert.Contains("9N2", (IDictionary<string, long>)listed.Images["xbox"]);
         Assert.DoesNotContain(listed.Images.Values, set => set.ContainsKey("world-of-warcraft"));
-    }
-
-    // A scratch database, as the other migration tests use: CREATE DATABASE waits for a checkpoint.
-    private static AppDbContext ScratchDatabase(TestDatabase fixture)
-    {
-        using var existing = new AppDbContext(fixture.Options);
-        var connection = new NpgsqlConnectionStringBuilder(existing.Database.GetConnectionString())
-        {
-            Database = $"lancache_migration_tests_{Guid.NewGuid():N}",
-            SearchPath = "public",
-            Pooling = false,
-            CommandTimeout = 120
-        };
-        return new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
-            .UseNpgsql(connection.ConnectionString, options =>
-                options.EnableRetryOnFailure(3, TimeSpan.FromSeconds(5), null)).Options);
     }
 }

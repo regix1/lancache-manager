@@ -48,14 +48,17 @@ const { PicsProgressStep } = await import(
       'lucide-react': moduleUrl('export const Database = () => null, CheckCircle = Database;'),
       '@components/ui/Button': moduleUrl(passThrough('Button')),
       '@components/ui/ProgressBar': moduleUrl(passThrough('ProgressBar')),
-      '@components/common/LoadingSpinner': moduleUrl('export default () => null;'),
       '@contexts/usePicsProgress': moduleUrl(
-        'export const usePicsProgress = () => ({ progress: globalThis.picsWizardProgressBox.progress });'
+        'export const usePicsProgress = () => ({ progress: globalThis.picsWizardProgressBox.progress, dropProgressReads: () => undefined, refreshProgress: async () => undefined });'
       ),
       '@services/api.service': moduleUrl(
         'export default { cancelSteamKitRebuild: async () => undefined };'
       ),
-      '@utils/error': moduleUrl('export const getErrorMessage = (error) => String(error);')
+      '@services/apiError': moduleUrl('export class ApiError extends Error {}'),
+      '@utils/error': moduleUrl('export const getErrorMessage = (error) => String(error);'),
+      '@utils/failureAttempt': moduleUrl(
+        'let n = 0; export const failedAttempt = (text) => ({ attempt: ++n, text });'
+      )
     },
     { jsx: typescript.JsxEmit.React }
   )
@@ -147,12 +150,10 @@ test('the setup wizard shows a depot scan stage in the reader language, not the 
   for (const { event, shown } of stages) {
     let state = { ...polledProgress };
     const handleDepotMappingProgress = bindLifted(handleProgressSource, {
-      setProgress: (next) => {
-        state = typeof next === 'function' ? next(state) : next;
-      },
       createDefaultProgress: () => ({ ...polledProgress, isProcessing: false, status: 'idle' })
     });
-    handleDepotMappingProgress(event);
+    const write = handleDepotMappingProgress(event);
+    state = write(state);
     progressBox.progress = state;
 
     const html = renderToStaticMarkup(

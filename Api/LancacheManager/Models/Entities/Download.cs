@@ -36,7 +36,12 @@ public class Download : IUtcMarkable, IGameNameRow
     public long? SteamAppId { get; set; }
     public string? GameName { get; set; }
     public string? GameImageUrl { get; set; }
-    public string? LastUrl { get; set; } // Store the last URL to extract game info
+    /// <summary>
+    /// The last request URL, read server-side to extract game info. Never serialized: a CDN
+    /// request URL can carry an account token, and every session that lists downloads would get it.
+    /// </summary>
+    [JsonIgnore]
+    public string? LastUrl { get; set; }
     public long? DepotId { get; set; } // Steam depot ID extracted from URLs
     public string? EpicAppId { get; set; } // Epic Games app ID (string, unlike Steam's uint)
 

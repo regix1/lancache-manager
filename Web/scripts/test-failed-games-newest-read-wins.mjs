@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, quietConsole, turn } from './component-hooks.mjs';
-import { inert as stub, withStubs } from './component-tree.mjs';
+import { errorBlockOn, inert as stub, withStubs } from './component-tree.mjs';
 import { make } from './transpile-module.mjs';
 
 /**
  * The failed games of a scheduled prefill run load when the run's details open, and a failed read
  * shows an error box with Retry. The details region unmounts what it holds when it closes
- * (`CollapsibleRegion.tsx:103-105`), so collapsing and reopening the row while a Retry read is out
+ * (`CollapsibleRegion` returns null once `present` is false), so collapsing and reopening the row while a Retry read is out
  * draws a new box. That box's Retry must still show busy and take no click while the read is out,
  * or a second Retry starts a second read whose answer can land over the first one's. The one read
  * still out then decides what the row shows: the list it loaded.
@@ -21,7 +21,6 @@ import { make } from './transpile-module.mjs';
 
 const RECENT_RUN =
   'src/components/features/management/schedules/scheduled-prefill/ScheduledPrefillActivityModal.tsx';
-const ERROR_BLOCK = 'src/components/ui/ErrorBlock.tsx';
 const LOAD_FAILED_TITLE =
   'management.schedules.services.scheduledPrefill.config.activity.failedGamesLoadFailed';
 
@@ -84,13 +83,7 @@ const mountRow = () => {
   let block = null;
   const mountBlock = () => {
     const store = hookStore({ effects: false });
-    const component = make(ERROR_BLOCK, 'ErrorBlock', {
-      ...withStubs(ERROR_BLOCK, {}),
-      React: { ...React, ...store.hooks },
-      ...store.hooks,
-      useConnectionLost: () => false,
-      Button
-    });
+    const component = errorBlockOn(store.hooks, { Button });
     return { store, component };
   };
 

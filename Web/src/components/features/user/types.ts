@@ -38,7 +38,7 @@ export interface Session {
   ispName?: string | null;
   screenResolution?: string | null;
   browserLanguage?: string | null;
-  /** Account behind this session. Absent for guests and shared access: the server omits null fields (Program.cs:71). Mirrors SessionRecord.AccountId. */
+  /** Account behind this session. Absent for guests and shared access: the server omits null fields (JsonIgnoreCondition.WhenWritingNull in Program.cs). Mirrors SessionRecord.AccountId. */
   accountId?: string | null;
   /** True when the session ended because its user signed out. A signed-out session also has isRevoked true, so check signedOut before isRevoked. Mirrors SessionRecord.SignedOut. */
   signedOut: boolean;
@@ -78,7 +78,7 @@ export interface UserAccount {
   isMainAdmin: boolean;
   isDisabled: boolean;
   createdAtUtc: string;
-  /** Left out until the account signs in for the first time: the server omits null fields (Program.cs:71). */
+  /** Left out until the account signs in for the first time: the server omits null fields (JsonIgnoreCondition.WhenWritingNull in Program.cs). */
   lastLoginAtUtc?: string | null;
 }
 

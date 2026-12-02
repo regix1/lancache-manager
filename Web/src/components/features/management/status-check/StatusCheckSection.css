@@ -135,7 +135,6 @@
 .status-check-test-probe {
   margin-top: 1rem;
   padding-top: 0.875rem;
-  border-top: 1px solid var(--theme-border-primary);
 }
 
 .status-check-test-probe-head {
@@ -357,13 +356,12 @@
   margin-left: auto;
 }
 
-/* A card's closing band under a hairline: recent downloads in the verdict card, and where the
+/* A card's closing band, set off by space: recent downloads in the verdict card, and where the
    domain list came from in the Test a domain card. */
 .status-check-content-summary,
 .status-check-test-footer {
   margin-top: 1rem;
   padding-top: 0.875rem;
-  border-top: 1px solid var(--theme-border-primary);
 }
 
 /* The 8px gap keeps the help icon's 4px focus outline clear of the heading, as on every other
@@ -422,12 +420,11 @@
 }
 
 /* Path-level evidence sits after the DNS rows inside an existing service
-   accordion. Dividers create hierarchy without nesting another card surface. */
+   accordion. Space creates hierarchy without nesting another card surface. */
 .status-check-content-group {
   min-width: 0;
   margin-top: 1rem;
   padding-top: 0.875rem;
-  border-top: 1px solid var(--theme-border-primary);
 }
 
 .status-check-content-group-head {

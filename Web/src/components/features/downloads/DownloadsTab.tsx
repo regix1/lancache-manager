@@ -16,16 +16,12 @@ import { useDownloads, useGameDetection } from '@contexts/DashboardDataContext/h
 import { useTimeFilter } from '@contexts/useTimeFilter';
 import { useClientGroups } from '@contexts/useClientGroups';
 import { useClientHostnames } from '@contexts/useClientHostnames';
-import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { storage } from '@utils/storage';
 import ApiService, { type RetroDownloadDto } from '@services/api.service';
 import { getErrorMessage } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { downloadTextFile } from '@utils/downloadTextFile';
-import {
-  EVICTION_SETTINGS_CHANGED_EVENT,
-  type EvictionSettingsChangedDetail
-} from '@/components/features/management/sections/managementStorageKeys';
+import { useEvictionMode } from '@hooks/useEvictionMode';
 import { useConfig } from '@contexts/useConfig';
 import { useAuth } from '@contexts/useAuth';
 import { useSessionPreferences } from '@contexts/useSessionPreferences';
@@ -60,8 +56,8 @@ import { useMockMode } from '@contexts/useMockMode';
 
 import type { Download, DownloadGroup } from '../../../types';
 import {
+  formatDownloadTitle,
   formatServiceLabel,
-  getServiceDisplayName,
   getServiceFilterKey
 } from '@utils/serviceDisplayName';
 import { getGameDisplayName } from './liveDownloadPreviews';
@@ -424,68 +420,30 @@ const DownloadsTab: React.FC = () => {
   const { currentPreferences } = useSessionPreferences();
   const showDatasourceLabels = currentPreferences?.showDatasourceLabels ?? true;
 
-  // Fetch server-side eviction display mode.
+  // Server-side eviction display mode.
   // Seeding strategy:
   //   1. Read the last-known-good value from localStorage - this survives REST failures so a
   //      user who previously opted into 'show'/'showClean' keeps seeing evicted rows even if
   //      /api/state/get-evicted-data-mode starts returning 500.
   //   2. Fall back to 'hide' when nothing is cached: first paint hides evicted rows so the
   //      badge does not flash and then disappear in unlimited-pagination mode.
-  //   3. On REST success, persist the response to localStorage for the next mount.
-  //   4. On REST failure, keep the cached value (no overwrite) and warn to console.
+  //   3. Once the server's mode is known (its read, its push or this tab's save event), show it
+  //      and persist it to localStorage for the next mount.
+  //   4. While it is not known (loading, a failed read, mock mode), the cached value stands.
   const readCachedEvictedDataMode = (): EvictedDataMode => {
     const cached = storage.getItem(STORAGE_KEYS.EVICTED_DATA_MODE);
     return isEvictedDataMode(cached) ? cached : 'hide';
   };
-  const [evictedDataMode, setEvictedDataMode] =
-    useState<EvictedDataMode>(readCachedEvictedDataMode);
-  const { on, off, isConnected } = useSignalR();
-  // Re-read after a reconnect: a save made in another browser while this one was offline sent its
-  // event to nobody here.
+  const [storedEvictionMode] = useState<EvictedDataMode>(readCachedEvictedDataMode);
+  const { mode: serverEvictionMode } = useEvictionMode();
+  const evictedDataMode = isEvictedDataMode(serverEvictionMode)
+    ? serverEvictionMode
+    : storedEvictionMode;
   useEffect(() => {
-    // Mock mode has no stored setting behind it, so the cached value read above stands.
-    if (mockMode) return;
-
-    const controller = new AbortController();
-    ApiService.getEvictionSettings(controller.signal)
-      .then((response: { evictedDataMode: string }) => {
-        if (isEvictedDataMode(response.evictedDataMode)) {
-          setEvictedDataMode(response.evictedDataMode);
-          storage.setItem(STORAGE_KEYS.EVICTED_DATA_MODE, response.evictedDataMode);
-        }
-      })
-      .catch((err: unknown) => {
-        // Abort errors are expected on unmount; log other failures so the cached value is
-        // visible as the in-session fallback. Do NOT overwrite storage - last-known-good stays.
-        if (!controller.signal.aborted) {
-          console.warn(
-            '[DownloadsTab] Failed to load evictedDataMode; using cached/default:',
-            getErrorMessage(err)
-          );
-        }
-      });
-    return () => controller.abort();
-  }, [mockMode, isConnected]);
-
-  // Listen for eviction-settings saves, StorageSection's in this tab and every other browser's,
-  // so the downloads view reflects the new mode without waiting for a remount.
-  useEffect(() => {
-    const applyMode = (detail: EvictionSettingsChangedDetail): void => {
-      if (isEvictedDataMode(detail.evictedDataMode)) {
-        setEvictedDataMode(detail.evictedDataMode);
-        storage.setItem(STORAGE_KEYS.EVICTED_DATA_MODE, detail.evictedDataMode);
-      }
-    };
-    const handler = (event: Event): void => {
-      applyMode((event as CustomEvent<EvictionSettingsChangedDetail>).detail);
-    };
-    window.addEventListener(EVICTION_SETTINGS_CHANGED_EVENT, handler);
-    on('EvictionSettingsChanged', applyMode);
-    return () => {
-      window.removeEventListener(EVICTION_SETTINGS_CHANGED_EVENT, handler);
-      off('EvictionSettingsChanged', applyMode);
-    };
-  }, [on, off]);
+    if (isEvictedDataMode(serverEvictionMode)) {
+      storage.setItem(STORAGE_KEYS.EVICTED_DATA_MODE, serverEvictionMode);
+    }
+  }, [serverEvictionMode]);
 
   // Compute whether to show datasource labels (show if any datasources are configured)
   const hasMultipleDatasources = config.dataSources.length >= 1;
@@ -843,17 +801,19 @@ const DownloadsTab: React.FC = () => {
       if (row.id === 'unknown-other') {
         name = t('downloads.tab.groups.unknownOther');
       } else if (row.id.startsWith('service-')) {
-        const displayService = getServiceDisplayName(row.service);
         name =
           getServiceFilterKey(row.service) === 'epicgames'
-            ? 'Epic Games'
+            ? formatServiceLabel(row.service)
             : t('downloads.tab.groups.serviceDownloads', {
-                service: displayService.charAt(0).toUpperCase() + displayService.slice(1)
+                service: formatServiceLabel(row.service)
               });
       } else if (row.steamAppId && !row.hasRealGameName) {
         name = t('downloads.tab.groups.steamApp', { appId: row.steamAppId });
       } else {
-        name = getGameDisplayName(row.appName, row.service, row.appName);
+        name = formatDownloadTitle(
+          getGameDisplayName(row.appName, row.service, row.appName),
+          row.service
+        );
       }
 
       return {
@@ -1252,7 +1212,7 @@ const DownloadsTab: React.FC = () => {
   // background refresh replaces the rows underneath without the skeleton reappearing.
   if (loading || serverPage.isLoading) {
     return (
-      <div className="space-y-4 animate-fade-in" role="status" aria-live="polite" aria-busy="true">
+      <div className="space-y-4" role="status" aria-live="polite" aria-busy="true">
         <span className="sr-only">{t('common.loading')}</span>
         {/* Skeleton Controls */}
         <Card padding="sm">
@@ -1319,7 +1279,7 @@ const DownloadsTab: React.FC = () => {
     settings.viewMode !== 'retro'
   ) {
     return (
-      <div className="space-y-4 animate-fade-in">
+      <div className="space-y-4">
         <DownloadsHeader activeTab={activeTab} onTabChange={setActiveTab} />
         {serverPage.error ? (
           <ErrorBlock
@@ -1409,7 +1369,7 @@ const DownloadsTab: React.FC = () => {
   );
 
   return (
-    <div className="space-y-4 animate-fade-in">
+    <div className="space-y-4">
       {/* Downloads Header with Speed Display and Tab Toggle */}
       <DownloadsHeader activeTab={activeTab} onTabChange={setActiveTab} />
 

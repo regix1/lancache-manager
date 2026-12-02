@@ -389,15 +389,16 @@ public sealed class ClientStatsAggregationTests
         var searchFrom = 0;
         while (true)
         {
-            var idx = source.IndexOf("_dashboardBatchService.InvalidateLiveCache();", searchFrom, StringComparison.Ordinal);
+            var idx = source.IndexOf("_dashboardBatchService.InvalidateAllCache();", searchFrom, StringComparison.Ordinal);
             if (idx < 0) break;
             invalidations++;
             searchFrom = idx + 1;
         }
 
-        // create, update, delete. Membership is saved as a whole list now and broadcasts the group
-        // update instead, which expires every dashboard range rather than only the live one.
-        Assert.Equal(3, invalidations);
+        // create, update, delete and the member save. A group write changes how client rows are built in
+        // every range, so each expires every range before it answers, not only the live one.
+        Assert.Equal(4, invalidations);
+        Assert.DoesNotContain("_dashboardBatchService.InvalidateLiveCache();", source, StringComparison.Ordinal);
     }
 
     [Fact]

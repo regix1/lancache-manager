@@ -17,7 +17,7 @@ namespace LancacheManager.Tests;
 /// Sign-in is on: with sign-in off no guest session lasts, because every browser that holds a session
 /// other than the owner's is handed the shared administrator session (SessionAuthenticationHandler.cs).
 /// </summary>
-// The host boots the app on the suite's shared database and shared session (SessionService.cs:45).
+// The host boots the app on the suite's shared database and shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class GuestPrefillGrantReachesGuestTests
 {

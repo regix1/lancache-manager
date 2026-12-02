@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { answers, openClients, pickRow } from './tab-page.mjs';
+import { answers, detail, openClients, pickRow, withLivingRoom } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked and reads
@@ -181,65 +181,77 @@ test(
 );
 
 test(
-  "a nickname's prefill rule names the addresses it can match instead of claiming its effect",
+  "a client's Stats section is its All traffic row with its controls, and no prefill rule of its own",
   { skip: !process.env.PLAYWRIGHT_PATH },
   async () => {
-    const shared = answers();
-    const [desk] = shared['/api/client-groups'];
-    const [deskAddress] = desk.memberIps;
-    const hidden = translate('management.sections.clients.effect.hide');
-    const claims = [];
+    const [desk, livingRoom] = withLivingRoom()['/api/client-groups'];
+    const choices = ['modeCount', 'modeExclude', 'modeHide'].map((key) =>
+      translate(`management.sections.clients.${key}`)
+    );
+    const wrong = [];
     await withBrowser(async (browser) => {
       for (const width of WIDTHS) {
-        // The nickname's one address holds no address a prefill run was recorded under: the runs
-        // are recorded under the cache host or the Docker gateway.
+        // Prefill traffic is set for every address, and Living Room PC's addresses disagree, so
+        // its row opens its per-address settings.
         const { context, page } = await openPane(browser, width, {
+          '/api/client-groups': [desk, livingRoom],
           '/api/stats/exclusions': {
             ips: [],
-            rules: [{ ip: deskAddress, mode: 'hide', traffic: 'prefill', services: [] }],
-            unmeasuredPrefillPlatforms: [],
-            prefillRunAddresses: []
+            rules: [
+              { ip: '', mode: 'hide', traffic: 'prefill', services: [] },
+              { ip: '192.168.1.20', mode: 'hide', traffic: 'all', services: [] },
+              { ip: '192.168.1.21', mode: 'exclude', traffic: 'all', services: [] }
+            ],
+            unmeasuredPrefillPlatforms: []
           }
         });
         try {
           assert.equal(await page.evaluate(() => globalThis.innerWidth), width, 'viewport width');
-          await pickRow(page, translate, desk.nickname);
-          const stats = page
-            .locator('.split-view-detail section')
-            .filter({
-              has: page.getByRole('heading', {
-                name: translate('management.sections.clients.sections.stats'),
-                exact: true
-              })
-            })
-            .locator('visible=true')
-            .first();
-          const lines = (await stats.innerText())
-            .split('\n')
-            .map((line) => line.trim())
-            .filter((line) => line !== '');
-          assert.ok(
-            lines.some((line) =>
-              line.startsWith(translate('management.sections.clients.trafficAll'))
-            ),
-            `the Stats section at ${width} is the one read: ${JSON.stringify(lines)}`
-          );
-          if (lines.includes(hidden))
-            claims.push(`at ${width} the prefill rule row still claims "${hidden}"`);
-          if (!lines.some((line) => line.includes(deskAddress)))
-            claims.push(
-              `at ${width} nothing in Stats names ${deskAddress}, the address the rule can match: ` +
-                JSON.stringify(lines)
+          for (const nickname of [desk.nickname, livingRoom.nickname]) {
+            await pickRow(page, translate, nickname);
+            const pane = detail(page);
+            const rows = await pane.locator('.clients-exclusion-row').evaluateAll((found) =>
+              found.map((row) => ({
+                title: row.querySelector('.user-settings-field-label')?.textContent.trim(),
+                radios: [
+                  ...row.querySelectorAll(':scope > [role="radiogroup"] [role="radio"]')
+                ].map((radio) => radio.textContent.trim())
+              }))
             );
+            const where = `${nickname} at ${width}`;
+            if (
+              JSON.stringify(rows) !==
+              JSON.stringify([
+                { title: translate('management.sections.clients.trafficAll'), radios: choices }
+              ])
+            )
+              wrong.push(`${where}: the Stats rows read ${JSON.stringify(rows)}`);
+            // The only button the section holds is the per-address toggle of a client with two
+            // addresses: no add button and no services picker.
+            const buttons = await pane
+              .locator('section')
+              .filter({
+                has: page.getByRole('heading', {
+                  name: translate('management.sections.clients.sections.stats'),
+                  exact: true
+                })
+              })
+              .getByRole('button')
+              .allTextContents();
+            const toggles = ['byAddress', 'hideByAddress'].map((key) =>
+              translate(`management.sections.clients.pane.${key}`)
+            );
+            const others = buttons
+              .map((text) => text.trim())
+              .filter((text) => !toggles.includes(text));
+            if (others.length > 0)
+              wrong.push(`${where}: the Stats section holds the buttons ${JSON.stringify(others)}`);
+          }
         } finally {
           await context.close();
         }
       }
     });
-    assert.deepEqual(
-      claims,
-      [],
-      'a prefill rule on a nickname says which addresses it can match, not an effect it does not have'
-    );
+    assert.deepEqual(wrong, [], 'a client pane draws a prefill rule of its own');
   }
 );

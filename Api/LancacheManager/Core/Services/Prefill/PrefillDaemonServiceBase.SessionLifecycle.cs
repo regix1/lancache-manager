@@ -1477,9 +1477,10 @@ public abstract partial class PrefillDaemonServiceBase
         // Create daemon client with service-specific HKDF info for credential encryption
         IDaemonClient daemonClient = CreateDaemonClient(useTcpMode, tcpHostPort, socketPath, socketSecret);
         session.Client = daemonClient;
+        List<DaemonRun> restoredWithoutAddress = [];
         if (isReconnect)
         {
-            await LoadRunsAsync(session, cancellationToken);
+            (_, restoredWithoutAddress) = await LoadRunsAsync(session, cancellationToken);
             session.Recovering = session.Runs.Values.Any(run => run.TerminalCompletedFlag == 0);
         }
         if (guestStart != null)
@@ -1710,6 +1711,17 @@ public abstract partial class PrefillDaemonServiceBase
                 session.ExpiresAt,
                 session.LastLoginAt,
                 ServiceName);
+        }
+        // A log ingest between the restore above and the registration found no listed session for the runs it
+        // measured. A failed read leaves those runs without an address, as before the read, and does not undo the
+        // re-adoption.
+        try
+        {
+            await ReadRestoredAddressesAsync(session, restoredWithoutAddress, cancellationToken);
+        }
+        catch (RunStoreException ex)
+        {
+            _logger.LogWarning(ex.InnerException, "Could not read the stored addresses of the restored prefill runs for session {SessionId}", sessionId);
         }
         // The new row starts unmarked. A mark carried over from the life this one replaces, or set by a person's
         // Cancel after registration whose write found no row yet, is stored now, so a manager restart keeps it.

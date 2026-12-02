@@ -237,11 +237,8 @@ export const AccordionSection: React.FC<AccordionSectionProps> = ({
 
       {/* Content with real height animation; children unmount once collapsed. A body whose
           children render nothing (a failure box hidden under the connection banner) is :empty,
-          so it draws no padding or border strip. */}
-      <CollapsibleRegion
-        open={isExpanded}
-        contentClassName="px-4 pb-4 pt-3 border-t border-themed-secondary empty:hidden"
-      >
+          so it draws no padding strip. */}
+      <CollapsibleRegion open={isExpanded} contentClassName="px-4 pb-4 pt-3 empty:hidden">
         {children}
       </CollapsibleRegion>
     </div>

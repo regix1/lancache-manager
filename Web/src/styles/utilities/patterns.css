@@ -3,10 +3,10 @@
    These are BASE styles a component's own rule is meant to be able to override (e.g. a
    label keeps .caps-label for weight/case/color but sets a smaller font-size). The
    production build STRIPS @layer and code-splits CSS, so a plain single-class override
-   (.dl-stat-label) ties with the shared single class (.caps-label) at 0,1,0 and the
+   (.dash-readout-label) ties with the shared single class (.caps-label) at 0,1,0 and the
    winner is decided by bundle order - which Vite derives from the module graph, not
    import order, so it is not reliable. Any rule that must override one of these therefore
-   COMPOUNDS the shared class into its selector (.caps-label.dl-stat-label = 0,2,0) so it
+   COMPOUNDS the shared class into its selector (.caps-label.dash-readout-label = 0,2,0) so it
    wins by specificity regardless of chunk order. Kept unlayered here to match the rest of
    the app's stylesheets (see .control-h-md in forms.css). */
 
@@ -34,8 +34,9 @@
   outline-offset: 2px;
 }
 
-/* Small uppercase section/field label. */
-.caps-label {
+/* Small uppercase section/field label, also the label of a stat pair. */
+.caps-label,
+.stat-pair__label {
   font-size: var(--font-size-xs);
   font-weight: 600;
   text-transform: uppercase;
@@ -55,10 +56,25 @@
   letter-spacing: 0.1em;
 }
 
-/* Tabular figures so numeric columns and live-updating readouts don't jitter as digits
-   change width. */
-.tabular-nums {
+/* Tabular figures so numeric columns, live-updating readouts and stat pair values don't
+   jitter as digits change width. */
+.tabular-nums,
+.stat-pair__value {
   font-variant-numeric: tabular-nums;
+}
+
+/* One label and its value on a line: the label at the start, the value right-aligned at
+   the end, nothing drawn between them. */
+.stat-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: 0.75rem;
+}
+
+.stat-pair__value {
+  justify-self: end;
+  color: var(--theme-text-primary);
 }
 
 /* Secondary readout sitting beside an identity label that several rows share, so those
@@ -89,6 +105,12 @@
   overflow: hidden;
 }
 
+/* Stat pair rows sit on one well with no border: rows inside a section are separated by
+   space and the well's fill, never a line. */
+.well-surface:has(> .stat-pair) {
+  border: none;
+}
+
 /* Square, centered container for a non-interactive icon (brand tiles, stat glyphs).
    Distinct from .btn-icon-square, which is for actual icon BUTTONS. Color/background
    are set by the caller; size comes from a modifier. */
@@ -117,7 +139,7 @@
 
 /* App-wide status dot: a small round indicator with a ring halo. Promoted here from the
    user page so schedule/prefill/connection/session dots can share one base. The color
-   and any pulse come from a state class. */
+   comes from a state class; no state animates, since a resting state draws no eye. */
 .status-dot {
   width: 0.5rem;
   height: 0.5rem;
@@ -133,21 +155,18 @@
    the status color keep their ratios. */
 .status-dot.active {
   background: var(--theme-success-indicator);
-  animation: pulse-dot-ring 2s infinite;
 }
 
 .status-dot.away {
   background: var(--theme-warning-indicator);
-  animation: pulse-dot-away 3s infinite;
 }
 
 .status-dot.inactive {
   background: var(--theme-text-muted);
 }
 
-/* Static (non-pulsing) severity tones for a point-in-time reading - e.g. a container's current
-   running/idle/warning state, not live presence. Deliberately no animation: unlike .active/.away,
-   these represent a snapshot, not something to draw the eye to continuously. */
+/* Severity tones for a point-in-time reading - e.g. a container's current running/idle/warning
+   state, not live presence. */
 .status-dot.idle {
   background: var(--theme-text-muted);
 }
@@ -172,6 +191,31 @@
   .status-dot.active,
   .status-dot.away {
     animation: none;
+  }
+}
+
+/* Thin track showing the share of a download served from cache; the fill width is that
+   share, set through --progress-width as ProgressBar does. */
+.hit-bar {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 0.25rem;
+  border-radius: var(--theme-border-radius-sm);
+  background: var(--theme-bg-tertiary);
+  overflow: hidden;
+}
+
+.hit-bar__fill {
+  width: var(--progress-width);
+  height: 100%;
+  border-radius: var(--theme-border-radius-sm);
+  background: var(--theme-success);
+  transition: width 0.3s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hit-bar__fill {
+    transition: none;
   }
 }
 
@@ -227,33 +271,5 @@
 
   .accordion-title-line > .line-clamp-2 {
     min-width: min(100%, max-content);
-  }
-}
-
-@keyframes pulse-dot-ring {
-  0%,
-  100% {
-    box-shadow:
-      0 0 0 2px var(--theme-bg-secondary),
-      0 0 0 4px var(--theme-success-strong);
-  }
-  50% {
-    box-shadow:
-      0 0 0 2px var(--theme-bg-secondary),
-      0 0 0 6px var(--theme-success-faint);
-  }
-}
-
-@keyframes pulse-dot-away {
-  0%,
-  100% {
-    box-shadow:
-      0 0 0 2px var(--theme-bg-secondary),
-      0 0 0 4px var(--theme-warning-strong);
-  }
-  50% {
-    box-shadow:
-      0 0 0 2px var(--theme-bg-secondary),
-      0 0 0 6px var(--theme-warning-faint);
   }
 }

@@ -215,10 +215,8 @@ export const ExternalDatabaseSetupStep: React.FC<ExternalDatabaseSetupStepProps>
         </Alert>
       )}
 
-      <Button variant="default" onClick={handleSubmit} disabled={isSubmitting} className="w-full">
-        {isSubmitting
-          ? t('initialization.externalDb.testingConnection')
-          : t('initialization.externalDb.submit')}
+      <Button variant="default" onClick={handleSubmit} loading={isSubmitting} className="w-full">
+        {t('initialization.externalDb.submit')}
       </Button>
 
       <p className="text-xs text-themed-muted text-center">{t('initialization.externalDb.tip')}</p>

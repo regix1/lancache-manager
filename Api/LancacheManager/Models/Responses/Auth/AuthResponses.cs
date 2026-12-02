@@ -37,7 +37,7 @@ public class AuthStatusResponse
 
     /// <summary>
     /// The account the current session signed in as. Null for a guest, an API-key caller and the
-    /// disabled-authentication session, none of which have an account row (UserSession.cs:29).
+    /// disabled-authentication session, none of which have an account row (UserSession.AccountId).
     /// </summary>
     public Guid? AccountId { get; set; }
 
@@ -81,7 +81,7 @@ public class LoginRequest
 
     /// <summary>
     /// The account signing in. Matched against the stored username case-insensitively, because the
-    /// column is citext (AppDbContext.cs:209-211) and two names differing only in case are one
+    /// column is citext (AppDbContext.OnModelCreating) and two names differing only in case are one
     /// account.
     /// </summary>
     public string Username { get; set; } = string.Empty;

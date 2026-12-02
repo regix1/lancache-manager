@@ -299,7 +299,13 @@ public class CacheController : ControllerBase
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
     public async Task<IActionResult> ClearAllCacheAsync(CancellationToken cancellationToken)
     {
-        _datasourceService.RefreshPermissions();
+        // Re-reading every datasource's folders waits no longer than the log mount answers; a mount that does
+        // not answer ends the request with a 503 before anything is queued.
+        await LogMount.AskAsync(() =>
+        {
+            _datasourceService.RefreshPermissions();
+            return true;
+        }, string.Join(", ", _datasourceService.GetDatasources().Select(source => source.LogPath)), cancellationToken);
         var datasources = _datasourceService.GetDatasources().Where(source => source.Enabled).ToList();
         var blockedDatasource = datasources.FirstOrDefault(source =>
             !Directory.Exists(source.CachePath) || !source.CacheWritable);
@@ -364,7 +370,12 @@ public class CacheController : ControllerBase
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
     public async Task<IActionResult> ClearDatasourceCacheAsync(string name, CancellationToken cancellationToken)
     {
-        _datasourceService.RefreshPermissions();
+        // Bounded the same way as the clear of every datasource.
+        await LogMount.AskAsync(() =>
+        {
+            _datasourceService.RefreshPermissions();
+            return true;
+        }, string.Join(", ", _datasourceService.GetDatasources().Select(source => source.LogPath)), cancellationToken);
         var datasource = _datasourceService.GetDatasources()
             .FirstOrDefault(d => d.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
 
@@ -657,7 +668,7 @@ public class CacheController : ControllerBase
         [FromQuery] string? scanMode = null,
         CancellationToken cancellationToken = default)
     {
-        var capabilityError = DenyIfKeyDependentUnavailable(_capabilityService);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
         if (capabilityError != null)
         {
             return capabilityError;
@@ -824,7 +835,7 @@ public class CacheController : ControllerBase
         CancellationToken cancellationToken,
         [FromQuery] Guid scanId)
     {
-        var capabilityError = DenyIfKeyDependentUnavailable(_capabilityService);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
         if (capabilityError != null)
         {
             return capabilityError;
@@ -1007,7 +1018,7 @@ public class CacheController : ControllerBase
         [FromQuery] Guid scanId,
         [FromQuery] string? services = null)
     {
-        var capabilityError = DenyIfKeyDependentUnavailable(_capabilityService);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
         if (capabilityError != null)
         {
             return capabilityError;
@@ -1659,7 +1670,7 @@ public class CacheController : ControllerBase
         }
         else
         {
-            context["services"] = string.Join(", ", bulkState.UnstartedServices);
+            context["services"] = bulkState.UnstartedServices.ToList();
             await _operationStateService.SetRunWarningAsync(lastOperationId,
                 new RunWarning("common.notifications.warnings.servicesNotStarted", context));
         }
@@ -2672,7 +2683,7 @@ public class CacheController : ControllerBase
             return scopeError;
         }
 
-        var capabilityError = DenyIfKeyDependentUnavailable(_capabilityService);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, requestCt);
         if (capabilityError != null)
         {
             return capabilityError;
@@ -2680,8 +2691,8 @@ public class CacheController : ControllerBase
 
         // CRITICAL: Check write permissions BEFORE starting the operation
         // This prevents operations from failing partway through due to permission issues
-        var permissionError = EnsureDirectoriesWritable(
-            _pathResolver, _logger, "remove service from cache", $"[ClearServiceCache] service '{name}':");
+        var permissionError = await EnsureDirectoriesWritable(
+            _pathResolver, _logger, "remove service from cache", $"[ClearServiceCache] service '{name}':", requestCt);
         if (permissionError != null)
         {
             return permissionError;
@@ -3004,7 +3015,7 @@ public class CacheController : ControllerBase
         Func<Guid, Func<double, string, Task>, CancellationToken, Task<int>> countAsync,
         CancellationToken requestCt)
     {
-        var capabilityError = DenyIfKeyDependentUnavailable(_capabilityService);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, requestCt);
         if (capabilityError != null)
         {
             return capabilityError;
@@ -3232,14 +3243,14 @@ public class CacheController : ControllerBase
             return scopeError;
         }
 
-        var capabilityError = DenyIfKeyDependentUnavailable(_capabilityService);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, requestCt);
         if (capabilityError != null)
         {
             return capabilityError;
         }
 
-        var permissionError = EnsureDirectoriesWritable(
-            _pathResolver, _logger, "remove unmapped files", "[RemoveUnmappedFiles]");
+        var permissionError = await EnsureDirectoriesWritable(
+            _pathResolver, _logger, "remove unmapped files", "[RemoveUnmappedFiles]", requestCt);
         if (permissionError != null)
         {
             return permissionError;
@@ -3367,7 +3378,8 @@ public class CacheController : ControllerBase
                     OperationId = op.Id,
                     Status = op.Status,
                     Message = op.Message,
-                    StartedAt = op.StartedAt
+                    StartedAt = op.StartedAt,
+                    DetectionMethod = metrics?.DetectionMethod?.ToWireString()
                 };
             }),
             EvictionRemovals = evictionOps.Select(op =>
@@ -3406,14 +3418,14 @@ public class CacheController : ControllerBase
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
     public async Task<IActionResult> RemoveAllEvictedAsync(CancellationToken cancellationToken = default)
     {
-        var capabilityError = DenyIfKeyDependentUnavailable(_capabilityService);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
         if (capabilityError != null)
         {
             return capabilityError;
         }
 
-        var permissionError = EnsureDirectoriesWritable(
-            _pathResolver, _logger, "remove evicted data", "[EvictedRemoval] bulk:");
+        var permissionError = await EnsureDirectoriesWritable(
+            _pathResolver, _logger, "remove evicted data", "[EvictedRemoval] bulk:", cancellationToken);
         if (permissionError != null)
         {
             return permissionError;
@@ -3447,7 +3459,7 @@ public class CacheController : ControllerBase
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
     public async Task<IActionResult> RemoveEvictedForEntityAsync(string scope, [FromQuery] string? key, CancellationToken cancellationToken = default)
     {
-        var capabilityError = DenyIfKeyDependentUnavailable(_capabilityService);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
         if (capabilityError != null)
         {
             return capabilityError;
@@ -3486,8 +3498,8 @@ public class CacheController : ControllerBase
             key = key.ToLowerInvariant();
         }
 
-        var permissionError = EnsureDirectoriesWritable(
-            _pathResolver, _logger, "remove evicted data", $"[EvictedRemoval] {scope} '{key}':");
+        var permissionError = await EnsureDirectoriesWritable(
+            _pathResolver, _logger, "remove evicted data", $"[EvictedRemoval] {scope} '{key}':", cancellationToken);
         if (permissionError != null)
         {
             return permissionError;
@@ -3586,7 +3598,7 @@ public class CacheController : ControllerBase
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
     public async Task<IActionResult> RemoveEvictedForNamedGameAsync(string service, string gameName, CancellationToken cancellationToken = default, [FromQuery] string? gameKey = null)
     {
-        var capabilityError = DenyIfKeyDependentUnavailable(_capabilityService);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
         if (capabilityError != null)
         {
             return capabilityError;
@@ -3609,8 +3621,8 @@ public class CacheController : ControllerBase
         // game key travels alongside.
         var serviceLower = service.ToLowerInvariant();
 
-        var permissionError = EnsureDirectoriesWritable(
-            _pathResolver, _logger, "remove evicted data", $"[EvictedRemoval] named '{serviceLower}:{gameName}':");
+        var permissionError = await EnsureDirectoriesWritable(
+            _pathResolver, _logger, "remove evicted data", $"[EvictedRemoval] named '{serviceLower}:{gameName}':", cancellationToken);
         if (permissionError != null)
         {
             return permissionError;

@@ -142,7 +142,7 @@ public class AccountSetupController : ControllerBase
         catch (DbUpdateException ex)
         {
             // IX_UserAccounts_Username and IX_UserAccounts_IsMainAdmin are the only constraints this
-            // insert can break (AppDbContext.cs:214-226), and both of them mean a request that
+            // insert can break (AppDbContext.OnModelCreating), and both of them mean a request that
             // passed the same count check committed first. Re-reading is what separates that from a
             // write that failed for some other reason, which has to stay a 500 rather than be
             // reported as an account that already exists.
@@ -333,7 +333,7 @@ public class AccountSetupController : ControllerBase
     /// another account.
     ///
     /// SessionService arrives on the action rather than the constructor because only this endpoint
-    /// needs it, the way SessionsController.cs:313-314 takes its lookup services.
+    /// needs it, the way SessionsController.UpdateClientInfoAsync takes its lookup services.
     /// </remarks>
     [AllowAnonymous]
     [EnableRateLimiting("auth")]
@@ -375,7 +375,7 @@ public class AccountSetupController : ControllerBase
 
         // Trimmed to match how the name was stored (CreateFirstAdminAsync above), so a pasted name
         // carrying a trailing space is the same name rather than an unexplained refusal. Case is
-        // left to the column: Username is citext (AppDbContext.cs:209-211), which is what makes the
+        // left to the column: Username is citext (AppDbContext.OnModelCreating), which is what makes the
         // unique index treat "Admin" and "admin" as one person.
         var username = request.Username.Trim();
 

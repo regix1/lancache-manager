@@ -17,8 +17,11 @@ import {
   OPERATION,
   failReset,
   failedReset,
+  lounge,
+  mountClientGroups,
   rereadsAfter,
   signalRTypes,
+  signedIn,
   subscribes
 } from './reset-readers.mjs';
 import { normalizePath, repository, sourceFiles } from './source-contracts.mjs';
@@ -56,7 +59,7 @@ import {
  * lifting their subscribing effects out of the source.
  */
 
-/** Sent only after the delete commits (`DatabaseService.cs:1194-1272`), or the reset's end event. */
+/** Sent only after the delete commits (`DatabaseService.ExecuteDatabaseResetAsync`), or the reset's end event. */
 const READ_AFTER_COMMIT = [
   'EventsCleared',
   'ClientGroupsCleared',
@@ -67,13 +70,6 @@ const READ_AFTER_COMMIT = [
 const DASHBOARD = 'src/contexts/DashboardDataContext/index.tsx';
 const COMPARE_CHART = 'src/components/features/dashboard/widgets/EventCompareChart.tsx';
 
-const signedIn = {
-  hasSession: true,
-  authMode: 'authenticated',
-  sessionId: 'admin-session',
-  isLoading: false
-};
-
 const lanParty = {
   id: 7,
   name: 'LAN party',
@@ -81,16 +77,6 @@ const lanParty = {
   startTimeUtc: '2026-11-20T10:00:00Z',
   endTimeUtc: '2026-11-21T10:00:00Z',
   colorIndex: 1
-};
-
-const lounge = {
-  id: 3,
-  nickname: 'Lounge',
-  description: null,
-  separateMemberRows: false,
-  createdAtUtc: '2026-11-01T10:00:00Z',
-  updatedAtUtc: '2026-11-01T10:00:00Z',
-  memberIps: ['10.0.0.5', '10.0.0.6']
 };
 
 /** The event picker and the active-event banner. */
@@ -144,45 +130,6 @@ const mountEvents = () => {
     rowsAfter: { events: [], activeEvents: [] },
     tables: ['Events'],
     elsewhere: ['UserPreferences']
-  };
-};
-
-/** The nicknames on every client row and the Management > Clients group list. */
-const mountClientGroups = () => {
-  const { hooks, draw, unmount } = hookStore();
-  const socket = eventHub();
-  const fireNow = (fire) => fire();
-  let page;
-  const Groups = make(
-    'src/contexts/ClientGroupContext.tsx',
-    'ClientGroupProvider',
-    withStubs('src/contexts/ClientGroupContext.tsx', {
-      ...signalRTypes,
-      React: { ...React, ...hooks },
-      ...hooks,
-      ApiService: { getClientGroups: (...args) => page.held('getClientGroups')(...args) },
-      useAuth: () => signedIn,
-      useMockMode: () => ({ mockMode: false }),
-      useSignalR: () => socket,
-      useReconnectRefetch: () => undefined,
-      useTimeoutCallback: () => fireNow,
-      useManagerLoading: make('src/hooks/useManagerLoading.ts', 'useManagerLoading', hooks),
-      useLoadLifecycle: loadLifecycle(hooks)
-    })
-  );
-  const shown = () => draw(() => Groups({ children: null })).props.value;
-  page = heldPage(shown, unmount);
-  return {
-    ...page,
-    socket,
-    before: () => [lounge],
-    after: () => [],
-    changeBeforeReset: () => socket.deliver('ClientGroupUpdated', { id: lounge.id }),
-    rows: () => shown().clientGroups.map((group) => group.nickname),
-    rowsBefore: ['Lounge'],
-    rowsAfter: [],
-    tables: ['ClientGroups'],
-    elsewhere: ['Events']
   };
 };
 
@@ -350,26 +297,24 @@ const mountedReader = (reader, mount) => async () => [
 /** The dashboard's own reset handler, which the finding names as the one that already reads again. */
 const dashboardReadsAgain = () => {
   const asked = [];
+  const appliedRangeKeyRef = { current: 'live' };
   const handler = bindLifted(liftConstArrow(DASHBOARD, 'handleDatabaseResetProgress'), {
     fetchAllData: (options) => {
       asked.push(options);
       return Promise.resolve();
     },
-    clearDetectionState: () => undefined,
-    appliedRangeKeyRef: { current: 'live' },
-    setDataStale: () => undefined,
-    setServiceStats: () => undefined,
-    setClientStats: () => undefined,
-    setLatestDownloads: () => undefined,
-    setDownloadTotals: () => undefined,
-    setFilteredDownloadTotals: () => undefined,
-    setServiceOptions: () => undefined,
-    setClientOptions: () => undefined
+    appliedRangeKeyRef
   });
   handler(failedReset(['Downloads'])[0][1]);
-  return asked.some((options) => options?.forceRefresh === true)
-    ? []
-    : ['the dashboard does not read its batch again after a failed reset of the downloads'];
+  return [
+    ...(asked.some((options) => options?.forceRefresh === true)
+      ? []
+      : ['the dashboard does not read its batch again after a failed reset of the downloads']),
+    // A failed section of that read must not keep the deleted rows as the same range's figures.
+    ...(appliedRangeKeyRef.current === null
+      ? []
+      : ['the dashboard keeps its range key across a failed reset of the downloads'])
+  ];
 };
 
 /**
@@ -453,6 +398,8 @@ const SCREENS = {
       values: {
         isAdmin: true,
         getCurrentSessionId: () => 'session-a',
+        loadingIds: { current: new Map() },
+        loadGenerations: { current: new Map() },
         loadedIds: { current: new Set() },
         failedIds: { current: new Set() },
         initialLoadDone: { current: true }

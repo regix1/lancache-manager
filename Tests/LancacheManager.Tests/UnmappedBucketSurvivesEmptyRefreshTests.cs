@@ -15,21 +15,6 @@ namespace LancacheManager.Tests;
 /// </summary>
 public class UnmappedBucketSurvivesEmptyRefreshTests
 {
-    private sealed class InMemoryDbContextFactory : IDbContextFactory<AppDbContext>
-    {
-        private readonly DbContextOptions<AppDbContext> _options;
-
-        public InMemoryDbContextFactory(DbContextOptions<AppDbContext> options)
-        {
-            _options = options;
-        }
-
-        public AppDbContext CreateDbContext() => new AppDbContext(_options);
-
-        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(new AppDbContext(_options));
-    }
-
     [Fact]
     public async Task Refresh_with_zero_games_and_services_keeps_the_unmapped_bucket()
     {
@@ -55,7 +40,7 @@ public class UnmappedBucketSurvivesEmptyRefreshTests
         }
 
         var service = new GameCacheDetectionDataService(
-            new InMemoryDbContextFactory(options),
+            new TestDbContextFactory(options),
             NullLogger<GameCacheDetectionDataService>.Instance);
 
         // No CachedGameDetections and no CachedServiceDetections rows exist: the zero-rows path.

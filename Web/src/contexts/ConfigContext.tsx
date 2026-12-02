@@ -33,7 +33,8 @@ interface PostgresPasswordRecoveryProps {
   onSaved: () => void;
 }
 
-const CONFIG_TIMEOUT_MS = 8000;
+// The server answers a stalled log mount after its own 10 s limit; waiting longer lets that answer through.
+const CONFIG_TIMEOUT_MS = 15000;
 
 // Mirrors the server-side rule in SetupController so the button stays disabled instead of
 // spending a round trip on a password the endpoint will reject.

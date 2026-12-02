@@ -116,8 +116,7 @@ To keep prefill traffic out of the figures, pick one:
 
 | Option | Effect |
 |---|---|
-| Add a rule in the **Prefill traffic** pane on **Management → Clients** | Leaves prefill runs out of the figures and out of [`/metrics`](prometheus-metrics.md), for any address. Needs no client address. See [Prefill traffic rules](#prefill-traffic-rules). |
-| Click **Add prefill rule** in a client's pane on **Management → Clients** | The same, for the prefill runs recorded with that client's address |
+| Pick **Stats only** or **Hidden** in the **Prefill traffic** pane on **Management → Clients** | Leaves prefill runs out of the figures and out of [`/metrics`](prometheus-metrics.md), for every address and service. Needs no client address. See [Prefill traffic](#prefill-traffic-rules). |
 | Filter a client out in the Downloads or Dashboard client filter | Hides its traffic from view. The data is not changed. |
 
 For a specific install's real hit rate, switch Downloads to the **Retro** view, open the settings panel, leave **Group by game** unchecked under **Display**, and check that client's own row - or grep `access.log` for its IP. The manager only counts literal `HIT`/`MISS` from nginx's `upstream_cache_status`, so it always agrees with a manual log count.
@@ -129,28 +128,36 @@ Some real misses are normal even on a clean install:
 - an interrupted earlier run without `--force` leaves gaps
 - HTTPS/IPv6 traffic that bypasses `lancache-dns` never touches the cache
 
-#### Prefill traffic rules { #prefill-traffic-rules }
+#### Prefill traffic { #prefill-traffic-rules }
 
-Prefill rules are set on the **Management → Clients** page, in the **Prefill traffic** pane (rules for **Any address**) or in a client's pane (a rule added with **Add prefill rule**, listed under **Stats** below the **All traffic** row). A prefill rule matches only downloads the manager marks as coming from a prefill run. Each pane has its own **Save**; nothing changes until you click it.
+Prefill traffic is one setting, in the **Prefill traffic** pane on the **Management → Clients** page. It applies to every address and every service, and only to downloads the manager marks as coming from a prefill run. The pane has its own **Save**; nothing changes until you click it.
 
-| Rule field | Choices |
+| Choice | Prefill runs |
 |---|---|
-| Address | One client address, or **Any address**, which **Add prefill rule** creates. A rule with no address can only be a prefill rule. |
-| Services | **All services**, or any of Steam, Epic Games, Xbox, Battle.net and Riot. Only a prefill rule picks services. |
-| Mode | **Hidden** or **Stats only**, the same two modes as an all-traffic rule. |
+| **Count** | Counted like any other download. This is the setting when nothing is saved. |
+| **Stats only** | Left out of the figures, kept in the Downloads list (see the table below) |
+| **Hidden** | Left out everywhere except **Added to cache** (see the table below) |
 
-A prefill rule handles the downloads it matches like this:
+The setting handles the downloads it matches like this:
 
 | Mode | Left out | Kept |
 |---|---|---|
 | **Hidden** | Total served, bandwidth saved, the hit ratio, client counts, active downloads, the Downloads list and its 24-hour history, and `/metrics` | **Added to cache** |
 | **Stats only** | The dashboard figures and `/metrics` | The Downloads list, live speeds and **Added to cache** |
 
-With a prefill rule saved, **Total served** no longer equals **Saved** plus **Added to cache**.
+With **Stats only** or **Hidden** saved, **Total served** no longer equals **Saved** plus **Added to cache**.
 
-- Marking runs all the time, with or without a rule. Prefill runs recorded before this install was updated to record run addresses keep counting.
-- A prefill rule applies to every run recorded with an address. New runs are covered within one log read. After an update, earlier runs are marked oldest first as new log lines are read, so for the first minutes some older runs can still count. A cache that logs nothing marks nothing until it logs again.
-- A prefill rule for an address still lets you add an all-traffic rule for the same address.
+- Prefill traffic is always marked, whatever the setting. Prefill runs recorded before this install was updated to record run addresses stay in the totals.
+- The setting applies to every run recorded with an address. New runs are covered within one log read. After an update, earlier runs are marked oldest first as new log lines are read, so for the first minutes some older runs can still count. A cache that logs nothing marks nothing until it logs again.
+
+##### After the upgrade to one setting
+
+| Change | Effect |
+|---|---|
+| Prefill rules saved before the upgrade | Removed once at upgrade, per-address, per-service and any-address rules alike. The setting reads **Count** until you pick **Stats only** or **Hidden**. |
+| A prefill rule on the server or Docker gateway address | No longer exists. Prefill runs are recorded at those addresses, so they count until you pick **Stats only** or **Hidden**. |
+| A save that sends a prefill rule with an address, a service list, or a second prefill rule | Refused with "Prefill traffic is one setting now. Reload the page and pick Count, Stats only or Hidden." This reaches a browser tab opened before the upgrade and API callers. |
+| All-traffic client rules (**Count**, **Stats only**, **Hidden** per client) | Unchanged |
 
 ##### How prefill runs are recognized
 
@@ -167,16 +174,16 @@ When a prefill run starts, it sends one small request (`/lancache-heartbeat`) to
 | A proxy in front of the cache that passes `X-Forwarded-For` | Yes |
 | A cache on another machine whose log this manager reads | Yes, through a shared address (see below) |
 
-When the run's address is shared with other devices, only the run's time window and service separate prefill traffic from other traffic, so another device downloading the same service during a prefill is counted as prefill. Docker Desktop logs every device behind a published port under one gateway address, and a cache on another machine sees the Docker host's address for every container on it.
+If other devices share the run's address, their downloads of the same service during the run count as prefill too. Docker Desktop logs every device behind a published port under one gateway address, and a cache on another machine sees the Docker host's address for every container on it.
 
-These runs are not recognized and keep counting:
+These runs are not recognized, so they count as normal downloads:
 
 - Runs recorded before this install was updated to record run addresses. The help on the **Prefill traffic** pane gives the start of the last of them.
 - Bridge runs from before this update whose Docker network no longer exists. The update rewrites older bridge runs to the gateway of the Docker network that holds their stored address; a run whose network is gone is left as it was.
 - A run whose start request failed. The daemon log names the failure.
 - A run whose start request was answered by a cache whose log this manager does not read. Nothing is logged where the manager looks; check that the cache's log is a datasource of this manager.
 - A run whose start request was answered by a proxy that answers `/lancache-heartbeat` itself. The cache never sees the request, so nothing is logged.
-- Runs from prefill images older than this release are recognized only as before: in host mode, and in bridge mode where the cache logs the container's own address.
+- Bridge runs from prefill images older than this release, unless the cache logs the container's own address.
 
 ### Debug logging
 

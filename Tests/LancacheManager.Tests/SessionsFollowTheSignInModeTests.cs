@@ -23,7 +23,7 @@ namespace LancacheManager.Tests;
 /// may always use, the session that saves the change stays signed in, and a session created before the
 /// sign-in method was recorded is kept.
 /// </summary>
-// Ending sessions touches the process-wide shared session (SessionService.cs:44).
+// Ending sessions touches the process-wide shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class SessionsFollowTheSignInModeTests
 {

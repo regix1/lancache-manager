@@ -287,8 +287,8 @@ test('a failed sign-in shows its reason in the open dialog and raises no popup b
     const auth = await flow.start();
 
     assert.deepEqual(globalThis.loginTest.notified, []);
-    assert.equal(auth.state.error, 'Hub down');
-    assert.deepEqual(flow.outcomes.errors, ['Hub down']);
+    assert.equal(auth.state.error, 'prefill.auth.errors.signInStepFailed');
+    assert.deepEqual(flow.outcomes.errors, ['prefill.auth.errors.signInStepFailed']);
   } finally {
     flow.unmount();
   }
@@ -1894,7 +1894,7 @@ test('a failed guest approval acknowledgment shows its error and is sent again o
     const failed = push();
     await time.advance(300);
     await failed;
-    assert.equal(flow.render().state.error, 'boom');
+    assert.equal(flow.render().state.error, 'prefill.auth.errors.confirmationSendFailed');
 
     flow.provide = async () => undefined;
     const resent = push();
@@ -1933,7 +1933,7 @@ test('a guest approval acknowledgment resent after a failure keeps a later unrea
     const failed = push();
     await time.advance(300);
     await failed;
-    assert.equal(flow.render().state.error, 'boom');
+    assert.equal(flow.render().state.error, 'prefill.auth.errors.confirmationSendFailed');
 
     const acknowledgment = deferred();
     flow.provide = () => acknowledgment.promise;

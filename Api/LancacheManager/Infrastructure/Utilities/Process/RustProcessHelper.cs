@@ -633,13 +633,37 @@ public partial class RustProcessHelper
         Func<RustProgressEvent, Task>? onProgressEvent,
         string processLabel)
     {
-        var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
+        // A child that already exited 0 has finished its work, so only cancel the remaining pipe reads
+        // and exit wait when the child is still running or exited non-zero.
+        using var reads = new CancellationTokenSource();
+        using var stopReads = cancellationToken.Register(() =>
+        {
+            try
+            {
+                if (!process.HasExited || process.ExitCode != 0)
+                {
+                    reads.Cancel();
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+            {
+                try
+                {
+                    reads.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+        }, useSynchronizationContext: false);
+
+        var errorTask = process.StandardError.ReadToEndAsync(reads.Token);
 
         try
         {
-            var output = await ConsumeStdoutProgressEventsAsync(process, onProgressEvent, processLabel, cancellationToken);
+            var output = await ConsumeStdoutProgressEventsAsync(process, onProgressEvent, processLabel, reads.Token);
 
-            await _processManager.WaitForExitAsync(process, cancellationToken);
+            await _processManager.WaitForExitAsync(process, reads.Token);
 
             return new ProcessExecutionResult
             {
@@ -934,7 +958,8 @@ public partial class RustProcessHelper
         string command,
         string logsPath,
         string? progressFile = null,
-        string? service = null)
+        string? service = null,
+        CancellationToken cancellationToken = default)
     {
         string? outputFile = null;
         try
@@ -959,15 +984,16 @@ public partial class RustProcessHelper
             var startInfo = CreateProcessStartInfo(rustBinaryPath, arguments);
             // No operationId/UI tracking for this call: it's a synchronous one-shot RPC embedded in
             // a GET handler (LogsController.GetServiceCountsForDatasourceAsync, invoked per-datasource),
-            // not a registered IUnifiedOperationTracker operation - there is no cancellation token or
-            // SignalR notification surface to wire an operationId into. Switching to the stdout-events
-            // transport still removes the buffered ReadToEndAsync in favor of the shared event-driven
-            // reader (log_service_manager.rs now emits ProgressReporter events); the callback only logs,
-            // mirroring RustLogProcessorService's minimal "logging only" hybrid.
+            // not a registered IUnifiedOperationTracker operation - there is no SignalR notification
+            // surface to wire an operationId into. The request's token ends the child when the page
+            // closes. Switching to the stdout-events transport still removes the buffered ReadToEndAsync
+            // in favor of the shared event-driven reader (log_service_manager.rs now emits
+            // ProgressReporter events); the callback only logs, mirroring RustLogProcessorService's
+            // minimal "logging only" hybrid.
             var result = await ExecuteTrackedProcessWithProgressEventsAsync(
                 startInfo,
                 operationId: null,
-                CancellationToken.None,
+                cancellationToken,
                 onProgressEvent: evt =>
                 {
                     _logger.LogDebug("[log_manager] {Event} ({StageKey})", evt.Event, evt.StageKey);

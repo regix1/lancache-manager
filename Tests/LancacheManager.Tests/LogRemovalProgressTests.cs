@@ -853,7 +853,7 @@ public class LogRemovalProgressTests
     /// A per-datasource log removal against a real repair owner, log lock and nginx reopen check,
     /// with a recording child in place of log_service_manager.
     /// </summary>
-    private sealed class LogStepHarness : IAsyncDisposable
+    internal sealed class LogStepHarness : IAsyncDisposable
     {
         private readonly string _root;
         private readonly OperationRepairTests.RepairHarness _repairs;
@@ -1079,7 +1079,7 @@ public class LogRemovalProgressTests
     /// Stands in for log_service_manager: records what the step holds at launch and writes a
     /// finished progress file.
     /// </summary>
-    private sealed class StepRustProcessHelper(
+    internal sealed class StepRustProcessHelper(
         IPathResolver paths,
         IUnifiedOperationTracker tracker,
         OperationStateService owner)
@@ -1152,7 +1152,7 @@ public class LogRemovalProgressTests
             if (ExitCode == 0 && DeletesWholeAccessLog)
             {
                 // remove_all_log_entries_for_service on a monolithic access.log whose every line matched
-                // (log_purge.rs:671-692) deletes the file; publish_deleted_files (log_purge.rs:246-330) records
+                // (log_purge.rs rewrite_matching_log_entries_outcome) deletes the file; publish_deleted_files (log_purge.rs) records
                 // it deleted, with no temporary or published identity, and every other checked file unchanged.
                 // The final progress carries the removed lines by stem.
                 File.Delete(Path.Combine(arguments[1], "access.log"));
@@ -1196,7 +1196,7 @@ public class LogRemovalProgressTests
             else if (ExitCode == 0 && File.Exists(Path.Combine(arguments[1], "steam-access.log")))
             {
                 // remove_service_from_logs on a folder holding steam-access.log deletes the service's series
-                // whenever its files exist (log_service_manager.rs:1147-1150, :1240-1244), and
+                // whenever its files exist (its delete_sources in log_service_manager.rs), and
                 // publish_deleted_files records it deleted and every other checked file unchanged, one
                 // deleted outside the app included, without failing the publication. Then the final progress.
                 if (GoneAtLaunch is not null)
@@ -1242,7 +1242,7 @@ public class LogRemovalProgressTests
             }
             else if (ExitCode == 0)
             {
-                // With no log file the child reports that and changes nothing (log_service_manager.rs:1137-1156).
+                // With no log file the child reports that and changes nothing (log_service_manager.rs remove_service_from_logs).
                 var noLogFile = !Directory.EnumerateFiles(arguments[1]).Any();
                 await File.WriteAllTextAsync(
                     progressPath,

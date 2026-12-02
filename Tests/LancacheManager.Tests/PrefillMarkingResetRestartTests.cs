@@ -71,7 +71,7 @@ public sealed class PrefillMarkingResetRestartTests : IDisposable
         state.SetPrefillMarkingCursorUtc("default", Assert.IsType<DateTime>(cursor));
 
         // The person reprocesses the logs of the datasource.
-        ProcessorOver(state, sessions).ResetLogPosition("default");
+        await ProcessorOver(state, sessions).ResetLogPosition("default");
 
         // The re-import writes the old run's row again, and the app restarts before that pass marks it.
         var reimported = new Download

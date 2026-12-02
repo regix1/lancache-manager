@@ -9,7 +9,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
@@ -20,7 +19,7 @@ namespace LancacheManager.Tests;
 /// "unavailable" when the guest session the browser held cannot be ended, "expired" when a setup whose pending login
 /// moved cannot take its new session back out. The callback is delivered by ExternalSignInDatabaseOutageTests.cs.
 /// </summary>
-// The first sign-in retires the shared session, which is process-wide (SessionService.cs:44).
+// The first sign-in retires the shared session, which is process-wide (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class ExternalSignInCleanupFailurePageTests : IDisposable
 {
@@ -60,26 +59,11 @@ public sealed class ExternalSignInCleanupFailurePageTests : IDisposable
                     entry.State == EntityState.Modified && entry.Entity.Id == guestId && entry.Entity.IsRevoked),
                 reading: _ => false);
             var refusing = ExternalSignInLateCleanupFailurePageTests.Failing(database, refusal);
-            var signIns = new ExternalSignInService(
-                access,
-                refusing,
-                new SessionService(refusing, apiKeyService: null!, NullLogger<SessionService>.Instance, state, notifications,
-                    new ConfigurationBuilder().Build()),
-                notifications,
-                NullLogger<ExternalSignInService>.Instance);
+            var signIns = ExternalSignInLateCleanupFailurePageTests.SignIns(access, refusing, state, notifications);
             await using var app = new ServiceCollection().BuildServiceProvider();
-            HttpContext? callback = null;
-            Exception? thrown = null;
-            try
-            {
-                callback = await ExternalSignInDatabaseOutageTests.CallbackAsync(kind, access, signIns,
-                    ExternalSignInDatabaseOutageTests.Transaction(loginId, active.Revision, setup: false), app,
-                    $"LancacheManager.Session={GuestToken}");
-            }
-            catch (Exception ex)
-            {
-                thrown = ex;
-            }
+            var (callback, thrown) = await ExternalSignInDatabaseOutageTests.CallbackCatchingAsync(kind, access, signIns,
+                ExternalSignInDatabaseOutageTests.Transaction(loginId, active.Revision, setup: false), app,
+                $"LancacheManager.Session={GuestToken}");
 
             if (!refusal.Failed)
                 wrong.Add($"{kind}: the guest session end was never refused, so this case proves nothing");
@@ -123,25 +107,10 @@ public sealed class ExternalSignInCleanupFailurePageTests : IDisposable
                 },
                 reading: _ => false);
             var refusing = ExternalSignInLateCleanupFailurePageTests.Failing(database, refusal);
-            var signIns = new ExternalSignInService(
-                access,
-                refusing,
-                new SessionService(refusing, apiKeyService: null!, NullLogger<SessionService>.Instance, state, notifications,
-                    new ConfigurationBuilder().Build()),
-                notifications,
-                NullLogger<ExternalSignInService>.Instance);
+            var signIns = ExternalSignInLateCleanupFailurePageTests.SignIns(access, refusing, state, notifications);
             await using var app = new ServiceCollection().BuildServiceProvider();
-            HttpContext? callback = null;
-            Exception? thrown = null;
-            try
-            {
-                callback = await ExternalSignInDatabaseOutageTests.CallbackAsync(kind, access, signIns,
-                    ExternalSignInDatabaseOutageTests.Transaction(loginId, pending.Revision, setup: true), app, cookie: null);
-            }
-            catch (Exception ex)
-            {
-                thrown = ex;
-            }
+            var (callback, thrown) = await ExternalSignInDatabaseOutageTests.CallbackCatchingAsync(kind, access, signIns,
+                ExternalSignInDatabaseOutageTests.Transaction(loginId, pending.Revision, setup: true), app, cookie: null);
 
             if (!refusal.Failed)
                 wrong.Add($"{kind}: taking the setup's session back out was never refused, so this case proves nothing");
@@ -172,13 +141,7 @@ public sealed class ExternalSignInCleanupFailurePageTests : IDisposable
     {
         var (access, loginId, state, notifications) = PendingSetup(kind, database);
         var pending = Assert.IsType<OidcSettings>(access.GetLoginSettings(loginId, setup: true));
-        var working = new ExternalSignInService(
-            access,
-            database.Factory,
-            new SessionService(database.Factory, apiKeyService: null!, NullLogger<SessionService>.Instance, state, notifications,
-                new ConfigurationBuilder().Build()),
-            notifications,
-            NullLogger<ExternalSignInService>.Instance);
+        var working = ExternalSignInLateCleanupFailurePageTests.SignIns(access, database.Factory, state, notifications);
         await using var app = new ServiceCollection().BuildServiceProvider();
         var setup = await ExternalSignInDatabaseOutageTests.CallbackAsync(kind, access, working,
             ExternalSignInDatabaseOutageTests.Transaction(loginId, pending.Revision, setup: true), app, cookie: null);

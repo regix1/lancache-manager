@@ -8,7 +8,7 @@ import { FileText, RefreshCw, Trash2 } from 'lucide-react';
 import '../managementSectionContent.css';
 import ApiService from '@services/api.service';
 import { type AuthMode } from '@services/auth.service';
-import { getServiceDisplayName } from '@utils/serviceDisplayName';
+import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { getErrorMessage } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useNotifications } from '@contexts/notifications';
@@ -113,7 +113,7 @@ const ServiceRow: React.FC<{
         {/* Display-only fold (xboxlive -> Xbox): the raw LogEntries.Service tag stays on keys
             and API calls - on-disk cache filenames are md5(tag+url), so the tag itself must
             never be relabeled. */}
-        <p className="mgmt-row__title capitalize truncate">{getServiceDisplayName(service)}</p>
+        <p className="mgmt-row__title capitalize truncate">{formatServiceLabel(service)}</p>
         <p className="mgmt-row__meta">
           {formatCount(count)} {entriesLabel}
         </p>
@@ -170,6 +170,10 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
     datasource: string;
     service: string;
   } | null>(null);
+  const shownServiceRemoval = useHeldValue(pendingServiceRemoval);
+  const pendingServiceRemovalRef = useRef(pendingServiceRemoval);
+  pendingServiceRemovalRef.current = pendingServiceRemoval;
+  const [serviceRemovalError, setServiceRemovalError] = useState<FailureAttempt | null>(null);
   const [pendingLogFileDeletion, setPendingLogFileDeletion] = useState<string | null>(null);
   // Datasources whose log file delete is in flight; each busies only its own Delete button.
   const deletingLogFiles = useSelectionSet<string>();
@@ -331,35 +335,60 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
     }
 
     const key = `${datasourceName}:${serviceName}`;
-    setPendingServiceRemoval(null);
-    markServiceRemovalStarting(key);
+    if (isServiceRemovalPending(key)) return;
+    const request = ApiService.removeServiceFromDatasourceLogs(datasourceName, serviceName);
+    markServiceRemovalStarting(key, request);
 
     try {
-      const result = await ApiService.removeServiceFromDatasourceLogs(datasourceName, serviceName);
+      const result = await request;
       if (result?.status === 'waiting' || result?.status === 'alreadyRunning') {
         // Wait-queue model: a waiting/deduplicated response is a SUCCESS, not an error - the
         // run's purple waiting card owns the UI until promotion. Release the button's
         // optimistic pending now: the waiting card carries no per-service details, so the
         // running-notification matcher would never clear it.
+        setPendingServiceRemoval((current) =>
+          current?.datasource === datasourceName && current?.service === serviceName
+            ? null
+            : current
+        );
         clearServiceRemovalPending(key);
       } else if (result && (result.status === 'running' || result.operationId)) {
         // Accepted: the server's run row opens the card.
-      } else {
-        onError?.(
-          t('management.logRemoval.errors.unexpectedResponse', {
-            service: getServiceDisplayName(serviceName)
-          })
+        setPendingServiceRemoval((current) =>
+          current?.datasource === datasourceName && current?.service === serviceName
+            ? null
+            : current
         );
+      } else {
+        const message = t('management.logRemoval.errors.unexpectedResponse', {
+          service: formatServiceLabel(serviceName)
+        });
+        if (
+          pendingServiceRemovalRef.current?.datasource === datasourceName &&
+          pendingServiceRemovalRef.current?.service === serviceName
+        ) {
+          setServiceRemovalError(failedAttempt(message));
+        } else {
+          onError?.(message);
+        }
         clearServiceRemovalPending(key);
       }
     } catch (err: unknown) {
       // A read-only refusal carries its own stage key, translated with the datasource it names.
-      onError?.(
-        t('management.logRemoval.errors.removeServiceFailed', {
-          service: getServiceDisplayName(serviceName)
-        }),
-        err
-      );
+      console.error('Failed to remove service logs:', getErrorMessage(err));
+      if (
+        pendingServiceRemovalRef.current?.datasource === datasourceName &&
+        pendingServiceRemovalRef.current?.service === serviceName
+      ) {
+        setServiceRemovalError(failedAttempt(getErrorMessage(err)));
+      } else {
+        onError?.(
+          t('management.logRemoval.errors.removeServiceFailed', {
+            service: formatServiceLabel(serviceName)
+          }),
+          err
+        );
+      }
       clearServiceRemovalPending(key);
     }
   };
@@ -370,6 +399,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
         onError?.(t('common.fullAuthRequired'));
         return;
       }
+      setServiceRemovalError(null);
       setPendingServiceRemoval({ datasource: datasourceName, service: serviceName });
     },
     [authMode, onError, t]
@@ -499,6 +529,8 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
   const hasAnyLogEntries = datasourceCounts.some((ds) =>
     Object.values(ds.serviceCounts).some((count) => count > 0)
   );
+  // A datasource whose counts could not be read has no entries to show, but it is not empty.
+  const hasCountFailure = datasourceCounts.some((ds) => ds.countFailed);
 
   const selectedDatasourceNames = [...selection.selected].map((key) =>
     key.slice(0, key.indexOf('::'))
@@ -525,7 +557,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
   // trigger from overflowing at 390px.
   const headerBadge = (
     <SectionHeaderActions>
-      {loadError !== null && !sectionExpanded && <SectionErrorChip />}
+      {(loadError !== null || hasCountFailure) && !sectionExpanded && <SectionErrorChip />}
       {selection.count > 0 && (
         <SectionHeaderChip variant="neutral" className="badge-count">
           {selection.count}
@@ -612,7 +644,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                 message={t('management.logRemoval.loading.scanning')}
                 submessage={t('management.logRemoval.loading.mayTakeMinutes')}
               />
-            ) : hasAnyLogEntries ? (
+            ) : hasAnyLogEntries || hasCountFailure ? (
               <div className="space-y-3">
                 {selectableKeys.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2">
@@ -677,7 +709,11 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                       isExpanded={isExpanded}
                       onToggle={() => toggleDatasourceExpanded(ds.datasource)}
                       enabled={ds.enabled}
-                      statusBadge={`${formatCount(totalEntries)} ${t('management.logRemoval.labels.entries')}`}
+                      statusBadge={
+                        ds.countFailed
+                          ? t('management.logRemoval.labels.countUnavailable')
+                          : `${formatCount(totalEntries)} ${t('management.logRemoval.labels.entries')}`
+                      }
                       statusIcons={
                         layoutLabel ? (
                           <span
@@ -692,14 +728,23 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                         ) : undefined
                       }
                     >
-                      {hasEntries ? (
+                      {ds.countFailed ? (
+                        <div className="pt-3">
+                          <ErrorBlock
+                            title={t('management.logRemoval.errors.countFailedTitle')}
+                            message={t('management.logRemoval.errors.countFailedForDatasource')}
+                            retryLabel={t('common.retry')}
+                            onRetry={() => loadData(true)}
+                          />
+                        </div>
+                      ) : hasEntries ? (
                         <div className="space-y-3 pt-3">
                           {isBareMetalLayout && (
                             <Alert color="blue">
                               <p className="text-sm">{t('management.logRemoval.bareMetal.note')}</p>
                             </Alert>
                           )}
-                          <div className="mgmt-list divided-list">
+                          <div className="mgmt-list">
                             {displayed.map((service) => {
                               const key = `${ds.datasource}:${service}`;
                               const selectKey = `${ds.datasource}::${service}`;
@@ -733,7 +778,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                                   selected={selection.isSelected(selectKey)}
                                   onSelectToggle={() => selection.toggle(selectKey)}
                                   selectLabel={t('management.batchSelect.selectItem', {
-                                    name: getServiceDisplayName(service)
+                                    name: formatServiceLabel(service)
                                   })}
                                   selectDisabled={selectionDisabled}
                                   selectDisabledReason={selectAllDisabledReason}
@@ -788,7 +833,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                           )}
 
                           {/* Delete entire log file button */}
-                          <div className="flex justify-end pt-3 mt-3 border-t border-themed-secondary">
+                          <div className="flex justify-end mt-3">
                             <DisabledActionGate
                               disabled={deleteLogFileDisabled}
                               reason={
@@ -854,23 +899,28 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
         }}
         title={t('management.logRemoval.modal.removeServiceLogs')}
         confirmLabel={t('management.logRemoval.buttons.removeLogs')}
-        loading={anyServiceRemovalPending}
+        loading={
+          shownServiceRemoval !== null &&
+          isServiceRemovalPending(
+            `${shownServiceRemoval.datasource}:${shownServiceRemoval.service}`
+          )
+        }
         confirmDisabled={isUnmappedRemovalRunning}
       >
         <p className="text-themed-secondary">
           {t('management.logRemoval.modal.removeQuestion', {
-            service: pendingServiceRemoval
-              ? getServiceDisplayName(pendingServiceRemoval.service)
+            service: shownServiceRemoval
+              ? formatServiceLabel(shownServiceRemoval.service)
               : undefined,
-            datasource: pendingServiceRemoval?.datasource
+            datasource: shownServiceRemoval?.datasource
           })}
         </p>
 
         <Alert color="yellow" icon={null}>
           <p className="text-sm">
             {t('management.logRemoval.modal.serviceSummary', {
-              service: pendingServiceRemoval
-                ? getServiceDisplayName(pendingServiceRemoval.service)
+              service: shownServiceRemoval
+                ? formatServiceLabel(shownServiceRemoval.service)
                 : undefined
             })}
           </p>
@@ -879,6 +929,20 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
         {isUnmappedRemovalRunning && (
           <Alert color="yellow">
             <p className="text-sm">{unmappedRemovalReason}</p>
+          </Alert>
+        )}
+
+        {serviceRemovalError !== null && (
+          <Alert
+            color="error"
+            title={t('management.logRemoval.errors.removeServiceFailed', {
+              service: shownServiceRemoval
+                ? formatServiceLabel(shownServiceRemoval.service)
+                : undefined
+            })}
+            key={serviceRemovalError.attempt}
+          >
+            {serviceRemovalError.text}
           </Alert>
         )}
       </ConfirmationModal>

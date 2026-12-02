@@ -64,7 +64,6 @@
 .auth-upgrade-help {
   min-width: 0;
   padding: 1rem 1.25rem 1.25rem;
-  border-top: 1px solid var(--theme-border-primary);
   background-color: var(--theme-bg-tertiary);
 }
 
@@ -98,7 +97,6 @@
 .auth-upgrade-help-recovery {
   margin: 1rem 0 0;
   padding-top: 0.85rem;
-  border-top: 1px solid var(--theme-border-primary);
   font-size: var(--font-size-md);
   line-height: 1.45;
   color: var(--theme-text-secondary);
@@ -154,7 +152,6 @@
   .auth-upgrade--help .auth-upgrade-header {
     grid-area: header;
     padding: 1.25rem 1.5rem;
-    border-bottom: 1px solid var(--theme-border-primary);
   }
 
   .auth-upgrade--help .auth-upgrade-form {
@@ -168,8 +165,6 @@
     flex-direction: column;
     justify-content: center;
     padding: 1.5rem;
-    border-top: none;
-    border-left: 1px solid var(--theme-border-primary);
   }
 
   .auth-upgrade-help-recovery {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import { createEl } from './component-tree.mjs';
 import { compileToUrl } from './transpile-module.mjs';
 
 const formattersUrl = `data:text/javascript;base64,${Buffer.from(
@@ -12,41 +13,6 @@ const { lineChartTooltip, hideLineChartTooltip } = await import(
     '@utils/viewportClamp': viewportClampUrl
   })
 );
-
-function createEl() {
-  const el = {
-    className: '',
-    hidden: false,
-    children: [],
-    textContent: '',
-    isConnected: false,
-    style: {
-      props: {},
-      setProperty(name, value) {
-        this.props[name] = value;
-      }
-    },
-    offsetWidth: 160,
-    offsetHeight: 48,
-    appendChild(child) {
-      this.children.push(child);
-      child.isConnected = this.isConnected || this === globalThis.document.body;
-      return child;
-    },
-    append(...nodes) {
-      for (const node of nodes) {
-        this.appendChild(node);
-      }
-    },
-    replaceChildren(...nodes) {
-      this.children = [];
-      for (const node of nodes) {
-        this.appendChild(node);
-      }
-    }
-  };
-  return el;
-}
 
 // Stand-in for a pointer event target: the tooltip only asks whether the target sits inside a
 // canvas, so a tag name and a one-level closest() are all it needs.

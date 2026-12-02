@@ -13,7 +13,7 @@ import {
  * antiforgery check, or a proxy's 502, 503 or 504 while the app restarts. A sign-out that got no
  * answer at all did not reach it either. The cookie stays, the session stays live, and the status
  * read that follows answers signed in on it, or gets no answer when the outage lasts. The app returns
- * the sign-in screen whenever the auth mode reads signed out (`App.tsx:653-674`), which unmounts the
+ * the sign-in screen whenever the auth mode reads signed out (`signInOpen` in `App.tsx`), which unmounts the
  * page the person is on, so the auth mode must not pass through signed out on the way. The live
  * connection stops whenever the auth service reads signed out, with nothing to start it again while
  * the window stays signed in, so it must stay open; and the notice must be the one for that answer.

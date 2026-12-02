@@ -105,7 +105,7 @@ public class ProgressEmitGateTests
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"progress_runs_{Guid.NewGuid():N}")
             .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning)).Options;
-        var contexts = new TestDbContexts(options);
+        var contexts = new TestDbContextFactory(options);
         var daemon = new TestDaemon(NullLogger<SteamDaemonService>.Instance, notifications,
             new ConfigurationBuilder().Build(), DispatchProxy.Create<IPathResolver, NullReturningProxy>(),
             DispatchProxy.Create<IStateService, NullReturningProxy>(),
@@ -182,20 +182,5 @@ public class ProgressEmitGateTests
 
             return base.Invoke(targetMethod, args);
         }
-    }
-
-    private sealed class TestDbContexts : IDbContextFactory<AppDbContext>
-    {
-        private readonly DbContextOptions<AppDbContext> _options;
-
-        public TestDbContexts(DbContextOptions<AppDbContext> options)
-        {
-            _options = options;
-        }
-
-        public AppDbContext CreateDbContext() => new(_options);
-
-        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(new AppDbContext(_options));
     }
 }

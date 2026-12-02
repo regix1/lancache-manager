@@ -72,7 +72,8 @@ export const classifyGameFromCacheInfo = () => 'steam';`);
   const setServicesCalls = [];
   useCompletedRemovalPruning({
     setGames: (update) => setGamesCalls.push(update),
-    setServices: (update) => setServicesCalls.push(update)
+    setServices: (update) => setServicesCalls.push(update),
+    dropOlderReads: () => undefined
   });
   react.__effects.forEach((effect) => effect());
 

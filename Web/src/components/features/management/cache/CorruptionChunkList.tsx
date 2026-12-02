@@ -575,7 +575,7 @@ const CorruptionChunkList: React.FC<CorruptionChunkListProps> = ({ chunks }) => 
       ) : (
         <>
           <CustomScrollbar maxHeight="24rem" radius="none" paddingMode="none">
-            <div className="mgmt-evidence-list divided-list">{visibleChunks.map(renderChunk)}</div>
+            <div className="mgmt-evidence-list">{visibleChunks.map(renderChunk)}</div>
           </CustomScrollbar>
           {filteredChunks.length > CHUNKS_PER_PAGE && (
             <Pagination

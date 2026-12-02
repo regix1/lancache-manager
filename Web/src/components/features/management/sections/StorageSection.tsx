@@ -48,6 +48,7 @@ import { useCacheRemovalActive } from '@hooks/useCacheRemovalActive';
 import { useHeldValue } from '@hooks/useHeldValue';
 import { useDiskObjectCapability } from '@hooks/useDiskObjectCapability';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
+import { useEvictionMode } from '@hooks/useEvictionMode';
 import { useRepairEnd } from '@hooks/useRepairEnd';
 import { useCacheScanBlocked } from '@hooks/useCacheScanBlocked';
 import { DiskObjectActionGate } from '@components/features/management/DiskObjectActionGate';
@@ -147,16 +148,25 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
   // Eviction Settings State
   const [evictionMode, setEvictionMode] = useState<string>('show');
   const [savedEvictionMode, setSavedEvictionMode] = useState<string>('show');
-  const [evictionLoading, setEvictionLoading] = useState(false);
-  const [evictionLoadError, setEvictionLoadError] = useState<string | null>(null);
-  // The mount read and the reconnect read can overlap; only the newest one writes.
-  const evictionSettingsRequestRef = useRef(0);
+  const {
+    mode: serverEvictionMode,
+    loading: evictionLoading,
+    error: evictionLoadError,
+    reload: reloadEvictionMode,
+    requestRef: evictionModeRequestRef
+  } = useEvictionMode();
   const [evictionSaving, setEvictionSaving] = useState(false);
+  const evictionSaveInFlightRef = useRef(false);
   const [showRemoveConfirm, setShowRemoveConfirm] = useState(false);
+  const showRemoveConfirmRef = useRef(showRemoveConfirm);
+  showRemoveConfirmRef.current = showRemoveConfirm;
+  const [removeConfirmError, setRemoveConfirmError] = useState<FailureAttempt | null>(null);
   const [isStartingEvictionScan, setIsStartingEvictionScan] = useState(false);
   const evictionScanInFlightRef = useRef(false);
   const [resettingEvictions, setResettingEvictions] = useState(false);
   const isEvictionDirty = evictionMode !== savedEvictionMode;
+  const isEvictionDirtyRef = useRef(isEvictionDirty);
+  isEvictionDirtyRef.current = isEvictionDirty;
 
   const { addNotification } = useNotifications();
   const { notifyError } = useErrorHandler();
@@ -201,7 +211,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
   const isAnyEvictedRemovalRunning = useCacheRemovalActive();
   // Eviction removal can span cache roots, so every enabled datasource needs one resolved
   // cache-key scheme before these actions are safe.
-  const { available: diskObjectsAvailable, denialReason: diskObjectDenialReason } =
+  const { available: diskObjectsAvailable, denialMessage: diskObjectDenialMessage } =
     useDiskObjectCapability();
   const scanGate = useCacheScanBlocked();
 
@@ -315,11 +325,21 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
   // Track the eviction target so we know which item to filter on eviction_removal completion
   const removalTargetRef = useRef<CacheRemovalTarget | null>(null);
 
+  // A read out when a removal ends holds the removed entry; the prune drops it and ends the
+  // loading, Retry and failure that read would have ended.
+  const dropOlderEvictedReads = useCallback(() => {
+    evictedItemsRequestRef.current += 1;
+    setEvictedItemsLoading(false);
+    setEvictedItemsRetrying(false);
+    setEvictedItemsError(null);
+  }, []);
+
   // Remove evicted items from local state when the server reports the removal done
   useCompletedRemovalPruning({
     setGames: setEvictedGames,
     setServices: setEvictedServices,
-    removalTargetRef
+    removalTargetRef,
+    dropOlderReads: dropOlderEvictedReads
   });
 
   // Evicted removal state (migrated from GameCacheDetector)
@@ -725,62 +745,58 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
     setOrphanedDownloadsExpanded(next);
   };
 
-  const loadEvictionSettings = useCallback(
-    async (signal?: AbortSignal) => {
-      const request = ++evictionSettingsRequestRef.current;
-      // Mock mode has no stored settings behind it; the state defaults stand.
-      if (mockMode) {
-        setEvictionLoading(false);
-        setEvictionLoadError(null);
-        return;
-      }
-      setEvictionLoading(true);
-      try {
-        const response = await ApiService.getEvictionSettings(signal);
-        if (request !== evictionSettingsRequestRef.current) return;
-        setEvictionMode(response.evictedDataMode);
-        setSavedEvictionMode(response.evictedDataMode);
-        setEvictionLoadError(null);
-      } catch (err: unknown) {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        if (request !== evictionSettingsRequestRef.current) return;
-        setEvictionLoadError(getErrorMessage(err));
-      } finally {
-        if (request === evictionSettingsRequestRef.current) setEvictionLoading(false);
-      }
-    },
-    [mockMode]
-  );
-
+  // The server's mode is the saved mode. It replaces the radio too, unless the admin holds an
+  // unsaved pick; during a save it always does, since a push that lands then carries the mode the
+  // server ended on. Mock mode has no stored mode, so the defaults stand. The pick and the save
+  // are read through refs, so starting or ending a save rewrites nothing.
   useEffect(() => {
-    const controller = new AbortController();
-    loadEvictionSettings(controller.signal);
-    return () => controller.abort();
-  }, [loadEvictionSettings]);
+    if (serverEvictionMode === null) return;
+    setSavedEvictionMode(serverEvictionMode);
+    if (!isEvictionDirtyRef.current || evictionSaveInFlightRef.current) {
+      setEvictionMode(serverEvictionMode);
+    }
+  }, [serverEvictionMode]);
 
-  const performEvictionSave = async () => {
+  const performEvictionSave = async (fromConfirmModal = false): Promise<boolean> => {
+    if (evictionSaveInFlightRef.current) return false;
+    evictionSaveInFlightRef.current = true;
     setEvictionSaving(true);
     try {
+      // Read before this card raises its own event below, which the hook counts like a push.
+      const pushesBefore = evictionModeRequestRef.current;
       const response = await ApiService.updateEvictionSettings(evictionMode);
-      setEvictionMode(response.evictedDataMode);
-      setSavedEvictionMode(response.evictedDataMode);
-      const detail: EvictionSettingsChangedDetail = {
-        evictedDataMode: response.evictedDataMode
-      };
-      window.dispatchEvent(
-        new CustomEvent<EvictionSettingsChangedDetail>(EVICTION_SETTINGS_CHANGED_EVENT, { detail })
-      );
+      // A push that landed meanwhile already set both modes; this answer may be older than it.
+      if (evictionModeRequestRef.current === pushesBefore) {
+        setEvictionMode(response.evictedDataMode);
+        const detail: EvictionSettingsChangedDetail = {
+          evictedDataMode: response.evictedDataMode
+        };
+        window.dispatchEvent(
+          new CustomEvent<EvictionSettingsChangedDetail>(EVICTION_SETTINGS_CHANGED_EVENT, {
+            detail
+          })
+        );
+      }
       onSuccess(t('management.sections.data.evictionSaveSuccess'));
       onDataRefresh();
+      return true;
     } catch (err: unknown) {
-      onError(t('management.sections.data.evictionSaveError'), err);
+      console.error('Failed to save eviction settings:', err);
+      if (fromConfirmModal && showRemoveConfirmRef.current) {
+        setRemoveConfirmError(failedAttempt(getErrorMessage(err)));
+      } else {
+        onError(t('management.sections.data.evictionSaveError'), err);
+      }
+      return false;
     } finally {
+      evictionSaveInFlightRef.current = false;
       setEvictionSaving(false);
     }
   };
 
   const handleSaveEviction = async () => {
     if (evictionMode === 'remove' && savedEvictionMode !== 'remove') {
+      setRemoveConfirmError(null);
       setShowRemoveConfirm(true);
       return;
     }
@@ -788,29 +804,17 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
   };
 
   const handleConfirmRemove = async () => {
-    await performEvictionSave();
-    setShowRemoveConfirm(false);
+    const saved = await performEvictionSave(true);
+    if (saved) {
+      setShowRemoveConfirm(false);
+    }
   };
-
-  // A mode saved in another browser becomes the saved mode here. An unsaved choice on the radio
-  // stays, so the Save bar now compares it against the mode in force.
-  useEffect(() => {
-    const handler = (detail: EvictionSettingsChangedDetail): void => {
-      setSavedEvictionMode(detail.evictedDataMode);
-      if (!isEvictionDirty) setEvictionMode(detail.evictedDataMode);
-    };
-    on('EvictionSettingsChanged', handler);
-    return () => {
-      off('EvictionSettingsChanged', handler);
-    };
-  }, [on, off, isEvictionDirty]);
 
   // A dropped socket can swallow a scan/clear completion event; refresh the data when the
   // connection returns.
   useReconnectRefetch(isConnected, () => {
     if (!isAnyEvictedRemovalRunning) void fetchEvictedItems();
     void fetchOrphanedDownloads();
-    void loadEvictionSettings();
   });
 
   const handleStartEvictionScan = async () => {
@@ -884,12 +888,9 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
               color="secondary"
               size="md"
               onClick={handleRecheckPermissions}
-              disabled={isRechecking}
+              loading={isRechecking}
             >
-              {isRechecking && <LoadingSpinner inline size="sm" className="mr-1.5" />}
-              {isRechecking
-                ? t('management.sections.storage.recheckingPermissions')
-                : t('management.sections.storage.recheckPermissions')}
+              {t('management.sections.storage.recheckPermissions')}
             </Button>
           </div>
         </div>
@@ -1060,10 +1061,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
                           <>
                             <DiskObjectActionGate
                               available={diskObjectsAvailable}
-                              tooltip={
-                                diskObjectDenialReason ??
-                                t('management.capability.diskObjectsUnavailable')
-                              }
+                              tooltip={diskObjectDenialMessage}
                               position="left"
                               className="block w-full"
                             >
@@ -1098,10 +1096,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
 
                             <DiskObjectActionGate
                               available={diskObjectsAvailable}
-                              tooltip={
-                                diskObjectDenialReason ??
-                                t('management.capability.diskObjectsUnavailable')
-                              }
+                              tooltip={diskObjectDenialMessage}
                               position="left"
                               className="block w-full"
                             >
@@ -1159,7 +1154,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
                       title={t('management.sections.data.evictionLoadError')}
                       message={evictionLoadError}
                       retryLabel={t('common.retry')}
-                      onRetry={() => loadEvictionSettings()}
+                      onRetry={reloadEvictionMode}
                       retrying={evictionLoading}
                     />
                   ) : evictionLoading ? (
@@ -1195,12 +1190,12 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
                         ))}
                       </div>
 
-                      <div className="flex justify-end pt-3 border-t border-themed-primary">
+                      <div className="flex justify-end pt-1">
                         <Button
                           onClick={handleSaveEviction}
                           variant="filled"
                           color="primary"
-                          disabled={!isEvictionDirty || evictionSaving}
+                          disabled={!isEvictionDirty}
                           loading={evictionSaving}
                           className="w-full sm:w-40"
                         >
@@ -1302,7 +1297,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
                     {isAdmin && selectedOrphanedCount > 0 && (
                       <div className="flex justify-end">
                         <DisabledActionGate
-                          disabled={removingOrphaned || isUnmappedRemovalRunning}
+                          disabled={isUnmappedRemovalRunning}
                           reason={unmappedRemovalReason}
                           label={t('management.sections.data.orphanedDownloadsRemoveSelected', {
                             count: selectedOrphanedCount
@@ -1316,7 +1311,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
                             variant="filled"
                             color="red"
                             loading={removingOrphaned}
-                            disabled={removingOrphaned || isUnmappedRemovalRunning}
+                            disabled={isUnmappedRemovalRunning}
                           >
                             {t('management.sections.data.orphanedDownloadsRemoveSelected', {
                               count: selectedOrphanedCount
@@ -1348,6 +1343,15 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
         <Alert color="yellow" icon={null}>
           <p className="text-sm">{t('management.sections.data.evictionRemoveConfirmWarning')}</p>
         </Alert>
+        {removeConfirmError !== null && (
+          <Alert
+            color="error"
+            title={t('management.sections.data.evictionSaveError')}
+            key={removeConfirmError.attempt}
+          >
+            {removeConfirmError.text}
+          </Alert>
+        )}
       </ConfirmationModal>
 
       {/* Orphaned Download Records Confirmation Modal */}

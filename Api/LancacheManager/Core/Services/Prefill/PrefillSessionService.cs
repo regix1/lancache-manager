@@ -27,6 +27,9 @@ public class PrefillSessionService
     // stored marking cursor. The pass clears them again when it moved, for a cursor a pass stored
     // while the reset ran, and never stores a cursor from a pass a reset overlapped.
     private long _markingResetGeneration;
+    // Taken by a reset and by a pass's cursor write, so a pass that compared the generation before a reset never
+    // stores its cursor after that reset cleared the cursors.
+    private readonly object _markingResetLock = new();
 
     public PrefillSessionService(
         IDbContextFactory<AppDbContext> contextFactory,
@@ -902,9 +905,26 @@ public class PrefillSessionService
 
     public void ResetMarkingPass(IStateService stateService)
     {
-        Interlocked.Increment(ref _markingResetGeneration);
-        // Cleared here and not only by the next pass, so a restart before that pass still reads every run.
-        stateService.ClearPrefillMarkingCursors();
+        lock (_markingResetLock)
+        {
+            Interlocked.Increment(ref _markingResetGeneration);
+            // Cleared here and not only by the next pass, so a restart before that pass still reads every run.
+            stateService.ClearPrefillMarkingCursors();
+        }
+    }
+
+    /// <summary>
+    /// Stores a marking pass's cursor unless a reset ran since the pass read <paramref name="generation"/>.
+    /// </summary>
+    internal void SetMarkingCursorUnlessReset(IStateService stateService, string datasourceName, DateTime cursor, long generation)
+    {
+        lock (_markingResetLock)
+        {
+            if (MarkingResetGeneration == generation)
+            {
+                stateService.SetPrefillMarkingCursorUtc(datasourceName, cursor);
+            }
+        }
     }
 
     internal async Task InterruptRunsAsync(string sessionId, string reason, CancellationToken cancellationToken)

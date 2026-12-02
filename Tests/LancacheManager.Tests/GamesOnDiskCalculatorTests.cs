@@ -17,21 +17,6 @@ namespace LancacheManager.Tests;
 /// </summary>
 public class GamesOnDiskCalculatorTests
 {
-    private sealed class InMemoryDbContextFactory : IDbContextFactory<AppDbContext>
-    {
-        private readonly DbContextOptions<AppDbContext> _options;
-
-        public InMemoryDbContextFactory(DbContextOptions<AppDbContext> options)
-        {
-            _options = options;
-        }
-
-        public AppDbContext CreateDbContext() => new AppDbContext(_options);
-
-        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(new AppDbContext(_options));
-    }
-
     private static DbContextOptions<AppDbContext> NewInMemoryOptions()
         => new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"games_on_disk_{Guid.NewGuid():N}")
@@ -39,7 +24,7 @@ public class GamesOnDiskCalculatorTests
 
     private static GameCacheDetectionDataService NewDataService(DbContextOptions<AppDbContext> options)
         => new GameCacheDetectionDataService(
-            new InMemoryDbContextFactory(options),
+            new TestDbContextFactory(options),
             NullLogger<GameCacheDetectionDataService>.Instance);
 
     private static CachedGameDetection NamedDetectionRow(

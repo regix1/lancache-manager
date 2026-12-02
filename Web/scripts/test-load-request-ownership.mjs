@@ -3,13 +3,8 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { turn as settle } from './component-hooks.mjs';
-import {
-  bindLifted,
-  liftConstArrow,
-  liftHookCallback,
-  make,
-  parseSource
-} from './transpile-module.mjs';
+import { errorBlockOn } from './component-tree.mjs';
+import { bindLifted, liftConstArrow, liftHookCallback, parseSource } from './transpile-module.mjs';
 
 /**
  * A section's mount read, its reconnect read, an event reload and Retry can all be on the wire at
@@ -246,15 +241,15 @@ test('the guest defaults Retry is busy while its reads are out and idle once the
 });
 
 test('the error box shows its Retry as busy only while the caller says a retry runs', () => {
-  const ErrorBlock = make('src/components/ui/ErrorBlock.tsx', 'ErrorBlock', {
-    React,
-    useRef: React.useRef,
-    useState: React.useState,
-    useConnectionLost: () => false,
-    Alert: ({ action, children }) => React.createElement('div', null, action, children),
-    Button: ({ loading, children }) =>
-      React.createElement('button', { 'data-busy': loading ? 'yes' : 'no' }, children)
-  });
+  const ErrorBlock = errorBlockOn(
+    { useRef: React.useRef, useState: React.useState },
+    {
+      useReconnectRefetch: () => undefined,
+      Alert: ({ action, children }) => React.createElement('div', null, action, children),
+      Button: ({ loading, children }) =>
+        React.createElement('button', { 'data-busy': loading ? 'yes' : 'no' }, children)
+    }
+  );
   const render = (props) =>
     renderToStaticMarkup(
       React.createElement(ErrorBlock, {

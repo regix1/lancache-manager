@@ -1,10 +1,12 @@
 import { useMemo } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useConfig } from '@contexts/useConfig';
 import type { DatasourceInfo } from '../types';
 
 interface DiskObjectCapability {
   available: boolean;
-  denialReason: string | null;
+  /** The text a disabled disk-object action shows for why it is unavailable. */
+  denialMessage: string;
 }
 
 /**
@@ -15,6 +17,7 @@ interface DiskObjectCapability {
  */
 export function useDiskObjectCapability(): DiskObjectCapability {
   const { config } = useConfig();
+  const { t } = useTranslation();
   return useMemo<DiskObjectCapability>(() => {
     const enabled = config.dataSources.filter((datasource: DatasourceInfo) => datasource.enabled);
     const available =
@@ -26,7 +29,13 @@ export function useDiskObjectCapability(): DiskObjectCapability {
 
     return {
       available,
-      denialReason: blockedDatasource?.capabilityDenialReason ?? null
+      // With no enabled datasource there is no datasource to name. Otherwise the server sends a
+      // reason with every datasource that cannot map objects, and none when all can, in which case
+      // the actions are available and no message is shown.
+      denialMessage:
+        enabled.length === 0
+          ? t('management.capability.diskObjectsUnavailable')
+          : (blockedDatasource?.capabilityDenialReason ?? '')
     };
-  }, [config.dataSources]);
+  }, [config.dataSources, t]);
 }

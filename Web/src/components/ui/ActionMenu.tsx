@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useId, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { Check } from 'lucide-react';
 import { useAnchoredPanel } from '@hooks/useAnchoredPanel';
 import { type AnchorRect } from '@hooks/useAnchorFollow';
 import { resolveDropdownWidthToPx } from '@utils/dropdownWidth';
 import { getFocusable } from '@utils/focus';
 import { MENU_GUTTER_PX } from '@utils/viewportClamp';
+import { CustomScrollbar } from './CustomScrollbar';
 
 interface ActionMenuProps {
   isOpen: boolean;
@@ -21,6 +23,12 @@ interface ActionMenuProps {
 interface ActionMenuGroupProps {
   label?: string;
   children: ReactNode;
+  /** Caps the group's items at this height and scrolls them under a header that stays put. */
+  maxHeight?: string;
+}
+
+interface ActionMenuColumnsProps {
+  children: ReactNode;
 }
 
 interface ActionMenuDividerProps {
@@ -32,6 +40,8 @@ interface ActionMenuItemProps {
   icon?: ReactNode;
   children: ReactNode;
   disabled?: boolean;
+  /** Marks the current pick when the items are a set of choices. */
+  selected?: boolean;
 }
 
 interface ActionMenuDangerItemProps {
@@ -223,7 +233,7 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
   );
 };
 
-export const ActionMenuGroup: React.FC<ActionMenuGroupProps> = ({ label, children }) => {
+export const ActionMenuGroup: React.FC<ActionMenuGroupProps> = ({ label, children, maxHeight }) => {
   const labelId = useId();
   return (
     <div className="action-menu-group" role="group" aria-labelledby={label ? labelId : undefined}>
@@ -232,26 +242,41 @@ export const ActionMenuGroup: React.FC<ActionMenuGroupProps> = ({ label, childre
           {label}
         </div>
       )}
-      {children}
+      {maxHeight ? (
+        <CustomScrollbar maxHeight={maxHeight} variant="float" radius="none">
+          {children}
+        </CustomScrollbar>
+      ) : (
+        children
+      )}
     </div>
   );
+};
+
+/** Lays the groups inside it side by side, each in its own column. */
+export const ActionMenuColumns: React.FC<ActionMenuColumnsProps> = ({ children }) => {
+  return <div className="action-menu-columns">{children}</div>;
 };
 
 export const ActionMenuItem: React.FC<ActionMenuItemProps> = ({
   onClick,
   icon,
   children,
-  disabled = false
+  disabled = false,
+  selected
 }) => {
+  // The chosen item wears the same selected tint and trailing check as a dropdown's chosen option.
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className="w-full px-3 py-2 text-left text-sm whitespace-nowrap hover:bg-themed-hover flex items-center gap-2 transition-colors duration-150 disabled:opacity-50 disabled:cursor-not-allowed"
+      aria-pressed={selected}
+      className={`w-full px-3 py-2 text-left text-sm whitespace-nowrap ${selected ? 'ed-option-selected text-[var(--theme-selected-text)]' : 'hover:bg-themed-hover'} flex items-center gap-2 transition-colors duration-150 disabled:opacity-50 disabled:cursor-not-allowed`}
     >
       {icon}
       {children}
+      {selected && <Check className="w-4 h-4 ml-auto flex-shrink-0" aria-hidden="true" />}
     </button>
   );
 };

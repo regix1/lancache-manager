@@ -48,15 +48,6 @@
   align-items: stretch;
 }
 
-/* Hairlines only where the chevrons meet the middle, so the number strip stays
-   quiet. Some cells are bare buttons and some are Tooltip wrapper divs; the
-   (0,2,0) pseudo-class specificity keeps this ahead of the button border reset
-   on both, independent of bundle order. */
-.pagination-bar > :nth-child(2),
-.pagination-bar > :last-child {
-  border-left: 1px solid var(--theme-border-secondary);
-}
-
 .pagination-bar__btn {
   display: inline-flex;
   align-items: center;

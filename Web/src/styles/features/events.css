@@ -27,6 +27,13 @@
   animation: dropdownSlideDown 0.15s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .calendar-settings-popover--upward,
+  .calendar-settings-popover--downward {
+    animation: none;
+  }
+}
+
 /* ==============================================
  * COMPONENTS - Calendar day popover (expanded day events)
  * Body-portalled: only its measured left/top stay on the element, and both are
@@ -64,32 +71,6 @@
   50% {
     opacity: 0.55;
     box-shadow: 0 0 14px var(--event-frame-color);
-  }
-}
-
-@keyframes eventFrameLiveDotPulse {
-  0%,
-  100% {
-    transform: scale(1);
-    box-shadow: 0 0 6px var(--theme-error);
-  }
-  50% {
-    transform: scale(1.08);
-    box-shadow: 0 0 10px var(--theme-error);
-  }
-}
-
-@keyframes eventFrameLiveRing {
-  0% {
-    transform: scale(1);
-    opacity: 0.7;
-  }
-  70% {
-    opacity: 0.2;
-  }
-  100% {
-    transform: scale(2.4);
-    opacity: 0;
   }
 }
 
@@ -145,30 +126,6 @@
 .event-frame-bar-trigger {
   display: block;
   cursor: pointer;
-}
-
-.event-frame-bar-dot {
-  position: relative;
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 9999px;
-  background-color: var(--theme-error);
-  box-shadow: 0 0 6px var(--theme-error);
-  flex: 0 0 auto;
-}
-
-.event-frame-live-dot {
-  animation: eventFrameLiveDotPulse 1.6s ease-in-out infinite;
-}
-
-.event-frame-live-dot::after {
-  content: '';
-  position: absolute;
-  inset: -5px;
-  border-radius: 9999px;
-  border: 2px solid var(--theme-error);
-  opacity: 0;
-  animation: eventFrameLiveRing 1.6s ease-out infinite;
 }
 
 .event-frame-bar-name {
@@ -250,21 +207,11 @@
   .event-frame-wrapper {
     --event-frame-border-pulse-duration: 4.4s;
   }
-
-  .event-frame-live-dot {
-    animation: none !important;
-  }
-
-  .event-frame-live-dot::after {
-    animation: none !important;
-  }
 }
 
 /* Reduced motion support */
 @media (prefers-reduced-motion: reduce) {
-  .event-frame-wrapper::after,
-  .event-frame-live-dot,
-  .event-frame-live-dot::after {
+  .event-frame-wrapper::after {
     animation: none !important;
   }
 }
@@ -641,11 +588,6 @@
   text-align: left;
   color: var(--popover-event-text);
   background-color: var(--popover-event-fill);
-  transition: transform 0.15s ease;
-}
-
-.calendar-day-popover-event:hover {
-  transform: translateX(3px);
 }
 
 .calendar-day-popover-event--ended {

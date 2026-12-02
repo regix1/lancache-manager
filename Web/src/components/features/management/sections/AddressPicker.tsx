@@ -54,13 +54,17 @@ interface PickerRow {
    * among the seen addresses looking identical to them.
    */
   unseen: boolean;
+  /** The nickname of the client that holds this address; null when this client can take it. */
+  ownerNickname: string | null;
 }
 
 /**
  * Every address this client could still take, narrowed by the search text, which matches the
- * address or the machine name its row shows (`nameOf`). An address another client holds is left
- * out: it cannot be picked here, so listing it only adds rows to skip. Written as a plain function
- * so a keystroke can resolve the list for search text the debounce has not applied yet.
+ * address or the machine name its row shows (`nameOf`). Once something is typed, the matches
+ * another client holds follow them as rows naming that client, so a typed address the list does
+ * not offer says where it is. They come last, so no range or arrow key crosses one. Written as a
+ * plain function so a keystroke can resolve the list for search text the debounce has not applied
+ * yet.
  */
 const matchAddresses = (
   knownIps: string[],
@@ -85,20 +89,39 @@ const matchAddresses = (
     .filter((ip) => isValidIpAddress(ip) && !knownIpSet.has(ip) && !currentMemberSet.has(ip))
     .filter((ip, index, all) => all.indexOf(ip) === index)
     .filter(takeable)
-    .map((ip): PickerRow => ({ address: ip, unseen: true }));
+    .map((ip): PickerRow => ({ address: ip, unseen: true, ownerNickname: null }));
 
-  const matched = knownIps
+  const matching = knownIps
     .filter((ip) => !currentMemberSet.has(ip))
     .filter(
       (ip) =>
         needle === '' ||
         ip.toLowerCase().includes(needle) ||
         (nameOf(ip)?.toLowerCase().includes(needle) ?? false)
-    )
-    .filter(takeable)
-    .map((ip): PickerRow => ({ address: ip, unseen: false }));
+    );
 
-  return [...typed, ...matched];
+  const matched = matching
+    .filter(takeable)
+    .map((ip): PickerRow => ({ address: ip, unseen: false, ownerNickname: null }));
+
+  const held =
+    needle === ''
+      ? []
+      : matching
+          .map((ip) => ({ ip, owner: ownerOfIp(ip) }))
+          .filter(
+            (entry): entry is { ip: string; owner: ClientGroup } =>
+              entry.owner !== null && entry.owner.id !== savedGroupId
+          )
+          .map(
+            ({ ip, owner }): PickerRow => ({
+              address: ip,
+              unseen: false,
+              ownerNickname: owner.nickname
+            })
+          );
+
+  return [...typed, ...matched, ...held];
 };
 
 interface AddressPickerProps {
@@ -181,28 +204,40 @@ const AddressPicker: React.FC<AddressPickerProps> = ({
     [knownIps, currentMemberSet, searchQuery, getGroupForIp, groupId, nameOf]
   );
 
-  // Select-all covers every match, chosen or not, so the checkbox reads as "all of them are in"
-  // even though a chosen row leaves the list.
-  const selectableAddresses = useMemo(() => matchingRows.map((row) => row.address), [matchingRows]);
+  // Select-all covers every match this client can take, chosen or not, so the checkbox reads as
+  // "all of them are in" even though a chosen row leaves the list.
+  const selectableAddresses = useMemo(
+    () => matchingRows.filter((row) => row.ownerNickname === null).map((row) => row.address),
+    [matchingRows]
+  );
 
+  // The rows the cursor, a click and a range act on; the held rows drawn after them take none.
   const pickerRows = useMemo(
-    () => matchingRows.filter((row) => !chosen.selected.has(row.address)),
+    () =>
+      matchingRows.filter((row) => row.ownerNickname === null && !chosen.selected.has(row.address)),
     [matchingRows, chosen.selected]
+  );
+
+  const heldRows = useMemo(
+    () => matchingRows.filter((row) => row.ownerNickname !== null),
+    [matchingRows]
   );
 
   const allMatchingChosen = chosen.allSelected(selectableAddresses);
 
-  // A whole address typed in that another client holds gets no row; one line says where it is.
+  // A whole address typed in that another client holds and that no held row shows (one of a
+  // pasted list matches no row) gets one line saying where it is.
   const typedOwned = useMemo(
     () =>
       parseIpCandidates(searchQuery)
         .filter((ip, index, all) => isValidIpAddress(ip) && all.indexOf(ip) === index)
+        .filter((ip) => !heldRows.some((row) => row.address === ip))
         .map((ip) => ({ ip, owner: getGroupForIp(ip) }))
         .filter(
           (entry): entry is { ip: string; owner: ClientGroup } =>
             entry.owner !== null && entry.owner.id !== groupId
         ),
-    [searchQuery, getGroupForIp, groupId]
+    [searchQuery, heldRows, getGroupForIp, groupId]
   );
 
   // Text that is neither an address nor a name worth looking up, named when it matches nothing.
@@ -495,7 +530,7 @@ const AddressPicker: React.FC<AddressPickerProps> = ({
       getGroupForIp,
       groupId,
       nameOf
-    ).filter((row) => !chosen.selected.has(row.address));
+    ).filter((row) => row.ownerNickname === null && !chosen.selected.has(row.address));
   }, [
     searchInput,
     searchQuery,
@@ -589,7 +624,7 @@ const AddressPicker: React.FC<AddressPickerProps> = ({
         </div>
       );
     }
-    if (pickerRows.length === 0) {
+    if (pickerRows.length === 0 && heldRows.length === 0) {
       return (
         <div className="clientgroup-ip-picker__state">
           <p className="text-sm text-themed-muted">
@@ -609,7 +644,7 @@ const AddressPicker: React.FC<AddressPickerProps> = ({
           role="listbox"
           aria-multiselectable="true"
           aria-label={t('management.sections.clients.sections.addresses')}
-          className="clientgroup-ip-rows divided-list"
+          className="clientgroup-ip-rows"
         >
           {pickerRows.map((row, index) => {
             // The same label the chips carry, so an address reads the same before and after it is
@@ -652,6 +687,30 @@ const AddressPicker: React.FC<AddressPickerProps> = ({
               </button>
             );
           })}
+          {/* An address another client holds: shown so a typed address does not seem lost, never
+              pickable, and its line names the client to remove it from first. */}
+          {heldRows.map((row) => (
+            <div
+              key={row.address}
+              role="option"
+              aria-selected={false}
+              aria-disabled="true"
+              // Important, because the picker's row rule gives every row the pointer.
+              className="mgmt-row clientgroup-ip-row !cursor-not-allowed"
+            >
+              <span className="mgmt-row__body">
+                <span className="truncate text-sm font-medium text-themed-muted">
+                  {resolveClientLabel(row.address, null, nameOf(row.address)).text}
+                </span>
+                <span className="mgmt-row__meta">
+                  {t('modals.clientGroup.messages.alreadyNamed', {
+                    address: row.address,
+                    nickname: row.ownerNickname
+                  })}
+                </span>
+              </span>
+            </div>
+          ))}
         </div>
       </CustomScrollbar>
     );
@@ -770,9 +829,7 @@ const AddressPicker: React.FC<AddressPickerProps> = ({
 
       {renderLookupNote()}
 
-      {pickerBody !== null && (
-        <div className="mgmt-list divided-list clientgroup-ip-picker">{pickerBody}</div>
-      )}
+      {pickerBody !== null && <div className="mgmt-list clientgroup-ip-picker">{pickerBody}</div>}
     </div>
   );
 };

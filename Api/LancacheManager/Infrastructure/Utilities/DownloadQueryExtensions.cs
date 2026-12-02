@@ -123,4 +123,27 @@ public static class DownloadQueryExtensions
             && d.Service.ToLower() == service
             && (d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId) == gameKey);
     }
+
+    /// <summary>
+    /// The log rows whose URL no download outside <paramref name="downloadIds"/> of the same service
+    /// in <paramref name="datasource"/> also requested. A log purge matches lines by URL alone, and
+    /// World of Warcraft products share one CDN path and request the same archive files, so purging a
+    /// shared URL would delete the lines of a game that keeps its rows and its cache file. A purge
+    /// rewrites one datasource's logs, so only a download of that datasource holds its lines.
+    /// </summary>
+    /// <param name="datasource">The lowercased name of the datasource whose logs the purge rewrites.</param>
+    public static IQueryable<LogEntryRecord> WhereUrlNoOtherDownloadHolds(
+        this IQueryable<LogEntryRecord> entries,
+        IQueryable<LogEntryRecord> allEntries,
+        IEnumerable<long> downloadIds,
+        string datasource)
+    {
+        return entries.Where(entry => !allEntries.Any(other =>
+            other.Url == entry.Url
+            && other.DownloadId != null
+            && !downloadIds.Contains(other.DownloadId.Value)
+            && other.Datasource.ToLower() == datasource
+            // Service names are stored lowercase, so both sides compare as stored.
+            && other.Download!.Service == entry.Download!.Service));
+    }
 }

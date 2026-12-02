@@ -18,7 +18,7 @@ export function isAbortError(error: unknown): boolean {
  *
  * So this may only be used where the route's ONLY 400 is the decline, established by reading that
  * controller. Its one caller is the cache-size read, whose sole 400 is the download denial
- * (`CacheController.cs:134-138`); its authorization failures are 401 and 403.
+ * (`CacheController.GetCacheSizeAsync`); its authorization failures are 401 and 403.
  * Use {@link getErrorMessage} to read the sentence itself.
  */
 export function isRefusal(error: unknown): error is ApiError {

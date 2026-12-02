@@ -21,7 +21,7 @@ namespace LancacheManager.Tests;
 /// holds the old cookie, so nothing can sign that session out, and an administrator or account session
 /// never expires: it has to end there, and an open Users page has to be told so it stops listing it.
 /// </summary>
-// Shares the process-wide auth-disabled session (SessionService.cs:44) with SessionAuthenticationHandlerTests
+// Shares the process-wide auth-disabled session (SessionService._authDisabledAdminSession) with SessionAuthenticationHandlerTests
 // and DisabledAuthenticationAccessTests, so it runs in their collection.
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class SharedSessionReplacesCookieTests
@@ -152,7 +152,7 @@ public sealed class SharedSessionReplacesCookieTests
     }
 
     /// <summary>
-    /// The shared session and its hold-off are process-wide (SessionService.cs:44), so each run starts
+    /// The shared session and its hold-off are process-wide (SessionService._authDisabledAdminSession), so each run starts
     /// from the state a freshly started process has, as SessionAuthenticationHandlerTests does.
     /// </summary>
     private static void ResetSharedAuthDisabledSession()

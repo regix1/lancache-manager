@@ -70,7 +70,9 @@ import {
   formatDatabaseResetCompleteMessage,
   formatEpicGameMappingsUpdatedMessage,
   formatXboxGameMappingsUpdatedMessage,
-  labelClearedTable
+  labelClearedTable,
+  labelService,
+  serviceRemovalContext
 } from './detailMessageFormatters';
 import {
   buildScheduledRunEntry,
@@ -87,8 +89,7 @@ import {
   translateRecoveryStage,
   translateStageKeyMessage
 } from '@utils/stageKeyMessage';
-import { getServiceDisplayName } from '@utils/serviceDisplayName';
-import { classifyRemovalKind, removalStageKey } from './removalKind';
+import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { SCHEDULED_PREFILL_PLATFORM_TO_SERVICE_KEY } from '@components/features/management/schedules/scheduled-prefill/constants';
 
 import type {
@@ -168,7 +169,7 @@ function prefixCorruptionRemovalService(
   context: Record<string, string | number | boolean | null> | undefined
 ): string {
   if (!service || service === 'all') return message;
-  const label = getServiceDisplayName(service);
+  const label = formatServiceLabel(service);
   const index = context?.serviceIndex;
   const count = context?.serviceCount;
   if (index !== undefined && count !== undefined) {
@@ -421,7 +422,7 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
           data.stageKey,
           {
             ...(data.context ?? {}),
-            ...(data.service != null && { service: data.service }),
+            ...(data.service != null && { service: formatServiceLabel(data.service) }),
             ...(data.datasource != null && { datasourceName: data.datasource })
           },
           'signalr.logRemoval.recovering'
@@ -438,7 +439,8 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
     } satisfies SimpleRecoveryConfig<LogRemovalStatusResponse>,
     started: {
       defaultMessage: 'Starting log removal...',
-      getMessage: stageKeyMessage('signalr.logRemoval.starting.default'),
+      getMessage: (event: LogRemovalStartedEvent) =>
+        i18n.t(event.stageKey, labelService(event.context ?? {})),
       // The service drives the Log Removal row's busy spinner. The Started event carries it only
       // inside its stage context (RustLogRemovalService sends no top-level Service on this event).
       getDetails: (event: LogRemovalStartedEvent) => ({
@@ -461,8 +463,10 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
           : event.status === 'failed'
             ? 'failed'
             : undefined,
-      getCompletedMessage: stageKeyMessage(GENERIC_COMPLETION_I18N_KEY),
-      getErrorMessage: stageKeyMessage(GENERIC_FAILURE_I18N_KEY)
+      getCompletedMessage: (event: LogRemovalProgressEvent) =>
+        i18n.t(event.stageKey, labelService(event.context ?? {})),
+      getErrorMessage: (event: LogRemovalProgressEvent) =>
+        i18n.t(event.stageKey, labelService(event.context ?? {}))
     },
     complete: {
       getSuccessMessage: (event: LogRemovalCompleteEvent) => formatLogRemovalCompleteMessage(event),
@@ -523,10 +527,7 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
       // the separate GameRemovalComplete event, so progress stays in `running` until then.
       getStatus: () => undefined,
       getCompletedMessage: (event: GameRemovalProgressEvent) =>
-        i18n.t(
-          event.stageKey ?? removalStageKey(classifyRemovalKind(event), 'complete'),
-          event.context ?? {}
-        ),
+        i18n.t(event.stageKey, event.context ?? {}),
       getErrorMessage: stageKeyMessage('signalr.gameRemove.error.fatal'),
       getDetails: (event: GameRemovalProgressEvent) => ({
         operationId: event.operationId,
@@ -565,7 +566,8 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
     recovery: { kind: 'cacheRemovalsBatch' },
     started: {
       defaultMessage: 'Starting service removal...',
-      getMessage: stageKeyMessage('signalr.serviceRemove.starting.default'),
+      getMessage: (event: ServiceRemovalStartedEvent) =>
+        i18n.t(event.stageKey, serviceRemovalContext(event)),
       // The service is what keeps that service's remove button busy while the run is live.
       getDetails: (event: ServiceRemovalStartedEvent) => ({
         ...operationIdDetails(event),
@@ -583,15 +585,9 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
       // See GameRemovalProgress - no `status` on this event either.
       getStatus: () => undefined,
       getCompletedMessage: (event: ServiceRemovalProgressEvent) =>
-        i18n.t(event.stageKey, {
-          name: event.serviceName,
-          ...event.context
-        }),
+        i18n.t(event.stageKey, serviceRemovalContext(event)),
       getErrorMessage: (event: ServiceRemovalProgressEvent) =>
-        i18n.t(event.stageKey, {
-          name: event.serviceName,
-          ...event.context
-        })
+        i18n.t(event.stageKey, serviceRemovalContext(event))
     },
     complete: {
       getSuccessDetails: (event: ServiceRemovalCompleteEvent, existing) => ({
@@ -630,7 +626,7 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
     progress: {
       getMessage: (event: CorruptionRemovalProgressEvent) =>
         prefixCorruptionRemovalService(
-          i18n.t(event.stageKey ?? 'signalr.corruptionRemove.scanningFiles', event.context ?? {}),
+          i18n.t(event.stageKey, labelService(event.context ?? {})),
           event.service,
           event.context
         ),
@@ -702,7 +698,7 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
       getProgress: (event: GameDetectionProgressEvent) => event.percentComplete,
       getCompletedMessage: (event: GameDetectionProgressEvent) =>
         i18n.t(
-          event.stageKey ?? 'signalr.gameDetect.complete.default',
+          event.stageKey,
           buildGameDetectionInterpolation(event.context, {
             totalGamesDetected: event.gamesDetected
           })
@@ -832,13 +828,11 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
         data.isProcessing && Boolean(data.operations?.length),
       createNotification: (data: CacheOperationsResponse) => {
         const activeOp = data.operations?.[0];
-        const base = activeOp?.stageKey
-          ? translateRecoveryStage(
-              activeOp.stageKey,
-              activeOp.context,
-              'signalr.cacheClear.starting'
-            )
-          : (activeOp?.statusMessage ?? i18n.t('signalr.cacheClear.starting'));
+        const base = translateRecoveryStage(
+          activeOp?.stageKey,
+          activeOp?.context,
+          'signalr.cacheClear.starting'
+        );
         const message = activeOp?.datasourceName
           ? i18n.t('signalr.cacheClear.forDatasource', {
               datasource: activeOp.datasourceName,
@@ -868,12 +862,11 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
       getCompletedMessage: (event: CacheClearProgressEvent) =>
         event.stageKey
           ? i18n.t(event.stageKey, event.context ?? {})
-          : (event.statusMessage ?? i18n.t(GENERIC_COMPLETION_I18N_KEY)),
+          : i18n.t(GENERIC_COMPLETION_I18N_KEY),
       getErrorMessage: (event: CacheClearProgressEvent) =>
-        event.error ??
-        (event.stageKey ? i18n.t(event.stageKey, event.context ?? {}) : undefined) ??
-        event.statusMessage ??
-        i18n.t(GENERIC_FAILURE_I18N_KEY),
+        event.stageKey
+          ? i18n.t(event.stageKey, event.context ?? {})
+          : i18n.t(GENERIC_FAILURE_I18N_KEY),
       getDetails: (event: CacheClearProgressEvent) => ({
         operationId: event.operationId,
         filesDeleted: event.filesDeleted,
@@ -982,6 +975,10 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
         kind: 'stageKey',
         cases: [
           { stageKey: 'signalr.evictionScan.detectingGames', context: {} },
+          {
+            stageKey: 'signalr.evictionScan.detectingGamesScanned',
+            context: { filesScanned: 10, gbScanned: 1.2 }
+          },
           { stageKey: 'signalr.evictionScan.scanning', context: {} },
           { stageKey: 'signalr.evictionScan.scanningFiles', context: { filesFound: 10 } },
           {
@@ -1020,11 +1017,9 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
       getErrorMessage: stageKeyMessage(GENERIC_FAILURE_I18N_KEY)
     },
     complete: {
-      getSuccessMessage: skippedOrStageKeyMessage<EvictionScanCompleteEvent>(
-        'signalr.evictionScan.complete'
-      ),
+      getSuccessMessage: skippedOrStageKeyMessage<EvictionScanCompleteEvent>(),
       getDetailMessage: detectionErrorDetail,
-      getFailureMessage: errorOrStageKeyMessage(GENERIC_FAILURE_I18N_KEY),
+      getFailureMessage: errorOrStageKeyMessage<EvictionScanCompleteEvent>(),
       getCanceledMessage: stageKeyMessage('signalr.evictionScan.canceled')
     }
   }),
@@ -1083,10 +1078,8 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
       getErrorMessage: stageKeyMessage(GENERIC_FAILURE_I18N_KEY)
     },
     complete: {
-      getSuccessMessage: skippedOrStageKeyMessage<CacheSizeScanCompleteEvent>(
-        'signalr.cacheSizeScan.complete'
-      ),
-      getFailureMessage: errorOrStageKeyMessage(GENERIC_FAILURE_I18N_KEY),
+      getSuccessMessage: skippedOrStageKeyMessage<CacheSizeScanCompleteEvent>(),
+      getFailureMessage: errorOrStageKeyMessage<CacheSizeScanCompleteEvent>(),
       getCanceledMessage: stageKeyMessage('signalr.cacheSizeScan.canceled')
     }
   }),
@@ -1230,7 +1223,7 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
       getMessage: (event: EvictionRemovalStartedEvent) =>
         event.gameName
           ? i18n.t(REMOVING_GAME_I18N_KEY, { name: event.gameName })
-          : i18n.t(event.stageKey ?? 'signalr.evictionRemove.starting.bulk', event.context ?? {}),
+          : i18n.t(event.stageKey, event.context ?? {}),
       // Scope → identifier-field mapping for eviction_removal:
       //
       // eviction_removal has a 4-way identifier union depending on scope:
@@ -1284,7 +1277,7 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
     },
     complete: {
       getSuccessMessage: stageKeyMessage('signalr.evictionRemove.complete'),
-      getFailureMessage: errorOrStageKeyMessage('signalr.evictionRemove.failed')
+      getFailureMessage: errorOrStageKeyMessage<EvictionRemovalCompleteEvent>()
     }
   }),
 
@@ -1608,11 +1601,7 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
       getFailureMessage: (event: SteamSessionErrorEvent) =>
         i18n.t(event.titleStageKey ?? 'signalr.steamSession.errorTitle.generic'),
       getDetailMessage: (event: SteamSessionErrorEvent) =>
-        event.stageKey
-          ? i18n.t(event.stageKey, event.context ?? {})
-          : i18n.t('signalr.steamSession.disconnected', {
-              result: event.result ?? i18n.t('common.unknown')
-            })
+        i18n.t(event.stageKey, event.context ?? {})
     }
   },
 

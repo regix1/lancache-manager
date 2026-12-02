@@ -107,6 +107,13 @@ public class DatasourceServiceCountsResponse
     [JsonPropertyName("enabled")]
     public bool Enabled { get; set; }
 
+    /// <summary>
+    /// True when this datasource's log counts could not be read (a missing or stalled log directory, or
+    /// a failed count); <see cref="ServiceCounts"/> is then empty and says nothing about the logs.
+    /// </summary>
+    [JsonPropertyName("countFailed")]
+    public bool CountFailed { get; set; }
+
     [JsonPropertyName("serviceCounts")]
     public Dictionary<string, ulong> ServiceCounts { get; set; } = new();
 }

@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
+import { hookStore } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
 import { make } from './transpile-module.mjs';
 
 /**
  * With authentication off, every browser shares one admin session, and Log Out ends nothing: the
- * server keeps the shared session (`AuthController.cs:723-726`), the provider keeps the window
- * signed in (`AuthContext.tsx:173`), and the status read that follows reports the same session. So
+ * server keeps the shared session (`AuthController.LogoutAsync`), the provider keeps the window
+ * signed in (`AuthContext.logout`), and the status read that follows reports the same session. So
  * a Log Out button on this browser's session in the Users page detail is a click that changes
  * nothing and says nothing. Settings hides its Log Out when authentication is off
- * (`AuthenticationManager.tsx:301-313`); the Users page detail must do the same, and keep the
+ * (`AuthenticationManager.tsx`); the Users page detail must do the same, and keep the
  * button when authentication is on.
  *
  * The whole shipped detail runs here on a small hook store, following the one in
@@ -53,24 +54,7 @@ const currentSession = {
  * @returns {string[]} The translation key of every button the detail draws.
  */
 const drawnButtonLabels = (authenticationEnabled) => {
-  const slots = [];
-  let cursor = 0;
-  const hooks = {
-    useState: (initial) => {
-      const slot = (slots[cursor++] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useEffect: () => {
-      cursor++;
-    }
-  };
+  const { hooks, draw } = hookStore({ effects: false });
   const Detail = make(COMPONENT, 'SessionDetail', {
     ...withStubs(COMPONENT, {}),
     React: { ...React, ...hooks },
@@ -112,29 +96,30 @@ const drawnButtonLabels = (authenticationEnabled) => {
     if (node.type === Button) labels.push(node.props.children);
     Object.values(node.props).forEach(walk);
   };
-  cursor = 0;
   walk(
-    Detail({
-      session: currentSession,
-      account: null,
-      otherSessions: [],
-      availableThemes: [],
-      defaultGuestTheme: 'dark-default',
-      defaultGuestRefreshRate: 'STANDARD',
-      guestDefaultsLoaded: true,
-      guestDefaultsError: null,
-      onRetryGuestDefaults: async () => undefined,
-      accountActions: {
-        onEdit: () => undefined,
-        onSetDisabled: () => undefined,
-        onDelete: () => undefined,
-        disablingAccountId: null
-      },
-      getSessionStatus: () => 'online',
-      onPickSession: () => undefined,
-      onRevoke: () => undefined,
-      onDelete: () => undefined
-    })
+    draw(() =>
+      Detail({
+        session: currentSession,
+        account: null,
+        otherSessions: [],
+        availableThemes: [],
+        defaultGuestTheme: 'dark-default',
+        defaultGuestRefreshRate: 'STANDARD',
+        guestDefaultsLoaded: true,
+        guestDefaultsError: null,
+        onRetryGuestDefaults: async () => undefined,
+        accountActions: {
+          onEdit: () => undefined,
+          onSetDisabled: () => undefined,
+          onDelete: () => undefined,
+          disablingAccountId: null
+        },
+        getSessionStatus: () => 'online',
+        onPickSession: () => undefined,
+        onRevoke: () => undefined,
+        onDelete: () => undefined
+      })
+    )
   );
   return labels;
 };

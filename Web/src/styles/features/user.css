@@ -131,13 +131,10 @@
   margin: 0;
 }
 
-/* Each group after the first starts below a hairline, so the three kinds of fact read as blocks.
-   The line sits 12px under the group above (the section's 8px gap and 4px) and 12px over its own
-   facts; the first group takes only the section's own 12px under the title, as every section does. */
+/* Two groups sit 16px apart, the section's 8px gap plus 8px, so the kinds of fact read as separate
+   blocks by space alone: 16px between groups against 12px between the facts inside one. */
 .users-facts + .users-facts {
-  margin-top: 0.25rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid var(--theme-border-secondary);
+  margin-top: 0.5rem;
 }
 
 .users-facts__item {
@@ -260,6 +257,20 @@
 .users-svc__warning {
   padding-left: 2.75rem;
   font-size: var(--font-size-base);
+}
+
+/* Phones: at 390px the 196px switch left the name 62px and "Epic Games" took two lines. The icon
+   column narrows to the Battle.net mark's own 30px and the columns close to 0.5rem, which gives the
+   name 72px; the switch keeps its width. The warning still lines up with the name. */
+@media (max-width: 639.98px) {
+  .users-svc {
+    grid-template-columns: 1.875rem minmax(0, 1fr) auto;
+    column-gap: 0.5rem;
+  }
+
+  .users-svc__warning {
+    padding-left: 2.375rem;
+  }
 }
 
 /* From 1280px: at 1024px the pane is about 510px wide, and two 10rem columns beside the switch

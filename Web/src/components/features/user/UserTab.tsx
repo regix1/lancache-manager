@@ -25,8 +25,10 @@ import { SegmentedControl } from '@components/ui/SegmentedControl';
 import { SearchInput } from '@components/ui/SearchInput';
 import { CustomScrollbar } from '@components/ui/CustomScrollbar';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
-import { EmptyState, LoadingState } from '@components/ui/ManagerCard';
+import { EmptyState } from '@components/ui/ManagerCard';
 import StatusDot from '@components/common/StatusDot';
+import ListRowSkeleton from '@components/common/ListRowSkeleton';
+import PaneSkeleton from '@components/common/PaneSkeleton';
 import GuestConfiguration from './GuestConfiguration';
 import SignInPane from './SignInPane';
 import SessionDetail from './SessionDetail';
@@ -314,12 +316,13 @@ const UserTab: React.FC = () => {
     sessions.filter((session: Session) => session.accountId === id);
 
   const ownSession = sessions.find((session: Session) => session.isCurrentSession);
-  // Your own session, or Guest access when you have none. Unknown while the first load is out.
+  // Your own session, or Guest access when you have none. Unknown until the sessions list has
+  // loaded once, so a failed first load selects no row rather than guessing.
   const defaultPick: UserPick | null = ownSession
     ? { kind: 'session', id: ownSession.id }
-    : sessionsState.loading && !sessionsState.loaded
-      ? null
-      : { kind: 'guestAccess' };
+    : sessionsState.loaded
+      ? { kind: 'guestAccess' }
+      : null;
   const shownPick = pick ?? defaultPick;
 
   // A phone hides the list while a pane covers it, which loses the page's scroll; going back to the
@@ -594,14 +597,11 @@ const UserTab: React.FC = () => {
     const list = filter === 'accounts' ? 'accounts' : 'sessions';
     const owner = filter === 'accounts' ? accountsState : sessionsState;
     const { total, rows } = filterRows();
-    // The loaders start loading, so the skeleton is up from the first paint and no empty message
-    // shows before the first load ends.
+    // The loaders start loading, so the placeholder row is up from the first paint and no empty
+    // message shows before the first load ends. One row: the Signed in list always holds your own
+    // session, which then takes the placeholder's place.
     if (owner.loading && total === 0) {
-      return (
-        <li>
-          <LoadingState shape="list" rows={6} />
-        </li>
-      );
+      return <ListRowSkeleton />;
     }
     const errorBlock =
       owner.loadError === null ? null : <li key="load-error">{loadErrorBlock(list)}</li>;
@@ -691,6 +691,11 @@ const UserTab: React.FC = () => {
   const sessionPane = (session: Session): React.ReactNode => {
     const ownerId =
       typeof session.accountId === 'string' && session.accountId !== '' ? session.accountId : null;
+    // The pane's header names the owner's account, so it waits for the accounts list to answer or
+    // fail rather than gaining those lines after it is drawn.
+    if (ownerId !== null && !accountsState.loaded && accountsState.loadError === null) {
+      return <PaneSkeleton lines={2} />;
+    }
     return (
       <SessionDetail
         // Keyed by the session it shows, so a session that ends keeps its pane.
@@ -726,14 +731,11 @@ const UserTab: React.FC = () => {
   // The pick's target is not in the lists yet: its loader is still out, or failed first.
   const waitingPane = (list: 'sessions' | 'accounts'): React.ReactNode => {
     const owner = list === 'accounts' ? accountsState : sessionsState;
-    return (
-      <div className="pane-body">
-        {owner.loadError !== null && !owner.loading ? (
-          loadErrorBlock(list)
-        ) : (
-          <LoadingState shape="fields" />
-        )}
-      </div>
+    // A session or account pane's header shows two lines under the name.
+    return owner.loadError !== null && !owner.loading ? (
+      <div className="pane-body">{loadErrorBlock(list)}</div>
+    ) : (
+      <PaneSkeleton lines={2} />
     );
   };
 
@@ -769,9 +771,7 @@ const UserTab: React.FC = () => {
           availableThemes={availableThemes}
         />
       ) : (
-        <div className="pane-body">
-          <LoadingState shape="fields" />
-        </div>
+        <PaneSkeleton lines={1} />
       )}
     </>
   );
@@ -780,8 +780,7 @@ const UserTab: React.FC = () => {
     if (shownPick === null) return waitingPane('sessions');
     switch (shownPick.kind) {
       case 'guestAccess':
-        // A user-role account lands here only when its own session is not in the list, which is
-        // the sessions load still out or failed.
+        // A user-role account lands here only when its own session is not in the loaded list.
         return guestAccessVisible ? guestAccessPane() : waitingPane('sessions');
       case 'signIn':
         // A viewer who may not see the entry is moved to the default by the pick check.
@@ -807,7 +806,7 @@ const UserTab: React.FC = () => {
   return (
     // App's <main> already pads the page; a second padded container narrowed the card so the four
     // filters no longer fit a 390px phone.
-    <div className="animate-fadeIn">
+    <div>
       <Card padding="none" className="split-view-card">
         <div className="split-view" data-phone-view={phoneView}>
           <section className="split-view-list" aria-label={t('user.panes.list.aria')}>
@@ -821,15 +820,21 @@ const UserTab: React.FC = () => {
                       lead={<DoorOpen className="list-row__icon" aria-hidden="true" />}
                       title={t('activeSessions.access.title')}
                       line={
-                        guestDuration === null
-                          ? null
-                          : guestModeLocked
-                            ? t('user.panes.list.guestAccessLocked', {
-                                count: guestDuration.durationHours
-                              })
-                            : t('user.panes.list.guestAccessOpen', {
-                                count: guestDuration.durationHours
-                              })
+                        // Held at its loaded height while the length is read; a failed read
+                        // shows in the pane, so the row then drops the line.
+                        guestDuration === null ? (
+                          guestDefaultsError === null ? (
+                            <span className="text-skeleton skeleton-shimmer w-40" />
+                          ) : null
+                        ) : guestModeLocked ? (
+                          t('user.panes.list.guestAccessLocked', {
+                            count: guestDuration.durationHours
+                          })
+                        ) : (
+                          t('user.panes.list.guestAccessOpen', {
+                            count: guestDuration.durationHours
+                          })
+                        )
                       }
                       selected={shownPick?.kind === 'guestAccess'}
                       onSelect={() => choose({ kind: 'guestAccess' })}
@@ -863,17 +868,28 @@ const UserTab: React.FC = () => {
                   size="md"
                   value={filter}
                   onChange={(value: string) => setFilter(value as ListFilter)}
-                  options={LIST_FILTERS.map((key: ListFilter) => ({
-                    value: key,
-                    label: (
-                      <>
-                        {filterLabels[key]}
-                        <Badge variant="neutral" className="badge-count">
-                          {counts[key]}
-                        </Badge>
-                      </>
-                    )
-                  }))}
+                  options={LIST_FILTERS.map((key: ListFilter) => {
+                    const owner = key === 'accounts' ? accountsState : sessionsState;
+                    return {
+                      value: key,
+                      label: (
+                        <>
+                          {filterLabels[key]}
+                          <Badge variant="neutral" className="badge-count">
+                            {/* Until its list's first read ends the chip holds a one-digit
+                                width, rather than reading 0. */}
+                            {!owner.loaded && owner.loadError === null ? (
+                              <span>
+                                <span className="text-skeleton skeleton-shimmer w-[1ch]" />
+                              </span>
+                            ) : (
+                              counts[key]
+                            )}
+                          </Badge>
+                        </>
+                      )
+                    };
+                  })}
                 />
               </div>
               <CustomScrollbar
@@ -917,14 +933,18 @@ const UserTab: React.FC = () => {
                 </Button>
               </div>
             )}
+            {/* One scroller for every pick, so its rail stays drawn; only the pane inside it is
+                keyed by the pick. */}
             <CustomScrollbar
-              key={paneKey}
+              scrollKey={paneKey}
               className="split-view-detail-scroll"
               maxHeight="100%"
               paddingMode="none"
               radius="none"
             >
-              {detailContent()}
+              <div key={paneKey} className="animate-fade-in-fast">
+                {detailContent()}
+              </div>
             </CustomScrollbar>
           </div>
         </div>

@@ -227,7 +227,7 @@ test('every eviction scan that ran and every eviction removal ending force an al
   );
   assert.match(
     dashboardContext,
-    /handleEvictionRemovalComplete = \(\) => \{\n\s*handleForcedRefreshEvent\('EvictionRemovalComplete'\);\n\s*\};/
+    /handleEvictionRemovalComplete = \(\) => \{\n\s*handleRowsDeletedEvent\('EvictionRemovalComplete'\);\n\s*\};/
   );
 });
 

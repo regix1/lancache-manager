@@ -21,8 +21,9 @@ public enum OperationCancelResult
     AlreadyFinished,
 
     /// <summary>
-    /// Cancellation was applied: the associated process tree was killed where present and the
-    /// token was canceled (or a cancel already in flight was re-attempted).
+    /// Cancellation was applied: the token was canceled (or a cancel already in flight was
+    /// re-attempted), and the associated process tree was killed where present, unless the
+    /// operation's work had committed, whose child is left to its token.
     /// </summary>
     Requested,
 

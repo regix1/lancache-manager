@@ -65,10 +65,9 @@
     margin: 0;
   }
 
-  /* One .mgmt-row per way forward, inside the shared .well-surface with the shared
-     .divided-list hairline between rows. A dialog row gets more room than a dense management
-     list: 16px padding, equal to the gap between text and button, so the edge is never
-     tighter than the space inside. */
+  /* One .mgmt-row per way forward, inside the shared .well-surface, with no line between rows.
+     A dialog row gets more room than a dense management list: 16px padding, equal to the gap
+     between text and button, so the edge is never tighter than the space inside. */
   .mgmt-row.full-scan-modal-choice {
     gap: 1rem;
     padding: 1rem;

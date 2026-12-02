@@ -146,13 +146,13 @@ const EpicDaemonStatus: React.FC<EpicDaemonStatusProps> = ({ mockMode, onError, 
         connectedLabel={t('management.sections.integrations.epicDaemonStatus.connected')}
         notConnectedLabel={t('management.sections.integrations.epicDaemonStatus.notConnected')}
         headline={
-          isAuthenticated
-            ? t('management.sections.integrations.epicDaemonStatus.connectedAs', {
-                name:
-                  authStatus?.displayName ||
-                  t('management.sections.integrations.epicDaemonStatus.defaultUserName')
-              })
-            : t('management.sections.integrations.epicDaemonStatus.notConnected')
+          !isAuthenticated
+            ? t('management.sections.integrations.epicDaemonStatus.notConnected')
+            : authStatus?.displayName
+              ? t('management.sections.integrations.epicDaemonStatus.connectedAs', {
+                  name: authStatus.displayName
+                })
+              : t('management.sections.integrations.epicDaemonStatus.connected')
         }
         detail={
           isAuthenticated

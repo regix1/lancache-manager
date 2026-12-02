@@ -6,7 +6,7 @@ import { bareAnswer, loadAuthService, noAnswer } from './sign-out-auth-service.m
  * With authentication on, the user clicks Log Out while the server restarts or the network is down.
  * The sign-out gets no answer or a refusal, and the status read that follows gets no answer either,
  * so the window stays drawn signed in on its live session. The main socket reads `authService` on
- * every session update (`Web/src/contexts/SignalRContext/index.tsx:288`) and stops when it reads
+ * every session update (`handleAuthSessionUpdated` in `Web/src/contexts/SignalRContext/index.tsx`) and stops when it reads
  * signed out, with nothing left to start it again; so after these answers the service must still
  * hold the session the window shows.
  */
@@ -56,7 +56,7 @@ for (const signOut of SIGN_OUT_ANSWERS) {
         await authService.checkAuth();
         assert.equal(authService.isAuthenticated, true);
 
-        assert.equal(await authService.logout(), 'unchanged');
+        assert.equal((await authService.logout()).outcome, 'unchanged');
         assert.equal((await authService.checkAuth()).reachable, false);
 
         const seenBySocket = {

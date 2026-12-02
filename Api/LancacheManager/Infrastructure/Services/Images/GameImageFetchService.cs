@@ -680,15 +680,17 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         var rows = await db.Downloads
             .AsNoTracking()
             .Where(d => d.SteamAppId == null
-                && (d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId) != null
-                && (d.Service == "blizzard" || d.Service == "battle.net" || d.Service == "battlenet"
-                    || d.Service == "riot" || d.Service == "riotgames"
-                    || d.Service == "xbox" || d.Service == "xboxlive" || d.Service == "microsoft"))
+                && (d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId) != null)
             .Select(d => new { d.Service, GameKey = d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId })
             .Distinct()
             .ToListAsync(ct);
 
-        return rows.Select(r => (r.Service, GameKey: r.GameKey!)).ToList();
+        // The keyed services are the ones BannerSource names, so a Blizzard service called
+        // `blizzard-eu` is fetched like `blizzard`.
+        return rows
+            .Where(r => BannerSource.NormalizeService(r.Service) != null)
+            .Select(r => (r.Service, GameKey: r.GameKey!))
+            .ToList();
     }
 
     /// <summary>

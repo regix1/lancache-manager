@@ -18,6 +18,8 @@ interface SliderProps {
   onKeyUp?: (event: React.KeyboardEvent<HTMLInputElement>) => void;
   onPointerDown?: (event: React.PointerEvent<HTMLInputElement>) => void;
   onPointerUp?: (event: React.PointerEvent<HTMLInputElement>) => void;
+  // A touch that turns into a page scroll ends with this instead of a pointer up
+  onPointerCancel?: (event: React.PointerEvent<HTMLInputElement>) => void;
   onBlur?: (event: React.FocusEvent<HTMLInputElement>) => void;
 }
 
@@ -45,6 +47,7 @@ export function Slider({
   onKeyUp,
   onPointerDown,
   onPointerUp,
+  onPointerCancel,
   onBlur
 }: SliderProps) {
   const progress = trackProgress(value, min, max);
@@ -75,6 +78,7 @@ export function Slider({
       onKeyUp={onKeyUp}
       onPointerDown={onPointerDown}
       onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
       onBlur={onBlur}
     />
   );

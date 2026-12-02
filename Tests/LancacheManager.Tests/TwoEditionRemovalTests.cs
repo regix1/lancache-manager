@@ -111,6 +111,7 @@ public sealed class TwoEditionRemovalTests
             + "    --) shift; values+=(\"$@\"); break ;;\n"
             + "    --count-only) count=1 ;;\n"
             + "    --game-key=*) key=\"${1#--game-key=}\" ;;\n"
+            + "    --newest-log-entry-id=*|--service=*) ;;\n"
             + "    --key-scheme|--slice-size|--datasource|--operation-id) shift ;;\n"
             + "    --progress|-p|--skip-db-delete) ;;\n"
             // Any other selector the launch adds beside the key widens the set to the keyless downloads.

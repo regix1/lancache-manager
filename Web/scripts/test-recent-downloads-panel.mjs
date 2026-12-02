@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { bindLifted, compileToUrl, liftHookCallback } from './transpile-module.mjs';
+import { bindLifted, compileToUrl, compileTree, liftHookCallback } from './transpile-module.mjs';
 
 /**
  * Five claims the Recent Downloads panel makes, driven through the code that ships.
@@ -30,7 +30,7 @@ const { getServiceFilterKey } = await import(
   await compileToUrl('../src/utils/serviceDisplayName.ts')
 );
 const { getServiceBadgeStyles, getServiceColorVar, UNKNOWN_COLOR_VAR } = await import(
-  await compileToUrl('../src/utils/serviceColors.ts')
+  await compileTree('../src/utils/serviceColors.ts')
 );
 
 // Anchored on the shape of the memo rather than on either half of the predicate, so a wrong
@@ -202,9 +202,5 @@ test('dashboard adjacent controls share the compact gap without changing Downloa
   assert.match(
     analytics,
     /\.service-analytics-controls\s*\{[^}]*gap:\s*var\(--control-gap-compact\);[^}]*\}/s
-  );
-  assert.match(
-    analytics,
-    /\.service-analytics-actions\s*\{[^}]*gap:\s*var\(--control-gap-compact\);[^}]*\}/s
   );
 });

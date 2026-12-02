@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useRefreshRate } from '@contexts/useRefreshRate';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
+import { useRefreshThrottle } from '@hooks/useRefreshThrottle';
 import type { EventHandler } from '@contexts/SignalRContext/types';
 import { PERSISTENT_PREFILL_CONTAINER_SIGNALR_EVENTS } from './persistentPrefillSignalREvents';
 
@@ -34,19 +35,18 @@ export function usePersistentPrefillContainerSignalR({
   const { on, off, isConnected } = useSignalR();
   const signalR = useMemo(() => ({ on, off }), [on, off]);
   const { getRefreshInterval } = useRefreshRate();
-  const lastRefreshRef = useRef(0);
-  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const enabledRef = useRef(enabled);
   const onRefreshRef = useRef(onRefresh);
-  const getRefreshIntervalRef = useRef(getRefreshInterval);
+  const throttleRefresh = useRefreshThrottle(getRefreshInterval);
 
+  enabledRef.current = enabled;
   onRefreshRef.current = onRefresh;
-  getRefreshIntervalRef.current = getRefreshInterval;
 
   // A reconnect can swallow the session/auth events for a container that was created, started, or
   // finished authenticating while the socket was down - reconcile from the server whenever the
   // connection returns so the card cannot stay frozen on a pre-drop snapshot.
   useReconnectRefetch(isConnected, () => {
-    if (!enabled) {
+    if (!enabledRef.current) {
       return;
     }
     onRefreshRef.current();
@@ -56,27 +56,6 @@ export function usePersistentPrefillContainerSignalR({
     if (!enabled) {
       return;
     }
-
-    const scheduleRefresh = () => {
-      const interval = getRefreshIntervalRef.current() || 500;
-      const elapsed = Date.now() - lastRefreshRef.current;
-
-      if (debounceTimerRef.current) {
-        clearTimeout(debounceTimerRef.current);
-        debounceTimerRef.current = null;
-      }
-
-      const runRefresh = () => {
-        lastRefreshRef.current = Date.now();
-        onRefreshRef.current();
-      };
-
-      if (elapsed >= interval) {
-        runRefresh();
-      } else {
-        debounceTimerRef.current = setTimeout(runRefresh, interval - elapsed);
-      }
-    };
 
     const handlers = new Map<string, EventHandler>();
     for (const eventName of PERSISTENT_PREFILL_CONTAINER_SIGNALR_EVENTS) {
@@ -93,19 +72,20 @@ export function usePersistentPrefillContainerSignalR({
         ) {
           return;
         }
-        scheduleRefresh();
+        throttleRefresh(() => {
+          if (enabledRef.current) {
+            onRefreshRef.current();
+          }
+        });
       };
       handlers.set(eventName, handler);
       on(eventName, handler);
     }
 
     return () => {
-      if (debounceTimerRef.current) {
-        clearTimeout(debounceTimerRef.current);
-      }
       handlers.forEach((handler, eventName) => off(eventName, handler));
     };
-  }, [enabled, on, off]);
+  }, [enabled, on, off, throttleRefresh]);
 
   return { signalR };
 }

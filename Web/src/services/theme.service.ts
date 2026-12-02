@@ -72,6 +72,9 @@ class ThemeService {
   private styleElement: HTMLStyleElement | null = null;
   private preferenceListenersSetup = false;
   private isProcessingReset = false;
+  // Numbers each paint of the stored theme choice (a push, a reset, the read after sign-in). They
+  // answer out of order, so only the newest one paints or reports a failure
+  private storedThemeRequest = 0;
 
   // Store preference values locally - updated via preference-changed events
   // This ensures themeService doesn't depend on preferencesService cache being in sync
@@ -92,37 +95,43 @@ class ThemeService {
 
     // console.log('[ThemeService] Setting up preference change listeners');
 
-    window.addEventListener(APP_EVENTS.PREFERENCE_CHANGED, (event: Event) => {
+    window.addEventListener(APP_EVENTS.PREFERENCE_CHANGED, async (event: Event) => {
       const { key, value } = (event as CustomEvent<{ key: string; value: unknown }>).detail;
 
       // Apply preference changes without showing notifications
       try {
         switch (key) {
-          case 'selectedTheme':
-            // Handle null/empty value by fetching default guest theme (async, non-blocking)
-            if (!value) {
-              fetch(`${API_BASE}/themes/preferences/guest`, {
-                credentials: 'include'
-              })
-                .then((response) => {
-                  if (response.ok) {
-                    return response.json();
-                  }
-                  throw new Error('Failed to fetch default guest theme');
-                })
-                .then((data) => {
-                  const defaultTheme = data.themeId || 'dark-default';
-                  if (defaultTheme !== this.getCurrentThemeId()) {
-                    return this.setTheme(defaultTheme);
-                  }
-                })
-                .catch((err) => {
-                  console.error('[ThemeService] Failed to fetch default guest theme:', err);
+          case 'selectedTheme': {
+            // Taken before the painted-theme check, so a later push of the theme already on screen
+            // still retires an older download
+            const request = ++this.storedThemeRequest;
+            // Awaited, so a failed download or guest default read reaches the catch below
+            try {
+              let themeId: string | null = null;
+              // Handle null/empty value by fetching default guest theme
+              if (!value) {
+                const response = await fetch(`${API_BASE}/themes/preferences/guest`, {
+                  credentials: 'include'
                 });
-            } else if (typeof value === 'string' && value !== this.getCurrentThemeId()) {
-              this.setTheme(value);
+                if (!response.ok) throw new Error('Failed to fetch default guest theme');
+                const guestDefault = await response.json();
+                themeId = guestDefault.themeId || 'dark-default';
+              } else if (typeof value === 'string') {
+                themeId = value;
+              }
+              if (themeId === null || themeId === this.getCurrentThemeId()) break;
+              const theme = await this.getTheme(themeId);
+              if (request !== this.storedThemeRequest) break;
+              // A theme deleted before it downloaded paints nothing and keeps the old theme on screen
+              if (theme) this.applyTheme(theme);
+              else notifyThemeError('management.themes.notifications.preferenceChangeFailed');
+            } catch (err) {
+              // A newer choice replaced this one, so its failure names a theme no longer chosen
+              if (request !== this.storedThemeRequest) break;
+              throw err;
             }
             break;
+          }
 
           case 'sharpCorners':
             // Store the value locally before applying
@@ -183,6 +192,8 @@ class ThemeService {
       // back, so a failed read keeps the preferences and theme on screen instead of the defaults.
       const quiet = (event as CustomEvent<{ quiet: boolean } | null>).detail?.quiet === true;
 
+      const request = ++this.storedThemeRequest;
+
       try {
         const prefs = quiet
           ? await preferencesService.readPreferences()
@@ -197,8 +208,9 @@ class ThemeService {
         // Reinitialize local state from the preferences read above
         this.initializePreferences(prefs);
 
-        // Load and apply default theme
-        await this.loadSavedTheme(prefs);
+        // Load and apply default theme, unless a theme chosen in another window was pushed during
+        // the read above: that choice is newer than the read
+        if (request === this.storedThemeRequest) await this.loadSavedTheme(prefs);
         if (quiet) return;
 
         // Show notification with different message for guest vs authenticated users
@@ -493,7 +505,7 @@ class ThemeService {
           epicFaint: 'rgba(124, 58, 237, 0.1)',
           epicOnBorder: 'rgba(124, 58, 237, 0.5)',
           epicStrong: 'rgba(124, 58, 237, 0.3)',
-          originColor: '#f9603c', // A true EA orange now the badge no longer has to read off this value: 3.10:1 on the card, 25.3 dE from Riot (24.8 protan, 26.3 deutan) and 16.7 from CoD; the -text tier carries the label at 5.66:1
+          originColor: '#f8522b', // A true EA orange now the badge no longer has to read off this value: 3.02:1 on the recessed well (bgTertiary), 3.37:1 on the card, 29.8 dE from Riot and 17.1 from CoD; the -text tier carries the label
           blizzardColor: '#5b68e8', // 4.57:1 on the card, 22.5 dE from Ubisoft; the -text tier carries the label at 6.31:1
           wsusColor: '#1b6fb5', // Off the accent, which it used to match exactly; 27.6 dE from it and 19.1 from Steam
           riotColor: '#c23b3d', // Riot's own crimson, legal again now that Origin is a real orange: 25.3 dE from it (24.8 protan), 15.0 from Daybreak, and 5.27:1 on the card
@@ -514,11 +526,11 @@ class ThemeService {
           bsgColor: '#587039', // Military olive, a shade lighter and softer so it stays off CoD's orange for protanopes: 5.5:1 on the card, 12.7 protan dE from CoD, 32.4 from ArenaNet and 34.4 from Xbox
           cityofheroesColor: '#20a0bf', // 3.07:1 on the card, 15.5 dE from Steam and 34.7 from Warframe; the -text tier carries the label at 4.83:1
           codColor: '#C2410C',
-          daybreakColor: '#e86268', // 3.29:1 on the card, 15.0 dE from Riot on every simulation and 27.3 from Origin; the -text tier carries the label at 4.80:1
+          daybreakColor: '#e86268', // 3.29:1 on the card, 15.0 dE from Riot on every simulation and 33.8 from Origin; the -text tier carries the label at 4.80:1
           frontierColor: '#8d751d', // Olive lean off the gold pile, dropped far enough under Rockstar that deuteranopes still read it apart from Nintendo's red: 4.5:1 on the card, 10.7 deutan dE from Nintendo, 26.6 from Rockstar and 16.0 from Path of Exile
           neverwinterColor: '#5B3A75',
           nexusmodsColor: '#B45309', // Darkened for white-card legibility
-          nintendoColor: '#e81219', // Nintendo's red back at full strength: 4.63:1 on the card, 20.8 dE from Origin and 32.0 from Riot
+          nintendoColor: '#e81219', // Nintendo's red back at full strength: 4.63:1 on the card, 14.9 dE from Origin and 32.0 from Riot
           pathofexileColor: '#b78138', // Bronze rather than the near-black it had become: 3.38:1 on the card, 26.0 dE from Nexus Mods, 20.4 from Rockstar and 16.0 from Frontier
           renegadexColor: '#6b86a8', // Slate at low chroma so it never competes with Steam: 3.75:1 on the card, 18.9 dE from Steam and 15.4 from the test color
           sonyColor: '#003791',
@@ -617,7 +629,8 @@ class ThemeService {
           gameColor18: '#e11d48',
           gameColor19: '#0e7490',
           gameColor20: '#7e22ce',
-          gameColorOther: '#64748b',
+          // Quieter than every colored game slice on the white card, and still 3.07:1 against it.
+          gameColorOther: '#8a94a3',
 
           chartBorderColor: '#ffffff', // Matches card bg for segment separation
           chartGridColor: '#d8e0ea', // Visible but quiet gridlines on white
@@ -853,15 +866,33 @@ class ThemeService {
     const builtIn = this.getBuiltInThemes().find((t) => t.meta.id === themeId);
     if (builtIn) return builtIn;
 
+    const tomlText = await this.fetchThemeFile(themeId);
+    return tomlText === null ? null : this.parseTomlTheme(tomlText);
+  }
+
+  // The theme file as the server holds it, or null when no theme has this id
+  private async fetchThemeFile(themeId: string): Promise<string | null> {
     const response = await fetch(`${API_BASE}/themes/${themeId}`);
     // 404 is an explicit, documented "theme does not exist" result - a legitimate null, not an
     // error. Any other failure is surfaced via the shared ApiError instead of being masked as "no
     // theme" (which previously hid 5xx/network faults behind the same null).
     if (response.status === 404) return null;
     await assertOk(response);
+    return response.text();
+  }
 
-    const tomlText = await response.text();
-    return this.parseTomlTheme(tomlText);
+  // A theme to put back after a temporary paint. Only a deleted theme (404) answers null; a file the
+  // server still holds that cannot be parsed throws, since it is still the person's choice and can
+  // be fixed, so it is never replaced by the default
+  private async getThemeToRestore(themeId: string): Promise<Theme | null> {
+    const builtIn = this.getBuiltInThemes().find((t) => t.meta.id === themeId);
+    if (builtIn) return builtIn;
+
+    const tomlText = await this.fetchThemeFile(themeId);
+    if (tomlText === null) return null;
+    const theme = this.parseTomlTheme(tomlText);
+    if (!theme) throw new Error(i18n.t('management.themes.errors.unreadable'));
+    return theme;
   }
 
   parseTomlTheme(tomlText: string): Theme | null {
@@ -1220,9 +1251,12 @@ class ThemeService {
     `;
   }
 
+  private getDefaultTheme(): Theme {
+    return this.getBuiltInThemes().find((t) => t.meta.id === 'dark-default')!;
+  }
+
   private applyDefaultVariables(): void {
-    const defaultTheme = this.getBuiltInThemes().find((t) => t.meta.id === 'dark-default')!;
-    this.applyTheme(defaultTheme);
+    this.applyTheme(this.getDefaultTheme());
   }
 
   applyTheme(theme: Theme, options?: ApplyThemeOptions): void {
@@ -1868,17 +1902,22 @@ class ThemeService {
     return this._disableStickyNotifications;
   }
 
-  async setTheme(themeId: string): Promise<void> {
+  // Reports whether it painted: a theme deleted on the server (404), or a theme file that cannot be
+  // parsed, paints nothing
+  async setTheme(themeId: string): Promise<boolean> {
     const theme = await this.getTheme(themeId);
-    if (theme) {
-      this.applyTheme(theme);
-    }
+    if (!theme) return false;
+    this.applyTheme(theme);
+    return true;
   }
 
   // Removed old API methods - now using preferencesService instead
 
   // Called after authentication to reload theme from server
   async reloadThemeAfterAuth(hasSession: boolean): Promise<void> {
+    // A theme chosen in another window and pushed while this reads is newer than the read, so its
+    // paint stays and this one stops
+    const request = ++this.storedThemeRequest;
     // Reload preferences from API and reinitialize local state
     const prefs = await preferencesService.loadPreferences();
     this.initializePreferences(prefs);
@@ -1888,25 +1927,27 @@ class ThemeService {
     const previewThemeId = this.getPreviewTheme();
     if (previewThemeId) {
       const previewTheme = await this.getTheme(previewThemeId);
+      if (request !== this.storedThemeRequest) return;
       if (previewTheme) {
         this.applyTheme(previewTheme);
         return;
       }
     }
 
-    // Load theme from preferences
+    // Load theme from preferences. A saved choice that does not load (deleted, or a file that
+    // cannot be parsed) stays the saved choice: the theme already painted stays on screen, and the
+    // browser's own theme below is never saved over it
     if (prefs.selectedTheme) {
       const theme = await this.getTheme(prefs.selectedTheme);
-      if (theme) {
-        this.applyTheme(theme);
-        return;
-      }
+      if (theme && request === this.storedThemeRequest) this.applyTheme(theme);
+      return;
     }
 
     // Fallback to localStorage if API didn't have a preference
     const localThemeId = storage.getItem('lancache_selected_theme');
     if (localThemeId) {
       const theme = await this.getTheme(localThemeId);
+      if (request !== this.storedThemeRequest) return;
       if (theme) {
         this.applyTheme(theme);
         if (hasSession) {
@@ -1954,10 +1995,43 @@ class ThemeService {
   }
 
   async stopPreview(): Promise<void> {
+    // A theme chosen while this stop waited its turn has already ended the preview, and the
+    // original painted now would cover that choice
+    const previewThemeId = this.getPreviewTheme();
+    if (!previewThemeId) return;
     const originalTheme = this.getOriginalThemeBeforePreview() || 'dark-default';
-    await this.setTheme(originalTheme);
+    // A theme file that cannot be parsed throws here, so the preview stays on and the caller
+    // reports it; the person's choice is not replaced
+    const theme = await this.getThemeToRestore(originalTheme);
+    // The header's stop runs outside the page's queue, so a choice or another preview can land
+    // while the original downloads; that one is newer and stays
+    if (this.getPreviewTheme() !== previewThemeId) return;
+    // Only a theme to return to that was deleted in another window (404) is replaced: the built-in
+    // default is painted and stored in its place, so the preview never ends with its own colors on
+    // screen
+    this.applyTheme(theme ?? this.getDefaultTheme());
     this.clearPreviewTheme();
     this.clearOriginalThemeBeforePreview();
+  }
+
+  // Puts back the theme a temporary paint (an editor's draft, `replacingThemeId`) stood in for.
+  // Anything else on screen, before the download or when it answers, was painted after the draft
+  // (another window's choice, a preview) and stays, on success and on failure alike. A failed
+  // download, or a theme file that cannot be parsed, shows the built-in default for this page only,
+  // so the draft colors do not stay and the stored choice is kept. A theme deleted in another
+  // window (404) can never load again, so the default is stored instead.
+  async restoreTheme(themeId: string, replacingThemeId: string): Promise<void> {
+    if (this.getCurrentThemeId() !== replacingThemeId) return;
+    let theme: Theme | null;
+    try {
+      theme = await this.getThemeToRestore(themeId);
+    } catch (error) {
+      if (this.getCurrentThemeId() !== replacingThemeId) return;
+      this.applyTheme(this.getDefaultTheme(), { persist: false });
+      throw error;
+    }
+    if (this.getCurrentThemeId() !== replacingThemeId) return;
+    this.applyTheme(theme ?? this.getDefaultTheme());
   }
 }
 

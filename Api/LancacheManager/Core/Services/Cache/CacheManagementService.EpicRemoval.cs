@@ -61,7 +61,7 @@ public partial class CacheManagementService
                 // A kept game still has files on a datasource, so its prefill record of them stays true.
                 var removedApps = await dbContext.PrefillCachedApps
                     .Where(a => a.Platform == PrefillPlatform.Epic && appIds.Contains(a.Id))
-                    .ExecuteDeleteAsync(cancellationToken);
+                    .ExecuteDeleteAsync();
                 if (removedApps > 0)
                 {
                     await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);

@@ -4,29 +4,35 @@ import PaneHeader from '@components/common/PaneHeader';
 import PaneSection from '@components/common/PaneSection';
 import SaveBar from '@components/common/SaveBar';
 import { Alert } from '@components/ui/Alert';
-import { Button } from '@components/ui/Button';
-import { HelpPopover } from '@components/ui/HelpPopover';
+import { HelpPopover, HelpSection } from '@components/ui/HelpPopover';
+import { SegmentedControl } from '@components/ui/SegmentedControl';
 import { getErrorMessage } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useFormattedDateTime } from '@hooks/useFormattedDateTime';
 import type { PersistentPrefillServiceId } from '@components/features/prefill/persistentPrefillTypes';
-import RuleRow from './RuleRow';
 import {
   MODE_LABEL_KEYS,
+  MODE_TOOLTIP_KEYS,
+  RULE_MODES,
   buildRuleList,
   changedElsewhere,
   editRow,
   elsewhereLine,
-  firstFreeServices,
+  identityKey,
+  rebaseDraft,
   rowChange,
-  ruleRows,
+  rulesAt,
   serializeRules,
-  serviceNames,
-  servicesTaken,
-  sharedServices,
-  type ServicesPick
+  serviceNames
 } from './clientsSave';
-import type { RuleChange, RuleMode, RuleRowDraft, RuleRowEntry, SaveRules } from './types';
+import type {
+  RuleChange,
+  RuleIdentity,
+  RuleMode,
+  RuleRowDraft,
+  RuleRowEntry,
+  SaveRules
+} from './types';
 import type { ClientExclusionRule } from '../../../../types';
 
 interface PrefillTrafficPaneProps {
@@ -40,19 +46,14 @@ interface PrefillTrafficPaneProps {
   saveRules: SaveRules;
 }
 
-// A new rule starts as Stats only: still visible in downloads, left out of the totals.
-const NEW_RULE_DRAFT: Omit<RuleRowDraft, 'startedFrom'> = {
-  origin: { ip: '', traffic: 'prefill', services: [] },
-  added: true,
-  traffic: 'prefill',
-  services: [],
-  mode: 'exclude'
-};
+// The one prefill rule: any address, every service. No stored rule is Count.
+const SETTING: RuleIdentity = { ip: '', traffic: 'prefill', services: [] };
 
 /**
- * What happens to prefill traffic from any address: one row per stored Any-address prefill rule,
- * each matched by its traffic and services, so a Save replaces a rule another session changed
- * instead of storing a second one beside it.
+ * What happens to prefill traffic from any address: one Count / Stats only / Hidden choice, saved
+ * by the pane's Save bar as the one any-address prefill rule, or as no rule for Count. The choice is
+ * matched by its identity, never its mode, so a mode another session saved is reviewed instead of
+ * written over.
  */
 const PrefillTrafficPane: React.FC<PrefillTrafficPaneProps> = ({
   rules,
@@ -63,103 +64,30 @@ const PrefillTrafficPane: React.FC<PrefillTrafficPaneProps> = ({
 }) => {
   const { t } = useTranslation();
   const lastRunBeforeAddresses = useFormattedDateTime(lastRunBeforeAddressesUtc);
-  const [drafts, setDrafts] = useState<Record<string, RuleRowDraft>>({});
-  const nextRowIdRef = useRef(0);
+  const [draft, setDraft] = useState<RuleRowDraft | null>(null);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [failure, setFailure] = useState<FailureAttempt | null>(null);
-  const [refusedPick, setRefusedPick] = useState<ServicesPick | null>(null);
 
-  const rows: RuleRowEntry[] = ruleRows(
-    rules,
-    (rule: ClientExclusionRule) => rule.ip === '' && rule.traffic === 'prefill',
-    drafts
-  );
-  const changes: RuleChange[] = rows
-    .map(rowChange)
-    .filter((change: RuleChange | null): change is RuleChange => change !== null);
+  const setting: RuleRowEntry = {
+    key: identityKey(SETTING),
+    origin: SETTING,
+    stored: rulesAt(rules, SETTING),
+    draft
+  };
+  const change = rowChange(setting);
+  const changes: RuleChange[] = change === null ? [] : [change];
   const dirty = serializeRules(buildRuleList(rules, changes)) !== serializeRules(rules);
-  const reviewNeeded = rows.some((row: RuleRowEntry) => changedElsewhere(row) !== null);
-  const rowServices = (row: RuleRowEntry): PersistentPrefillServiceId[] =>
-    row.draft?.services ?? row.origin.services;
-  // A removed row counts: it is still drawn, and a second row on its services would cancel the
-  // removal on Save.
-  const drawnServices = rows.map(rowServices);
-  const addServices = firstFreeServices(drawnServices);
-  // Two rows on one set can still come from a reload that stored a rule at an added row's services.
-  const duplicate = sharedServices(drawnServices);
-  // Read from the rows on screen, so a reload that frees the set takes the line away.
-  const pickHolder =
-    refusedPick === null || !rows.some((row: RuleRowEntry) => row.key === refusedPick.rowKey)
-      ? undefined
-      : rows.find(
-          (row: RuleRowEntry) =>
-            row.key !== refusedPick.rowKey &&
-            servicesTaken([rowServices(row)], refusedPick.services)
-        );
-  // Only a stored rule is affected by a run it cannot see; a draft has done nothing yet.
-  const ruleSaved = rows.some((row: RuleRowEntry) => row.stored.length > 0);
+  const reviewNeeded = changedElsewhere(setting) !== null;
+  // The server stores at most one any-address prefill rule; no stored rule reads as Count.
+  const mode: RuleMode =
+    draft !== null ? draft.mode : setting.stored.length === 0 ? 'count' : setting.stored[0].mode;
+  const elsewhere = elsewhereLine(setting, t);
+  const line = elsewhere !== null ? elsewhere : t(`management.sections.clients.effect.${mode}`);
 
-  const editRowDraft = (
-    row: RuleRowEntry,
-    edit: Partial<Pick<RuleRowDraft, 'traffic' | 'services' | 'mode'>>
-  ): void => {
-    setDrafts((previous: Record<string, RuleRowDraft>) => ({
-      ...previous,
-      [row.key]: editRow(row, edit)
-    }));
-  };
-
-  const dropRowDraft = (row: RuleRowEntry): void => {
-    setDrafts((previous: Record<string, RuleRowDraft>) =>
-      Object.fromEntries(
-        Object.entries(previous).filter(([key]: [string, RuleRowDraft]) => key !== row.key)
-      )
-    );
-  };
-
-  const storedModes = (row: RuleRowEntry): RuleMode[] => [
-    ...new Set(row.stored.map((rule: ClientExclusionRule) => rule.mode))
-  ];
-  // Two stored modes for one identity read as Mixed until a mode is picked, and a Save with the
-  // control untouched keeps both.
-  const shownMode = (row: RuleRowEntry): RuleMode | null => {
-    if (row.draft !== null && row.draft.mode !== 'removed') return row.draft.mode;
-    const modes = storedModes(row);
-    return modes.length === 1 ? modes[0] : null;
-  };
-  const storedModeNames = (row: RuleRowEntry): string =>
-    storedModes(row)
-      .map((mode: RuleMode) => t(MODE_LABEL_KEYS[mode]))
-      .join(' / ');
-
-  const handleAdd = (): void => {
-    // The button is disabled while every starting set is held.
-    if (addServices === null) return;
-    nextRowIdRef.current += 1;
-    const key = `new:${nextRowIdRef.current}`;
-    setRefusedPick(null);
-    setDrafts((previous: Record<string, RuleRowDraft>) => ({
-      ...previous,
-      [key]: {
-        ...NEW_RULE_DRAFT,
-        origin: { ...NEW_RULE_DRAFT.origin, services: addServices },
-        services: addServices,
-        startedFrom: ''
-      }
-    }));
-  };
-
-  // A set another row holds is turned down: Save writes one rule per set, so the two rows would
-  // save as one.
-  const pickServices = (row: RuleRowEntry, services: PersistentPrefillServiceId[]): void => {
-    const others = rows.filter((other: RuleRowEntry) => other.key !== row.key).map(rowServices);
-    if (servicesTaken(others, services)) {
-      setRefusedPick({ rowKey: row.key, services });
-      return;
-    }
-    setRefusedPick(null);
-    editRowDraft(row, { services });
+  const pickMode = (value: string): void => {
+    const picked = RULE_MODES.find((candidate: RuleMode) => candidate === value);
+    if (picked !== undefined) setDraft(editRow(setting, picked));
   };
 
   const handleSave = async (): Promise<void> => {
@@ -167,19 +95,17 @@ const PrefillTrafficPane: React.FC<PrefillTrafficPaneProps> = ({
     if (mockMode || savingRef.current || reviewNeeded) return;
     savingRef.current = true;
     setSaving(true);
-    const sentDrafts = drafts;
+    const sentDraft = draft;
+    const sentFrom = rules;
     try {
       const saved = await saveRules(changes);
       // The last failure stays on screen until this answer replaces it.
       setFailure(null);
+      // A pick made while the request ran is newer than the answer, so it stays a draft, judged
+      // from the answer.
       if (saved !== null) {
-        // An edit made while the request ran is newer than the answer, so it stays a draft.
-        setDrafts((previous: Record<string, RuleRowDraft>) =>
-          Object.fromEntries(
-            Object.entries(previous).filter(
-              ([key, draft]: [string, RuleRowDraft]) => sentDrafts[key] !== draft
-            )
-          )
+        setDraft((current: RuleRowDraft | null) =>
+          current === sentDraft || current === null ? null : rebaseDraft(current, sentFrom, saved)
         );
       }
     } catch (err: unknown) {
@@ -205,81 +131,45 @@ const PrefillTrafficPane: React.FC<PrefillTrafficPaneProps> = ({
               width={320}
               aria-label={t('management.sections.clients.prefill.helpLabel')}
             >
-              <p>
-                {lastRunBeforeAddressesUtc === undefined
-                  ? t('management.sections.clients.prefill.cannotRecognizeNoEarlierRuns')
-                  : t('management.sections.clients.prefill.cannotRecognize', {
-                      date: lastRunBeforeAddresses
-                    })}
-              </p>
-              <p>{t('management.sections.clients.prefill.olderImages')}</p>
+              <p>{t('management.sections.clients.prefill.recognizedBy')}</p>
+              <p>{t('management.sections.clients.prefill.sharedAddress')}</p>
+              <HelpSection title={t('management.sections.clients.prefill.keepCounting')}>
+                <ul className="list-disc pl-4 space-y-1">
+                  {lastRunBeforeAddressesUtc !== undefined && (
+                    <li>
+                      {t('management.sections.clients.prefill.unrecognized.beforeDate', {
+                        date: lastRunBeforeAddresses
+                      })}
+                    </li>
+                  )}
+                  <li>{t('management.sections.clients.prefill.unrecognized.startFailed')}</li>
+                  <li>{t('management.sections.clients.prefill.unrecognized.unreadLog')}</li>
+                  <li>{t('management.sections.clients.prefill.unrecognized.olderImages')}</li>
+                </ul>
+              </HelpSection>
             </HelpPopover>
           }
         >
           <p className="text-sm text-themed-muted">
             {t('management.sections.clients.prefill.appliesToPast')}
           </p>
-          {rows.length === 0 ? (
-            <p className="text-sm text-themed-secondary">
-              {t('management.sections.clients.prefill.noRules')}
-            </p>
-          ) : (
-            <div className="clients-traffic-rows divided-list">
-              {rows.map((row: RuleRowEntry) => {
-                const removed = row.draft?.mode === 'removed';
-                const mode = shownMode(row);
-                const elsewhere = elsewhereLine(row, t);
-                const services = rowServices(row);
-                return (
-                  <RuleRow
-                    key={row.key}
-                    // The pane is titled Prefill traffic, so each rule is titled by its services.
-                    title={serviceNames(services, t)}
-                    kind={{ traffic: 'prefill', services }}
-                    mode={mode}
-                    line={
-                      removed
-                        ? t('management.sections.clients.pane.removedOnSave')
-                        : elsewhere !== null
-                          ? elsewhere
-                          : mode === null
-                            ? t('management.sections.clients.pane.mixedRule', {
-                                summary: storedModeNames(row)
-                              })
-                            : t(`management.sections.clients.effect.${mode}`)
-                    }
-                    removed={removed}
-                    addresses={[]}
-                    onPickRow={(picked: RuleMode) => editRowDraft(row, { mode: picked })}
-                    onServices={(services: PersistentPrefillServiceId[]) =>
-                      pickServices(row, services)
-                    }
-                    servicesNotice={
-                      refusedPick !== null &&
-                      pickHolder !== undefined &&
-                      row.key === refusedPick.rowKey
-                        ? t(
-                            pickHolder.draft?.mode === 'removed'
-                              ? 'management.sections.clients.prefill.servicesTakenRemoved'
-                              : 'management.sections.clients.prefill.servicesTaken',
-                            { services: serviceNames(refusedPick.services, t) }
-                          )
-                        : undefined
-                    }
-                    onRemove={() => {
-                      setRefusedPick(null);
-                      // A row nothing stores (added here, or removed by another session) only
-                      // drops its draft.
-                      if (row.stored.length === 0) dropRowDraft(row);
-                      else editRowDraft(row, { mode: 'removed' });
-                    }}
-                    onUndoRemove={() => dropRowDraft(row)}
-                  />
-                );
-              })}
-            </div>
-          )}
-          {ruleSaved &&
+          <div className="clients-exclusion-row">
+            <SegmentedControl
+              showLabels
+              size="md"
+              fullWidth
+              value={mode}
+              onChange={pickMode}
+              options={RULE_MODES.map((option: RuleMode) => ({
+                value: option,
+                label: t(MODE_LABEL_KEYS[option]),
+                tooltip: t(MODE_TOOLTIP_KEYS[option])
+              }))}
+            />
+            <p className="text-sm text-themed-muted">{line}</p>
+          </div>
+          {/* Only a stored rule is affected by a run it cannot see; a draft has done nothing yet. */}
+          {setting.stored.length > 0 &&
             unmeasuredPrefillPlatforms.map((platform: PersistentPrefillServiceId) => (
               <Alert key={platform} color="yellow" className="max-w-md">
                 <span className="text-sm">
@@ -289,35 +179,16 @@ const PrefillTrafficPane: React.FC<PrefillTrafficPaneProps> = ({
                 </span>
               </Alert>
             ))}
-          <div className="max-w-md">
-            <Button variant="default" fullWidth disabled={addServices === null} onClick={handleAdd}>
-              {t('management.sections.clients.addPrefillRule')}
-            </Button>
-          </div>
-          {addServices === null && (
-            <p className="text-sm text-themed-muted">
-              {t('management.sections.clients.prefill.everyServiceHasRule')}
-            </p>
-          )}
         </PaneSection>
 
         <SaveBar
-          dirty={(dirty || failure !== null) && !reviewNeeded && duplicate === null && !mockMode}
+          dirty={(dirty || failure !== null) && !reviewNeeded && !mockMode}
           saving={saving}
           failure={
-            // A review answer can change the rows, so it is asked before the duplicate.
             reviewNeeded ? (
               <Alert color="yellow">
                 <span className="text-sm">
                   {t('management.sections.clients.pane.reviewChangedRules')}
-                </span>
-              </Alert>
-            ) : duplicate !== null ? (
-              <Alert color="yellow">
-                <span className="text-sm">
-                  {t('management.sections.clients.prefill.duplicateServices', {
-                    services: serviceNames(duplicate, t)
-                  })}
                 </span>
               </Alert>
             ) : failure === null ? null : (

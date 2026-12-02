@@ -91,16 +91,17 @@ export function PrefillProgressCard({
       : null;
 
   const currentAppLabel =
-    progress.currentAppName || t('prefill.progress.appId', { id: progress.currentAppId });
+    progress.currentAppName === undefined
+      ? t('prefill.progress.appId', { id: progress.currentAppId })
+      : progress.currentAppName;
 
   if (run) {
     const active = isPrefillRunActive(run);
     if (!active && !history && completionContext?.isRunCompletionDismissed(run)) return null;
     const { snapshot } = run;
-    // The title names the schedule, else the one game being prefilled, else the platform. The
+    // The title names the schedule, else the game being prefilled now, else the platform. The
     // platform title also stands in before the first progress tick and on a finished card.
-    const singleGameName =
-      active && snapshot.totalApps <= 1 && progress.currentAppName ? progress.currentAppName : '';
+    const gameName = active && progress.currentAppName ? progress.currentAppName : '';
     const platformTitle =
       serviceId === 'epic'
         ? t('prefill.titleEpic')
@@ -111,7 +112,7 @@ export function PrefillProgressCard({
             : serviceId === 'xbox'
               ? t('prefill.titleXbox')
               : t('prefill.title');
-    const name = run.scheduleName || singleGameName || platformTitle;
+    const name = run.scheduleName || gameName || platformTitle;
     // The bar carries the run's percent; the progress line carries the percent of the game whose
     // bytes it prints, so the line's number always matches the bytes beside it.
     const barPercent = Math.floor(showOverall ? overallPercent : appPercent);
@@ -121,6 +122,11 @@ export function PrefillProgressCard({
       snapshot.failedApps +
       snapshot.skippedApps +
       snapshot.canceledApps;
+    // A run that found every game it finished already cached downloaded nothing on purpose.
+    const allCached =
+      snapshot.bytesTransferred === 0 &&
+      snapshot.cachedApps > 0 &&
+      snapshot.cachedApps === finished;
     const label =
       run.recovering && active
         ? t('prefill.progress.reconnecting')
@@ -189,9 +195,8 @@ export function PrefillProgressCard({
               {active && run.recovering && onEnd ? (
                 <Button
                   type="button"
-                  size="md"
-                  variant="transparent"
-                  className="text-themed-secondary delete-hover"
+                  size="sm"
+                  variant="default"
                   onClick={onEnd}
                   loading={isEnding}
                   disabled={disabled}
@@ -204,15 +209,14 @@ export function PrefillProgressCard({
                 onCancel && (
                   <Button
                     type="button"
-                    size="md"
-                    variant="transparent"
-                    className="text-themed-secondary delete-hover"
+                    size="sm"
+                    variant="default"
                     onClick={onCancel}
-                    disabled={disabled || isCanceling}
+                    loading={isCanceling}
+                    disabled={disabled}
                     aria-label={t('prefill.runs.cancel', { name })}
                   >
-                    {isCanceling && <LoadingSpinner inline size="xs" />}
-                    {isCanceling ? t('prefill.progress.canceling') : t('common.cancel')}
+                    {t('common.cancel')}
                   </Button>
                 )
               )}
@@ -233,11 +237,8 @@ export function PrefillProgressCard({
             {active &&
               progress.currentAppId &&
               progress.currentAppId !== '0' &&
-              name !== singleGameName && (
-                <p className="text-sm text-themed-primary break-words">
-                  {progress.currentAppName ||
-                    t('prefill.progress.appId', { id: progress.currentAppId })}
-                </p>
+              (run.scheduleName || !gameName) && (
+                <p className="text-sm text-themed-primary break-words">{currentAppLabel}</p>
               )}
             {active && !run.recovering && progress.state === 'downloading' && (
               <>
@@ -265,16 +266,6 @@ export function PrefillProgressCard({
                 {snapshot.totalApps > 1 && (
                   <p className="prefill-run-counts text-sm text-themed-muted">{itemsText}</p>
                 )}
-                {connectionCount > 0 && (
-                  <p className="prefill-run-counts text-sm text-themed-muted">
-                    {t(
-                      run.autoConcurrencyCap == null
-                        ? 'prefill.runs.connections'
-                        : 'prefill.runs.connectionsAuto',
-                      { connections: formatCount(connectionCount) }
-                    )}
-                  </p>
-                )}
                 {results}
               </>
             ) : (
@@ -287,7 +278,11 @@ export function PrefillProgressCard({
                 </div>
                 <div>
                   <dt>{t('prefill.runs.transferredLabel')}</dt>
-                  <dd>{formatBytes(snapshot.bytesTransferred)}</dd>
+                  <dd>
+                    {allCached
+                      ? t('prefill.commands.alreadyCached')
+                      : formatBytes(snapshot.bytesTransferred)}
+                  </dd>
                 </div>
                 {results && (
                   <div>
@@ -352,6 +347,14 @@ export function PrefillProgressCard({
                         <dd className="tabular-nums">{run.options.appIds.join(', ')}</dd>
                       </div>
                     )}
+                    {/* The Prefill page's Connections row shows the picked count, so the run's
+                        own count waits in its details. */}
+                    {active && connectionCount > 0 && (
+                      <div className="prefill-run-detail-grid__item">
+                        <dt>{t('prefill.settings.downloadThreads')}</dt>
+                        <dd className="tabular-nums">{formatCount(connectionCount)}</dd>
+                      </div>
+                    )}
                     <div className="prefill-run-detail-grid__item prefill-run-detail-grid__item--wide">
                       <dt>{t('prefill.runs.identifierLabel')}</dt>
                       <dd className="prefill-run-detail-grid__identifier">{run.runId}</dd>
@@ -413,17 +416,10 @@ export function PrefillProgressCard({
               color="stop"
               size="md"
               onClick={onCancel}
-              disabled={isCanceling}
+              loading={isCanceling}
               className="min-h-[44px] sm:min-h-10 flex-1 sm:flex-initial"
             >
-              {isCanceling ? (
-                <>
-                  <LoadingSpinner inline size="xs" />
-                  {t('prefill.progress.canceling')}
-                </>
-              ) : (
-                t('common.cancel')
-              )}
+              {t('common.cancel')}
             </Button>
           </div>
         </div>

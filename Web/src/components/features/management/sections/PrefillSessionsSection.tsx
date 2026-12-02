@@ -342,7 +342,9 @@ const SessionCard: React.FC<{
           <div className="mgmt-row__meta session-row__meta">
             {isPrefilling && (
               <span>
-                {currentAppName || t('management.prefillSessions.labels.loading')}
+                {currentAppName === undefined || currentAppName === null
+                  ? t('management.prefillSessions.labels.loading')
+                  : currentAppName}
                 {(totalBytesTransferred ?? 0) > 0
                   ? ` · ${formatBytes(totalBytesTransferred!)}`
                   : ''}
@@ -470,7 +472,9 @@ const SessionCard: React.FC<{
                     <div className="mgmt-row__body">
                       <div className="session-row__titleline">
                         <span className="mgmt-row__title block truncate">
-                          {entry.appName || t('prefill.log.unnamedApp', { appId: entry.appId })}
+                          {entry.appName === undefined
+                            ? t('prefill.log.unnamedApp', { appId: entry.appId })
+                            : entry.appName}
                         </span>
                         <HistoryStatusBadge
                           status={entry.status}
@@ -555,7 +559,9 @@ const BannedUserCard: React.FC<{
       <div className="mgmt-row__body">
         <div className="session-row__titleline">
           <span className="mgmt-row__title block truncate">
-            {ban.username || t('management.prefillSessions.bannedUsers.unknown')}
+            {ban.username === undefined
+              ? t('management.prefillSessions.bannedUsers.unknown')
+              : ban.username}
           </span>
         </div>
         <div className="mgmt-row__meta session-row__meta">
@@ -584,13 +590,7 @@ const BannedUserCard: React.FC<{
       </div>
       {isAdmin && ban.isActive && (
         <div className="mgmt-row__actions">
-          <Button
-            variant="default"
-            size="xs"
-            onClick={onLiftBan}
-            disabled={isLifting}
-            loading={isLifting}
-          >
+          <Button variant="default" size="xs" onClick={onLiftBan} loading={isLifting}>
             {t('management.prefillSessions.tooltips.liftBan')}
           </Button>
         </div>
@@ -936,7 +936,8 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
       setSessions([]);
       setActiveSessions([]);
       setTotalCount(0);
-      setHasLoadedSessions(true);
+      // Nothing real was read, so leaving mock mode shows the loading rows until the list lands.
+      setHasLoadedSessions(false);
       setLoadingSessions(false);
       return;
     }
@@ -1848,7 +1849,9 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
           <div className="p-3 rounded-lg bg-themed-tertiary">
             <div className="text-sm">
               <span className="font-mono text-themed-primary">
-                {liftBanConfirm.username || t('management.prefillSessions.bannedUsers.unknown')}
+                {liftBanConfirm.username === undefined
+                  ? t('management.prefillSessions.bannedUsers.unknown')
+                  : liftBanConfirm.username}
               </span>
               {liftBanConfirm.banReason && (
                 <div className="mt-2 text-themed-muted">

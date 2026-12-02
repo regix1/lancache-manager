@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { hookStore, turn } from './component-hooks.mjs';
-import { featureTree, inert } from './component-tree.mjs';
+import { mountPanel } from './prefill-panel.mjs';
 import { ordersOf } from './transpile-module.mjs';
 
 /**
@@ -15,181 +13,14 @@ import { ordersOf } from './transpile-module.mjs';
  * held until the test answers it.
  */
 
-const PANEL = 'src/components/features/prefill/PrefillPanel.tsx';
-
-/** Every element of a drawn tree, depth first. */
-const elementsOf = (node, out = []) => {
-  if (Array.isArray(node)) {
-    for (const child of node) elementsOf(child, out);
-    return out;
-  }
-  if (!React.isValidElement(node)) return out;
-  out.push(node);
-  for (const value of Object.values(node.props)) elementsOf(value, out);
-  return out;
-};
-
-const typeName = (element) =>
-  typeof element.type === 'string' ? element.type : (element.type?.name ?? '');
-
-/** A server call that never answers: the page's other reads stay pending and change nothing. */
-const never = () => new Promise(() => undefined);
-
 const mountPage = async () => {
-  const { hooks, draw } = hookStore();
-  const server = { stored: ['windows'], sent: [], pending: [] };
-  const broadcasts = new Map();
-  const signalR = {
-    session: { id: 'session-1', loginAttempt: null, maxConcurrentRuns: 1 },
-    runs: [],
-    runErrors: {},
-    canStart: true,
-    isConnected: true,
-    isConnecting: false,
-    isCreating: false,
-    isInitializing: false,
-    isLoggedIn: true,
-    isPrefillActive: false,
-    hubConnectFailed: false,
-    createSessionError: null,
-    timeRemaining: 3600,
-    hubConnection: { current: null },
-    expectedAppCountRef: { current: 0 },
-    cancelPrefill: never,
-    createSession: never,
-    refreshRuns: never,
-    setIsLoggedIn: () => undefined,
-    setSession: () => undefined,
-    setTimeRemaining: () => undefined
-  };
-  const ApiService = new Proxy(
-    {
-      getPrefillDefaults: async () => ({
-        operatingSystems: server.stored,
-        maxConcurrency: 'auto',
-        maxThreadLimit: null,
-        autoMaxConcurrency: 16
-      }),
-      updatePrefillDefaults: (body) =>
-        new Promise((resolve) => {
-          const save = { index: server.sent.length, body, resolve };
-          server.sent.push(save);
-          server.pending.push(save);
-        })
-    },
-    { get: (target, name) => (name in target ? target[name] : never) }
-  );
-  const featureStubs = Object.fromEntries(
-    [
-      'ActivityLog',
-      'GameSelectionModal',
-      'NetworkStatusSection',
-      'PrefillHomePage',
-      'PrefillLoadingState',
-      'PrefillProgressCard',
-      'PrefillCommandButtons'
-    ].map((name) => [name, inert(name)])
-  );
-  const { Root, draw: drawTree } = await featureTree(PANEL, 'ServicePrefillPanel', {
-    React: { ...React, ...hooks },
-    ...hooks,
-    ...featureStubs,
-    useTranslation: () => ({
-      t: (key, values) => (values ? `${key} ${JSON.stringify(values)}` : key)
-    }),
-    usePrefillContext: () => ({
-      logEntries: [],
-      addLog: () => undefined,
-      clearLogs: () => undefined,
-      runCompletions: [],
-      isRunCompletionDismissed: () => false,
-      clearAllPrefillStorage: () => undefined
-    }),
-    useAuth: () => ({
-      isAdmin: true,
-      sessionType: 'admin',
-      steamPrefillEnabled: true,
-      epicPrefillEnabled: false,
-      battlenetPrefillEnabled: false,
-      riotPrefillEnabled: false,
-      xboxPrefillEnabled: false
-    }),
-    useSignalR: () => ({
-      on: (event, handler) => broadcasts.set(event, handler),
-      off: (event, handler) => {
-        if (broadcasts.get(event) === handler) broadcasts.delete(event);
-      },
-      isConnected: true
-    }),
-    useErrorHandler: () => ({ notifyError: () => undefined }),
-    useReconnectRefetch: () => undefined,
-    usePrefillSignalR: () => signalR,
-    usePrefillSteamAuth: () => ({
-      state: {},
-      actions: {},
-      loginDeadline: null,
-      loginAttemptRef: { current: null },
-      trigger2FAPrompt: () => undefined,
-      triggerEmailPrompt: () => undefined
-    }),
-    ApiService,
-    assertOk: () => undefined,
-    // The service table imports the service icons, which the harness does not compile from a .ts file.
-    prefillServiceConfig: () => ({
-      hubPath: '/hubs/prefill',
-      guestConfigChangedEvent: 'SteamGuestConfigChanged',
-      icon: inert('SteamIcon'),
-      iconBgClass: 'steam',
-      prefillCommands: [],
-      serviceBasePath: '/api/prefill-admin',
-      serviceNameKey: 'steam',
-      supportedOperatingSystems: ['windows', 'linux', 'macos']
-    }),
-    // These helpers read the app's translations module, which the harness does not load.
-    getErrorMessage: (error) => error.message,
-    formatBytes: (bytes) => `${bytes} B`,
-    formatTimeRemaining: (seconds) => `${seconds} s`
-  });
-  const props = {
-    onSessionEnd: () => undefined,
-    hubPath: '/hubs/prefill',
-    serviceId: 'steam',
-    pendingService: null,
-    onPendingServiceHandled: () => undefined,
-    onServiceStart: () => undefined
-  };
-  let drawn = [];
-  const render = () => {
-    drawn = elementsOf(draw(() => drawTree(Root(props))));
-  };
-  const settle = async () => {
-    for (let pass = 0; pass < 8; pass += 1) {
-      await turn();
-      render();
-    }
-  };
-  const picker = () => {
-    const pickers = drawn.filter((element) => typeName(element) === 'PrefillCommandButtons');
-    assert.equal(pickers.length, 1, `expected one platform picker, found ${pickers.length}`);
-    return pickers[0].props;
-  };
-  render();
-  await settle();
+  const page = await mountPanel();
   return {
-    server,
-    shows: () => picker().selectedOS.join('+'),
+    ...page,
+    shows: () => page.propsOf('PrefillCommandButtons').selectedOS.join('+'),
     pick: async (platforms) => {
-      picker().onSelectedOSChange(platforms);
-      await settle();
-    },
-    /** The server stores the save, answers it and broadcasts PrefillDefaultsChanged. */
-    answer: async (save) => {
-      server.pending.splice(server.pending.indexOf(save), 1);
-      server.stored = save.body.operatingSystems;
-      save.resolve(undefined);
-      await settle();
-      await broadcasts.get('PrefillDefaultsChanged')?.();
-      await settle();
+      page.propsOf('PrefillCommandButtons').onSelectedOSChange(platforms);
+      await page.settle();
     }
   };
 };
@@ -222,10 +53,9 @@ test('the last platform list picked wins on screen and on the server, whichever 
         wrong.push(
           `${label}: after the last pick (${last}) the picker showed ${shown.join(' -> ')} as the saves answered`
         );
-      if (page.server.stored.join('+') !== last)
-        wrong.push(
-          `${label}: the server stores ${page.server.stored.join('+')}, not the last pick ${last}`
-        );
+      const stored = page.server.stored.operatingSystems.join('+');
+      if (stored !== last)
+        wrong.push(`${label}: the server stores ${stored}, not the last pick ${last}`);
     }
   }
   assert.deepEqual(wrong, [], `an older platform pick won: ${wrong.join('; ')}`);

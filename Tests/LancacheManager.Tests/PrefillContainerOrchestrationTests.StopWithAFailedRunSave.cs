@@ -20,7 +20,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     public async Task AStopWhoseFirstRunEndFailsToSaveStillEndsTheOtherRun()
     {
         var refusal = new FirstRunEndRefused();
-        var database = new PooledDbFactory(new DbContextOptionsBuilder<AppDbContext>()
+        var database = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"prefill_orchestration_{Guid.NewGuid():N}")
             .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning))
             .AddInterceptors(refusal)

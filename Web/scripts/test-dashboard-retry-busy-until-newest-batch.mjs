@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, quietConsole, turn } from './component-hooks.mjs';
-import { inert as stub, withStubs } from './component-tree.mjs';
+import { errorBlockOn, inert as stub, withStubs } from './component-tree.mjs';
 import { compileToUrl, make, moduleUrl } from './transpile-module.mjs';
 
 /**
@@ -19,7 +19,6 @@ import { compileToUrl, make, moduleUrl } from './transpile-module.mjs';
 
 const DASHBOARD_STATE = 'src/contexts/DashboardDataContext/index.tsx';
 const CHART = 'src/components/features/dashboard/ServiceAnalyticsChart/ServiceAnalyticsChart.tsx';
-const ERROR_BLOCK = 'src/components/ui/ErrorBlock.tsx';
 
 const Button = stub('Button');
 
@@ -112,13 +111,7 @@ const mountDashboard = () => {
   });
 
   const blockStore = hookStore({ effects: false });
-  const ErrorBlock = make(ERROR_BLOCK, 'ErrorBlock', {
-    ...withStubs(ERROR_BLOCK, {}),
-    React: { ...React, ...blockStore.hooks },
-    ...blockStore.hooks,
-    useConnectionLost: () => false,
-    Button
-  });
+  const ErrorBlock = errorBlockOn(blockStore.hooks, { Button });
   const chartStore = hookStore({ effects: false });
   const ServiceAnalyticsChart = make(CHART, 'ServiceAnalyticsChart', {
     ...withStubs(CHART, {}),
@@ -132,7 +125,7 @@ const mountDashboard = () => {
     isActiveGame: () => true,
     formatServiceLabel: (key) => key,
     useChartData: () => ({ isEmpty: true, datasets: [], labels: [], total: 0 }),
-    getInsightCards: () => [],
+    useTimeFilter: () => ({ timeRange: 'live' }),
     getLegendColorClass: () => '',
     formatBytes: (bytes) => `${bytes} B`,
     ...chartConstants,

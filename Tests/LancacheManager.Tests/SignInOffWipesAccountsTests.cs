@@ -25,7 +25,7 @@ namespace LancacheManager.Tests;
 /// with the rest, no first administrator can be created while a finished setup runs with sign-in off, and
 /// turning sign-in back on opens the hour the first administrator is created in.
 /// </summary>
-// Saving the mode touches the process-wide shared session (SessionService.cs:44).
+// Saving the mode touches the process-wide shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class SignInOffWipesAccountsTests : IDisposable
 {

@@ -34,7 +34,7 @@ import { useReaderClock } from '@hooks/useReaderClock';
 import { useClientGroups } from '@contexts/useClientGroups';
 import { useClientHostnames } from '@contexts/useClientHostnames';
 import { resolveClientLabel } from '@utils/clientLabel';
-import { getServiceDisplayName } from '@utils/serviceDisplayName';
+import { formatDownloadTitle, formatServiceLabel } from '@utils/serviceDisplayName';
 import { downloadGameKey, resolveGameDetection } from '@utils/gameDetection';
 import { bannerImageKey } from '@utils/gameBannerKey';
 import { useThemeRevision } from '@components/features/dashboard/ServiceAnalyticsChart/chartTheme';
@@ -419,12 +419,15 @@ const RetroView = memo(
                   ? t('downloads.tab.groups.steamApp', { appId: data.steamAppId })
                   : data.service.toLowerCase() === 'steam' && !data.hasRealGameName
                     ? t('downloads.tab.groups.unknownOther')
-                    : getGameDisplayName(
-                        data.gameName,
-                        data.service,
-                        getServiceDisplayName(data.service)
+                    : formatDownloadTitle(
+                        getGameDisplayName(
+                          data.gameName,
+                          data.service,
+                          formatServiceLabel(data.service)
+                        ),
+                        data.service
                       ),
-              serviceBadge: getServiceDisplayName(data.service).toUpperCase(),
+              serviceBadge: formatServiceLabel(data.service).toUpperCase(),
               evictionLabel: data.isPartiallyEvicted
                 ? t('common.partiallyEvicted')
                 : data.isEvicted
@@ -433,7 +436,8 @@ const RetroView = memo(
               onDiskLabel: onDiskSizeBytes
                 ? t('dashboard.downloadsPanel.onDisk', { size: formatBytes(onDiskSizeBytes) })
                 : '',
-              datasourceLabel: data.datasource || t('downloads.tab.retro.notAvailable'),
+              datasourceLabel:
+                data.datasource === '' ? t('downloads.tab.retro.notAvailable') : data.datasource,
               depotLabel:
                 data.depotsSet.size > 1
                   ? t('downloads.tab.retro.depotCount', { count: data.depotsSet.size })

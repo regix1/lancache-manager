@@ -2,6 +2,7 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 
 namespace LancacheManager.Infrastructure.Services;
@@ -122,9 +123,15 @@ public class CacheSizeScanScheduledService : ScheduledBackgroundService
         {
             _logger.LogInformation("[CacheSizeScan] Cache file scan held for a download: {Reason}", ex.Message);
         }
-        catch (Exception ex)
+        // A refused start (no datasource enabled) and any failure of a Run Now go on to the schedule's failure
+        // handling, which ends the run on the refusal's key; other automatic failures are only logged.
+        catch (Exception ex) when (ex is not ValidationException && CurrentRunNotice.Trigger != RunTrigger.Manual)
         {
             _logger.LogError(ex, "[CacheSizeScan] Cache file scan failed (trigger: {Trigger})", trigger);
         }
     }
+
+    // The refusal repeats until a person enables a datasource, so it waits for the next scheduled run.
+    protected override bool ShouldRetryFailure(Exception error) =>
+        error is not ApiException { StageKey: "management.datasources.noActiveDatasources" };
 }

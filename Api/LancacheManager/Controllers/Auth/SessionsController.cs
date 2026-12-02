@@ -6,6 +6,7 @@ using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Filters;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using LancacheManager.Security;
@@ -355,19 +356,34 @@ public class SessionsController : ControllerBase
             throw new ForbiddenException("Refresh rate changes are locked by the administrator");
 
         var refreshRateJson = JsonSerializer.SerializeToElement(request.RefreshRate ?? "");
-        var result = await prefsService.UpdatePreferenceAsync(id, PreferenceKey.RefreshRate, refreshRateJson);
-        if (result == null)
+        // The same lock as the preference routes: the push starts under it, in store order.
+        await UserPreferencesController.PreferencesWriteLock.WaitAsync();
+        try
         {
-            return NotFound(ApiResponse.Error("Session not found or update failed"));
-        }
+            // The check above answers the caller; the write itself keeps a lock committed after it.
+            var result = await prefsService.UpdatePreferenceAsync(
+                id,
+                PreferenceKey.RefreshRate,
+                refreshRateJson,
+                preserveAdminFields: callerSession.SessionType != SessionType.Admin,
+                guestRefreshRateLocked: callerSession.SessionType == SessionType.Guest && _stateService.GetGuestRefreshRateLocked());
+            if (result == null)
+            {
+                return NotFound(ApiResponse.Error("Session not found or update failed"));
+            }
 
-        // The stored rate, not the request text: the store reads the text case-insensitively and keeps
-        // null for an empty or unknown one, and the session's window applies exactly what is stored.
-        await _signalR.NotifyAllAsync(SignalREvents.GuestRefreshRateUpdated, new
+            // The stored rate, not the request text: the store reads the text case-insensitively and keeps
+            // null for an empty or unknown one, and the session's window applies exactly what is stored.
+            PushOrder.Send(() => _signalR.NotifyAllAsync(SignalREvents.GuestRefreshRateUpdated, new
+            {
+                sessionId = id.ToString(),
+                refreshRate = result.RefreshRate
+            }));
+        }
+        finally
         {
-            sessionId = id.ToString(),
-            refreshRate = result.RefreshRate
-        });
+            UserPreferencesController.PreferencesWriteLock.Release();
+        }
 
         return Ok(new StateUpdateResponse { Success = true });
     }
@@ -404,11 +420,20 @@ public class SessionsController : ControllerBase
 
         if (affectedCount > 0)
         {
-            await _signalR.NotifyAllAsync(SignalREvents.UserPreferencesReset, new
+            // Started under the preference lock, so a save stored before the delete has started its push first.
+            await UserPreferencesController.PreferencesWriteLock.WaitAsync();
+            try
             {
-                affectedCount,
-                sessionType = "guest"
-            });
+                PushOrder.Send(() => _signalR.NotifyAllAsync(SignalREvents.UserPreferencesReset, new
+                {
+                    affectedCount,
+                    sessionType = "guest"
+                }));
+            }
+            finally
+            {
+                UserPreferencesController.PreferencesWriteLock.Release();
+            }
         }
 
         return Ok(new SessionResetResponse { Success = true, AffectedCount = affectedCount });

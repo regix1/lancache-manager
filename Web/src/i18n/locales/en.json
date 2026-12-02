@@ -246,6 +246,10 @@
       "title": "Full Scan Required"
     }
   },
+  "appVersion": {
+    "newVersion": "A new version of LANCache Manager is running.",
+    "reload": "Reload"
+  },
   "common": {
     "loading": "Loading...",
     "refresh": "Refresh",
@@ -835,6 +839,22 @@
         "description": "Cache matched to a service rather than a game, typically Windows Update, Xbox, Blizzard and Epic."
       }
     },
+    "analytics": {
+      "center": {
+        "served": "served",
+        "saved": "saved",
+        "fromInternet": "from the internet",
+        "onDisk": "on disk"
+      },
+      "compareKeyCache": "From cache",
+      "compareKeyInternet": "From the internet",
+      "compareCached": "{{value}} cached",
+      "missesNote": "Misses are normal for first-time downloads"
+    },
+    "downloads": {
+      "hitPercent": "{{value}} hit",
+      "showAll": "Show all {{count}}"
+    },
     "downloadsPanel": {
       "title": "Downloads",
       "loadFailed": "Failed to load recent downloads",
@@ -843,25 +863,31 @@
       "inProgress": "In progress",
       "allServices": "All services",
       "allClients": "All clients",
-      "servicePrefix": "Service:",
-      "serviceGroup": "{{service}} Downloads",
-      "clientPrefix": "Client:",
       "hitRate": "hit rate",
       "period": "Period",
       "speed": "Current transfer speed",
       "live": "Live",
-      "req": "req",
       "game": "download",
       "game_other": "downloads",
-      "onDisk": "{{size}} on disk",
-      "hitLabel": "hit",
       "downloadCount_one": "{{count}} download",
       "downloadCount_other": "{{count}} downloads",
-      "hitTooltip": "{{percent}} hit rate",
-      "hitTooltipSaved": "{{percent}} hit rate · {{saved}} served from cache",
-      "hitTooltipDetailed": "{{percent}} hit rate · {{saved}} served from cache ({{disk}} on disk)",
-      "showDetails": "Detailed stats",
       "showingLabel": "Showing",
+      "settings": "List settings",
+      "serviceLabel": "Service",
+      "serviceGroup": "{{service}} Downloads",
+      "clientLabel": "Client",
+      "chips": {
+        "service": "Service: {{value}}",
+        "client": "Client: {{value}}",
+        "removeService": "Remove service filter",
+        "removeClient": "Remove client filter"
+      },
+      "req": "req",
+      "onDisk": "{{size}} on disk",
+      "hitTooltip": "{{percent}} hit rate",
+      "hitTooltipSaved": "{{saved}} served from cache, a {{percent}} hit rate.",
+      "hitTooltipDetailed": "{{saved}} served from cache, a {{percent}} hit rate. {{disk}} is stored on disk.",
+      "showDetails": "Detailed stats",
       "emptyStates": {
         "noActive": "No Active Downloads",
         "noActiveDesc": "Downloads will appear here in real-time",
@@ -871,15 +897,12 @@
         "loading": "Loading downloads..."
       },
       "timeRanges": {
-        "15m": "Last 15 Min",
-        "30m": "Last 30 Min",
         "1h": "Last Hour",
         "6h": "Last 6 Hours",
         "12h": "Last 12 Hours",
         "24h": "Last 24 Hours",
         "7d": "Last 7 Days",
         "30d": "Last 30 Days",
-        "90d": "Last 90 Days",
         "live": "All Time",
         "custom": "Custom"
       }
@@ -922,15 +945,11 @@
         "games": "Games",
         "gamesFull": "Games on Disk"
       },
-      "centerLabels": {
-        "saved": "Cache Hits",
-        "internet": "Cache Misses",
-        "total": "Total Served",
-        "onDisk": "On Disk"
-      },
       "gameService": {
-        "prefix": "Service:",
-        "all": "All services"
+        "label": "Service",
+        "all": "All services",
+        "chip": "Service: {{value}}",
+        "remove": "Remove service filter"
       },
       "games": {
         "files": "Files: {{count}}",
@@ -939,12 +958,10 @@
       },
       "compare": {
         "cacheHits": "Cache Hits",
-        "cacheMisses": "Cache Misses",
-        "missesNote": "(misses can be normal for first-time downloads)",
-        "hitRateNote": "({{percent}}% hit rate)"
+        "cacheMisses": "Cache Misses"
       },
-      "hideList": "Hide breakdown",
-      "showList": "Show breakdown",
+      "showList": "Breakdown list",
+      "settings": "Chart settings",
       "help": {
         "aboutTitle": "About This Panel",
         "about": "Each button switches the chart to a different view of the same cache traffic.",
@@ -956,20 +973,6 @@
         "bandwidth": "Data served from your cache instead of the internet. A bigger slice means that service was served from cache more often.",
         "misses": "Data downloaded fresh from the internet. A bigger slice means more new content. First-time downloads are normal.",
         "games": "Detected game installs and how much disk each one uses."
-      },
-      "footer": {
-        "totalData": "Total Data",
-        "totalDisk": "Total on Disk",
-        "services": "Services",
-        "hitRate": "Hit Rate",
-        "gamesDetected": "Games",
-        "cacheHits": "Cache Hits",
-        "bandwidthSaved": "Bandwidth Saved",
-        "topService": "Top Service",
-        "topSource": "Top Source",
-        "originPulls": "From Internet",
-        "missRate": "Miss Rate",
-        "largestGameValue": "Largest"
       },
       "empty": {
         "title": "No Data Available",
@@ -1287,6 +1290,10 @@
         "datasourceLabels": {
           "label": "Datasource labels",
           "description": "Show in multi-source mode"
+        },
+        "clientNicknames": {
+          "label": "Client nicknames",
+          "description": "Show client nicknames to guests. When off, guests see host names only."
         }
       },
       "prefillDurationOptions": {
@@ -1622,7 +1629,7 @@
       "historical": {
         "title": "Historical View"
       },
-      "transferSpeed": "Current transfer speed",
+      "transferSpeed": "Current speed",
       "activeGames": "{{count}} download",
       "activeGames_other": "{{count}} downloads",
       "activeClients": "{{count}} client",
@@ -1630,9 +1637,9 @@
       "noActive": "No active downloads",
       "activeTab": "Active",
       "recentTab": "Recent",
-      "todayLabel": "Today:",
+      "todayLabel": "Today",
       "disabled": "Disabled",
-      "hitRateLabel": "Hit Rate:",
+      "hitRateLabel": "Hit rate",
       "help": {
         "totalBytes": {
           "title": "Total Bytes Served",
@@ -1820,8 +1827,7 @@
           "miss": "Miss:",
           "last": "Last:",
           "store": "Store",
-          "sessions": "Sessions ({{count}})",
-          "excluded": "{{count}} excluded"
+          "sessions": "Sessions ({{count}})"
         },
         "pagination": {
           "previous": "Previous page (hold to skip)",
@@ -1868,8 +1874,7 @@
         "sessions": {
           "title": "Download Sessions",
           "count": "{{count}} session",
-          "count_other": "{{count}} sessions",
-          "excluded": "{{count}} excluded"
+          "count_other": "{{count}} sessions"
         },
         "pagination": {
           "previous": "Previous page (hold to skip multiple)",
@@ -2484,8 +2489,7 @@
       "storage": {
         "logOperations": "Log Operations",
         "cacheOperations": "Cache Operations",
-        "recheckPermissions": "Recheck Permissions",
-        "recheckingPermissions": "Checking..."
+        "recheckPermissions": "Recheck Permissions"
       },
       "settings": {
         "help": {
@@ -2569,8 +2573,7 @@
           "summary": "Epic daemon that signs in and identifies Epic downloads.",
           "authSuccess": "Epic Games authentication successful.",
           "logoutSuccess": "Logged out of Epic Games.",
-          "logoutError": "Failed to logout from Epic Games.",
-          "defaultUserName": "Epic User"
+          "logoutError": "Failed to logout from Epic Games."
         },
         "battlenetDaemonStatus": {
           "title": "Battle.net",
@@ -2699,12 +2702,7 @@
       },
       "clients": {
         "trafficAll": "All traffic",
-        "servicesLabel": "Services",
         "allServices": "All services",
-        "prefillRuleTitle": "Prefill traffic: {{services}}",
-        "serviceCount_one": "{{count}} service",
-        "serviceCount_other": "{{count}} services",
-        "addPrefillRule": "Add prefill rule",
         "title": "Clients",
         "searchPlaceholder": "Search names and addresses",
         "addNickname": "Add nickname",
@@ -2724,7 +2722,6 @@
         "deleteNicknameConfirm": "Delete nickname {{nickname}}? Its addresses keep their rules and show without a nickname.",
         "deleteNicknameWarning": "This action cannot be undone.",
         "delete": "Delete",
-        "loadingClients": "Loading clients...",
         "nameSelected": "Name {{count}} selected",
         "noAddressesYet": "No addresses yet",
         "placeholders": {
@@ -2746,11 +2743,7 @@
           "addressCount_one": "{{count}} address",
           "addressCount_other": "{{count}} addresses",
           "selectAddress": "Select {{address}}",
-          "mixed": "Mixed",
-          "prefillOnlyRule": "{{mode}}, prefill only",
-          "prefillNoRun": "Prefill rule, no runs yet",
-          "ruleCount_one": "{{count}} rule",
-          "ruleCount_other": "{{count}} rules"
+          "mixed": "Mixed"
         },
         "pane": {
           "newNickname": "New nickname",
@@ -2760,7 +2753,6 @@
           "mixedRule": "Mixed: {{summary}}",
           "mixedPart_one": "{{mode}} on {{count}} address",
           "mixedPart_other": "{{mode}} on {{count}} addresses",
-          "removedOnSave": "Removed on save",
           "ruleChangedElsewhere": "Another session changed this rule to {{mode}}",
           "ruleRemovedElsewhere": "Another session removed this rule",
           "reviewChangedRules": "Review the rules another session changed",
@@ -2794,17 +2786,17 @@
           "subtitle": "Downloads started by a prefill run, from any address.",
           "everyClient": "Any address",
           "appliesToPast": "Saving also applies this to earlier prefill runs as the log is read.",
-          "noRules": "No rule: prefill traffic is counted.",
-          "noRunAddress": "No prefill run has been recorded from {{addresses}}, so this rule matches nothing yet. Runs on the cache host or behind a Docker gateway are recorded under that address; Prefill traffic covers every address.",
           "helpLabel": "How prefill runs are recognized",
-          "cannotRecognize": "Each prefill run, in host mode and in bridge mode, is recognized by the address the cache logged for its start request. When that address is shared with other devices (Docker Desktop, or a cache on another machine), only the run's time and service separate prefill traffic, so another device downloading the same service during a prefill is counted as prefill. These runs cannot be recognized and keep counting: runs started on or before {{date}} (before this install recorded run addresses), bridge runs from before this update whose Docker network is gone, a run whose start request failed, and a run whose start request was answered by a cache whose log this manager does not read.",
-          "cannotRecognizeNoEarlierRuns": "Each prefill run, in host mode and in bridge mode, is recognized by the address the cache logged for its start request. When that address is shared with other devices (Docker Desktop, or a cache on another machine), only the run's time and service separate prefill traffic, so another device downloading the same service during a prefill is counted as prefill. These runs cannot be recognized and keep counting: bridge runs from before this update whose Docker network is gone, a run whose start request failed, and a run whose start request was answered by a cache whose log this manager does not read.",
-          "olderImages": "Runs from prefill images older than this release are recognized only as before: in host mode, and in bridge mode where the cache logs the container's own address.",
-          "lastRunUnmeasured": "The last {{service}} prefill run recorded no address, so prefill rules do not apply to it. The help above lists why this happens.",
-          "everyServiceHasRule": "All services and each single service already have a rule. Change the services of a rule above instead.",
-          "duplicateServices": "Two rules cover {{services}}. Change or remove one to save.",
-          "servicesTaken": "{{services}} already has a rule here. Change that rule instead.",
-          "servicesTakenRemoved": "{{services}} has a rule marked for removal above. Undo the removal and pick its mode instead."
+          "recognizedBy": "A prefill run is recognized by the address the cache logged when it started.",
+          "sharedAddress": "Other devices on that address count as prefill for the same service during the run.",
+          "keepCounting": "Not recognized, so counted as normal downloads",
+          "unrecognized": {
+            "beforeDate": "Runs started on or before {{date}}",
+            "startFailed": "Runs whose start request failed",
+            "unreadLog": "Runs on a cache whose log is not read here",
+            "olderImages": "Some bridge runs from older prefill images or a removed Docker network"
+          },
+          "lastRunUnmeasured": "The last {{service}} prefill run recorded no address, so its downloads stay in the totals. The help above says why."
         },
         "errors": {
           "deleteNicknameFailed": "Failed to delete nickname",
@@ -3392,7 +3384,8 @@
       "summary": "Remove access log entries for specific services to shrink the log.",
       "noEntriesForDatasource": "No services with log entries",
       "labels": {
-        "entries": "entries"
+        "entries": "entries",
+        "countUnavailable": "Count unavailable"
       },
       "removalRunning": "Unavailable while a log removal is running or waiting. Try again once it finishes.",
       "otherRemovalRunning": "Unavailable while {{operation}} is running. Try again once it finishes.",
@@ -3424,7 +3417,9 @@
         "removeServiceFailed": "Failed to remove {{service}} logs",
         "unexpectedResponse": "Unexpected response when starting log removal for {{service}}",
         "deleteFailed": "Failed to delete log file",
-        "loadFailed": "Failed to load log counts"
+        "loadFailed": "Failed to load log counts",
+        "countFailedTitle": "Log counts could not be read",
+        "countFailedForDatasource": "The log directory for this datasource is missing, did not answer, or could not be counted, so its entries are unknown. Check the log mount, then try again."
       },
       "help": {
         "aboutTitle": "About"
@@ -3672,7 +3667,8 @@
       "errors": {
         "githubUnreachable": "Could not reach GitHub.",
         "failedToUpdate": "Failed to update theme",
-        "failedToLoadCommunity": "Failed to load community themes"
+        "failedToLoadCommunity": "Failed to load community themes",
+        "unreadable": "The theme file could not be read."
       },
       "colorLabels": {
         "primary": "Primary",
@@ -3695,8 +3691,7 @@
           "title": "All themes imported!",
           "description": "All community themes are already imported. Use the section menu to show them again."
         },
-        "showImported": "Show imported themes",
-        "hideImported": "Hide imported themes",
+        "showImported": "Imported themes",
         "refresh": "Refresh",
         "github": "GitHub",
         "import": "Import",
@@ -3742,6 +3737,8 @@
         "deleteFailed": "Failed to delete theme",
         "loadFailed": "Failed to load themes",
         "preferenceChangeFailed": "That setting could not be applied.",
+        "previewFailed": "That theme could not be previewed.",
+        "restoreFailed": "Your theme could not be restored, so the default theme is shown until you reload.",
         "preferencesReset": "Preferences reset to defaults",
         "preferencesResetGuest": "Your preferences have been reset to defaults by an administrator"
       },
@@ -4608,7 +4605,9 @@
         "message": "This is the only time the app shows this key (it is also printed once to the server logs). Copy it now, because everyone has been signed out and signing back in needs it.",
         "copied": "Copied!",
         "copyFailed": "This browser would not let the page copy for you. Select the key above and copy it by hand before closing.",
-        "accountsKept": "The other user accounts could not be removed, so they can still sign in. Delete them on the Users page, or regenerate the key again."
+        "accountsKept": "The other user accounts could not be removed, so they can still sign in. Delete them on the Users page, or regenerate the key again.",
+        "loginsKept": "The saved Steam, Epic or Xbox logins could not all be cleared, so they are still stored. Sign out of them on the Management page, or regenerate the key again.",
+        "loginsAndAccountsKept": "The saved Steam, Epic or Xbox logins could not all be cleared, so they are still stored, and the other user accounts could not be removed, so they can still sign in. Sign out of the logins on the Management page and delete the accounts on the Users page, or regenerate the key again."
       },
       "notifications": {
         "sessionRevoked": "Your session has expired or been revoked. Please authenticate again.",
@@ -4619,7 +4618,8 @@
       },
       "errors": {
         "startGuestFailed": "Failed to start guest mode",
-        "logoutFailed": "Failed to sign out"
+        "logoutFailed": "Failed to sign out",
+        "keySaveFailed": "The new API key could not be saved, so the old key still works and no one was signed out. Check the server logs and the permissions on the data directory."
       }
     },
     "prefillSessions": {
@@ -4984,8 +4984,6 @@
       "processedLabel": "Processed",
       "skipped": "Skipped",
       "transferredLabel": "Transferred",
-      "connections": "Connections: {{connections}}",
-      "connectionsAuto": "Connections: {{connections}} (Auto)",
       "completedCount_one": "{{count}} completed",
       "completedCount_other": "{{count}} completed",
       "failedCount_one": "{{count}} failed",
@@ -5121,7 +5119,9 @@
         "authCodeRequired": "Please enter the authorization code",
         "credentialsRequired": "Please enter both username and password",
         "noChallenge": "No challenge received from daemon",
-        "noPasswordChallenge": "No password challenge received"
+        "noPasswordChallenge": "No password challenge received",
+        "confirmationSendFailed": "The approval could not reach the sign-in. It is sent again the next time Steam asks.",
+        "signInStepFailed": "This sign-in step could not reach the prefill service. Try again."
       },
       "status": {
         "twoFactorSent": "2FA code sent",
@@ -5314,7 +5314,10 @@
       "gamesSelectedLabel": "{{count}} game selected",
       "gamesSelectedLabel_other": "{{count}} games selected",
       "cachedSelectedLabel_one": "{{count}} cached",
-      "cachedSelectedLabel_other": "{{count}} cached"
+      "cachedSelectedLabel_other": "{{count}} cached",
+      "alreadyCached": "Already cached, nothing to download",
+      "cachedSkipped_one": "{{size}} · {{count}} cached game skipped",
+      "cachedSkipped_other": "{{size}} · {{count}} cached games skipped"
     },
     "confirm": {
       "downloadTitle": "Confirm Download",
@@ -5339,7 +5342,10 @@
       "breakdown_other": "Breakdown ({{count}} games)",
       "unsupportedOs": "Unsupported OS",
       "startDownload": "Start Download",
-      "yesContinue": "Yes, Continue"
+      "yesContinue": "Yes, Continue",
+      "alreadyCached": "Already cached",
+      "noDepots": "No downloadable files",
+      "sizeFailed": "Size could not be worked out"
     },
     "errors": {
       "failedConnect": "Failed to connect to the prefill service",
@@ -5390,11 +5396,13 @@
       "tempCacheCleared": "Temporary cache cleared",
       "alreadyRunning": "A prefill is already running for this session",
       "failedCancelPrefill": "Failed to cancel prefill",
+      "failedClearTempCache": "Failed to clear the temporary cache",
       "failedEndRun": "Failed to end prefill",
       "selectedGames": "Selected {{count}} game for prefill",
       "selectedGames_other": "Selected {{count}} games for prefill",
       "failedSaveSelection": "Failed to save game selection",
       "estimatedSizeReady": "Estimated download size: {{size}}",
+      "estimateAllCached": "Everything selected is already cached",
       "platformsChanged": "Target platforms set to {{platforms}}",
       "connectionsChanged": "Download connections set to {{value}}",
       "endingSession": "Ending session...",
@@ -5417,9 +5425,17 @@
       "sessionCreated": "Session created successfully",
       "loginBeforePrefill": "Please log in to {{service}} before starting prefill"
     },
+    "mode": {
+      "label": "Download mode",
+      "full": "Full",
+      "incremental": "Incremental",
+      "help": "Incremental downloads only what changed since the last complete prefill. Any cache clear or removal starts it over."
+    },
     "gameSelection": {
       "lastKnownCached": "Previously cached",
       "updateAvailable": "Update available",
+      "updateAvailableWithSize": "Update available · {{size}}",
+      "loadingLibrary": "Loading your library…",
       "statusUnknown": "Status unknown",
       "cacheReasons": {
         "unsupportedDaemon": "The connected prefill service does not support cache verification.",
@@ -5545,7 +5561,6 @@
       },
       "actions": {
         "pleaseWait": "Please Wait...",
-        "authenticating": "Signing in...",
         "authenticate": "Sign in"
       },
       "guestMode": {
@@ -5742,7 +5757,6 @@
         "title": "Download from GitHub",
         "recommended": "Recommended",
         "summary": "Imports 300K+ depot mappings and is ready in 1 to 2 minutes.",
-        "downloading": "Downloading...",
         "downloadButton": "Download"
       },
       "full": {
@@ -5774,9 +5788,7 @@
         "description": "Your API key will be encrypted and stored securely alongside your Steam credentials using Microsoft Data Protection API."
       },
       "actions": {
-        "testing": "Testing...",
         "testConnection": "Test Connection",
-        "saving": "Saving...",
         "saveApiKey": "Save API Key"
       },
       "errors": {
@@ -6614,7 +6626,7 @@
         "wsusColor": {
           "label": "Windows Update",
           "description": "Windows Update service color",
-          "affects": ["WSUS badges", "Update charts"]
+          "affects": ["Wsus badges", "Update charts"]
         },
         "riotColor": {
           "label": "Riot Games",
@@ -6977,7 +6989,6 @@
     "externalDb": {
       "title": "External PostgreSQL Connection",
       "body": "POSTGRES_MODE is set to external but connection details were not provided via environment variables. Enter the details for your PostgreSQL server below.",
-      "testingConnection": "Testing connection...",
       "submit": "Test and Save Connection",
       "tip": "Credentials are validated against the live server before saving. They are written to /data/config/postgres-credentials.json.",
       "successTitle": "Credentials Saved",
@@ -7045,9 +7056,7 @@
       "step4": "Copy and paste your key below",
       "label": "API Key",
       "placeholder": "Enter your Steam Web API key",
-      "testing": "Testing...",
       "testConnection": "Test Connection",
-      "saving": "Saving...",
       "saveAndContinue": "Save & Continue",
       "securityNote": "Your API key is encrypted and stored securely using Microsoft Data Protection API.",
       "pleaseEnter": "Please enter an API key"
@@ -7061,7 +7070,6 @@
       "anonymousModeDesc": "No authentication required",
       "accountMode": "Account Login (Playtest/Restricted)",
       "accountModeDesc": "Access playtest and restricted games via V2",
-      "saving": "Saving...",
       "continueAnonymous": "Continue with Anonymous Mode",
       "networkError": "Network error - failed to save authentication mode"
     },
@@ -7080,7 +7088,6 @@
       "preparing": "Preparing...",
       "timeEstimate": "This typically takes 1-5 minutes depending on your connection.",
       "continue": "Continue",
-      "canceling": "Canceling...",
       "cancelUseGithub": "Cancel and Use GitHub Instead",
       "failed": "Steam Depot Mapping Build Failed",
       "failedDesc": "The build stopped before it finished. Retry it, or use the GitHub data instead.",
@@ -7094,9 +7101,7 @@
       "downloadingMappings": "Downloading Depot Mappings",
       "downloadComplete": "Download Complete!",
       "downloadCompleteDesc": "GitHub depot data has been imported successfully",
-      "importSuccess": "Depot mappings imported successfully!",
       "fetchingDesc": "Fetching pre-created depot mappings from GitHub...",
-      "downloading": "Downloading...",
       "currentStatus": "Current Status:",
       "jsonMappings": "JSON: {{formattedCount}} mappings.",
       "dbMappings": "DB: {{formattedCount}} mappings.",
@@ -7107,11 +7112,9 @@
       "download": "Download",
       "generateFresh": "Generate Fresh",
       "generateDesc": "Build from Steam. Takes 10-30 minutes.",
-      "processing": "Processing...",
       "generate": "Generate",
       "continue": "Continue",
       "continueDesc": "Incremental update. Fast (~1-2 min).",
-      "updating": "Updating...",
       "update": "Update",
       "githubUnavailable": "GitHub download unavailable with Steam login. Your personalized depot data will be generated from Steam.",
       "changeAuthMethod": "Change Auth Method",
@@ -7155,7 +7158,6 @@
       "failedToProcess": "Log processing failed",
       "failedToProcessDatasource": "Failed to start processing",
       "cancel": "Cancel processing",
-      "canceling": "Canceling...",
       "canceled": "Processing canceled",
       "cancelFailed": "Failed to cancel processing",
       "formatHint": "No downloads were read from your logs. The log format may not be recognized. Open the datasource details in Management to see what happened."
@@ -7170,7 +7172,6 @@
       "advancedOptions": "Advanced Options",
       "batchSize": "Batch Size",
       "updateExisting": "Update existing records (merge mode)",
-      "validating": "Validating...",
       "validate": "Validate",
       "importing": "Importing...",
       "checkNotifications": "Check notification bar for progress",
@@ -7233,12 +7234,10 @@
       "codeLabel": "Authorization Code",
       "codePlaceholder": "Paste authorization code here...",
       "submitCode": "Complete Authentication",
-      "authenticating": "Authenticating with Epic Games...",
       "success": "Epic Games account connected successfully!",
       "successSubtitle": "Your Epic game library will now be used to identify cached downloads",
       "skipNote": "You can also set this up later from the Management tab",
-      "back": "Back",
-      "connecting": "Connecting..."
+      "back": "Back"
     },
     "xboxAuth": {
       "title": "Xbox Authentication",
@@ -7253,8 +7252,7 @@
       "success": "Xbox account connected successfully!",
       "successSubtitle": "Your Xbox game library will now be used to identify cached downloads",
       "skipNote": "You can also set this up later from the Management tab",
-      "back": "Back",
-      "connecting": "Connecting..."
+      "back": "Back"
     },
     "adminAccount": {
       "heading": "Administrator Account",
@@ -7269,13 +7267,11 @@
       "apiKeyPlaceholder": "Enter the API key",
       "apiKeyHint": "The key is printed in the container log and stored at /data/security/api_key.txt. It proves you own this installation, so nobody else can claim the first account.",
       "submit": "Create Account",
-      "submitting": "Creating account...",
       "createdHeading": "Account Created",
       "createdDescription": "Sign in with this username and password from now on. Continuing...",
       "recoveryHeading": "Administrator Account",
       "recoveryDescription": "Enter the API key, the main administrator username, and a new password.",
       "recoverSubmit": "Save password",
-      "recovering": "Saving password...",
       "recoveredHeading": "Password saved",
       "recoveredDescription": "Your password is saved and this device is signed in as the primary administrator. You can change the sign-in method under Users → Sign-in → Change.",
       "insecureConnection": {
@@ -7311,7 +7307,6 @@
       "apiKeyPlaceholder": "Enter the API key",
       "apiKeyHint": "Authentication is disabled, so database setup still requires the key printed in the container log or stored at /data/security/api_key.txt.",
       "submit": "Configure Database",
-      "submitting": "Saving credentials...",
       "savedHeading": "Setup Complete",
       "savedDescription": "Database credentials saved successfully. Redirecting...",
       "infoTitle": "First-time setup:",
@@ -7789,7 +7784,8 @@
       }
     },
     "evictionScan": {
-      "detectingGames": "Running a full game detection...",
+      "detectingGames": "Running a full game detection in the background...",
+      "detectingGamesScanned": "Running a full game detection in the background: {{filesScanned}} files ({{gbScanned}} GB) scanned so far",
       "scanning": "Scanning cache files...",
       "scanningFiles": "Scanning cache files... ({{filesFound}} found so far)",
       "progress": "Processed {{totalProcessed}} of ~{{totalEstimate}} downloads...",
@@ -7866,6 +7862,7 @@
       "scan": {
         "skippedIncremental": "Skipping cache file scan (incremental mode)...",
         "inProgress": "Scanning cache files...",
+        "counting": "Scanning cache files... {{filesScanned}} files ({{gbScanned}} GB) so far",
         "complete": "Cache file scan completed"
       },
       "db": {
@@ -7973,7 +7970,8 @@
       "progressWithCount": "Removing {{service}} entries ({{linesRemoved}} removed)...",
       "removing": "Removing {{service}} entries from logs...",
       "complete": "Removed {{service}} entries from logs.",
-      "completeNoFiles": "No matching log entries found, nothing to remove",
+      "completeNoFiles": "No log files found, nothing to remove",
+      "nothingMatched": "No {{service}} entries matched, so nothing was removed.",
       "otherLogsGone": "Deleted outside the app during this removal: {{fileNames}}. That log will be read again once.",
       "starting": {
         "default": "Starting removal of {{service}} entries from logs...",
@@ -8198,7 +8196,8 @@
       "cacheFileScanActive": "A cache file scan is in progress. Wait for it to finish before starting cache operations.",
       "heavyOperationActive": "Another data operation is running. This one is waiting and will start when it finishes.",
       "downloadHistoryUpgradeActive": "The one-time download history upgrade is running. Try again when it finishes.",
-      "evictionResetBusy": "Eviction data is being updated. Try again when it finishes."
+      "evictionResetBusy": "Eviction data is being updated. Try again when it finishes.",
+      "exclusionsChanged": "These rules were changed elsewhere while you had them open. Check the reloaded rules, then save again."
     },
     "corruption": {
       "scanIdRequired": "A corruption scan ID is required",
@@ -8284,7 +8283,9 @@
       "filesChanged": "The log files changed while the delete was getting ready, most likely because logrotate ran. Nothing was deleted. Try again. Details: {{reason}}",
       "fileMovedDuringDelete": "logrotate moved access.log while it was being deleted, so the new access.log nginx had just opened was deleted instead. The file you chose was kept as a rotated file, where its entries can still be processed.",
       "writerCheckFailed": "The delete could not check that no other program is writing to the log files, so nothing was deleted. Try again in a moment, or after logrotate finishes if it is compressing or copying a log. Details: {{reason}}",
-      "windowsDockerUnsupported": "This manager cannot safely change logs held by a Docker writer while running natively on Windows. Run the manager in a Linux environment with the same log mounts, or use a static log source."
+      "windowsDockerUnsupported": "This manager cannot safely change logs held by a Docker writer while running natively on Windows. Run the manager in a Linux environment with the same log mounts, or use a static log source.",
+      "countFailed": "The log count for '{{datasource}}' could not be read. Check its log directory, then try again.",
+      "mountNotAnswering": "The log directory {{path}} did not answer. Check the log mount, then try again."
     },
     "migration": {
       "notConfigured": "Server database connection is not configured"
@@ -8325,6 +8326,9 @@
       "requestFailed": "The prefill daemon could not complete the request. Try again.",
       "ownedGamesTimedOut": "The service did not return the game list in time. Try again.",
       "runLimit": "The prefill daemon has no available run slots.",
+      "prefillActive": "A prefill is running. Try again after it finishes.",
+      "cacheInUse": "Game details or manifests are still being read. Try again when they finish.",
+      "clearFailed": "The temporary cache could not be deleted. Try again.",
       "daemonOutdated": "This prefill daemon image is too old for this version of LANCache Manager. Stop the container and start it again from LANCache Manager to use the newest image. If you pinned the prefill image tag in LANCache Manager's environment settings, change it to a current tag first.",
       "operationConflict": "This operation identifier already belongs to a different prefill.",
       "operationNotFound": "The daemon no longer has this prefill operation.",
@@ -8341,6 +8345,10 @@
       "runNotFound": "This run is no longer stored, so its failed games cannot be shown.",
       "cleanupIncomplete": "Prefill cleanup is incomplete. Retry this action.",
       "terminateAllIncomplete": "Some prefill sessions could not be ended. Retry this action.",
+      "invalidMode": "The prefill service did not accept this download mode.",
+      "invalidCacheGeneration": "The prefill service did not accept the cache record id.",
+      "modeNeedsNewerDaemon": "Incremental mode needs a newer Steam prefill image. Update the image or switch the mode to Full.",
+      "modeUnknown": "The download mode must be Full or Incremental.",
       "banSavedCleanupIncomplete": "The ban was saved, but prefill cleanup is incomplete. Retry this action.",
       "validityDatesNotSaved": "The validity was saved, but the re-login dates were not updated. Save again to finish.",
       "lancacheIpUnresolved": "The LANCache address set in Prefill__LancacheIp could not be resolved to an IP address. Check that setting, then try again.",
@@ -8364,6 +8372,7 @@
     },
     "stats": {
       "invalidExclusions": "One or more exclusions are not valid. Please correct them and try again.",
+      "prefillRuleRefused": "Prefill traffic is one setting now. Reload the page and pick Count, Stats only or Hidden.",
       "invalidEvictionMode": "Mode must be one of: {{modes}}"
     },
     "statusCheck": {

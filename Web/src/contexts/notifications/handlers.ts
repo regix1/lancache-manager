@@ -115,7 +115,9 @@ function terminalDetail(
         ? complete.getSuccessMessage(event, existing)
         : event.stageKey
           ? i18n.t(event.stageKey, event.context ?? {})
-          : (existing?.message ?? i18n.t(GENERIC_COMPLETION_I18N_KEY));
+          : existing === undefined
+            ? i18n.t(GENERIC_COMPLETION_I18N_KEY)
+            : existing.message;
   const detail: RunDetail & { message: string } = {
     message,
     error: failed ? message : undefined,
@@ -186,7 +188,9 @@ function buildProgressHandler(
                   ? progress.getCompletedMessage(event)
                   : progress.getMessage(event),
               getFailureMessage: () =>
-                progress.getErrorMessage?.(event) ?? i18n.t(GENERIC_FAILURE_I18N_KEY),
+                progress.getErrorMessage
+                  ? progress.getErrorMessage(event)
+                  : i18n.t(GENERIC_FAILURE_I18N_KEY),
               getSuccessDetails: () => progress.getDetails?.(event),
               getDetailMessage: progress.getDetailMessage
                 ? () => progress.getDetailMessage?.(event)

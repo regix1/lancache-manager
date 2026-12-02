@@ -48,6 +48,8 @@ public class RustLogProcessorService
     // like the generation, so a restart keeps the stored cursors.
     private long _markingResetGenerationSeen;
 
+    internal Func<Task>? MarkingCursorWriting { get; set; }
+
     private long? _steamNamesDrainedAtMaxId;
     private (long MaxDownloadId, int Catalog, DateTime? CatalogSeenUtc)? _lastEpicImageScan;
 
@@ -581,14 +583,25 @@ public class RustLogProcessorService
     /// <summary>
     /// Resets the log position to 0 to reprocess all logs (all datasources)
     /// </summary>
-    public void ResetLogPosition()
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing method name is retained.")]
+    public async Task ResetLogPosition()
     {
+        var datasources = _datasourceService.GetDatasources();
+        // Every series is listed before anything is reset, so a log mount that does not answer leaves
+        // every datasource as it was.
+        foreach (var ds in datasources)
+        {
+            await LogMount.AskAsync(() =>
+            {
+                ds.RefreshLogSources();
+                return true;
+            }, ds.LogPath, CancellationToken.None);
+        }
         // Reset every per-source-stem checkpoint of the series on disk; a stale offset left behind
         // would resurrect it via the positions file.
-        foreach (var ds in _datasourceService.GetDatasources())
+        foreach (var ds in datasources)
         {
             ClearResume(ds.Name);
-            ds.RefreshLogSources();
             _stateService.SetLogSourcePositions(
                 ds.Name, PositionsAfterReset(_stateService.GetLogSourcePositions(ds.Name), ds.LogSourceStems));
             _stateService.SetLogPosition(ds.Name, 0);
@@ -604,11 +617,17 @@ public class RustLogProcessorService
     /// <summary>
     /// Resets the log position for a specific datasource
     /// </summary>
-    public void ResetLogPosition(string datasourceName)
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing method name is retained.")]
+    public async Task ResetLogPosition(string datasourceName)
     {
-        ClearResume(datasourceName);
         var datasource = _datasourceService.GetDatasource(datasourceName)!;
-        datasource.RefreshLogSources();
+        // Listed before anything is reset, so a log mount that does not answer leaves the datasource as it was.
+        await LogMount.AskAsync(() =>
+        {
+            datasource.RefreshLogSources();
+            return true;
+        }, datasource.LogPath, CancellationToken.None);
+        ClearResume(datasourceName);
         _stateService.SetLogSourcePositions(
             datasourceName,
             PositionsAfterReset(_stateService.GetLogSourcePositions(datasourceName), datasource.LogSourceStems));
@@ -1706,9 +1725,13 @@ public class RustLogProcessorService
                 await prefillSessions.CommitMeasuredAddressesAsync(measured, CancellationToken.None);
                 PrefillDaemonServiceBase.ApplyMeasuredAddresses(_serviceProvider, measured.Addresses);
                 // A reset during the pass means the runs it read may have changed; the next pass starts over.
-                if (cursor is DateTime value && prefillSessions.MarkingResetGeneration == generation)
+                if (cursor is DateTime value)
                 {
-                    _stateService.SetPrefillMarkingCursorUtc(datasourceName, value);
+                    if (MarkingCursorWriting is not null)
+                    {
+                        await MarkingCursorWriting();
+                    }
+                    prefillSessions.SetMarkingCursorUnlessReset(_stateService, datasourceName, value, generation);
                 }
             }
             catch (Exception ex)
@@ -2601,6 +2624,11 @@ public class RustLogProcessorService
         }
         catch (Exception ex)
         {
+            if (epicRowsResolvedThisPass)
+            {
+                Interlocked.Exchange(ref _epicRowsResolvedPending, 1);
+            }
+
             _logger.LogWarning(ex, "Error fetching missing Epic game images - this is non-critical");
         }
     }

@@ -3,7 +3,8 @@ import authService, {
   isAccountHolder,
   type AccountMode,
   type AuthMode,
-  type SessionType
+  type SessionType,
+  type SignOutResult
 } from '@services/auth.service';
 import { useSignalR } from './SignalRContext/useSignalR';
 import { AuthContext } from './AuthContext.types';
@@ -26,7 +27,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const [accountMode, setAccountMode] = useState<AccountMode>('apiKeyPassword');
   const [authenticationSetupRequired, setAuthenticationSetupRequired] = useState(false);
   const [signInModeFromEnvironment, setSignInModeFromEnvironment] = useState(false);
-  const [oidcDisplayName, setOidcDisplayName] = useState('');
+  const [oidcDisplayName, setOidcDisplayName] = useState<string | null>(null);
   const [oidcPending, setOidcPending] = useState(false);
   const [ownerOidcEnabled, setOwnerOidcEnabled] = useState(false);
   const [ownerPasswordEnabled, setOwnerPasswordEnabled] = useState(false);
@@ -62,6 +63,12 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const droppedAuthAnswerRef = useRef<Awaited<ReturnType<typeof authService.checkAuth>> | null>(
     null
   );
+  // The status read a prefill permission push started; an older read's answer predates the push,
+  // so it is never kept as the fallback answer
+  const pushedAtCallRef = useRef(0);
+  // The session the server said has ended, or this window signed out of. A status read already
+  // out may still name it, and that answer predates the end
+  const endedSessionIdRef = useRef<string | null>(null);
   const sessionChannelRef = useRef<BroadcastChannel | null>(null);
   useEffect(() => {
     sessionIdRef.current = sessionId;
@@ -86,15 +93,18 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       // newer answer lands would put the sign-in screen in front of the new session. It is kept in
       // case the newer read gets no answer, since it is then the last word from the server.
       if (call !== authCheckCountRef.current) {
-        if (data.reachable !== false) droppedAuthAnswerRef.current = data;
+        if (data.reachable !== false && call >= pushedAtCallRef.current) {
+          droppedAuthAnswerRef.current = data;
+        }
         return;
       }
       if (data.reachable === false) {
-        // The status call never landed, and the stub checkAuth returns for that is
+        // The status call got no 200 answer, and the stub checkAuth returns for that is
         // isAuthenticated: false, which would sign a live session out over a blip.
         if (droppedAuthAnswerRef.current === null) return;
         data = droppedAuthAnswerRef.current;
       }
+      if (data.sessionId !== null && data.sessionId === endedSessionIdRef.current) return;
       droppedAuthAnswerRef.current = null;
       // Compared before any state write, since a render can move the ref to the new id. A read that
       // answers signed out is not sent: a database fault or a 401 read with a replaced cookie answers
@@ -110,7 +120,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       setAccountMode(data.accountMode ?? 'apiKeyPassword');
       setAuthenticationSetupRequired(data.authenticationSetupRequired === true);
       setSignInModeFromEnvironment(data.signInModeFromEnvironment === true);
-      setOidcDisplayName(data.oidcDisplayName ?? '');
+      // A login set up from the environment can carry a blank name (`SignInEnvironment.cs`).
+      setOidcDisplayName(data.oidcDisplayName?.trim() ? data.oidcDisplayName : null);
       setOidcPending(data.oidcPending === true);
       setOwnerOidcEnabled(data.ownerOidcEnabled === true);
       setOwnerPasswordEnabled(data.ownerPasswordEnabled === true);
@@ -174,13 +185,36 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   }, [fetchAuth]);
 
   const logout = useCallback(async () => {
-    const outcome = await authService.logout();
+    const { outcome, message }: SignOutResult = await authService.logout();
     const ended = outcome === 'ended';
-    // A sign-out that left the cookie set can leave its session live, and with authentication off the
-    // server keeps the shared session every browser uses and hands it to the next request, so the
-    // caller's status read decides what shows. A cookie the server cleared signs this browser out even
-    // when the session could not be ended, so the other windows are told as for an ended one.
-    if (outcome === 'unchanged' || !authenticationEnabled) return ended;
+    // A cookie-cleared 500 already removed the browser cookie without ending the server session,
+    // so it always raises its incomplete-logout notice and signs the window out. When the sign-out
+    // left the cookie untouched ('unchanged'), check /api/auth/status first: an already-expired or
+    // revoked session fails antiforgery with 400 even though it is already signed out, whereas an
+    // unreachable server or a still-live session needs the error toast and keeps the live session.
+    if (outcome === 'cookieCleared') {
+      if (message !== null) {
+        window.dispatchEvent(
+          new CustomEvent(APP_EVENTS.SHOW_TOAST, {
+            detail: { type: 'error', message }
+          })
+        );
+      }
+    } else if (!ended) {
+      const check = await authService.checkAuth();
+      if (check.reachable === false || check.isAuthenticated) {
+        if (message !== null) {
+          window.dispatchEvent(
+            new CustomEvent(APP_EVENTS.SHOW_TOAST, {
+              detail: { type: 'error', message }
+            })
+          );
+        }
+        return false;
+      }
+    }
+    if (!authenticationEnabled) return ended;
+    endedSessionIdRef.current = sessionIdRef.current;
     if (sessionIdRef.current !== null) {
       sessionChannelRef.current?.postMessage(null);
     }
@@ -286,12 +320,14 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
     const handleSessionRevoked = (data: { sessionId: string; sessionType: string }) => {
       if (data.sessionId === sessionIdRef.current) {
+        endedSessionIdRef.current = sessionIdRef.current;
         clearAuthState();
       }
     };
 
     const handleSessionDeleted = (data: { sessionId: string; sessionType: string }) => {
       if (data.sessionId === sessionIdRef.current) {
+        endedSessionIdRef.current = sessionIdRef.current;
         clearAuthState();
       }
     };
@@ -306,6 +342,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         cleared.sessionIds.includes(sessionIdRef.current) &&
         (sessionTypeRef.current === 'guest' || authenticationEnabledRef.current);
       if (ended) {
+        endedSessionIdRef.current = sessionIdRef.current;
         clearAuthState();
       }
     };
@@ -336,6 +373,11 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
           setSteamPrefillEnabled(isEnabled);
           setSteamPrefillExpiresAt(expiresAt);
         }
+        // A status read already out predates the push, so its answer is dropped; this newer read
+        // gives the final answer and ends the loading state of any sign-in whose read it replaced
+        void fetchAuth();
+        pushedAtCallRef.current = authCheckCountRef.current;
+        droppedAuthAnswerRef.current = null;
       }
     };
 
@@ -350,7 +392,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       signalR.off('UserSessionsCleared', handleSessionsCleared);
       signalR.off('GuestPrefillPermissionChanged', handlePrefillPermissionChanged);
     };
-  }, [signalR, notifyAuthSessionUpdated]);
+  }, [signalR, notifyAuthSessionUpdated, fetchAuth]);
 
   // Join the AuthenticatedUsersGroup when SignalR is connected and has a session (admin or guest).
   // Also refresh auth state on reconnect to pick up any changes missed while disconnected

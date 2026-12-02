@@ -329,6 +329,7 @@ public class DefaultGuestPreferencesResponse
     public bool SharpCorners { get; set; }
     public bool DisableTooltips { get; set; }
     public bool ShowDatasourceLabels { get; set; }
+    public bool ShowClientNicknames { get; set; }
     public List<string> AllowedTimeFormats { get; set; } = new();
 }
 
@@ -378,6 +379,9 @@ public class PrefillDefaultsResponse
     /// The most one Auto prefill may use: the guest thread cap for a guest, else the request ceiling.
     /// </summary>
     public int AutoMaxConcurrency { get; set; }
+
+    /// <summary>The Steam download mode: <c>full</c> or <c>incremental</c>.</summary>
+    public string Mode { get; set; } = string.Empty;
 }
 
 /// <summary>

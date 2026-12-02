@@ -1238,7 +1238,9 @@ public class SessionService
     public async Task<string?> RotateSessionTokenAsync(UserSession session, HttpContext httpContext)
     {
         using var context = _dbContextFactory.CreateDbContext();
-        var persistedSession = await context.UserSessions.FindAsync(session.Id);
+        var persistedSession = await context.UserSessions
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Id == session.Id);
         var now = DateTime.UtcNow;
         if (persistedSession == null || persistedSession.IsRevoked || persistedSession.ExpiresAtUtc <= now)
             return null;
@@ -1247,23 +1249,33 @@ public class SessionService
         if (persistedSession.PreviousTokenValidUntilUtc > now)
             return null;
 
+        var previousTokenHash = persistedSession.SessionTokenHash;
+        var previousTokenValidUntilUtc = now.AddSeconds(30);
         var (newRawToken, newTokenHash) = GenerateSessionToken();
 
-        // Preserve old token hash for grace period
-        persistedSession.PreviousSessionTokenHash = persistedSession.SessionTokenHash;
-        persistedSession.PreviousTokenValidUntilUtc = now.AddSeconds(30);
+        // Atomically rotate only while the row is still live, holds the observed token hash, and
+        // is outside any active grace period. Concurrent tab rotations that lose the race update
+        // zero rows and return null so they never overwrite the winning token or emit a stale cookie.
+        var updatedRows = await context.UserSessions
+            .Where(s => s.Id == session.Id
+                && !s.IsRevoked
+                && s.ExpiresAtUtc > now
+                && s.SessionTokenHash == previousTokenHash
+                && (s.PreviousTokenValidUntilUtc == null || s.PreviousTokenValidUntilUtc <= now))
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(s => s.PreviousSessionTokenHash, previousTokenHash)
+                .SetProperty(s => s.PreviousTokenValidUntilUtc, previousTokenValidUntilUtc)
+                .SetProperty(s => s.SessionTokenHash, newTokenHash));
 
-        // Set new primary token
-        persistedSession.SessionTokenHash = newTokenHash;
+        if (updatedRows == 0)
+            return null;
 
-        await context.SaveChangesAsync();
-
-        session.PreviousSessionTokenHash = persistedSession.PreviousSessionTokenHash;
-        session.PreviousTokenValidUntilUtc = persistedSession.PreviousTokenValidUntilUtc;
-        session.SessionTokenHash = persistedSession.SessionTokenHash;
+        session.PreviousSessionTokenHash = previousTokenHash;
+        session.PreviousTokenValidUntilUtc = previousTokenValidUntilUtc;
+        session.SessionTokenHash = newTokenHash;
 
         // Update the cookie with the new token
-        SetSessionCookie(httpContext, newRawToken, session.ExpiresAtUtc);
+        SetSessionCookie(httpContext, newRawToken, persistedSession.ExpiresAtUtc);
 
         await ReplaceAuthDisabledAdminTokenAsync(session.Id, newRawToken);
 

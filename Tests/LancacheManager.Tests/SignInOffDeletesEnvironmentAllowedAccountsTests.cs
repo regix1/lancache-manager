@@ -11,7 +11,7 @@ namespace LancacheManager.Tests;
 /// with sign-in off nobody can sign in to it. So the confirmed switch to unauthenticated mode is
 /// accepted while such an account exists, and it deletes that account with every other one.
 /// </summary>
-// Ending every session touches the process-wide shared session (SessionService.cs:45).
+// Ending every session touches the process-wide shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class SignInOffDeletesEnvironmentAllowedAccountsTests
 {

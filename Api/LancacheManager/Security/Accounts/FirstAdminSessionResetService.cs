@@ -42,7 +42,7 @@ public class FirstAdminSessionResetService : IHostedService
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         // SessionService is scoped, and this runs before any request has created a scope of its own.
-        // Program.cs:1109 resolves it the same way for the same reason.
+        // Program.cs's startup session clear (its startupScope) resolves it the same way for the same reason.
         using var scope = _scopeFactory.CreateScope();
         var sessionService = scope.ServiceProvider.GetRequiredService<SessionService>();
 

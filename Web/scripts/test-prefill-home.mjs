@@ -229,6 +229,8 @@ test('a failed or overtaken settings read never shows values nobody saved', asyn
     defaultsRequestRef: { current: 0 },
     localPickRef: { current: null },
     localOsPickRef: { current: null },
+    localModePickRef: { current: null },
+    setMode: () => undefined,
     setSelectedOS: (value) => shownOS.push(value),
     setMaxThreadLimit: () => undefined,
     setAutoMaxConcurrency: () => undefined,
@@ -266,6 +268,8 @@ test('a settings read keeps an unsaved pick and caps every value at the thread l
     defaultsRequestRef: { current: 0 },
     localPickRef,
     localOsPickRef: { current: null },
+    localModePickRef: { current: null },
+    setMode: () => undefined,
     setSelectedOS: () => undefined,
     setMaxThreadLimit: () => undefined,
     setAutoMaxConcurrency: (value) => autoBudgets.push(value),
@@ -320,6 +324,8 @@ test('a reconnect reload clears a failed settings read and brings the controls b
     defaultsRequestRef: { current: 0 },
     localPickRef: { current: null },
     localOsPickRef: { current: null },
+    localModePickRef: { current: null },
+    setMode: () => undefined,
     setSelectedOS: () => undefined,
     setMaxThreadLimit: () => undefined,
     setAutoMaxConcurrency: () => undefined,
@@ -576,6 +582,7 @@ test('a session with no time left logs no "expires in" line, and one with time l
       ...shared(logged),
       setIsCreating: noop,
       setCreateSessionError: noop,
+      sessionRef: { current: null },
       acceptedConnectionRef: { current: null },
       hubConnection: { current: connection(current) },
       connectToHub: async () => null,
@@ -644,24 +651,33 @@ test('a Prefill wrapper whose content can be empty renders only with that conten
   // An empty wrapper still takes its container's 1rem gap, which pushed the controls column
   // below the Activity Log and left a gap under the header title on phones.
   const panel = parseSource(panelPath, typescript.ScriptKind.TSX);
-  const conditionOf = (className) => {
-    const opening = findSoleNode(
-      panel,
-      `${className} wrapper`,
-      (node) =>
-        typescript.isJsxOpeningElement(node) &&
-        node.attributes.properties.some(
-          (attribute) => attribute.getText(panel) === `className="${className}"`
-        )
+  const withClass = (className) => (node) =>
+    typescript.isJsxOpeningElement(node) &&
+    node.attributes.properties.some(
+      (attribute) => attribute.getText(panel) === `className="${className}"`
     );
-    let node = opening.parent.parent;
+  const conditionOf = (label, matches) => {
+    const found = findSoleNode(panel, label, matches);
+    let node = typescript.isJsxOpeningElement(found) ? found.parent.parent : found.parent;
     while (typescript.isParenthesizedExpression(node)) node = node.parent;
-    assert.ok(typescript.isBinaryExpression(node), `${className} is rendered unconditionally`);
+    assert.ok(typescript.isBinaryExpression(node), `${label} is rendered unconditionally`);
     return node.left.getText(panel);
   };
-  assert.match(conditionOf('prefill-sec-network'), /networkDiagnostics/);
-  assert.match(conditionOf('flex items-center gap-3 w-full sm:w-auto'), /!isSessionExpired/);
-  assert.match(conditionOf('prefill-sec-progress space-y-3'), /shownRuns\.length/);
+  // The network status sits in the header line with no wrapper of its own.
+  assert.match(
+    conditionOf(
+      'header network status',
+      (node) =>
+        typescript.isJsxSelfClosingElement(node) &&
+        node.tagName.getText(panel) === 'NetworkStatusSection'
+    ),
+    /networkDiagnostics/
+  );
+  assert.match(
+    conditionOf('timer and End wrapper', withClass('flex items-center gap-3 w-full sm:w-auto')),
+    /!isSessionExpired/
+  );
+  assert.match(conditionOf('run list wrapper', withClass('space-y-3')), /shownRuns\.length/);
 });
 
 test('dismissed finished runs keep no run list, and the settings box carries its own spacing', () => {
@@ -696,11 +712,20 @@ test('dismissed finished runs keep no run list, and the settings box carries its
       node.tagName.getText(panel) === 'ErrorBlock' &&
       node.getText(panel).includes('failedLoadSettings')
   );
-  assert.ok(
-    settingsBox.attributes.properties.some(
-      (attribute) => attribute.getText(panel) === 'className="prefill-sec-commands"'
-    ),
-    'the settings box does not carry the commands section class'
+  // It sits straight in the Prefill card's column, whose gap spaces it.
+  let holder = settingsBox.parent;
+  while (
+    typescript.isParenthesizedExpression(holder) ||
+    typescript.isConditionalExpression(holder) ||
+    typescript.isJsxExpression(holder)
+  ) {
+    holder = holder.parent;
+  }
+  assert.ok(typescript.isJsxElement(holder), 'the settings box is not drawn inside an element');
+  assert.equal(
+    holder.openingElement.attributes.getText(panel),
+    'className="flex flex-col gap-6"',
+    'the settings box sits in a wrapper of its own instead of the Prefill card column'
   );
 });
 

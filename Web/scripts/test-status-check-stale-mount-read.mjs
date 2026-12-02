@@ -118,6 +118,7 @@ const openPage = ({ cached, serverNow }) => {
     setDomainGroups: ignore,
     setReloadError: ignore,
     setIsLoading: ignore,
+    clearCancel: ignore,
     isAbortError: () => false,
     getErrorMessage: (error) => error.message
   });

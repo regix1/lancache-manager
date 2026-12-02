@@ -378,8 +378,8 @@ pub fn publish_deleted_files(
 /// `is_candidate` can never match the removal predicate and is written
 /// through without UTF-8 validation or regex parsing.
 pub struct RemovalPrefilter {
-    /// None when the pattern set is too large to index: every line is then a candidate and the
-    /// full parse decides alone.
+    /// None when the pattern set is too large to index, or when a removal has no literal to look
+    /// for: every line is then a candidate and the full parse decides alone.
     automaton: Option<AhoCorasick>,
 }
 
@@ -954,9 +954,14 @@ where
                     if read_limit.is_some() {
                         read_limit = Some(0);
                     }
-                    let error_str = e.to_string();
-                    if error_str.contains("Permission denied") || error_str.contains("os error 13")
-                    {
+                    let is_permission_denied = e.chain().any(|cause| {
+                        cause
+                            .downcast_ref::<std::io::Error>()
+                            .is_some_and(|io_error| {
+                                io_error.kind() == std::io::ErrorKind::PermissionDenied
+                            })
+                    });
+                    if is_permission_denied {
                         permission_errors.fetch_add(1, Ordering::Relaxed);
                         eprintln!(
                             "  ERROR: Permission denied for file {}: {}",
@@ -1206,8 +1211,9 @@ pub fn remove_all_log_entries_for_service(
     resume: Option<&ResumeFile>,
 ) -> Result<LogRewriteOutcome> {
     let normalized_service = service_utils::normalize_service_name(service);
-    let pattern = format!("[{normalized_service}]");
-    let prefilter = RemovalPrefilter::new([pattern.as_bytes()])?;
+    // No literal prefilter: a tag only names this service after normalization (`[Steam]`, `[192.168.1.5]`
+    // and `[127.0.0.1]` are `steam`, `ip-address` and `localhost`), so every line goes to the tag check.
+    let prefilter = RemovalPrefilter { automaton: None };
     rewrite_matching_log_lines_strict(
         log_dir,
         service,
@@ -1460,6 +1466,74 @@ mod tests {
             outcome.lines_removed_before_position_by_stem["access.log"],
             5
         );
+    }
+
+    #[test]
+    fn a_service_log_removal_takes_a_line_whose_tag_normalizes_to_the_service() {
+        let fixture = tagged_access_log();
+        let removed: Vec<u64> = ["ip-address", "localhost", "steam"]
+            .into_iter()
+            .map(|service| {
+                let dir = tempfile::tempdir().expect("create fixture directory");
+                fs::write(dir.path().join("access.log"), &fixture).expect("write current log");
+                remove_all_log_entries_for_service(dir.path(), service, None, None)
+                    .expect("remove service records")
+                    .lines_removed
+            })
+            .collect();
+
+        assert_eq!(removed, [1, 1, 2]);
+    }
+
+    #[test]
+    fn a_service_log_removal_takes_a_read_normalized_tag_off_the_position() {
+        let dir = tempfile::tempdir().expect("create fixture directory");
+        let current = dir.path().join("access.log");
+        let read = tagged_access_log();
+        fs::write(&current, &read).expect("write current log");
+        let len = read.len() as u64;
+        // A server's resume file after every line was read: one stem, no older files.
+        let mut resume = ResumeFile::default();
+        resume.stems.insert(
+            "access.log".to_string(),
+            log_resume::StemResume {
+                position: 4,
+                older_files: vec![],
+                file_identity: file_identity(&current).expect("read identity"),
+                offset: len,
+                file_records: 4,
+                tail_crc: log_resume::tail_crc(&current, len).expect("read crc"),
+            },
+        );
+
+        let positions = HashMap::from([("access.log".to_string(), 4)]);
+        let outcome = remove_all_log_entries_for_service(
+            dir.path(),
+            "ip-address",
+            Some(&positions),
+            Some(&resume),
+        )
+        .expect("remove ip-address records");
+
+        assert_eq!(outcome.lines_removed, 1);
+        // Every line sits below the saved position, so the position comes back by exactly the lines removed.
+        assert_eq!(
+            outcome
+                .lines_removed_before_position_by_stem
+                .get("access.log")
+                .copied(),
+            Some(outcome.lines_removed)
+        );
+    }
+
+    fn tagged_access_log() -> String {
+        format!(
+            "{}\n{}\n{}\n{}\n",
+            log_line("/a", "HIT").replacen("[steam]", "[127.0.0.1]", 1),
+            log_line("/b", "HIT").replacen("[steam]", "[192.168.1.5]", 1),
+            log_line("/c", "HIT").replacen("[steam]", "[Steam]", 1),
+            log_line("/d", "HIT")
+        )
     }
 
     fn log_line(url: &str, cache_status: &str) -> String {

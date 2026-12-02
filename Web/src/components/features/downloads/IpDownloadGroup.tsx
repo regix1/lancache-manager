@@ -62,7 +62,7 @@ const IpDownloadGroup: React.FC<IpDownloadGroupProps> = ({
               onClick={() => toggleIp(clientIp, clientDownloads.length)}
               aria-expanded={expanded}
               aria-controls={regionId}
-              className={`w-full bg-[var(--theme-bg-tertiary)] px-4 py-2 flex flex-wrap items-center justify-between gap-1 text-left ${expanded ? 'border-b border-[var(--theme-border-secondary)]' : ''}`}
+              className="w-full bg-[var(--theme-bg-tertiary)] px-4 py-2 flex flex-wrap items-center justify-between gap-1 text-left"
             >
               <div className="flex items-center gap-2">
                 <ChevronDown
@@ -102,7 +102,7 @@ const IpDownloadGroup: React.FC<IpDownloadGroupProps> = ({
                   ip={clientIp}
                   items={clientDownloads}
                   itemsPerPage={itemsPerPage}
-                  className="divide-y divide-[var(--theme-border-secondary)]"
+                  className="flex flex-col gap-2"
                   renderItem={(download) => {
                     const totalBytes = download.totalBytes;
                     const cachePercent = cacheHitPercent(download.cacheHitBytes, totalBytes);

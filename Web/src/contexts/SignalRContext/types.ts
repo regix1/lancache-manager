@@ -252,6 +252,8 @@ export const SIGNALR_EVENTS = [
   'CacheSizeScanStarted',
   'CacheSizeScanProgress',
   'CacheSizeScanComplete',
+  // A clear or removal started and marked the saved Cache Size scan outdated
+  'CacheSizeOutdated',
 
   // Run list: one row per tracked operation, the only source that opens or ends a run card
   'OperationUpdated',
@@ -414,7 +416,7 @@ export interface LogProcessingStartedEvent extends OperationEvent {
 // Standardized Log Removal Events
 export interface LogRemovalStartedEvent {
   operationId: string | null;
-  stageKey?: string;
+  stageKey: string;
   context?: Record<string, string | number | boolean>;
   /** @deprecated use stageKey instead */
   message: string;
@@ -422,6 +424,7 @@ export interface LogRemovalStartedEvent {
 }
 
 export interface LogRemovalProgressEvent extends OperationEvent {
+  stageKey: string;
   percentComplete: number;
   status: OperationStatus;
   service: string;
@@ -461,6 +464,7 @@ export interface GameRemovalStartedEvent extends OperationEvent {
   timestamp: string;
 }
 export interface GameRemovalProgressEvent extends OperationEvent {
+  stageKey: string;
   percentComplete: number;
   steamAppId: number | null;
   epicAppId: string | null;
@@ -529,6 +533,7 @@ export interface CorruptionRemovalStartedEvent extends OperationEvent {
 }
 
 export interface CorruptionRemovalProgressEvent extends OperationEvent {
+  stageKey: string;
   percentComplete: number;
   status: OperationStatus;
   service: string;
@@ -626,6 +631,7 @@ export interface GameDetectionStartedEvent extends OperationEvent {
 }
 
 export interface GameDetectionProgressEvent extends OperationEvent {
+  stageKey: string;
   parentOperationId?: string | null;
   percentComplete: number;
   status: OperationStatus;
@@ -836,7 +842,7 @@ export interface SteamSessionErrorEvent {
   errorType: string;
   /** i18n key for the toast title, chosen by the backend from errorType. */
   titleStageKey?: string;
-  stageKey?: string;
+  stageKey: string;
   context?: Record<string, string | number | boolean>;
   /** @deprecated use stageKey instead */
   message?: string;
@@ -872,6 +878,8 @@ export interface GuestRefreshRateUpdatedEvent {
 
 export interface SystemRefreshRateChangedEvent {
   refreshRate: string;
+  /** The id the saving window sent with this save; null when the save sent none. */
+  saveId: string | null;
 }
 
 export interface DefaultGuestRefreshRateChangedEvent {
@@ -936,6 +944,8 @@ export interface UserPreferencesUpdatedEvent {
   preferences: UserPreferences & {
     maxThreadCount?: number | null;
   };
+  /** The id the saving window sent with a single-key write; absent from every other write's push. */
+  saveId?: string | null;
 }
 
 export interface DefaultGuestThemeChangedEvent {
@@ -951,7 +961,10 @@ export interface DefaultGuestThemeChangedEvent {
  */
 export type DefaultGuestPreferencesChangedEvent =
   | { key: 'clock'; clock: ClockPreferences; previousClock: ClockPreferences }
-  | { key: 'sharpCorners' | 'disableTooltips' | 'showDatasourceLabels'; value: boolean };
+  | {
+      key: 'sharpCorners' | 'disableTooltips' | 'showDatasourceLabels' | 'showClientNicknames';
+      value: boolean;
+    };
 
 export interface AllowedTimeFormatsChangedEvent {
   formats: string[];
@@ -1186,6 +1199,7 @@ export interface ScheduledRunProgressEvent extends OperationEvent {
 }
 
 export interface ScheduledRunCompleteEvent extends OperationEvent {
+  stageKey: string;
   serviceKey: string;
   success: boolean;
   /**
@@ -1298,6 +1312,7 @@ export function failedResetIncludes(
   );
 }
 export interface EvictionScanCompleteEvent extends OperationEvent {
+  stageKey: string;
   success: boolean;
   /** @deprecated use stageKey instead. The C# records never emit this. */
   message?: string;
@@ -1327,6 +1342,7 @@ export interface CacheSizeScanProgressEvent extends OperationEvent {
 }
 
 export interface CacheSizeScanCompleteEvent extends OperationEvent {
+  stageKey: string;
   success: boolean;
   totalFiles: number;
   totalBytes: number;
@@ -1443,6 +1459,7 @@ export interface NotificationDisplayModeChangedEvent {
 }
 
 export interface EvictionRemovalStartedEvent extends OperationEvent {
+  stageKey: string;
   /** @deprecated use stageKey instead */
   message?: string;
   gameName?: string;
@@ -1462,6 +1479,7 @@ export interface EvictionRemovalProgressEvent extends OperationEvent {
 }
 
 export interface EvictionRemovalCompleteEvent extends OperationEvent {
+  stageKey: string;
   success: boolean;
   /** @deprecated use stageKey instead */
   message?: string;

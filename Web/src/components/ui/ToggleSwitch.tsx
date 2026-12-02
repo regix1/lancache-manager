@@ -66,10 +66,11 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
   // option spans fill via flex stretch, instead of sizing the button off each span's own
   // padding + line-height. A composed height can round to a different device pixel than an
   // adjacent fixed-height Button of the "same" size at non-100% OS/browser zoom - see the
-  // identical fix on SegmentedControl.
+  // identical fix on SegmentedControl. The width is fixed per size too: the widest pair drawn at
+  // that size (Public/Secured with its icons, in English) rounded up to a 0.25rem step.
   const sizeClasses = {
-    sm: 'h-8',
-    md: 'h-10'
+    sm: 'h-8 w-[10.25rem]',
+    md: 'h-10 w-[12.25rem]'
   };
 
   const textClasses = {
@@ -91,22 +92,24 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
   }, [loading]);
   const shownValue = loading && clickedValue !== null ? clickedValue : value;
 
-  // w-fit below: the pill is sized by its two labels, never by the column it sits in. As a plain
-  // child of a stretching flex column it would otherwise run the full width of the form and read as
-  // a banner rather than a control. It used to be spared that by the tooltip wrapper it no longer
-  // always has.
+  // The pill takes its size's fixed width, never its labels' or its column's, so switches of one
+  // size line up in a column whatever their labels and language. Its two halves split the track
+  // evenly (flex-1), a longer label taking only the room it needs past its half.
   // While it saves the switch keeps its size and brightness: the spinner is laid over the active
   // half's own label, which stays in place (and stays its accessible name) but does not paint.
   const button = (
     <button
       onClick={() => {
+        // A saving switch stays enabled so it keeps keyboard focus, and ignores its clicks.
+        if (loading) return;
         const currentIndex = options.findIndex((o) => o.value === value);
         const nextIndex = currentIndex === 0 ? 1 : 0;
         setClickedValue(options[nextIndex].value);
         onChange(options[nextIndex].value);
       }}
-      disabled={disabled || loading}
-      className={`flex w-fit items-center rounded-full font-medium transition bg-themed-secondary ${sizeClasses[size]} ${
+      disabled={disabled}
+      aria-disabled={loading || undefined}
+      className={`flex items-center rounded-full font-medium transition bg-themed-secondary ${sizeClasses[size]} ${
         disabled ? 'opacity-60 cursor-wait' : loading ? 'cursor-wait' : 'cursor-pointer'
       }`}
     >
@@ -116,7 +119,7 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
         return (
           <span
             key={option.value}
-            className={`flex items-center justify-center gap-1.5 ${textClasses[size]} h-full rounded-full transition ${
+            className={`flex flex-1 items-center justify-center gap-1.5 ${textClasses[size]} h-full rounded-full transition ${
               isActive ? 'shadow-sm no-dark-shadow' : 'text-themed-muted'
             } ${busy ? 'relative' : ''}`}
             style={getActiveStyles(option, isActive)}

@@ -32,13 +32,7 @@ export const [STEAM, EPIC] = prefillConstants.PERSISTENT_PREFILL_SERVICES.map(
   (item) => item.service
 );
 
-/** Where the prefill runs of each network mode are recorded. */
-export const MODES = [
-  { mode: 'host', runAddress: '172.16.2.104' },
-  { mode: 'bridge', runAddress: '172.22.0.1' }
-];
-
-/** The nickname the Clients rule tests name, its id, and an address of it no prefill run uses. */
+/** The nickname the Clients rule tests name, its id, and its address. */
 export const DESK = 'Desk';
 export const DESK_ID = 1;
 export const DESK_ADDRESS = '192.168.1.30';
@@ -130,15 +124,13 @@ export const sole = (entries, label) => {
 
 /**
  * The Clients page mounted whole for an admin, over a fake server holding `rules` and a nickname
- * list holding `groups`. Every rules read also answers `prefillRunAddresses`, the addresses prefill
- * runs were recorded under.
+ * list holding `groups`.
  */
 export const mountClients = ({
   rules = [],
   groups = [],
   knownIps = [],
-  holdReads = false,
-  prefillRunAddresses = []
+  holdReads = false
 } = {}) => {
   const server = {
     rules: clone(rules),
@@ -168,19 +160,11 @@ export const mountClients = ({
           ? new Promise((resolve, reject) =>
               server.reads.push({
                 succeed: (answer) =>
-                  resolve({
-                    rules: clone(answer),
-                    unmeasuredPrefillPlatforms: [],
-                    prefillRunAddresses: clone(prefillRunAddresses)
-                  }),
+                  resolve({ rules: clone(answer), unmeasuredPrefillPlatforms: [] }),
                 fail: (message) => reject(new Error(message))
               })
             )
-          : Promise.resolve({
-              rules: clone(server.rules),
-              unmeasuredPrefillPlatforms: [],
-              prefillRunAddresses: clone(prefillRunAddresses)
-            }),
+          : Promise.resolve({ rules: clone(server.rules), unmeasuredPrefillPlatforms: [] }),
       updateStatsExclusionRules: (body) => {
         server.puts.push(clone(body));
         const store = () => {
@@ -292,7 +276,7 @@ export const mountClients = ({
   const RuleRow = component(RULE_ROW, 'RuleRow');
   const AddressPicker = component(ADDRESS_PICKER, 'AddressPicker');
   const ClientPane = component(CLIENT_PANE, 'ClientPane', { RuleRow, AddressPicker });
-  const PrefillTrafficPane = component(PREFILL_PANE, 'PrefillTrafficPane', { RuleRow });
+  const PrefillTrafficPane = component(PREFILL_PANE, 'PrefillTrafficPane');
   const ClientsSection = component(CLIENTS, 'ClientsSection', {
     ClientPane,
     PrefillTrafficPane,
@@ -385,15 +369,13 @@ export const mountClients = ({
       ? ''
       : `${element.props.title ?? ''} ${textOf(element.props.children)}`.trim();
   const ruleRows = () => of(RuleRow, pane().id);
-  const trafficRow = (traffic) =>
-    sole(
-      ruleRows().filter((entry) => entry.props.kind.traffic === traffic),
-      `${traffic} traffic row`
-    );
-  // A row draws its own control first, then one per address under "Per-address settings".
+  // A client pane's one All traffic row.
+  const trafficRow = () => sole(ruleRows(), 'All traffic row');
+  // A client pane's row draws its own control first, then one per address under "Per-address
+  // settings"; the Prefill traffic pane draws its one choice itself.
   const modeControl = () =>
-    of(stub('SegmentedControl'), trafficRow('all').id).find((entry) =>
-      entry.props.options.some((option) => option.value === 'hide')
+    of(stub('SegmentedControl'), ruleRows().length === 0 ? pane().id : trafficRow().id).find(
+      (entry) => entry.props.options.some((option) => option.value === 'hide')
     ).props;
   const nicknameInput = () =>
     sole(

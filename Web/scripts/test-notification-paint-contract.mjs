@@ -40,9 +40,10 @@ test('pointer hover does not start a glow that opening immediately reverses', ()
   );
 });
 
-test('the notification surface keeps its border slot and limits transitions', () => {
-  assert.match(barComponent, /\bborder-b\b/);
-  assert.match(barComponent, /\bborder-transparent\b/);
+test('the notification surface draws no bottom line, so no border swap can move it, and limits transitions', () => {
+  assert.doesNotMatch(barComponent, /\bborder-b\b/);
+  assert.doesNotMatch(barComponent, /\bborder-transparent\b/);
+  assert.doesNotMatch(barComponent, /border-\[var\(--theme-nav-border\)\]/);
   assert.match(barComponent, /transition-\[transform,opacity\]/);
   assert.doesNotMatch(barComponent, /bg-\[var\(--theme-nav-bg\)\]\s+transition\s+duration-300/);
 });
@@ -2672,24 +2673,27 @@ test('Retry takes one press until the server answers, and comes back when the re
   show(red);
   const retry = () => elements(runner.tree).find((node) => node.type === 'Button');
   runner.event(() => retry().props.onClick());
-  assert.equal(retry().props.disabled, true, 'a second press waits for the first answer');
+  // Busy, not disabled: the button keeps focus, and Button refuses a second press while loading.
+  assert.equal(retry().props.loading, true, 'a second press waits for the first answer');
+  assert.notEqual(retry().props.disabled, true, 'the pressed button keeps focus');
 
   // The server refused it, and the bar already said so: Retry is offered again.
   answer(false);
   await settle();
   runner.render();
-  assert.equal(retry().props.disabled, false);
+  assert.equal(retry().props.loading, false);
 
-  // The server took it: Retry stays off until the teal card replaces the red one.
+  // The server took it: Retry stays busy until the teal card replaces the red one.
   runner.event(() => retry().props.onClick());
   answer(true);
   await settle();
   runner.render();
-  assert.equal(retry().props.disabled, true);
+  assert.equal(retry().props.loading, true);
+  assert.notEqual(retry().props.disabled, true);
   show(repairingCard);
   assert.equal(retry(), undefined);
   show(red);
-  assert.equal(retry().props.disabled, false, 'a repair that fails out again can be retried');
+  assert.equal(retry().props.loading, false, 'a repair that fails out again can be retried');
   assert.deepEqual(presses, ['fix', 'fix']);
   runner.dispose();
 });

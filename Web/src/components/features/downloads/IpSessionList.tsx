@@ -13,7 +13,7 @@ interface IpSessionListProps {
   itemsPerPage: number;
   /** Renders a single session row. Called once per paginated item. */
   renderItem: (item: Download, index: number) => React.ReactNode;
-  /** Wrapper className for the list container (e.g. `divide-y ...`). */
+  /** Wrapper className for the list container (e.g. `flex flex-col gap-2`). */
   className?: string;
 }
 

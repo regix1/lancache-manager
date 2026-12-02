@@ -22,7 +22,7 @@ public sealed class GuestPermissionsHidePathsTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"lcm-guest-permissions-{Guid.NewGuid():N}");
 
     [Fact]
-    public void AGuest_IsToldWhetherTheDockerSocketIsThereButNotWhereTheCacheOrLogsLive()
+    public async Task AGuest_IsToldWhetherTheDockerSocketIsThereButNotWhereTheCacheOrLogsLive()
     {
         var cachePath = Path.Combine(_root, "cache");
         var logPath = Path.Combine(_root, "logs");
@@ -75,7 +75,7 @@ public sealed class GuestPermissionsHidePathsTests : IDisposable
             }
         };
 
-        var answer = Assert.IsType<SystemPermissionsResponse>(Assert.IsType<OkObjectResult>(controller.GetPermissions().Result).Value);
+        var answer = Assert.IsType<SystemPermissionsResponse>(Assert.IsType<OkObjectResult>((await controller.GetPermissions()).Result).Value);
 
         var wrong = new List<string>();
         if (!string.IsNullOrEmpty(answer.Cache.Path))

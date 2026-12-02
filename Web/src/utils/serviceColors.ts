@@ -8,6 +8,8 @@
  * (`getServiceColorVar` / `SERVICE_COLOR_VARS`).
  */
 
+import { isBlizzardService } from './serviceDisplayName';
+
 interface ServiceBrand {
   /** CSS custom property emitted by the theme service for this service. */
   colorVar: string;
@@ -139,8 +141,6 @@ export type ServiceColorToken = (typeof SERVICE_BRANDS)[ServiceId]['colorVar'];
 const SERVICE_ID_BY_ALIAS: Record<string, string> = {
   epicgames: 'epic',
   ea: 'origin',
-  battlenet: 'blizzard',
-  'battle.net': 'blizzard',
   windows: 'wsus',
   riotgames: 'riot',
   xboxlive: 'xbox',
@@ -154,7 +154,9 @@ const UNKNOWN_LEGEND_CLASS = 'legend-color-default';
 
 function findBrand(service: string): ServiceBrand | null {
   const normalized = service.toLowerCase();
-  const id = SERVICE_ID_BY_ALIAS[normalized] ?? normalized;
+  const id = isBlizzardService(normalized)
+    ? 'blizzard'
+    : (SERVICE_ID_BY_ALIAS[normalized] ?? normalized);
   return SERVICE_BRANDS[id as ServiceId] ?? null;
 }
 

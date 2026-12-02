@@ -525,7 +525,7 @@ const DepotIncrementalCheck = memo(function DepotIncrementalCheck({
       </div>
 
       {check && outcome && (
-        <div className="well-surface incremental-check-result divided-list">
+        <div className="well-surface incremental-check-result">
           <div className="incremental-check-verdict">
             <div className="incremental-check-verdict-text">
               <p className="incremental-check-line">{t(INCREMENTAL_CHECK_MESSAGE_KEYS[outcome])}</p>
@@ -1465,11 +1465,15 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
     schedulesRef.current = schedules;
   }, [schedules]);
 
-  // Bumped on every SignalR SchedulesUpdated. fetchSchedules captures this before its request and
-  // discards the response if a newer push landed while the GET was in flight, so a full-list GET
-  // snapshot (mount, reconnect, post Run All/Reset) can never roll back a fresher live update - e.g.
-  // a run START/END dot change delivered during the fetch.
+  // Bumped on every SignalR SchedulesUpdated, and by a row change before it is drawn and again when
+  // its save answers. fetchSchedules captures this before its request and discards the response if
+  // it moved while the GET was in flight, so a full-list GET snapshot (mount, reconnect, post Run
+  // All/Reset) can never roll back a fresher live update - e.g. a run START/END dot change delivered
+  // during the fetch - or a change the server had not stored yet when it answered.
   const signalrGenerationRef = useRef(0);
+  const dropScheduleReads = useCallback(() => {
+    signalrGenerationRef.current += 1;
+  }, []);
   // Only one GET is ever in flight. A second caller (e.g. the reconnect effect firing right after the
   // mount effect) can't race it - it records a trailing refresh instead, which runs once when the
   // current fetch settles. So two GETs never resolve stale-last, a failing fetch never discards a
@@ -1597,49 +1601,58 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
     async (key: string, schedule: CustomSchedule) => {
       const displayName = t(`management.schedules.services.${key}.displayName`);
       // Optimistic so the trigger reads as the custom schedule immediately
+      dropScheduleReads();
       setSchedules((prev) =>
         prev.map((s) => (s.key === key ? { ...s, customSchedule: schedule } : s))
       );
       try {
         await ApiService.setScheduleCustomSchedule(key, schedule);
+        dropScheduleReads();
         await fetchSchedules();
       } catch (err) {
+        dropScheduleReads();
         // Revert optimistic update by refetching authoritative state
         await fetchSchedules();
         notifyError(t('management.schedules.customScheduleFailed', { service: displayName }), err);
       }
     },
-    [fetchSchedules, notifyError, t]
+    [dropScheduleReads, fetchSchedules, notifyError, t]
   );
 
   const handleRunOnStartupChange = useCallback(
     async (key: string, runOnStartup: boolean) => {
       const displayName = t(`management.schedules.services.${key}.displayName`);
       // Optimistic update so the checkbox state flips immediately even before the server responds
+      dropScheduleReads();
       setSchedules((prev) => prev.map((s) => (s.key === key ? { ...s, runOnStartup } : s)));
       try {
         await ApiService.setScheduleRunOnStartup(key, runOnStartup);
+        dropScheduleReads();
         await fetchSchedules();
       } catch (err) {
+        dropScheduleReads();
         // Revert optimistic update by refetching authoritative state
         await fetchSchedules();
         notifyError(t('management.schedules.runOnStartupFailed', { service: displayName }), err);
       }
     },
-    [fetchSchedules, notifyError, t]
+    [dropScheduleReads, fetchSchedules, notifyError, t]
   );
 
   const handleNotificationModeChange = useCallback(
     async (key: string, mode: NotificationMode) => {
       const displayName = t(`management.schedules.services.${key}.displayName`);
       // Optimistic update so the dropdown flips immediately even before the server responds
+      dropScheduleReads();
       setSchedules((prev) =>
         prev.map((s) => (s.key === key ? { ...s, notificationMode: mode } : s))
       );
       try {
         await ApiService.setScheduleNotificationMode(key, mode);
+        dropScheduleReads();
         await fetchSchedules();
       } catch (err) {
+        dropScheduleReads();
         // Revert optimistic update by refetching authoritative state
         await fetchSchedules();
         notifyError(
@@ -1648,13 +1661,14 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         );
       }
     },
-    [fetchSchedules, notifyError, t]
+    [dropScheduleReads, fetchSchedules, notifyError, t]
   );
 
   const handleNotificationDisplayModeChange = useCallback(
     async (key: string, mode: NotificationDisplayMode | 'default') => {
       const displayName = t(`management.schedules.services.${key}.displayName`);
       // Optimistic update so the dropdown flips immediately even before the server responds
+      dropScheduleReads();
       setSchedules((prev) =>
         prev.map((s) =>
           s.key === key
@@ -1672,8 +1686,10 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         } else {
           await ApiService.setScheduleNotificationDisplayMode(key, mode);
         }
+        dropScheduleReads();
         await fetchSchedules();
       } catch (err) {
+        dropScheduleReads();
         // Revert optimistic update by refetching authoritative state
         await fetchSchedules();
         notifyError(
@@ -1682,7 +1698,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         );
       }
     },
-    [defaultMode, fetchSchedules, notifyError, t]
+    [defaultMode, dropScheduleReads, fetchSchedules, notifyError, t]
   );
 
   const handleDefaultNotificationDisplayModeChange = useCallback(
@@ -1702,11 +1718,14 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
     async (key: string, mode: GameDetectionScanMode) => {
       const displayName = t(`management.schedules.services.${key}.displayName`);
       // Optimistic update so the dropdown flips immediately even before the server responds
+      dropScheduleReads();
       setSchedules((prev) => prev.map((s) => (s.key === key ? { ...s, scanMode: mode } : s)));
       try {
         await ApiService.setScheduleScanMode(key, mode);
+        dropScheduleReads();
         await fetchSchedules();
       } catch (err) {
+        dropScheduleReads();
         // Revert optimistic update by refetching authoritative state
         await fetchSchedules();
         notifyError(
@@ -1715,7 +1734,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         );
       }
     },
-    [fetchSchedules, notifyError, t]
+    [dropScheduleReads, fetchSchedules, notifyError, t]
   );
 
   const handleDepotScanModeChange = useCallback(
@@ -1822,7 +1841,8 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
 
   const handleRunNow = useCallback(
     async (key: string) => {
-      markStarting(key);
+      const request = ApiService.triggerSchedule(key);
+      markStarting(key, request);
 
       // Flash the row border immediately on click. Each service key needs its own independent
       // clear timer - a shared single-slot scheduler (useTimeoutCallback) would cancel service
@@ -1840,7 +1860,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
       );
 
       try {
-        const result = await ApiService.triggerSchedule(key);
+        const result = await request;
         // A Run Now draws no popup of its own: a started run, a waiting follow-up and a held run
         // each answer with their own card or row. A skip (a retained hold owns its waiting event)
         // and a run already going with nothing waiting clear the early running state.
@@ -1876,14 +1896,15 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
   const handleRunService = useCallback(
     async (platform: ScheduledPrefillServiceId, scheduleId: string) => {
       const pendingKey = `${platform}:${scheduleId}`;
-      markStarting(pendingKey);
+      const request = ApiService.runScheduledPrefillService(platform, scheduleId);
+      markStarting(pendingKey, request);
 
       try {
         // Two outcomes: it started, or this platform was already running. Neither draws a popup:
         // the platform's own card answers both. An already-running answer is left pending on
         // purpose: the platform is running, and clearing it here would re-enable the row before
         // server truth lands.
-        await ApiService.runScheduledPrefillService(platform, scheduleId);
+        await request;
       } catch (err: unknown) {
         clearPending(pendingKey);
         notifyError(
@@ -1952,6 +1973,18 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
             </Tooltip>
           </div>
           <Button
+            variant="default"
+            size="md"
+            onClick={() => {
+              setResetError(null);
+              setResetConfirmOpen(true);
+            }}
+            disabled={!isAdmin || runningAll}
+            loading={resetting}
+          >
+            {t('management.schedules.resetToDefaults')}
+          </Button>
+          <Button
             variant="filled"
             color="run"
             size="md"
@@ -1959,22 +1992,10 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
               setRunAllError(null);
               setRunAllConfirmOpen(true);
             }}
-            disabled={!isAdmin || runningAll || resetting}
+            disabled={!isAdmin || resetting}
             loading={runningAll}
           >
             {t('management.schedules.runAll')}
-          </Button>
-          <Button
-            variant="default"
-            size="md"
-            onClick={() => {
-              setResetError(null);
-              setResetConfirmOpen(true);
-            }}
-            disabled={!isAdmin || resetting || runningAll}
-            loading={resetting}
-          >
-            {t('management.schedules.resetToDefaults')}
           </Button>
         </div>
       </div>
@@ -1989,7 +2010,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
       )}
 
       {genericSchedules.length > 0 && (
-        <div className="schedule-table divided-list">
+        <div className="schedule-table">
           <div className="schedule-table-cols schedule-table-head caps-label">
             <span>{t('management.schedules.taskColumn')}</span>
             <span>{t('management.schedules.lastRun')}</span>

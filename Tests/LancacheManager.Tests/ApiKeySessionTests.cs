@@ -15,7 +15,7 @@ namespace LancacheManager.Tests;
 /// would add a session row per request if the session were minted rather than reused.
 /// </summary>
 // The cached session this class asserts on is one static field shared by the whole process
-// (SessionService.cs:50), while each test here reads a database of its own. A class running beside this
+// (SessionService._apiKeySession), while each test here reads a database of its own. A class running beside this
 // one therefore points that field at a row this database does not hold, and the next call in the loop
 // below creates a second session instead of reusing the first. Sharing the collection that already
 // serializes the tests over these fields is what keeps the two apart.

@@ -124,10 +124,16 @@ const mountSignIn = async () => {
       formatTimeRemaining: (seconds) => `${seconds}s`
     })
   );
+  const stripStore = hookStore();
   const StatusStrip = make(
     STATUS_STRIP,
     'LoginAttemptStatus',
-    withStubs(STATUS_STRIP, { React, PersistentLoginCountdown: Countdown })
+    withStubs(STATUS_STRIP, {
+      React,
+      ...stripStore.hooks,
+      useReconnectRefetch: () => undefined,
+      PersistentLoginCountdown: Countdown
+    })
   );
   const Dialog = make(
     DIALOG,
@@ -168,7 +174,7 @@ const mountSignIn = async () => {
     const placed = elementsIn(page).find((element) => element.type === Dialog);
     const drawn = dialog.draw(() => Dialog(placed.props));
     const strips = elementsIn(drawn).filter((element) => element.type === StatusStrip);
-    const strip = strips.map((element) => StatusStrip(element.props));
+    const strip = strips.map((element) => stripStore.draw(() => StatusStrip(element.props)));
     const countdowns = elementsIn(strip)
       .filter((element) => element.type === Countdown)
       .map((element) => Countdown(element.props));

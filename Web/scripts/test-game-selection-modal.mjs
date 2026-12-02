@@ -548,6 +548,7 @@ test('the shared game row keeps selection and status without a delete action', (
         cacheReasonByAppId: new Map(
           fixture.reason ? [[fixture.game.appId.toLowerCase(), fixture.reason]] : []
         ),
+        updateSizeByAppId: new Map(),
         resolveCacheStatus,
         CACHE_REASON_KEYS,
         toggleGame: (appId) => toggled.push(appId),

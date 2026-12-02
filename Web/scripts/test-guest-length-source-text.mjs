@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React from 'react';
-import { inert as stub, withStubs } from './component-tree.mjs';
-import { compileTree, make, moduleUrl } from './transpile-module.mjs';
+import { hookStore } from './component-hooks.mjs';
+import { inert as stub } from './component-tree.mjs';
+import { guestPane, guestProps } from './guest-pane.mjs';
+import { translator } from './transpile-module.mjs';
 
 /**
  * The Guest access pane's Session length row says, in its help, where the length comes from: set on
@@ -15,128 +16,13 @@ import { compileTree, make, moduleUrl } from './transpile-module.mjs';
  * en.json, and the test reads the text drawn in the Session length row's help.
  */
 
-const COMPONENT = 'src/components/features/user/GuestConfiguration.tsx';
-
-const english = JSON.parse(
-  readFileSync(new URL('../src/i18n/locales/en.json', import.meta.url), 'utf8')
-);
-const translate = (key) => {
-  const text = key.split('.').reduce((node, part) => node?.[part], english);
-  return typeof text === 'string' ? text : `no en text for ${key}`;
-};
-
-/** The service icons are drawings; the pane only passes them on. */
-const serviceIcons = Object.fromEntries(
-  ['SteamIcon', 'EpicIcon', 'BlizzardIcon', 'RiotIcon', 'XboxIcon'].map((name) => [
-    `@components/ui/${name}`,
-    moduleUrl(`export const ${name} = () => null;`)
-  ])
-);
-
-const [onOff, threads, timeFormats, userTypes, guestPrefill, prefillServices, timezone, pending] =
-  await Promise.all(
-    [
-      '../src/components/features/user/onOffOptions.ts',
-      '../src/components/features/user/threadOptions.ts',
-      '../src/components/features/user/timeFormatOptions.ts',
-      '../src/components/features/user/types.ts',
-      '../src/components/features/user/guestPrefillConfig.ts',
-      '../src/components/features/prefill/hooks/prefillServiceConfig.ts',
-      '../src/contexts/TimezoneContext.types.ts',
-      '../src/utils/pendingPreferences.ts'
-    ].map(async (path) => import(await compileTree(path, serviceIcons)))
-  );
+const translate = translator('en');
 
 const PaneSettingRow = stub('PaneSettingRow');
 
 /** The text drawn in the Session length row's help when the server answers `guestDuration`. */
 const sessionLengthHelp = (guestDuration) => {
-  const slots = [];
-  let cursor = 0;
-  const hooks = {
-    useState: (initial) => {
-      const index = cursor++;
-      const slot = (slots[index] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => {
-      const index = cursor++;
-      return (slots[index] ??= { current: initial });
-    },
-    useMemo: (build) => {
-      const index = cursor++;
-      return (slots[index] ??= { value: build() }).value;
-    },
-    useCallback: (callback) => {
-      cursor++;
-      return callback;
-    },
-    useEffect: () => {
-      cursor++;
-    },
-    useLayoutEffect: () => {
-      cursor++;
-    }
-  };
-  const Pane = make(COMPONENT, 'GuestConfiguration', {
-    ...withStubs(COMPONENT, {}),
-    React: { ...React, ...hooks },
-    ...hooks,
-    useTranslation: () => ({ t: translate }),
-    useErrorHandler: () => ({ notifyError: () => undefined }),
-    useReconnectRefetch: () => undefined,
-    useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
-    useAuth: () => ({ authMode: 'authenticated', isAdmin: true }),
-    PaneSettingRow,
-    ApiService: {
-      getFetchOptions: (options) => ({ ...options }),
-      getJsonFetchOptions: (body, options) => ({ ...options, body: JSON.stringify(body) })
-    },
-    assertOk: async (response) => response,
-    getErrorMessage: (error) => String(error),
-    PREFILL_SERVICES: prefillServices.PREFILL_SERVICES,
-    prefillServiceRecord: prefillServices.prefillServiceRecord,
-    TIME_SETTING_VALUES: timezone.TIME_SETTING_VALUES,
-    clockFromTimeSetting: pending.clockFromTimeSetting,
-    timeSettingFromClock: pending.timeSettingFromClock,
-    durationOptions: userTypes.durationOptions,
-    refreshRateOptions: userTypes.refreshRateOptions,
-    showToast: () => undefined,
-    getOnOffOptions: onOff.getOnOffOptions,
-    getTimeFormatOptions: timeFormats.getTimeFormatOptions,
-    guestTimeFormatKeys: timeFormats.guestTimeFormatKeys,
-    toGuestPrefillConfig: guestPrefill.toGuestPrefillConfig,
-    getThreadOptions: threads.getThreadOptions
-  });
-  const props = {
-    guestDuration,
-    onDurationChange: async () => undefined,
-    updatingDuration: false,
-    guestDefaultsError: null,
-    guestModeLocked: false,
-    updatingGuestLock: false,
-    onToggleGuestLock: async () => undefined,
-    guestCount: 0,
-    onGuestsChanged: () => undefined,
-    defaultGuestTheme: 'dark-default',
-    onGuestThemeChange: () => undefined,
-    updatingGuestTheme: false,
-    defaultGuestRefreshRate: 'STANDARD',
-    onGuestRefreshRateChange: () => undefined,
-    updatingGuestRefreshRate: false,
-    guestRefreshRateLocked: false,
-    onGuestRefreshRateLockChange: () => undefined,
-    updatingGuestRefreshRateLock: false,
-    availableThemes: []
-  };
-
+  const Pane = guestPane(hookStore({ effects: false }).hooks, translate, { PaneSettingRow });
   const rows = [];
   const findRows = (node) => {
     if (Array.isArray(node)) {
@@ -151,7 +37,7 @@ const sessionLengthHelp = (guestDuration) => {
       rows.push(node.props);
     Object.values(node.props).forEach(findRows);
   };
-  findRows(Pane(props));
+  findRows(Pane(guestProps(guestDuration)));
   assert.equal(rows.length, 1, 'the pane does not draw one Session length row');
 
   const texts = [];

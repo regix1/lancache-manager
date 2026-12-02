@@ -38,10 +38,16 @@ export const useGuestThreadDefaults = (guestSessionId: string | null): GuestThre
   // read settles.
   const [retrying, setRetrying] = useState(false);
   const requestRef = useRef(0);
+  // Set once a pane asks for the limits. A push never sets it, so the first pick still reads.
+  const askedRef = useRef(false);
+  // Services whose limit was pushed since the newest read left: that read's answer is older for
+  // them, so they keep the pushed limit.
+  const pushedServicesRef = useRef(new Set<GameServiceId>());
 
   // Reconnect, a pick and Retry can overlap; only the newest request writes values or the error.
   const load = useCallback(async (): Promise<void> => {
     const request = ++requestRef.current;
+    pushedServicesRef.current.clear();
     try {
       const loaded = await Promise.all(
         PREFILL_SERVICES.filter((service: PrefillServiceConfig) => service.supportsMaxThreads).map(
@@ -57,9 +63,13 @@ export const useGuestThreadDefaults = (guestSessionId: string | null): GuestThre
         )
       );
       if (request !== requestRef.current) return;
+      const fresh = loaded.filter(
+        (item: { id: GameServiceId; maxThreadCount: number | null }) =>
+          !pushedServicesRef.current.has(item.id)
+      );
       setValues((previous: Record<GameServiceId, number | null>) => {
         const next = { ...previous };
-        for (const item of loaded) next[item.id] = item.maxThreadCount;
+        for (const item of fresh) next[item.id] = item.maxThreadCount;
         return next;
       });
       setError(null);
@@ -73,7 +83,8 @@ export const useGuestThreadDefaults = (guestSessionId: string | null): GuestThre
 
   useEffect(() => {
     if (guestSessionId === null) return;
-    if (requestRef.current > 0 && error === null) return;
+    if (askedRef.current && error === null) return;
+    askedRef.current = true;
     void load();
     // Only a new guest pick reads; the error is read at that moment, not watched.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -89,6 +100,7 @@ export const useGuestThreadDefaults = (guestSessionId: string | null): GuestThre
               handler: (event: GuestPrefillConfigChangedPayload): void => {
                 if (!(service.configEventThreadField in event)) return;
                 const threadCount = event[service.configEventThreadField] ?? null;
+                pushedServicesRef.current.add(service.id);
                 setValues((previous: Record<GameServiceId, number | null>) => ({
                   ...previous,
                   [service.id]: threadCount
@@ -106,10 +118,11 @@ export const useGuestThreadDefaults = (guestSessionId: string | null): GuestThre
 
   // A push missed while the socket was down is recovered by reading again, once a pane has asked.
   useReconnectRefetch(isConnected, () => {
-    if (requestRef.current > 0) void load();
+    if (askedRef.current) void load();
   });
 
   const retry = (): Promise<void> => {
+    askedRef.current = true;
     setRetrying(true);
     return load();
   };

@@ -152,6 +152,7 @@ test("a guest's prefill access rows send nothing until Save, and a failed Save k
   );
   const Pane = make(SESSION_PREFERENCES, 'SessionPreferences', {
     ...withStubs(SESSION_PREFERENCES, {}, inert),
+    useSessionPreferences: () => ({ getSessionPreferences: () => null }),
     React: { ...React, ...store.hooks },
     ...store.hooks,
     useTranslation: () => ({

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Infrastructure.Data;
 
 namespace LancacheManager.Infrastructure.Platform;
 
@@ -222,11 +223,14 @@ public abstract class PathResolverBase : IPathResolver
     public string GetRustNamedGameRemoverPath(string service)
     {
         // Each named service has its own thin binary over the shared named-removal core.
-        // The service string is the owning Downloads.Service identity ("blizzard"/"riot"/"xbox").
+        // The service string is the owning Downloads.Service identity ("blizzard"/"riot"/"xbox"); a
+        // cache-domains setup can name Blizzard's service another way, which the Blizzard remover covers.
         var binary = (service ?? string.Empty).ToLowerInvariant() switch
         {
-            "blizzard" => "cache_blizzard_remove",
-            "riot" => "cache_riot_remove",
+            var lower when BannerSource.NormalizeService(lower) == BannerSource.BlizzardService
+                => "cache_blizzard_remove",
+            var lower when BannerSource.NormalizeService(lower) == BannerSource.RiotService
+                => "cache_riot_remove",
             "xbox" => "cache_xbox_remove",
             _ => throw new ArgumentException(
                 $"No named-game removal binary registered for service '{service}'.", nameof(service))

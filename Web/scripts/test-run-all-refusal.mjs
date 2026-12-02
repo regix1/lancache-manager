@@ -14,8 +14,8 @@ import { failedAttempt, shownText } from './failure-attempt.mjs';
  * Run All fans a trigger out across every schedule. Each service's own lifecycle or retained-run
  * notice is the acknowledgment owner, so the HTTP response never adds an aggregate success,
  * waiting, held or skipped toast beside those notices. The button still waits for the request,
- * refreshes schedules, flashes the rows and clears its pending state; a real request failure raises
- * one "Failed to run all schedules" popup with the reason on its second line.
+ * refreshes schedules, flashes the rows and clears its pending state; a real request failure stays
+ * in the open dialog and logs silently through notifyError ({ silent: true }) with no duplicate popup.
  *
  * The handler is a callback inside a component, so its branch and its message are lifted out of
  * the file that ships and run here.
@@ -42,7 +42,7 @@ const runAll = async ({ response, failure } = {}) => {
     fetchSchedules: async () => calls.push('refresh'),
     flashAll: () => calls.push('flash'),
     addNotification: (notice) => notices.push(notice),
-    notifyError: (message, error) => errors.push({ message, error }),
+    notifyError: (message, error, options) => errors.push({ message, error, options }),
     t: (key) => key,
     setRunningAll: (value) => running.push(value),
     setRunAllConfirmOpen: (value) => confirmations.push(value),
@@ -80,7 +80,7 @@ test('a Run All request failure keeps the dialog open with the reason inside and
   assert.deepEqual(result.calls, ['request']);
   assert.deepEqual(result.notices, []);
   assert.deepEqual(result.errors, [
-    { message: 'management.schedules.runAllFailed', error: failure }
+    { message: 'management.schedules.runAllFailed', error: failure, options: { silent: true } }
   ]);
   assert.deepEqual(result.running, [true, false]);
   assert.deepEqual(result.confirmations, []);

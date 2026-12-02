@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using LancacheManager.Models;
 using LancacheManager.Configuration;
@@ -25,6 +26,13 @@ namespace LancacheManager.Controllers;
 [Authorize]
 public class StatsController : ControllerBase
 {
+    // Held across an exclusions save's version check and its store, so two saves that read the same version
+    // cannot both store.
+    private static readonly SemaphoreSlim _exclusionsWriteLock = new(1, 1);
+
+    // Held across an eviction-mode store and its two pushes, so the last mode pushed is the mode stored.
+    private static readonly SemaphoreSlim _evictionSettingsWriteLock = new(1, 1);
+
     private readonly AppDbContext _context;
     private readonly IClientGroupsService _clientGroupsRepository;
     private readonly IStateService _stateRepository;
@@ -114,10 +122,13 @@ public class StatsController : ControllerBase
 
     private static List<ClientExclusionRule> NormalizeClientRules(
         IEnumerable<ClientExclusionRule>? rules,
-        out List<string> invalidIps)
+        out List<string> invalidIps,
+        out bool prefillRuleRefused)
     {
         invalidIps = new List<string>();
+        prefillRuleRefused = false;
         var normalized = new List<ClientExclusionRule>();
+        var prefillRuleSeen = false;
 
         if (rules == null)
         {
@@ -146,6 +157,20 @@ public class StatsController : ControllerBase
             {
                 invalidIps.Add(trimmed);
                 continue;
+            }
+
+            // Prefill traffic is one setting for every address and service: one prefill rule with no
+            // address and no services. A page loaded before that can still send per-address or
+            // per-service rules; they are refused, counted before the duplicate check below.
+            if (rule.Traffic == ClientExclusionTraffic.Prefill)
+            {
+                if (normalizedIp.Length > 0 || rule.Services is { Count: > 0 } || prefillRuleSeen)
+                {
+                    prefillRuleRefused = true;
+                    continue;
+                }
+
+                prefillRuleSeen = true;
             }
 
             // Anything other than an explicit "exclude" collapses to "hide" (matches StateService).
@@ -254,8 +279,7 @@ public class StatsController : ControllerBase
     /// <remarks>
     /// Returns the legacy stats-excluded-only IP list plus the full mode-aware rule set (hide vs exclude),
     /// each service whose last prefill run that moved bytes recorded no address, and the start of the
-    /// newest run recorded before this install recorded run addresses, and every address a prefill run
-    /// was recorded under.
+    /// newest run recorded before this install recorded run addresses.
     /// </remarks>
     [HttpGet("exclusions")]
     [Authorize(Policy = "AccountHolder")]
@@ -266,76 +290,81 @@ public class StatsController : ControllerBase
         // A run is named only once every enabled datasource's last full ingest pass began after it
         // ended: had its tagged request reached a log this manager reads, that pass would have read it.
         // A datasource with no full pass yet has no cursor, so nothing can be named.
-        var cursors = _capabilityService.GetAllCapabilities()
+        // The capabilities list every datasource's sources on the log mount, which a stalled mount never answers.
+        var enabledCapabilities = await LogMount.AskAsync(
+            _capabilityService.GetAllCapabilities, _capabilityService.EnabledLogPaths(), ct);
+        var cursors = enabledCapabilities
             .Select(capabilities => _stateRepository.GetPrefillMarkingCursorUtc(capabilities.DatasourceName))
             .ToList();
         var readPast = cursors.Contains(null) ? null : cursors.Min();
-        var unmeasured = new List<(Guid Id, PrefillPlatform Platform)>();
-        if (readPast is DateTime readPastUtc)
+        // Every read below sees one snapshot: the ingest commits a run's address and drops its probe together, so
+        // runs read before that commit and probes read after it would name a service whose run is measured.
+        var execution = _context.Database.CreateExecutionStrategy();
+        return await execution.ExecuteAsync(async attemptToken =>
         {
-            var runs = await _context.PrefillRuns
-                .AsNoTracking()
-                .Where(run => run.CompletedAtUtc != null)
-                .OrderByDescending(run => run.CompletedAtUtc)
-                .Select(run => new { run.Id, run.SnapshotJson, run.ClientAddressesJson, run.CompletedAtUtc, run.Session!.Platform })
-                .ToListAsync(ct);
-            var decided = new HashSet<PrefillPlatform>();
-            foreach (var run in runs.Where(run => !decided.Contains(run.Platform)))
+            await using var transaction = await _context.Database.BeginTransactionAsync(
+                System.Data.IsolationLevel.RepeatableRead,
+                attemptToken);
+            var unmeasured = new List<(Guid Id, PrefillPlatform Platform)>();
+            if (readPast is DateTime readPastUtc)
             {
-                var snapshot = JsonSerializer.Deserialize<DaemonRunSnapshot>(run.SnapshotJson)
-                    ?? throw new JsonException("Persisted run snapshot is null.");
-                // A run canceled before it sent its tagged request moved nothing and had nothing to record.
-                if (snapshot.BytesTransferred > 0 && decided.Add(run.Platform)
-                    && run.ClientAddressesJson == "[]" && run.CompletedAtUtc < readPastUtc)
+                var runs = await _context.PrefillRuns
+                    .AsNoTracking()
+                    .Where(run => run.CompletedAtUtc != null)
+                    .OrderByDescending(run => run.CompletedAtUtc)
+                    .Select(run => new { run.Id, run.SnapshotJson, run.ClientAddressesJson, run.CompletedAtUtc, run.Session!.Platform })
+                    .ToListAsync(attemptToken);
+                var decided = new HashSet<PrefillPlatform>();
+                foreach (var run in runs.Where(run => !decided.Contains(run.Platform)))
                 {
-                    unmeasured.Add((run.Id, run.Platform));
+                    var snapshot = JsonSerializer.Deserialize<DaemonRunSnapshot>(run.SnapshotJson)
+                        ?? throw new JsonException("Persisted run snapshot is null.");
+                    // A run canceled before it sent its tagged request moved nothing and had nothing to record.
+                    if (snapshot.BytesTransferred > 0 && decided.Add(run.Platform)
+                        && run.ClientAddressesJson == "[]" && run.CompletedAtUtc < readPastUtc)
+                    {
+                        unmeasured.Add((run.Id, run.Platform));
+                    }
                 }
             }
-        }
 
-        // A probe row means the ingest read the run's tagged request and its address is not committed yet.
-        var unmeasuredIds = unmeasured.Select(run => run.Id).ToList();
-        var pending = await _context.PrefillAddressProbes
-            .AsNoTracking()
-            .Where(probe => unmeasuredIds.Contains(probe.Token))
-            .Select(probe => probe.Token)
-            .ToListAsync(ct);
+            // A probe row means the ingest read the run's tagged request and its address is not committed yet.
+            var unmeasuredIds = unmeasured.Select(run => run.Id).ToList();
+            var pending = await _context.PrefillAddressProbes
+                .AsNoTracking()
+                .Where(probe => unmeasuredIds.Contains(probe.Token))
+                .Select(probe => probe.Token)
+                .ToListAsync(attemptToken);
 
-        // Every run written since this install's update stores an address list, so a run with none
-        // was recorded before the install began recording run addresses.
-        var lastRunBeforeAddresses = await _context.PrefillRuns
-            .AsNoTracking()
-            .Where(run => run.ClientAddressesJson == null)
-            .MaxAsync(run => (DateTime?)run.StartedAtUtc, ct);
+            // Every run written since this install's update stores an address list, so a run with none
+            // was recorded before the install began recording run addresses.
+            var lastRunBeforeAddresses = await _context.PrefillRuns
+                .AsNoTracking()
+                .Where(run => run.ClientAddressesJson == null)
+                .MaxAsync(run => (DateTime?)run.StartedAtUtc, attemptToken);
 
-        // The marking pass flags a download as prefill only at one of its run's recorded addresses,
-        // so a prefill rule for one address matches nothing at any other.
-        var runAddressLists = await _context.PrefillRuns
-            .AsNoTracking()
-            .Where(run => run.ClientAddressesJson != null)
-            .Select(run => run.ClientAddressesJson!)
-            .Distinct()
-            .ToListAsync(ct);
-        var prefillRunAddresses = runAddressLists
-            .SelectMany(addressesJson => JsonSerializer.Deserialize<List<string>>(addressesJson)
-                ?? throw new JsonException("Persisted run addresses are null."))
-            .Distinct()
-            .OrderBy(address => address, StringComparer.Ordinal)
-            .ToList();
-
-        return Ok(new StatsExclusionsResponse
-        {
-            Ips = _stateRepository.GetStatsExcludedOnlyClientIps(),
-            Rules = _stateRepository.GetExcludedClientRules(),
-            UnmeasuredPrefillPlatforms = unmeasured
-                .Where(run => !pending.Contains(run.Id))
-                .Select(run => run.Platform)
-                .OrderBy(platform => platform)
-                .ToList(),
-            LastRunBeforeAddressesUtc = lastRunBeforeAddresses,
-            PrefillRunAddresses = prefillRunAddresses
-        });
+            var rules = _stateRepository.GetExcludedClientRules();
+            return Ok(new StatsExclusionsResponse
+            {
+                Ips = _stateRepository.GetStatsExcludedOnlyClientIps(),
+                Rules = rules,
+                UnmeasuredPrefillPlatforms = unmeasured
+                    .Where(run => !pending.Contains(run.Id))
+                    .Select(run => run.Platform)
+                    .OrderBy(platform => platform)
+                    .ToList(),
+                LastRunBeforeAddressesUtc = lastRunBeforeAddresses,
+                Version = ExclusionsVersion(rules)
+            });
+        }, ct);
     }
+
+    /// <summary>
+    /// The version of the stored exclusion rules: the lowercase hex SHA-256 of the rules as JSON, so the same
+    /// rules always answer the same version.
+    /// </summary>
+    private static string ExclusionsVersion(List<ClientExclusionRule> rules) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(rules))).ToLowerInvariant();
 
     /// <summary>
     /// Replaces the stats exclusion rules.
@@ -349,38 +378,67 @@ public class StatsController : ControllerBase
     [ProducesResponseType(typeof(StatsExclusionsResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<StatsExclusionsResponse>> UpdateExcludedClientsAsync([FromBody] UpdateStatsExclusionsRequest request)
     {
-        // Prefer mode-aware rules when provided; fall back to the legacy ips-only payload.
-        if (request.Rules != null)
+        List<ClientExclusionRule> rules;
+        await _exclusionsWriteLock.WaitAsync();
+        try
         {
-            var normalizedRules = NormalizeClientRules(request.Rules, out var invalidRuleIps);
-            if (invalidRuleIps.Count > 0)
+            // A save over rules another save replaced since it read them is refused. A save with no version is
+            // checked against nothing, so older clients keep working.
+            if (request.Version is not null && request.Version != ExclusionsVersion(_stateRepository.GetExcludedClientRules()))
             {
-                return BadRequest(new
-                {
-                    error = "Invalid exclusion rules",
-                    message = "One or more exclusions are not valid. Please correct them and try again.",
-                    stageKey = "errors.stats.invalidExclusions",
-                    invalidIps = invalidRuleIps,
-                });
+                return Conflict(new OperationConflictResponse { StageKey = "errors.conflict.exclusionsChanged" });
             }
 
-            _stateRepository.SetExcludedClientRules(normalizedRules);
+            // Prefer mode-aware rules when provided; fall back to the legacy ips-only payload.
+            if (request.Rules != null)
+            {
+                var normalizedRules = NormalizeClientRules(request.Rules, out var invalidRuleIps, out var prefillRuleRefused);
+                if (invalidRuleIps.Count > 0)
+                {
+                    return BadRequest(new
+                    {
+                        error = "Invalid exclusion rules",
+                        message = "One or more exclusions are not valid. Please correct them and try again.",
+                        stageKey = "errors.stats.invalidExclusions",
+                        invalidIps = invalidRuleIps,
+                    });
+                }
+
+                if (prefillRuleRefused)
+                {
+                    return BadRequest(new
+                    {
+                        error = "Prefill rule refused",
+                        message = "Prefill traffic is one setting now. Reload the page and pick Count, Stats only or Hidden.",
+                        stageKey = "errors.stats.prefillRuleRefused",
+                    });
+                }
+
+                _stateRepository.SetExcludedClientRules(normalizedRules);
+            }
+            else
+            {
+                var normalizedIps = ClientIpList.Normalize(request.Ips, out var invalidIps);
+                if (invalidIps.Count > 0)
+                {
+                    return BadRequest(new
+                    {
+                        error = "Invalid exclusion rules",
+                        message = "One or more exclusions are not valid. Please correct them and try again.",
+                        stageKey = "errors.stats.invalidExclusions",
+                        invalidIps,
+                    });
+                }
+
+                _stateRepository.SetExcludedClientIps(normalizedIps);
+            }
+
+            // Read after either store: the legacy address save rewrites the rules too.
+            rules = _stateRepository.GetExcludedClientRules();
         }
-        else
+        finally
         {
-            var normalizedIps = ClientIpList.Normalize(request.Ips, out var invalidIps);
-            if (invalidIps.Count > 0)
-            {
-                return BadRequest(new
-                {
-                    error = "Invalid exclusion rules",
-                    message = "One or more exclusions are not valid. Please correct them and try again.",
-                    stageKey = "errors.stats.invalidExclusions",
-                    invalidIps,
-                });
-            }
-
-            _stateRepository.SetExcludedClientIps(normalizedIps);
+            _exclusionsWriteLock.Release();
         }
 
         // Notify clients to refresh downloads/stats since exclusions affect all tabs
@@ -394,7 +452,8 @@ public class StatsController : ControllerBase
         return Ok(new StatsExclusionsResponse
         {
             Ips = _stateRepository.GetStatsExcludedOnlyClientIps(),
-            Rules = _stateRepository.GetExcludedClientRules()
+            Rules = rules,
+            Version = ExclusionsVersion(rules)
         });
     }
 
@@ -464,7 +523,7 @@ public class StatsController : ControllerBase
     [HttpPut("eviction")]
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(typeof(EvictionSettingsResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<EvictionSettingsResponse>> UpdateEvictionSettingsAsync([FromBody] UpdateEvictionSettingsRequest request)
+    public async Task<ActionResult<EvictionSettingsResponse>> UpdateEvictionSettingsAsync([FromBody] UpdateEvictionSettingsRequest request, CancellationToken cancellationToken = default)
     {
         // EvictedDataMode is optional: the Schedules page saves only the toggles and
         // must not touch (or have to know) the current display mode.
@@ -484,27 +543,36 @@ public class StatsController : ControllerBase
         // reject it up front when any datasource's cache keys cannot be computed.
         if (request.EvictedDataMode == EvictedDataMode.Remove.ToWireString())
         {
-            var capabilityDenial = CacheRouteGuards.DenyIfKeyDependentUnavailable(_capabilityService);
+            var capabilityDenial = await CacheRouteGuards.DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
             if (capabilityDenial != null)
             {
                 return capabilityDenial;
             }
         }
 
-        if (!string.IsNullOrEmpty(request.EvictedDataMode))
+        await _evictionSettingsWriteLock.WaitAsync();
+        try
         {
-            _stateRepository.SetEvictedDataMode(request.EvictedDataMode);
+            if (!string.IsNullOrEmpty(request.EvictedDataMode))
+            {
+                _stateRepository.SetEvictedDataMode(request.EvictedDataMode);
+            }
+            // Notify clients to refresh downloads/stats since eviction mode affects all tabs
+            await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new
+            {
+                reason = "eviction-updated"
+            });
+            // The mode in force, in the shape of this route's response, so every open page applies it. Read under
+            // the lock, so it is the mode this save stored, or the stored one when this save sent none.
+            await _notifications.NotifyAllAsync(SignalREvents.EvictionSettingsChanged, new
+            {
+                evictedDataMode = _stateRepository.GetEvictedDataMode()
+            });
         }
-        // Notify clients to refresh downloads/stats since eviction mode affects all tabs
-        await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new
+        finally
         {
-            reason = "eviction-updated"
-        });
-        // The mode in force, in the shape of this route's response, so every open page applies it.
-        await _notifications.NotifyAllAsync(SignalREvents.EvictionSettingsChanged, new
-        {
-            evictedDataMode = _stateRepository.GetEvictedDataMode()
-        });
+            _evictionSettingsWriteLock.Release();
+        }
 
         if (request.EvictedDataMode == EvictedDataMode.Remove.ToWireString())
         {
@@ -546,7 +614,7 @@ public class StatsController : ControllerBase
     {
         // The eviction scan requires one unambiguous key scheme across every datasource;
         // reject mixed or unknown evidence before the scan, which also revalidates.
-        var capabilityDenial = CacheRouteGuards.DenyIfKeyDependentUnavailable(_capabilityService);
+        var capabilityDenial = await CacheRouteGuards.DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
         if (capabilityDenial != null)
         {
             return capabilityDenial;

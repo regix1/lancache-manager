@@ -2107,4 +2107,41 @@ public class ScheduleRunGateTests
 
         protected override Task ExecuteWorkAsync(CancellationToken stoppingToken) => Task.CompletedTask;
     }
+
+    [Fact]
+    public void EveryTestThatSetsTheScheduleGateRunsInTheDownloadsEndedCollection()
+    {
+        var testsDir = Path.Combine(EndpointAuthorizationHost.FindRepositoryRoot(), "Tests", "LancacheManager.Tests");
+        var gateAssignment = new System.Text.RegularExpressions.Regex(@"\bScheduleRunGate\s*=(?![=>])");
+        var filesByPrefix = Directory.EnumerateFiles(testsDir, "*.cs", SearchOption.TopDirectoryOnly)
+            .GroupBy(path =>
+            {
+                var fileName = Path.GetFileName(path);
+                var dot = fileName.IndexOf('.', StringComparison.Ordinal);
+                return dot > 0 ? fileName[..dot] : fileName;
+            });
+
+        var missingCollection = new List<string>();
+        var checkedGroups = 0;
+        foreach (var group in filesByPrefix)
+        {
+            var texts = group.Select(File.ReadAllText).ToList();
+            if (!texts.Any(text => gateAssignment.IsMatch(text)))
+            {
+                continue;
+            }
+
+            checkedGroups++;
+            if (!texts.Any(text => text.Contains("[Collection(nameof(DownloadsEndedEventCollection))]", StringComparison.Ordinal)))
+            {
+                missingCollection.Add(group.Key);
+            }
+        }
+
+        Assert.True(checkedGroups > 0);
+        Assert.True(
+            missingCollection.Count == 0,
+            "Test classes that mutate static ScheduleRunGate without [Collection(nameof(DownloadsEndedEventCollection))]: "
+            + string.Join(", ", missingCollection.OrderBy(name => name, StringComparer.Ordinal)));
+    }
 }

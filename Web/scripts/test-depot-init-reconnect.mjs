@@ -60,6 +60,7 @@ const buildStep = (status, selectedMethod) => {
     // These cases cover a reload or a reconnect with no import request open in this tab.
     importRequestRef: { current: false },
     importFailedRef: { current: false },
+    statusRequestRef: { current: 0 },
     setTimeout: (run) => {
       const timer = { run, cleared: false };
       timers.push(timer);
@@ -240,6 +241,7 @@ const buildLiveStep = () => {
     selectedMethodRef: { current: 'cloud' },
     importRequestRef: { current: false },
     importFailedRef: { current: false },
+    statusRequestRef: { current: 0 },
     ApiService: {
       downloadPrecreatedDepotData: () =>
         new Promise((_, reject) => {

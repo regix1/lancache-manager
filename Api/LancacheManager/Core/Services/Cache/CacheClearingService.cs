@@ -217,7 +217,12 @@ public class CacheClearingService : ScheduledBackgroundService
             _operationTracker.UpdateProgress(operationId, 0, "signalr.cacheClear.initializing");
             await ReportProgressAsync(operationId);
 
-            _datasourceService.RefreshPermissions();
+            // Re-reading every datasource's folders waits no longer than the log mount answers.
+            await LogMount.AskAsync(() =>
+            {
+                _datasourceService.RefreshPermissions();
+                return true;
+            }, string.Join(", ", _datasourceService.GetDatasources().Select(source => source.LogPath)), CancellationToken.None);
             var allDatasources = _datasourceService.GetDatasources()
                 .Where(ds => ds.Enabled && !string.IsNullOrEmpty(ds.CachePath))
                 .ToList();
@@ -592,8 +597,12 @@ public class CacheClearingService : ScheduledBackgroundService
                 }
 
                 // A datasource whose clear deleted no file and kept some cleared nothing, so no message names it as cleared.
+                // Once cache_cleaner exited 0, this datasource's files are gone, so save without the cancelable run token;
+                // a cancel stops multi-datasource clears at the next datasource check above.
                 var clearedSomething = !(finalProgress?.FilesDeleted == 0 && finalProgress.UndeletedFiles > 0);
-                await _operationStateService.SaveRepairAsync(
+                // Counted now: a save that fails is replayed by the outcome save, after this datasource joined the list.
+                var datasourcesCleared = clearedDatasourceNames.Count + (clearedSomething ? 1 : 0);
+                await SaveClearCheckpointAsync(
                     operationId,
                     repair =>
                     {
@@ -617,10 +626,9 @@ public class CacheClearingService : ScheduledBackgroundService
                             TotalDirectories = totalDirectoriesAllDatasources,
                             BytesDeleted = totalBytesDeleted,
                             FilesDeleted = totalFilesDeleted,
-                            DatasourcesCleared = clearedDatasourceNames.Count + (clearedSomething ? 1 : 0)
+                            DatasourcesCleared = datasourcesCleared
                         };
-                    },
-                    cancellationToken);
+                    });
 
                 await _rustProcessHelper.DeleteTempFileAsync(progressFile);
                 _logger.LogInformation($"Completed clearing {dsName} cache: {finalProgress?.DirectoriesProcessed ?? 0} directories");
@@ -685,7 +693,7 @@ public class CacheClearingService : ScheduledBackgroundService
                 });
             }
 
-            await _operationStateService.SaveRepairAsync(
+            await SaveClearCheckpointAsync(
                 operationId,
                 repair =>
                 {
@@ -700,8 +708,7 @@ public class CacheClearingService : ScheduledBackgroundService
                         DatasourcesCleared = clearedDatasourceNames.Count,
                         Duration = duration
                     };
-                },
-                CancellationToken.None);
+                });
             if (undeletedFiles > 0)
             {
                 await _operationStateService.SetRunWarningAsync(operationId, new RunWarning(
@@ -1031,6 +1038,22 @@ public class CacheClearingService : ScheduledBackgroundService
             ?? throw new InvalidDataException(
                 $"Cache clearing repair {repair.Id} has no metrics.");
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Saves a checkpoint of a clear whose files are already gone. A write that fails to reach disk does not end the
+    /// clear: the repair keeps the change and the outcome save writes it.
+    /// </summary>
+    private async Task SaveClearCheckpointAsync(Guid operationId, Action<OperationRepair> update)
+    {
+        try
+        {
+            await _operationStateService.SaveRepairAsync(operationId, update, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Cache clear {OperationId} could not save its checkpoint; the outcome save carries it", operationId);
+        }
     }
 
     private async Task FinishClearRepairAsync(

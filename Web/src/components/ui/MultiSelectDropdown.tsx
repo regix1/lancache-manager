@@ -5,12 +5,16 @@ import { ChevronDown, Check } from 'lucide-react';
 import { CustomScrollbar } from './CustomScrollbar';
 import { Tooltip } from './Tooltip';
 import { useTranslation } from 'react-i18next';
-import { useAnchoredPanel, type PanelPlacement, type PanelSpace } from '@hooks/useAnchoredPanel';
-import { clampToViewport, MENU_GUTTER_PX } from '@utils/viewportClamp';
+import {
+  placeBelowAnchor,
+  useAnchoredPanel,
+  type PanelPlacement,
+  type PanelSpace
+} from '@hooks/useAnchoredPanel';
+import { MENU_GUTTER_PX } from '@utils/viewportClamp';
 
 const MENU_GAP_PX = 4;
-/** Pre-measurement guesses, used only on the pass before the menu is in the DOM. */
-const MENU_HEIGHT_GUESS_PX = 300;
+/** Pre-measurement guess, used only on the pass before the menu is in the DOM. */
 const MENU_WIDTH_GUESS_PX = 200;
 
 interface IconComponentProps {
@@ -58,13 +62,12 @@ interface OptionItemProps {
   option: MultiSelectOption;
   isSelected: boolean;
   isDisabled: boolean;
-  isLast: boolean;
   onToggle: (value: string) => void;
   compact?: boolean;
 }
 
 const OptionItem = memo<OptionItemProps>(
-  ({ option, isSelected, isDisabled, isLast, onToggle, compact }) => {
+  ({ option, isSelected, isDisabled, onToggle, compact }) => {
     const Icon = option.icon;
 
     return (
@@ -76,7 +79,6 @@ const OptionItem = memo<OptionItemProps>(
         msd-option w-full text-left flex items-start ${compact ? 'gap-2 px-2 py-1' : 'gap-3 px-4 py-3.5'} bg-themed-secondary
         ${isSelected ? 'msd-option-selected' : ''}
         ${isDisabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}
-        ${!isLast ? 'border-b border-themed-secondary' : ''}
       `}
       >
         <div className="msd-accent absolute left-0 top-0 bottom-0 w-0.5 bg-[var(--theme-primary)]" />
@@ -176,18 +178,15 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
   /**
    * A left-aligned menu that would overflow the right edge CENTERS on its trigger
    * rather than sliding to the gutter, which the shared below/above placement does not
-   * do, so this menu supplies its own.
+   * do, so this menu supplies its own left edge and takes the side and the cut from the
+   * shared placement.
    */
   const place = useCallback(
     (space: PanelSpace): PanelPlacement => {
-      const { anchor, viewportWidth, viewportHeight, gutter } = space;
-      // offsetWidth/offsetHeight, NOT getBoundingClientRect: the entrance keyframes
-      // scale the menu (`scale(0.97)`), so a bounding rect measured mid-animation
-      // reports that scaled size - and an upward menu, placed by subtracting its
-      // height from the trigger's top, would land on top of the button.
-      const dropdownHeight = space.panelHeight || MENU_HEIGHT_GUESS_PX;
-      const spaceBelow = viewportHeight - anchor.bottom;
-      const openUpward = spaceBelow < dropdownHeight && anchor.top > spaceBelow;
+      const { anchor, viewportWidth, gutter } = space;
+      // A menu taller than the room on the side it picked is cut to that room and scrolls,
+      // rather than being pulled back over its own trigger.
+      const { top, openUpward, availableHeight } = placeBelowAnchor(space, 'left', MENU_GAP_PX);
 
       const dropdownWidthPx = space.panelWidth || MENU_WIDTH_GUESS_PX;
       let left = anchor.left;
@@ -202,16 +201,7 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
             : anchor.left + (anchor.width - dropdownWidthPx) / 2;
       }
 
-      // Both directions anchor by `top`: `bottom` would be measured from the bottom of
-      // the document once the menu is absolutely positioned, not the viewport.
-      const desiredTop = openUpward
-        ? anchor.top - MENU_GAP_PX - dropdownHeight
-        : anchor.bottom + MENU_GAP_PX;
-      // Flipping alone only buys the trigger's distance from the edge, so a menu taller
-      // than the room on the side it picked still hangs off the viewport.
-      const top = clampToViewport(desiredTop, dropdownHeight, viewportHeight, gutter);
-
-      return { top, left, openUpward };
+      return { top, left, openUpward, availableHeight };
     },
     [alignRight]
   );
@@ -328,19 +318,26 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
               top: position.top,
               left: position.left,
               pointerEvents: closing ? 'none' : undefined,
-              ...(!dropdownWidth ? { width: buttonRef.current?.getBoundingClientRect().width } : {})
+              ...(!dropdownWidth
+                ? { width: buttonRef.current?.getBoundingClientRect().width }
+                : {}),
+              // Cut to the room on its side: the whole menu scrolls, and the list below drops
+              // its own cap so there is one scroll, not one inside another.
+              ...(position.availableHeight !== undefined
+                ? { maxHeight: position.availableHeight, overflowY: 'auto' as const }
+                : {})
             }}
             onPointerDown={(event) => event.stopPropagation()}
             onMouseDown={(event) => event.stopPropagation()}
           >
             {title && (
-              <div className="px-4 py-3 text-xs font-semibold uppercase tracking-wider border-b border-themed-secondary text-themed-muted bg-themed-tertiary">
+              <div className="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-themed-muted bg-themed-tertiary">
                 {title}
               </div>
             )}
 
             {searchable && (
-              <div className="px-2 py-2 border-b border-themed-secondary bg-themed-secondary">
+              <div className="px-2 py-2 bg-themed-secondary">
                 <input
                   {...noAutofill}
                   ref={searchInputRef}
@@ -354,7 +351,11 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
               </div>
             )}
 
-            <CustomScrollbar maxHeight="280px" variant="float" radius="none">
+            <CustomScrollbar
+              maxHeight={position.availableHeight !== undefined ? 'none' : '280px'}
+              variant="float"
+              radius="none"
+            >
               <div
                 className="bg-themed-secondary"
                 style={{ overscrollBehavior: 'contain' }}
@@ -369,7 +370,7 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
                         {t('ui.multiSelect.noMatches')}
                       </div>
                     )
-                  : filteredOptions.map((option, i) => (
+                  : filteredOptions.map((option) => (
                       <OptionItem
                         key={option.value}
                         option={option}
@@ -379,7 +380,6 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
                           (valuesSet.has(option.value) && !canDeselect) ||
                           (!valuesSet.has(option.value) && !canSelect)
                         }
-                        isLast={i === filteredOptions.length - 1}
                         onToggle={handleToggle}
                         compact={compactMode}
                       />
@@ -388,7 +388,7 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
             </CustomScrollbar>
 
             {minSelections > 0 && (
-              <div className="px-4 py-3 text-xs border-t border-themed-secondary flex items-center gap-2 text-themed-muted bg-themed-tertiary">
+              <div className="px-4 py-3 text-xs flex items-center gap-2 text-themed-muted bg-themed-tertiary">
                 <span>{t('ui.multiSelect.minimumSelections', { count: minSelections })}</span>
               </div>
             )}

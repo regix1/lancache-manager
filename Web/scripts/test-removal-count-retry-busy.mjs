@@ -12,12 +12,13 @@ import { bindLifted, liftHookCallback, make, parseSource } from './transpile-mod
 /**
  * The game, service and unmapped removal dialogs count what a removal would delete. When the count
  * fails, the dialog shows the failure with Retry. A Retry starts a new count, and until that start
- * answers the Retry button is drawn busy and disabled, so a second click sends no second start.
+ * answers the Retry button is drawn busy and refusing clicks, so a second click sends no second
+ * start.
  *
  * Each case runs the detector's shipped count effect with the retried start held open, hands the
  * state it wrote to the shipped props of that dialog in the detector, and draws the shipped dialog
- * on the shipped Button. A disabled button takes no click, so the drawn `disabled` is what keeps a
- * second start from being sent.
+ * on the shipped Button. A busy Button is drawn `aria-disabled` and ignores its clicks while it
+ * keeps keyboard focus, so the drawn `aria-disabled` is what keeps a second start from being sent.
  */
 
 const DETECTOR = 'src/components/features/management/game-detection/GameCacheDetector.tsx';
@@ -58,7 +59,7 @@ const dialog = (file, name) =>
       Button,
       formatBytes: String,
       formatCount: String,
-      getServiceDisplayName: String,
+      formatServiceLabel: String,
       detectionGameKey: () => null
     })
   );
@@ -71,11 +72,11 @@ const retryButtons = (markup) =>
     .map(([button]) => button)
     .filter((button) => button.includes('common.retry'));
 
-/** Whether the dialog's one Retry button is drawn disabled. */
+/** Whether the dialog's one Retry button is drawn refusing clicks (`aria-disabled`, as busy). */
 const retryDisabled = (markup) => {
   const buttons = retryButtons(markup);
   assert.equal(buttons.length, 1, `expected one Retry button in ${markup}`);
-  return /^<button\b[^>]*\sdisabled=""/.test(buttons[0]);
+  return /^<button\b[^>]*\saria-disabled="true"/.test(buttons[0]);
 };
 
 const game = {

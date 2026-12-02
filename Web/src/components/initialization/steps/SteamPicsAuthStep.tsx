@@ -51,6 +51,7 @@ export const SteamPicsAuthStep: React.FC<SteamPicsAuthStepProps> = ({ onComplete
   });
 
   const handleModeSelect = (mode: AuthMode) => {
+    if (saving) return;
     if (mode === 'anonymous' ? !canUseAnonymous : state.canAuthenticate === false) return;
     setSelectedMode(mode);
     setError(null);
@@ -168,12 +169,10 @@ export const SteamPicsAuthStep: React.FC<SteamPicsAuthStepProps> = ({ onComplete
             color="primary"
             onClick={handleContinueAnonymous}
             loading={saving}
-            disabled={!canUseAnonymous || saving}
+            disabled={!canUseAnonymous}
             fullWidth
           >
-            {saving
-              ? t('initialization.steamPicsAuth.saving')
-              : t('initialization.steamPicsAuth.continueAnonymous')}
+            {t('initialization.steamPicsAuth.continueAnonymous')}
           </Button>
         )}
       </div>

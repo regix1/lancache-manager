@@ -30,7 +30,8 @@ interface AuthContextType {
   authenticationSetupRequired: boolean;
   /** True when `Security__SignInMode` decides the mode, so the mode picker is read-only. */
   signInModeFromEnvironment: boolean;
-  oidcDisplayName: string;
+  /** Null when the server names no OIDC login, or names it with a blank name. */
+  oidcDisplayName: string | null;
   oidcPending: boolean;
   ownerOidcEnabled: boolean;
   /** False for a main administrator created by external sign-in who never set a local password. */

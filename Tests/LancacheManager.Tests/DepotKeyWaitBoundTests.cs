@@ -172,7 +172,7 @@ public sealed class DepotKeyWaitBoundTests
     // The account reset's session key, as the reset computes it on the test schema.
     private const string AccountResetKey = "hashtextextended(current_database() || ':' || current_schema() || ':account-reset', 0)";
 
-    private static async Task ExecuteAsync(NpgsqlConnection connection, string sql)
+    internal static async Task ExecuteAsync(NpgsqlConnection connection, string sql)
     {
         await using var command = connection.CreateCommand();
         command.CommandText = sql;

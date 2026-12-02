@@ -818,7 +818,7 @@ public sealed class GameImageFetchFollowUpPassTests
     /// test returns is a pass the next test gets refused by, which reads as a failure of whichever
     /// test happened to run second. Waiting on the tracker rather than on the lock itself is what
     /// makes this honest: a pass releases the lock and only then completes its tracked operation
-    /// (`GameImageFetchService.cs:185-186`), so an empty active list means the lock is already free.
+    /// (the background pass's `finally` in `GameImageFetchService.StartPassAsync`), so an empty active list means the lock is already free.
     /// Reaching into the semaphore instead would take a permit the finishing pass is about to give
     /// back.
     /// </remarks>
@@ -899,6 +899,8 @@ public sealed class GameImageFetchFollowUpPassTests
         public Task<OperationConflictResponse?> StartUnlessBusyAsync(
             OperationType type, ConflictScope scope, Func<Task<Guid?>> start, CancellationToken ct, OperationRequestKey requestKey)
             => Task.FromResult<OperationConflictResponse?>(ClearConflict());
+
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct) => section();
     }
 
     /// <summary>
@@ -933,6 +935,9 @@ public sealed class GameImageFetchFollowUpPassTests
         public Task<OperationConflictResponse?> StartUnlessBusyAsync(
             OperationType type, ConflictScope scope, Func<Task<Guid?>> start, CancellationToken ct, OperationRequestKey requestKey)
             => Task.FromResult<OperationConflictResponse?>(ClearConflict());
+
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct)
+            => queue.RunLockedAsync(section, ct);
     }
 
     /// <summary>

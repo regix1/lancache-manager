@@ -1,4 +1,5 @@
 using LancacheManager.Configuration;
+using LancacheManager.Infrastructure.Utilities;
 
 namespace LancacheManager.Core.Services;
 
@@ -18,12 +19,16 @@ public class DatasourceCapabilityService
     }
 
     /// <summary>
-    /// Capabilities for one datasource, computed from the sources on disk right now.
+    /// Capabilities for one datasource, computed from the sources on disk right now. A log mount that does not
+    /// answer the listing ends the call with the mount's 503, so no caller waits on it longer than one limit.
     /// </summary>
     public DatasourceCapabilities GetCapabilities(ResolvedDatasource datasource)
     {
-        datasource.RefreshLogSources();
-        var stems = datasource.LogSourceStems;
+        var stems = LogMount.Ask(() =>
+        {
+            datasource.RefreshLogSources();
+            return datasource.LogSourceStems;
+        }, datasource.LogPath);
         var hasMonolithic = stems.Contains(LogSourceLayout.MonolithicStem);
         var hasPerService = stems.Any(LogSourceLayout.IsPerServiceStem);
 
@@ -125,6 +130,14 @@ public class DatasourceCapabilityService
             .Where(ds => ds.Enabled)
             .Select(GetCapabilities)
             .ToList();
+    }
+
+    /// <summary>The enabled datasources' log folders, joined for a message; reads nothing on disk.</summary>
+    public string EnabledLogPaths()
+    {
+        return string.Join(", ", _datasourceService.GetDatasources()
+            .Where(ds => ds.Enabled)
+            .Select(ds => ds.LogPath));
     }
 
     /// <summary>

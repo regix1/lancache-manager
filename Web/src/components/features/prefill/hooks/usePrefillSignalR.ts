@@ -174,6 +174,9 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
   // Drops a session the server has ended, whether it said so or no longer lists it for this page.
   const endSession = useCallback(() => {
     setSession(null);
+    // Let go at once, so an event for the ended session that lands before the next draw is not
+    // matched to it.
+    sessionRef.current = null;
     setIsLoggedIn(false);
     clearAllPrefillStorage();
     onSessionEnd?.();
@@ -517,12 +520,25 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
       } else if (!sessionRef.current) {
         // No active session found and the page holds none: check for stale storage data from a
         // previous session. This happens when the server was stopped/restarted and cleared sessions.
-        // A held session the server still lists keeps its Activity Log.
         const hasStaleData =
           sessionStore.getItem(STORAGE_KEYS.PREFILL_SESSION_ID) ||
           sessionStore.getItem('prefill_activity_log');
         if (hasStaleData) {
           clearAllPrefillStorage();
+        }
+      } else {
+        // The held session ended in an error or was terminated while the socket was down, so the
+        // push saying so never came: the page shows it with its listed status and keeps its
+        // Activity Log.
+        const heldSession = existingSessions.find((s) => s.id === sessionRef.current?.id);
+        if (heldSession) {
+          // A session that is not Active runs nothing, so a run still shown as running ended with
+          // it; the runs the session lists merge in when it is set
+          runsRef.current = runsRef.current.filter((run: PrefillRun) => !isPrefillRunActive(run));
+          setRuns(runsRef.current);
+          setSession(heldSession);
+          sessionRef.current = heldSession;
+          setIsLoggedIn(heldSession.authState === 'Authenticated');
         }
       }
     } catch (err) {
@@ -608,7 +624,9 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
           return;
         }
         const session = created.session;
+        // Held at once, so an event for it that lands before the next draw is matched to it.
         setSession(session);
+        sessionRef.current = session;
         setTimeRemaining(
           Math.max(0, Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000))
         );

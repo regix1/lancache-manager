@@ -286,9 +286,6 @@ public class PersistentLoginFailFastTests
         public Task ProvideCredentialAsync(CredentialChallenge challenge, string credential, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public Task<CredentialChallenge?> GetAutoLoginChallengeAsync(string sessionId, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
         public Task<bool> ProvideAutoLoginAsync(string sessionId, string username, string refreshToken, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
@@ -316,9 +313,6 @@ public class PersistentLoginFailFastTests
             => throw new NotSupportedException();
 
         public Task<ClearCacheResult> ClearCacheAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<ClearCacheResult> GetCacheInfoAsync(CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
         public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)

@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using DnsClient;
 using Docker.DotNet;
@@ -624,13 +623,7 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
     {
         try
         {
-            return NetworkInterface.GetAllNetworkInterfaces()
-                .Where(n => n.OperationalStatus == OperationalStatus.Up)
-                .Where(n => n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
-                .SelectMany(n => n.GetIPProperties()?.GatewayAddresses ?? Enumerable.Empty<GatewayIPAddressInformation>())
-                .Select(g => g?.Address)
-                .FirstOrDefault(a => a != null && a.AddressFamily == AddressFamily.InterNetwork)
-                ?.ToString();
+            return ClientHostnameService.ReadLocalGatewayIps().FirstOrDefault();
         }
         catch
         {

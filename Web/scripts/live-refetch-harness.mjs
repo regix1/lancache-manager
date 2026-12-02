@@ -266,6 +266,75 @@ export const dashboardBatch = (groups = []) => ({
   cacheSnapshot: null
 });
 
+// A version 2 live speed answer and its parts: one Counter-Strike 2 download from one client, each
+// part taking `overrides` for the fields a test changes.
+const FIRST_SEEN = '2026-09-30T12:00:00.000Z';
+const LAST_SEEN = '2026-09-30T12:00:05.000Z';
+export const ACTIVE_UNTIL = '2026-09-30T12:00:20.000Z';
+const MEASURED_UNTIL = '2026-09-30T12:00:07.000Z';
+
+export const source = (overrides = {}) => ({
+  datasources: ['primary'],
+  depotIds: [731],
+  firstSeenUtc: FIRST_SEEN,
+  lastSeenUtc: LAST_SEEN,
+  activeUntilUtc: ACTIVE_UNTIL,
+  measuredUntilUtc: MEASURED_UNTIL,
+  bytesPerSecond: 100,
+  totalBytes: 200,
+  requestCount: 2,
+  cacheHitBytes: 150,
+  cacheMissBytes: 50,
+  ...overrides
+});
+
+export const game = (overrides = {}) => ({
+  key: 'steam|10.0.0.1|app:730',
+  depotId: 731,
+  gameName: 'Counter-Strike 2',
+  steamAppId: 730,
+  service: 'steam',
+  clientIp: '10.0.0.1',
+  bytesPerSecond: 100,
+  totalBytes: 200,
+  requestCount: 2,
+  cacheHitBytes: 150,
+  cacheMissBytes: 50,
+  cacheHitPercent: 75,
+  isEvicted: false,
+  firstSeenUtc: FIRST_SEEN,
+  lastSeenUtc: LAST_SEEN,
+  activeUntilUtc: ACTIVE_UNTIL,
+  sources: [source()],
+  ...overrides
+});
+
+export const client = (overrides = {}) => ({
+  clientIp: '10.0.0.1',
+  bytesPerSecond: 100,
+  totalBytes: 200,
+  activeGames: 1,
+  cacheHitBytes: 150,
+  cacheMissBytes: 50,
+  activeUntilUtc: ACTIVE_UNTIL,
+  ...overrides
+});
+
+export const snapshot = (overrides = {}) => ({
+  version: 2,
+  streamId: 'manager-a',
+  revision: 1,
+  timestampUtc: LAST_SEEN,
+  isAvailable: true,
+  totalBytesPerSecond: 100,
+  gameSpeeds: [game()],
+  clientSpeeds: [client()],
+  windowSeconds: 2,
+  entriesInWindow: 2,
+  hasActiveDownloads: true,
+  ...overrides
+});
+
 /** An empty Downloads page answer for the request at `url`. */
 export const emptyRows = (url) => ({
   items: [],

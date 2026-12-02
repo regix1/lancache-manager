@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React from 'react';
+import { hookStore } from './component-hooks.mjs';
 import { withStubs } from './component-tree.mjs';
 import { compileTree, make } from './transpile-module.mjs';
 
@@ -43,49 +44,12 @@ const textOf = (node) => {
 
 /** The line drawn beside the Endpoint Access label once the card loaded `security`. */
 const endpointAccessSource = async (security) => {
-  const slots = [];
-  const effects = [];
-  let cursor = 0;
-  let firstDraw = true;
-  const hooks = {
-    useState: (initial) => {
-      const index = cursor++;
-      const slot = (slots[index] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => {
-      const index = cursor++;
-      return (slots[index] ??= { current: initial });
-    },
-    useMemo: (build) => {
-      const index = cursor++;
-      return (slots[index] ??= { value: build() }).value;
-    },
-    useCallback: (callback) => {
-      const index = cursor++;
-      return (slots[index] ??= { value: callback }).value;
-    },
-    useEffect: (effect) => {
-      cursor++;
-      if (firstDraw) effects.push(effect);
-    },
-    useLayoutEffect: (effect) => {
-      cursor++;
-      if (firstDraw) effects.push(effect);
-    }
-  };
+  const store = hookStore();
   const Card = make(COMPONENT, 'GrafanaEndpoints', {
     ...withStubs(COMPONENT, {}),
     METRICS_SOURCE_KEYS,
-    React: { ...React, ...hooks },
-    ...hooks,
+    React: { ...React, ...store.hooks },
+    ...store.hooks,
     useTranslation: () => ({ t: translate }),
     useAuth: () => ({ isAdmin: true }),
     useErrorHandler: () => ({ notifyError: () => undefined }),
@@ -111,14 +75,11 @@ const endpointAccessSource = async (security) => {
     json: async () => (String(url).includes('game-limit') ? { gameLimit: 50 } : { interval: 15 })
   });
   try {
-    cursor = 0;
-    Card({});
-    firstDraw = false;
-    effects.forEach((effect) => effect());
+    const firstDraw = store.draw(() => Card({}));
+    void firstDraw;
     await settle();
     await settle();
-    cursor = 0;
-    const tree = Card({});
+    const tree = store.draw(() => Card({}));
 
     const label = translate('management.grafana.accessMode');
     const found = [];

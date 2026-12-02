@@ -34,14 +34,8 @@ const evaluate = (expression, bindings) => bindLifted(`() => (${expression})`, b
 test('every Clients pane draws its Save dark in mock mode', () => {
   const panes = [
     [HOSTNAMES, { hostnamesChanged: true, saveFailure: null }],
-    [
-      `${SECTIONS}/ClientPane.tsx`,
-      { dirty: true, failure: null, reviewNeeded: false, duplicate: null }
-    ],
-    [
-      `${SECTIONS}/PrefillTrafficPane.tsx`,
-      { dirty: true, failure: null, reviewNeeded: false, duplicate: null }
-    ]
+    [`${SECTIONS}/ClientPane.tsx`, { dirty: true, failure: null, reviewNeeded: false }],
+    [`${SECTIONS}/PrefillTrafficPane.tsx`, { dirty: true, failure: null, reviewNeeded: false }]
   ];
   for (const [path, shown] of panes) {
     assert.equal(

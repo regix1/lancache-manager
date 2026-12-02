@@ -95,15 +95,6 @@ export interface ScheduledPrefillServiceConfigDto {
   schedules: ScheduledPrefillSchedule[];
 }
 
-/** The single schedule shape returned by servers that predate named schedules. */
-export interface LegacyScheduledPrefillServiceConfig extends Omit<
-  ScheduledPrefillSchedule,
-  'id' | 'name'
-> {
-  serviceId: ScheduledPrefillServiceId;
-  persistenceMode?: ScheduledPrefillPersistenceMode | null;
-}
-
 /** One row of the per-service schedule summary from `GET .../scheduledPrefill/schedule`. */
 export interface ScheduledPrefillServiceScheduleDto {
   serviceId: ScheduledPrefillServiceId;
@@ -122,17 +113,6 @@ export interface ScheduledPrefillServiceScheduleDto {
   nextRunUtc: string | null;
 }
 
-export interface LegacyScheduledPrefillConfigDto {
-  version: number;
-  maxServiceRuntime: string;
-  stallTimeout: string;
-  persistenceMode: ScheduledPrefillPersistenceMode;
-  steam: LegacyScheduledPrefillServiceConfig;
-  epic: LegacyScheduledPrefillServiceConfig;
-  xbox: LegacyScheduledPrefillServiceConfig;
-  battleNet: LegacyScheduledPrefillServiceConfig;
-  riot: LegacyScheduledPrefillServiceConfig;
-}
 export interface ScheduledPrefillConfigDto {
   version: number;
   maxServiceRuntime: string;

@@ -533,6 +533,7 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
         DefaultGuestSharpCorners = true,
         DefaultGuestDisableTooltips = true,
         DefaultGuestShowDatasourceLabels = false,
+        DefaultGuestShowClientNicknames = true,
         AllowedTimeFormats = new() { "local-12h" },
         // Set for the same reason as EvictionNotificationsMigrated below: this fixture is compared
         // section by section after a reload, and a marker left at false would let the one-time UTC
@@ -541,11 +542,17 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
         // Same reason: left false, the one-time copy of the Steam thread limit would overwrite the
         // Battle.net and Riot limits below between the two loads.
         GuestThreadLimitsSeeded = true,
+        // Same reason: left false, the one-time removal of prefill rules would turn off the
+        // SeparatePrefillTraffic value above between the two loads.
+        PrefillRulesMigrated = true,
         GuestPrefillEnabledByDefault = true,
         GuestPrefillDurationHours = 1,
         AdminPersistentLoginValidityDays = 222,
         DefaultPrefillOperatingSystems = new() { "windows" },
         DefaultPrefillMaxConcurrency = "distinct-conc",
+        // The only stored mode besides the "full" default: the load reads any other value as "full".
+        DefaultPrefillMode = "incremental",
+        CacheGeneration = "0123456789abcdef0123456789abcdef",
         DefaultGuestMaxThreadCount = 6,
         EpicGuestPrefillEnabledByDefault = true,
         EpicGuestPrefillDurationHours = 1,

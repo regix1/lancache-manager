@@ -9,6 +9,8 @@ import { useState, useCallback } from 'react';
  * - hasInitiallyLoaded: Whether the component has completed its first load
  * - setLoading: Function to update the loading state
  * - markLoaded: Function to mark initial load complete and clear loading state
+ * - clearLoaded: Function to forget the completed load, for rows thrown away so the next read
+ *   starts from nothing
  */
 export const useManagerLoading = (initialLoading = false) => {
   const [isLoading, setIsLoading] = useState(initialLoading);
@@ -41,6 +43,10 @@ export const useManagerLoading = (initialLoading = false) => {
     setIsRefreshing(false);
   }, []);
 
+  const clearLoaded = useCallback(() => {
+    setHasInitiallyLoaded(false);
+  }, []);
+
   return {
     isLoading,
     isRefreshing,
@@ -48,6 +54,7 @@ export const useManagerLoading = (initialLoading = false) => {
     setLoading,
     beginLoad,
     markLoaded,
-    markFailed
+    markFailed,
+    clearLoaded
   };
 };

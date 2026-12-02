@@ -4,16 +4,9 @@ import { useTranslation } from 'react-i18next';
 import type { RetroRowData } from './RetroView.types';
 import { formatBytes, formatPercent, formatSpeed } from '@utils/formatters';
 import { ClientIpDisplay } from '@components/ui/ClientIpDisplay';
-import { getServiceDisplayName } from '@utils/serviceDisplayName';
-import { SteamIcon } from '@components/ui/SteamIcon';
-import { WsusIcon } from '@components/ui/WsusIcon';
-import { RiotIcon } from '@components/ui/RiotIcon';
-import { EpicIcon } from '@components/ui/EpicIcon';
-import { EAIcon } from '@components/ui/EAIcon';
-import { BlizzardIcon } from '@components/ui/BlizzardIcon';
-import { XboxIcon } from '@components/ui/XboxIcon';
-import { UnknownServiceIcon } from '@components/ui/UnknownServiceIcon';
+import { formatDownloadTitle, formatServiceLabel } from '@utils/serviceDisplayName';
 import { GameImage } from '@components/common/GameImage';
+import { ServiceIcon } from '@components/common/ServiceIcon';
 import BadgesRow from './BadgesRow';
 import DownloadBadges from './DownloadBadges';
 import { efficiencyTier, type EfficiencyTier } from '@utils/efficiencyTier';
@@ -21,38 +14,6 @@ import { cacheHitPercent } from './downloadGrouping';
 import { GAUGE_DIAL_SIZE } from './retroColumnSizing';
 import { useFitTextSize } from '@hooks/useFitTextSize';
 import { getGameDisplayName } from './liveDownloadPreviews';
-
-const getServiceIcon = (service: string, size = 24) => {
-  const serviceLower = service.toLowerCase();
-
-  switch (serviceLower) {
-    case 'steam':
-      return <SteamIcon size={size} className="opacity-80 text-[var(--theme-steam)]" />;
-    case 'wsus':
-    case 'windows':
-      return <WsusIcon size={size} className="opacity-80 text-[var(--theme-wsus)]" />;
-    case 'riot':
-    case 'riotgames':
-      return <RiotIcon size={size} className="opacity-80 text-[var(--theme-riot)]" />;
-    case 'epic':
-    case 'epicgames':
-      return <EpicIcon size={size} className="opacity-80 text-[var(--theme-epic)]" />;
-    case 'origin':
-    case 'ea':
-      return <EAIcon size={size} className="opacity-80 text-[var(--theme-origin)]" />;
-    case 'blizzard':
-    case 'battle.net':
-    case 'battlenet':
-      return <BlizzardIcon size={size} className="opacity-80 text-[var(--theme-blizzard)]" />;
-    case 'xbox':
-    case 'xboxlive':
-      return <XboxIcon size={size} className="opacity-80 text-[var(--theme-xbox)]" />;
-    default:
-      return (
-        <UnknownServiceIcon size={size} className="opacity-80 text-[var(--theme-text-secondary)]" />
-      );
-  }
-};
 
 // Circular efficiency gauge - the retro instrument readout for hit rate.
 // Colors come from the tier class so the SVG carries no inline styling.
@@ -214,13 +175,23 @@ const RetroRow: React.FC<RetroRowProps> = memo(
         ? t('downloads.tab.groups.steamApp', { appId: data.steamAppId })
         : data.service.toLowerCase() === 'steam' && !data.hasRealGameName
           ? t('downloads.tab.groups.unknownOther')
-          : getGameDisplayName(data.gameName, data.service, getServiceDisplayName(data.service));
+          : formatDownloadTitle(
+              getGameDisplayName(data.gameName, data.service, formatServiceLabel(data.service)),
+              data.service
+            );
     const imageTitle =
       data.steamAppId && !data.hasRealGameName
         ? t('downloads.tab.groups.steamApp', { appId: data.steamAppId })
         : data.service.toLowerCase() === 'steam' && !data.hasRealGameName
           ? t('downloads.tab.groups.unknownOther')
-          : getGameDisplayName(data.gameName, data.service, t('downloads.tab.retro.gameFallback'));
+          : formatDownloadTitle(
+              getGameDisplayName(
+                data.gameName,
+                data.service,
+                t('downloads.tab.retro.gameFallback')
+              ),
+              data.service
+            );
     const titleFit = useFitTextSize(title);
     const rowClasses = `${ROW_ACCENT_CLASS[tier]}${rowIndex % 2 === 1 ? ' retro-row-alt' : ''}${
       data.isEvicted ? ' retro-row-evicted' : ''
@@ -270,7 +241,7 @@ const RetroRow: React.FC<RetroRowProps> = memo(
                   ) : (
                     /* Service icon placeholder */
                     <div className="retro-banner-placeholder">
-                      {getServiceIcon(data.service, 28)}
+                      <ServiceIcon service={data.service} size={28} />
                     </div>
                   )}
                 </div>
@@ -303,7 +274,9 @@ const RetroRow: React.FC<RetroRowProps> = memo(
               {showDatasourceColumn && (
                 <div className="px-2 min-w-0 overflow-hidden text-center" data-cell>
                   <span className="themed-badge status-badge-neutral inline-block truncate max-w-full">
-                    {data.datasource || t('downloads.tab.retro.notAvailable')}
+                    {data.datasource === ''
+                      ? t('downloads.tab.retro.notAvailable')
+                      : data.datasource}
                   </span>
                 </div>
               )}
@@ -400,7 +373,7 @@ const RetroRow: React.FC<RetroRowProps> = memo(
                     />
                   ) : (
                     <div className="retro-banner-placeholder flex-shrink-0">
-                      {getServiceIcon(data.service, 28)}
+                      <ServiceIcon service={data.service} size={28} />
                     </div>
                   ))}
                 <div className="flex-1 min-w-0 overflow-hidden">

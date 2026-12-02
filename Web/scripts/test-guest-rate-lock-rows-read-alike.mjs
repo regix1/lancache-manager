@@ -5,6 +5,7 @@ import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import { compileToUrl, compileTree, moduleUrl } from './transpile-module.mjs';
+import { USERS, sessionRow } from './users-page.mjs';
 
 /**
  * Guest access sets whether every guest may change its refresh rate, and a guest session's pane sets
@@ -18,7 +19,6 @@ import { compileToUrl, compileTree, moduleUrl } from './transpile-module.mjs';
  * `test-session-preference-rows-save-and-refresh-lock.mjs`.
  */
 
-const USERS = 'src/components/features/user/UserTab.tsx';
 const LOCALES = ['en', 'zh'];
 /** Words that name the refresh rate on a row label, per language. */
 const RATE_WORDS = { en: /refresh rate/i, zh: /刷新率/ };
@@ -79,22 +79,6 @@ const ADMIN = {
   refreshAuth: async () => undefined
 };
 
-/** A session row as the sessions list sends it. */
-const sessionRow = (changes) => ({
-  accountDeleted: false,
-  ipAddress: '192.168.1.20',
-  userAgent: null,
-  createdAt: '2026-11-15T08:00:00Z',
-  lastSeenAt: '2026-11-15T09:00:00Z',
-  expiresAt: '2026-11-15T20:00:00Z',
-  isExpired: false,
-  isRevoked: false,
-  isCurrentSession: false,
-  isSharedSession: false,
-  signedOut: false,
-  ...Object.fromEntries(PREFILL_SERVICES.map((service) => [service.sessionEnabledField, false])),
-  ...changes
-});
 const SESSIONS = [
   sessionRow({
     id: 'session-admin',

@@ -26,7 +26,7 @@ namespace LancacheManager.Tests;
 /// and its session are left as they were.
 /// Its own preference save still goes through.
 /// </summary>
-// The host boots the app on the suite's shared database and shared session (SessionService.cs:45).
+// The host boots the app on the suite's shared database and shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class UserRoleRefusalTests
 {

@@ -65,8 +65,11 @@ public sealed partial class PrefillContainerOrchestrationTests
             requestServices.AddOptions();
             requestServices.AddScoped(_ =>
             {
-                if (Interlocked.Increment(ref resolutions) > 1)
-                    scopedWork.Wait();
+                if (Interlocked.Increment(ref resolutions) > 1
+                    && !scopedWork.Wait(TimeSpan.FromSeconds(30)))
+                {
+                    throw new TimeoutException("the request waited for work its own scope does before it answered");
+                }
                 return sessions;
             });
             requestServices.AddSingleton(new AccessService(

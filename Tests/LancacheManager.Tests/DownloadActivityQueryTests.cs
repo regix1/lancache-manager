@@ -21,7 +21,7 @@ public sealed class DownloadActivityQueryTests
         var current = CurrentSnapshot();
         var reads = 0;
         var service = (DashboardBatchService)RuntimeHelpers.GetUninitializedObject(typeof(DashboardBatchService));
-        SetField(service, "_dbContextFactory", new TestContexts(options));
+        SetField(service, "_dbContextFactory", new TestDbContextFactory(options));
         SetField(service, "_readActivity", new Func<DownloadSpeedSnapshot>(() =>
         {
             reads++;
@@ -176,15 +176,6 @@ public sealed class DownloadActivityQueryTests
         target.GetType()
             .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!
             .SetValue(target, value);
-
-    private sealed class TestContexts(DbContextOptions<AppDbContext> options)
-        : IDbContextFactory<AppDbContext>
-    {
-        public AppDbContext CreateDbContext() => new(options);
-
-        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult(new AppDbContext(options));
-    }
 
     private class StateProxy : DispatchProxy
     {

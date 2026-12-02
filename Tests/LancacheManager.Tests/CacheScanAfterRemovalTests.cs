@@ -14,10 +14,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// The dashboard Cache Size card shows the saved Cache Size scan. A removal keeps that scan, and marks
-/// it outdated until the next scan only when it deleted some cache files or cannot tell (the startup
-/// full repair); a removal or clear that deleted nothing, also when the full cache scan finishes it,
-/// keeps the figure unmarked. The mark is saved with the scan, so an app started again still shows it.
+/// The dashboard Cache Size card shows the saved Cache Size scan. A removal keeps that scan and marks
+/// it outdated until the next scan, whatever its count of deleted files says, also when the full cache
+/// scan finishes it. The mark is saved with the scan, so an app started again still shows it.
 /// Only a finished Clear All Cache, which empties the cache, deletes the scan. A started app's card is read through a fresh
 /// cache service over the saved scan file, the way the dashboard reads it after a restart.
 /// </summary>
@@ -57,7 +56,7 @@ public sealed class CacheScanAfterRemovalTests
     }
 
     [Fact]
-    public async Task TheFullScanFinishingARemovalThatDeletedNothingLeavesTheScanUnmarkedAsync()
+    public async Task TheFullScanFinishingARemovalThatDeletedNothingLeavesTheScanOutdatedAsync()
     {
         var root = NewRoot("reconcile");
         await using var harness = await RemovalRepairHarness.CreateProducerAsync(root, OperationType.ServiceRemoval);
@@ -125,11 +124,11 @@ public sealed class CacheScanAfterRemovalTests
             .GetMethod("FinalizeEvictionScanAttemptAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(reconciliation, [removal, scanId, false, CancellationToken.None, true])!;
 
-        // The removal's record holds no deleted file, so the card keeps the figure unmarked.
+        // The removal's record holds no deleted file; a count decides nothing, so the card shows the figure outdated.
         var after = await harness.Manager.GetCacheInfoAsync();
-        Assert.True(after.HasCacheScan && !after.ScanStale,
+        Assert.True(after.HasCacheScan && after.ScanStale,
             $"after the full scan that finished a service removal that deleted no file the card showed scan "
-            + $"{after.HasCacheScan}, outdated {after.ScanStale}, instead of the last scan's figure unmarked");
+            + $"{after.HasCacheScan}, outdated {after.ScanStale}, instead of the last scan's figure outdated");
     }
 
     [Fact]
@@ -210,14 +209,9 @@ public sealed class CacheScanAfterRemovalTests
             }
 
             var after = await ReadCardAfterRestartAsync(saved);
-            if (kind == ClearRepair.DatasourceClear)
-            {
-                // The cleared datasource's cache folder holds no file, so the clear deleted nothing.
-                if (!after.HasCacheScan || after.ScanStale)
-                    wrong.Add($"{kind}: after a clear repair that deleted no file the card showed scan {after.HasCacheScan}, "
-                        + $"outdated {after.ScanStale}, instead of the last scan's figure unmarked");
-            }
-            else if (!after.HasCacheScan || !after.ScanStale)
+            // The cleared datasource's cache folder holds no file, so that clear deleted nothing; a count decides
+            // nothing, so it is marked as every other clear repair is.
+            if (!after.HasCacheScan || !after.ScanStale)
                 wrong.Add($"{kind}: after the repair the card showed scan {after.HasCacheScan}, outdated {after.ScanStale}, "
                     + "instead of the last scan's figure marked outdated");
         }

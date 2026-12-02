@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { GameDetectionSummary, ServiceStat } from '@/types';
 import { isActiveGame } from '@utils/gameDetection';
 import type { ChartData, GameSliceExtra, TabId } from './types';
+import { MAX_GAME_SLICES } from './constants';
 import { useGameColors } from './useGameColors';
 import { useServiceColors } from './useServiceColors';
 
@@ -65,8 +66,6 @@ function applyMinimumSlice(values: number[], minPercent: number): number[] {
 
   return adjusted;
 }
-
-const MAX_GAME_SLICES = 20;
 
 export function useChartData(
   serviceStats: ServiceStat[],
@@ -193,9 +192,8 @@ export function useChartData(
         const originalData = [totalHits, totalMisses];
         const data = applyMinimumSlice(originalData, MIN_SLICE_DEGREES / 360);
 
-        // This tab renders CompareLineChart, not a doughnut, so the dataset below exists for its
-        // totals and its empty check. The hit and miss colors that reach the screen are resolved
-        // in CompareLineChart; the ones here paint nothing.
+        // This tab draws one hit bar per service, not a doughnut, so the dataset below exists for
+        // its empty check. The colors here paint nothing.
         return {
           labels: [
             t('dashboard.serviceAnalytics.compare.cacheHits'),

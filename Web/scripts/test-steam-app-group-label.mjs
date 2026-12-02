@@ -42,7 +42,8 @@ const groupFor = (locale, row) =>
   bindLifted(liftHookCallback(DOWNLOADS_TAB, 'useCallback', 'downloads.tab.groups.steamApp'), {
     t: translator(locale),
     getGameDisplayName,
-    getServiceDisplayName: (service) => service,
+    formatDownloadTitle: (title) => title,
+    formatServiceLabel: (service) => service,
     getServiceFilterKey: (service) => service
   })(row, []);
 
@@ -118,7 +119,8 @@ const retroTitle = (sourceFile, label, matches) => (locale, row) =>
       data: row,
       t: translator(locale),
       getGameDisplayName,
-      getServiceDisplayName: (service) => service
+      formatDownloadTitle: (title) => title,
+      formatServiceLabel: (service) => service
     }
   )();
 

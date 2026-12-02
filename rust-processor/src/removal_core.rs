@@ -105,6 +105,58 @@ pub struct CacheRemovalOutcome {
     pub undeleted_files: usize,
 }
 
+/// Paths deleted between two reads of the late holders.
+pub const LATE_HOLDER_BATCH_PATHS: usize = 1024;
+
+/// The URLs of `datasource`'s log rows imported after `after_id` that belong to a download: each was
+/// requested by a download the remover did not see when it read its keep set, so its file is that
+/// download's too. Reads only the rows past `after_id`, by the primary key.
+pub async fn late_holder_urls(
+    pool: &sqlx::PgPool,
+    datasource: &str,
+    after_id: i64,
+) -> Result<HashSet<String>> {
+    let urls: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT \"Url\" FROM \"LogEntries\"
+         WHERE \"Id\" > $1
+           AND LOWER(\"Datasource\") = LOWER($2)
+           AND \"DownloadId\" IS NOT NULL
+           AND \"Url\" IS NOT NULL",
+    )
+    .persistent(false)
+    .bind(after_id)
+    .bind(datasource)
+    .fetch_all(pool)
+    .await?;
+    Ok(urls.into_iter().collect())
+}
+
+/// The log row id the keep set is read against: the host's cut when it passed one, so the remover
+/// and the host's log step keep the same late downloads, else the newest row now.
+pub async fn keep_set_boundary(pool: &sqlx::PgPool, newest_log_entry_id: Option<i64>) -> Result<i64> {
+    match newest_log_entry_id {
+        Some(id) => Ok(id),
+        None => Ok(sqlx::query_scalar::<_, Option<i64>>("SELECT MAX(\"Id\") FROM \"LogEntries\"")
+            .fetch_one(pool)
+            .await?
+            .unwrap_or(0)),
+    }
+}
+
+/// [`late_holder_urls`] for the synchronous sweep, which runs on a worker of the bin's multi-thread
+/// runtime (`#[tokio::main]`).
+pub fn late_holder_reader<'a>(
+    pool: &'a sqlx::PgPool,
+    datasource: &'a str,
+    after_id: i64,
+) -> impl Fn() -> Result<HashSet<String>> + 'a {
+    move || {
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(late_holder_urls(pool, datasource, after_id))
+        })
+    }
+}
+
 /// Where the collection walk reports its own progress, and under which stage key. A removal
 /// passes None, so its event volume is unchanged; a count run passes Some, because the walk
 /// IS the whole run and takes minutes on an entity with many logged URLs.
@@ -174,15 +226,18 @@ pub fn report_sweep_progress(
 /// The forward walk above is joined by [`key_header_residue`], which recovers the slices it
 /// cannot reach, unless [`every_slice_claimed`] proves there are none; the count and the delete loop
 /// run this same collection, so both see the whole object and agree.
-pub fn collect_cache_paths(
+///
+/// Each path carries the URL it belongs to, so a removal can keep the files of a URL that gained a
+/// holder while it ran.
+pub fn collect_cache_paths<'a>(
     cache_dir: &Path,
-    url_data: &HashMap<String, (String, i64)>,
+    url_data: &'a HashMap<String, (String, i64)>,
     scheme: cache_utils::CacheKeyScheme,
     slice_sizes: &[u64],
     reach: SliceReach,
     progress: Option<&CollectionProgress<'_>>,
     on_sweep_folder: &(dyn Fn(&str, usize) + Sync),
-) -> Result<Vec<(PathBuf, Option<String>)>> {
+) -> Result<Vec<(PathBuf, Option<String>, &'a str)>> {
     use rayon::prelude::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -195,7 +250,7 @@ pub fn collect_cache_paths(
     let urls_walked = AtomicUsize::new(0);
     let last_reported_percent = AtomicUsize::new(0);
 
-    let walked: Vec<(PathBuf, Option<String>)> = url_data
+    let mut walked: Vec<(PathBuf, Option<String>, &str)> = url_data
         .par_iter()
         .map(|(url, (service, _total_bytes))| {
             let paths = cache_utils::existing_keyed_paths_for_url_with_scheme(
@@ -204,7 +259,13 @@ pub fn collect_cache_paths(
                 service,
                 url,
                 slice_sizes,
-            );
+            )
+            .map(|paths| {
+                paths
+                    .into_iter()
+                    .map(|(path, key)| (path, key, url.as_str()))
+                    .collect::<Vec<_>>()
+            });
 
             if let Some(progress) = progress {
                 let walked = urls_walked.fetch_add(1, Ordering::Relaxed) + 1;
@@ -237,6 +298,7 @@ pub fn collect_cache_paths(
         .into_iter()
         .flatten()
         .collect();
+    walked.sort_unstable_by(|a, b| a.2.cmp(b.2));
 
     let SliceReach::SweepKeyHeaders { stage_key } = reach else {
         return Ok(walked);
@@ -244,14 +306,22 @@ pub fn collect_cache_paths(
 
     let claimed: HashSet<u128> = walked
         .iter()
-        .filter_map(|(path, _)| {
+        .filter_map(|(path, _, _)| {
             path.file_name()
                 .and_then(|name| name.to_str())
                 .and_then(cache_utils::parse_cache_file_digest)
         })
         .collect();
 
-    let bases = object_key_bases(url_data.iter().map(|(url, (service, _))| (service, url)));
+    // Each object key base back to its URL, so a slice the sweep finds keeps the URL it belongs to.
+    let base_urls: HashMap<u128, &str> = url_data
+        .iter()
+        .filter_map(|(url, (service, _))| {
+            cache_utils::object_key_base(service, url)
+                .map(|base| (cache_utils::calculate_md5_digest(&base), url.as_str()))
+        })
+        .collect();
+    let bases: HashSet<u128> = base_urls.keys().copied().collect();
 
     if every_slice_claimed(
         cache_dir,
@@ -269,12 +339,16 @@ pub fn collect_cache_paths(
         })?
         .into_iter()
         .map(|(digest, key)| {
+            // The sweep returns only slices whose key base is one of `bases`.
+            let url = base_urls[&cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(&key))];
             (
                 cache_utils::cache_path_for_digest(cache_dir, digest),
                 Some(key),
+                url,
             )
         }),
     );
+    paths.sort_unstable_by(|a, b| a.2.cmp(b.2));
     Ok(paths)
 }
 
@@ -456,7 +530,7 @@ pub fn count_cache_files(
         &|stage_key, folders| report_sweep_progress(progress, stage_key, folders),
     )?;
     let cache_files_found = paths.len();
-    let bytes_found = cache_utils::total_size_from_filesystem(paths.iter().map(|(path, _)| path));
+    let bytes_found = cache_utils::total_size_from_filesystem(paths.iter().map(|(path, _, _)| path));
 
     fs::write(
         output_json,
@@ -478,6 +552,10 @@ pub fn count_cache_files(
 /// rayon-delete with a symlink/escape guard, atomic counters, cooperative cancel,
 /// and a permission-error tally. The only parameterized difference is `cadence`,
 /// which selects between the two pre-existing emit frequencies.
+///
+/// A remover that keeps the files other downloads hold passes `late_holders`: before each batch of
+/// paths it returns the URLs a download logged since the remover read its keep set requested, and
+/// those URLs' files are kept.
 #[allow(clippy::too_many_arguments)]
 pub fn remove_cache_files(
     cache_dir: &Path,
@@ -489,6 +567,7 @@ pub fn remove_cache_files(
     scheme: cache_utils::CacheKeyScheme,
     slice_sizes: &[u64],
     reach: SliceReach,
+    late_holders: Option<&dyn Fn() -> Result<HashSet<String>>>,
 ) -> Result<CacheRemovalOutcome> {
     use rayon::prelude::*;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -534,7 +613,8 @@ pub fn remove_cache_files(
     let last_reported_percent = AtomicUsize::new(0);
 
     // Parallel deletion with progress reporting
-    paths_to_check.par_iter().for_each(|(path, expected_key)| {
+    let delete_one = |(path, expected_key, url): &(PathBuf, Option<String>, &str),
+                      kept_urls: &HashSet<String>| {
         // Cooperative cancellation: skip remaining files if cancel was requested.
         // Already-deleted files stay deleted — consistent partial state that C# reconciles.
         if cancel::is_canceled() {
@@ -543,7 +623,8 @@ pub fn remove_cache_files(
 
         let checked = paths_checked.fetch_add(1, Ordering::Relaxed) + 1;
 
-        let present = match cache_utils::cache_file_presence(cache_dir, path) {
+        // A URL a download logged since the keep set was read requested keeps its file.
+        let present = !kept_urls.contains(*url) && match cache_utils::cache_file_presence(cache_dir, path) {
             Ok(present) => present,
             Err(e) => {
                 // Behind a folder the app cannot search, or under a linked cache folder whose disk is
@@ -693,7 +774,21 @@ pub fn remove_cache_files(
                 );
             }
         }
-    });
+    };
+
+    // The keep set was read before this sweep, which can run for minutes, so it is read again before
+    // each batch: a download logged meanwhile that requested a URL keeps that URL's files. A holder
+    // whose lines the import has not read yet is still missed.
+    let mut kept_urls: HashSet<String> = HashSet::new();
+    for batch in paths_to_check.chunks(LATE_HOLDER_BATCH_PATHS) {
+        if cancel::is_canceled() {
+            break;
+        }
+        if let Some(late_holders) = late_holders {
+            kept_urls = late_holders()?;
+        }
+        batch.par_iter().for_each(|entry| delete_one(entry, &kept_urls));
+    }
 
     let final_deleted = deleted_files.load(Ordering::Relaxed);
     let final_bytes = bytes_freed.load(Ordering::Relaxed);
@@ -872,6 +967,7 @@ pub fn run_url_removal_steps(
     cadence: ProgressCadence,
     slice_sizes: &[u64],
     reach: SliceReach,
+    late_holders: Option<&dyn Fn() -> Result<HashSet<String>>>,
     write_failure_report: &dyn Fn(&RemovalTail) -> Result<()>,
 ) -> Result<Option<RemovalTail>> {
     // Step 1: Remove cache files
@@ -897,6 +993,7 @@ pub fn run_url_removal_steps(
         cache_utils::active_key_scheme(),
         slice_sizes,
         reach,
+        late_holders,
     )?;
 
     // If cancellation arrived during cache removal, do directory cleanup and exit 0.
@@ -946,8 +1043,17 @@ pub fn run_url_removal_steps(
         anyhow::bail!("{}", error_msg);
     }
 
-    // Named only once both gates pass, so a failed run's report leaves the log lines in place.
-    tail.purge_urls = url_data.keys().cloned().collect();
+    // Named only once both gates pass, so a failed run's report leaves the log lines in place. A URL a
+    // download logged during the sweep requested keeps its lines for that download.
+    let kept_urls = match late_holders {
+        Some(late_holders) => late_holders()?,
+        None => HashSet::new(),
+    };
+    tail.purge_urls = url_data
+        .keys()
+        .filter(|url| !kept_urls.contains(*url))
+        .cloned()
+        .collect();
 
     // Step 4 hand-off: the host deletes the database records after the bin exits.
     write_progress(
@@ -1004,6 +1110,7 @@ mod tests {
             SliceReach::SweepKeyHeaders {
                 stage_key: "test.cache.sweeping",
             },
+            None,
         )
         .unwrap()
     }
@@ -1242,6 +1349,7 @@ mod tests {
             ProgressCadence::OnPercentAdvance,
             &[cache_utils::DEFAULT_SLICE_SIZE],
             SliceReach::ForwardWalkIsComplete,
+            None,
             &|_| panic!("a clean removal writes no failure report"),
         )
         .unwrap()
@@ -1273,6 +1381,7 @@ mod tests {
             ProgressCadence::OnPercentAdvance,
             &[cache_utils::DEFAULT_SLICE_SIZE],
             SliceReach::ForwardWalkIsComplete,
+            None,
             &|tail| {
                 assert_eq!(tail.bytes_freed, 0);
                 assert!(tail.purge_urls.is_empty());
@@ -1351,6 +1460,7 @@ mod tests {
             ProgressCadence::OnPercentAdvance,
             &[cache_utils::DEFAULT_SLICE_SIZE],
             SliceReach::ForwardWalkIsComplete,
+            None,
             &|_| panic!("a removal through a linked cache folder writes no failure report"),
         )
         .unwrap()
@@ -1398,6 +1508,7 @@ mod tests {
             ProgressCadence::OnPercentAdvance,
             &[cache_utils::DEFAULT_SLICE_SIZE],
             SliceReach::ForwardWalkIsComplete,
+            None,
             &|_| panic!("a removal that deleted nothing writes no failure report"),
         )
         .err()
@@ -1481,6 +1592,43 @@ mod tests {
         assert!(!cache_path.exists());
         assert_eq!(outcome.deleted_files, 1);
         assert_eq!(outcome.verification_skips, 0);
+    }
+
+    /// A download logged while the sweep runs holds the files of the URL it requested, so the sweep
+    /// keeps them, counts them as neither deleted nor undeletable, and still deletes the rest.
+    #[test]
+    fn a_url_a_late_download_requested_keeps_its_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let held = "/depot/1/chunk/held";
+        let removed = "/depot/1/chunk/removed";
+        let held_path = cache_utils::calculate_cache_path_no_range(temp.path(), "steam", held);
+        let removed_path = cache_utils::calculate_cache_path_no_range(temp.path(), "steam", removed);
+        write_cache_file(&held_path, None);
+        write_cache_file(&removed_path, None);
+        let urls = HashMap::from([
+            (held.to_string(), ("steam".to_string(), 0_i64)),
+            (removed.to_string(), ("steam".to_string(), 0_i64)),
+        ]);
+        let late_holders = || Ok(HashSet::from([held.to_string()]));
+
+        let outcome = remove_cache_files(
+            temp.path(),
+            &urls,
+            &temp.path().join("progress.json"),
+            &ProgressReporter::new(false),
+            &TEST_STAGE_KEYS,
+            ProgressCadence::OnPercentAdvance,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[cache_utils::DEFAULT_SLICE_SIZE],
+            SliceReach::ForwardWalkIsComplete,
+            Some(&late_holders),
+        )
+        .unwrap();
+
+        assert!(held_path.exists(), "the file a late download holds was deleted");
+        assert!(!removed_path.exists());
+        assert_eq!(outcome.deleted_files, 1);
+        assert_eq!(outcome.undeleted_files, 0);
     }
 
     // -------------------------------------------------------------------------------------

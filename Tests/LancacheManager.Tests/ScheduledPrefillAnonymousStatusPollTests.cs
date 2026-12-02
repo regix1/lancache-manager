@@ -7,19 +7,15 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// Locks the one real unknown from the anonymous-service (BattleNet/Riot) scheduled-run
-/// investigation: whether the step-2b live-status poll in
-/// <c>ScheduledPrefillService.RunServiceAsync</c> (<c>status?.Status == "logged-in"</c>) would
-/// wrongly skip anonymous scheduled runs. Per the daemon scout, BattleNet's and Riot's
-/// <c>status</c> handler is hardcoded to report <c>IsLoggedIn=true</c> (there is no login concept
-/// for an anonymous service). <see cref="SocketDaemonClient"/> is the SAME client class every
-/// daemon type uses - there is no per-service branch in <see cref="DaemonClientBase.GetStatusAsync"/>,
-/// it just maps the generic <c>isLoggedIn</c> field to <c>Status = "logged-in"/"not-logged-in"</c>.
-/// This test drives a real Unix-domain-socket fake daemon that answers exactly like an anonymous
-/// daemon's <c>status</c> handler would, over the production length-prefixed JSON protocol, and
-/// proves the mapped <c>Status</c> is "logged-in" - i.e. the live-status gate does NOT skip
-/// anonymous scheduled runs. No production code changes: this is a verification test locking a
-/// "no gap found" finding, not a regression fix.
+/// Verifies that the step-2b live-status poll in <c>ScheduledPrefillService.RunServiceAsync</c>
+/// (<c>status?.Status == "logged-in"</c>) does not skip anonymous-service (BattleNet/Riot)
+/// scheduled runs. BattleNet's and Riot's <c>status</c> handler always reports
+/// <c>IsLoggedIn=true</c> because anonymous services have no login step.
+/// <see cref="SocketDaemonClient"/> is shared across all daemon types and
+/// <see cref="DaemonClientBase.GetStatusAsync"/> maps <c>isLoggedIn</c> to
+/// <c>Status = "logged-in"/"not-logged-in"</c>. This test drives a real Unix-domain-socket fake
+/// daemon over the production length-prefixed JSON protocol and verifies the mapped
+/// <c>Status</c> is <c>"logged-in"</c>.
 /// </summary>
 public class ScheduledPrefillAnonymousStatusPollTests
 {
@@ -55,9 +51,9 @@ public class ScheduledPrefillAnonymousStatusPollTests
         }
     }
 
-    // Emulates exactly what BattleNet's/Riot's HandleStatus does per daemon-findings.md
-    // ("Anonymous -> always IsLoggedIn=true"), over the same length-prefixed JSON protocol every
-    // daemon (Steam/Epic/Xbox/BattleNet/Riot) speaks through the shared SocketDaemonClient.
+    // Emulates BattleNet's and Riot's HandleStatus (anonymous daemons always report
+    // IsLoggedIn=true) over the same length-prefixed JSON protocol every daemon speaks through
+    // the shared SocketDaemonClient.
     private static async Task RunFakeAnonymousDaemonAsync(Socket listener)
     {
         using var connection = await listener.AcceptAsync();

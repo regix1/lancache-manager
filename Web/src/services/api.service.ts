@@ -82,8 +82,6 @@ import type {
 } from '../components/features/management/schedules/types';
 import type { CustomSchedule } from '../components/features/management/schedules/custom-schedule/types';
 import type {
-  LegacyScheduledPrefillConfigDto,
-  LegacyScheduledPrefillServiceConfig,
   ScheduledPrefillConfigDto,
   ScheduledPrefillServiceConfigDto,
   ScheduledPrefillServiceId,
@@ -364,83 +362,25 @@ interface CacheFileCountStatus {
   unmappedServices?: UnmappedService[];
 }
 
-const NAMED_SCHEDULES_VERSION = 6;
-
-function getLegacyScheduleId(serviceId: ScheduledPrefillServiceId): string {
-  return `legacy-${serviceId.toLowerCase()}`;
-}
-
-function normalizeLegacyServiceConfig(
-  service: LegacyScheduledPrefillServiceConfig
-): ScheduledPrefillServiceConfigDto {
-  const { serviceId, persistenceMode, ...schedule } = service;
-  return {
-    serviceId,
-    persistenceMode,
-    schedules: [
-      {
-        ...schedule,
-        id: getLegacyScheduleId(serviceId),
-        name: 'Existing schedule',
-        selectedAppIds: schedule.selectedAppIds ?? []
-      }
-    ]
-  };
-}
-
-function assertNamedSchedulesVersion(config: ScheduledPrefillConfigDto): void {
-  if (config.version < NAMED_SCHEDULES_VERSION) {
-    throw new Error('Named schedules require a newer server version.');
-  }
-}
-
-function normalizeScheduledPrefillSummary(
-  schedule: ScheduledPrefillServiceScheduleDto
-): ScheduledPrefillServiceScheduleDto {
-  return {
-    ...schedule,
-    scheduleId: schedule.scheduleId || getLegacyScheduleId(schedule.serviceId),
-    name: schedule.name || 'Existing schedule'
-  };
-}
 function normalizeScheduledPrefillConfig(
-  config: ScheduledPrefillConfigDto | LegacyScheduledPrefillConfigDto
+  config: ScheduledPrefillConfigDto
 ): ScheduledPrefillConfigDto {
-  if (config.version < NAMED_SCHEDULES_VERSION) {
-    const legacyConfig = config as LegacyScheduledPrefillConfigDto;
-    return {
-      ...legacyConfig,
-      steam: normalizeLegacyServiceConfig(legacyConfig.steam),
-      epic: normalizeLegacyServiceConfig(legacyConfig.epic),
-      xbox: normalizeLegacyServiceConfig(legacyConfig.xbox),
-      battleNet: normalizeLegacyServiceConfig(legacyConfig.battleNet),
-      riot: normalizeLegacyServiceConfig(legacyConfig.riot)
-    };
-  }
-
   const normalizeService = (
     service: ScheduledPrefillServiceConfigDto
-  ): ScheduledPrefillServiceConfigDto => {
-    if (!Array.isArray(service.schedules)) {
-      throw new Error('Named schedules require a newer server version.');
-    }
-
-    return {
-      ...service,
-      schedules: service.schedules.map((schedule) => ({
-        ...schedule,
-        selectedAppIds: schedule.selectedAppIds ?? []
-      }))
-    };
-  };
-  const currentConfig = config as ScheduledPrefillConfigDto;
+  ): ScheduledPrefillServiceConfigDto => ({
+    ...service,
+    schedules: service.schedules.map((schedule) => ({
+      ...schedule,
+      selectedAppIds: schedule.selectedAppIds ?? []
+    }))
+  });
   return {
-    ...currentConfig,
-    steam: normalizeService(currentConfig.steam),
-    epic: normalizeService(currentConfig.epic),
-    xbox: normalizeService(currentConfig.xbox),
-    battleNet: normalizeService(currentConfig.battleNet),
-    riot: normalizeService(currentConfig.riot)
+    ...config,
+    steam: normalizeService(config.steam),
+    epic: normalizeService(config.epic),
+    xbox: normalizeService(config.xbox),
+    battleNet: normalizeService(config.battleNet),
+    riot: normalizeService(config.riot)
   };
 }
 class ApiService {
@@ -768,12 +708,13 @@ class ApiService {
   }
 
   static async updateStatsExclusionRules(
-    rules: ClientExclusionRule[]
+    rules: ClientExclusionRule[],
+    version: string
   ): Promise<StatsExclusionsResponse> {
     try {
       const res = await fetch(
         `${API_BASE}/stats/exclusions`,
-        this.getJsonFetchOptions({ rules }, { method: 'PUT' })
+        this.getJsonFetchOptions({ rules, version }, { method: 'PUT' })
       );
       return await this.handleResponse<StatsExclusionsResponse>(res);
     } catch (error: unknown) {
@@ -1084,7 +1025,8 @@ class ApiService {
       const res = await fetch(
         `${API_BASE}/logs/positions`,
         this.getFetchOptions({
-          signal: AbortSignal.timeout(10000)
+          // The server answers a stalled log mount after its own 10 s limit; waiting longer lets that answer through.
+          signal: AbortSignal.timeout(15000)
         })
       );
       return await this.handleResponse<DatasourceLogPosition[]>(res);
@@ -3545,9 +3487,7 @@ class ApiService {
         `${API_BASE}/system/schedules/scheduledPrefill/config`,
         this.getFetchOptions({ signal })
       );
-      const config = await this.handleResponse<
-        ScheduledPrefillConfigDto | LegacyScheduledPrefillConfigDto
-      >(res);
+      const config = await this.handleResponse<ScheduledPrefillConfigDto>(res);
       return normalizeScheduledPrefillConfig(config);
     } catch (error: unknown) {
       if (isAbortError(error)) {
@@ -3560,8 +3500,6 @@ class ApiService {
   }
 
   static async updateScheduledPrefillConfig(config: ScheduledPrefillConfigDto): Promise<void> {
-    assertNamedSchedulesVersion(config);
-
     try {
       const res = await fetch(
         `${API_BASE}/system/schedules/scheduledPrefill/config`,
@@ -3660,8 +3598,7 @@ class ApiService {
         `${API_BASE}/system/schedules/scheduledPrefill/schedule`,
         this.getFetchOptions({ signal })
       );
-      const schedules = await this.handleResponse<ScheduledPrefillServiceScheduleDto[]>(res);
-      return schedules.map(normalizeScheduledPrefillSummary);
+      return await this.handleResponse<ScheduledPrefillServiceScheduleDto[]>(res);
     } catch (error: unknown) {
       if (isAbortError(error)) {
         // Silently ignore abort errors
@@ -4576,7 +4513,7 @@ interface PrefillSessionsResponse {
 
 export interface BannedPrefillUserDto {
   id: number;
-  username: string;
+  username?: string;
   banReason?: string;
   bannedAtUtc: string;
   bannedBy?: string;

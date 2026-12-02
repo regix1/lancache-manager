@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { hookStore, turn } from './component-hooks.mjs';
-import { inert, withStubs } from './component-tree.mjs';
-import { compileTree, make } from './transpile-module.mjs';
+import {
+  NO_DETECTION,
+  RANGES,
+  mountDashboard,
+  mountListingOneClient
+} from './dashboard-provider.mjs';
 
 /**
  * A clear that is canceled, force-stopped or fails can delete part of the cache before it ends, so
@@ -16,20 +18,6 @@ import { compileTree, make } from './transpile-module.mjs';
  * The shipped dashboard data provider runs here on a hook store that runs its effects. Its timers
  * are a list the test runs, and the repair never ends during a case.
  */
-
-const DASHBOARD_STATE = 'src/contexts/DashboardDataContext/index.tsx';
-
-const appModule = async (path) => import(await compileTree(`../${path}`));
-const batchModule = await appModule('src/contexts/DashboardDataContext/applyBatchResponse.ts');
-const detectionModule = await appModule('src/utils/gameDetection.ts');
-const signalRTypes = await appModule('src/contexts/SignalRContext/types.ts');
-const speedConstants = await appModule('src/contexts/SpeedContext/constants.ts');
-
-/** The ranges the person can have on screen: live, and the last day chosen from the range picker. */
-const RANGES = {
-  live: { startTime: undefined, endTime: undefined },
-  '24h': { startTime: 1_763_500_000, endTime: 1_763_586_400 }
-};
 
 /**
  * Each way a clear ends that is not a success, as the server's Complete event spells it
@@ -53,144 +41,6 @@ const ENDINGS = {
     stageKey: 'signalr.cacheClear.error.fatal',
     message: 'signalr.cacheClear.error.fatal'
   }
-};
-
-/**
- * A dashboard batch with every section answered from what the server holds: `scanStale` is its
- * outdated mark, `clients` the clients its downloads list, `detection` its game detection.
- */
-const batchFor = ({
-  scanStale,
-  clients = [],
-  detection = detectionModule.EMPTY_CACHED_DETECTION
-}) => ({
-  cache: { totalCacheSize: 8192, usedCacheSize: 4096, hasCacheScan: true, scanStale },
-  clients,
-  services: [],
-  dashboard: {},
-  downloadTotals: {},
-  filteredDownloadTotals: {},
-  serviceOptions: [],
-  clientOptions: [],
-  recentDownloads: { groups: [], rows: [] },
-  detection,
-  sparklines: {},
-  hourlyActivity: {},
-  cacheSnapshot: {}
-});
-
-/**
- * The shipped provider in `range`. `server` is what the next batch answers with; the returned
- * `cacheInfo` reads what the provider hands `useStats`, which both cards read, and `frames` holds
- * every value the provider handed its children, one per draw. The live refresh throttle runs its
- * callback on the next timer pass, as the refresh-rate interval would.
- */
-const mountDashboard = (range, server) => {
-  const handlers = new Map();
-  const signalR = {
-    isConnected: true,
-    on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
-    off: (name, handler) =>
-      handlers.set(
-        name,
-        (handlers.get(name) ?? []).filter((registered) => registered !== handler)
-      )
-  };
-  const timers = [];
-  const setTimeout = (run) => {
-    const timer = { run, done: false };
-    timers.push(timer);
-    return timer;
-  };
-  const clearTimeout = (timer) => {
-    if (timer) timer.done = true;
-  };
-  let batches = 0;
-  const timeFilter = {
-    getTimeRangeParams: () => RANGES[range],
-    timeRange: range,
-    customStartDate: null,
-    customEndDate: null,
-    selectedEventIds: [],
-    setSelectedEventIds: () => undefined,
-    setTimeRange: () => undefined
-  };
-  const refreshRate = { getRefreshInterval: () => 1000 };
-  const scheduleLiveRefresh = (run) => {
-    setTimeout(run);
-  };
-  const store = hookStore();
-  const DashboardState = make(
-    DASHBOARD_STATE,
-    'DashboardDataProvider',
-    withStubs(DASHBOARD_STATE, {
-      React: { ...React, ...store.hooks },
-      ...store.hooks,
-      setTimeout,
-      clearTimeout,
-      i18n: { t: (key) => key },
-      ApiService: {
-        getDashboardBatch: async () => {
-          batches += 1;
-          return batchFor(server);
-        },
-        getEvents: async () => []
-      },
-      ApiError: class ApiError extends Error {},
-      getErrorMessage: (error) => error.message,
-      isAbortError: (error) => error?.name === 'AbortError',
-      ...batchModule,
-      EMPTY_CACHED_DETECTION: detectionModule.EMPTY_CACHED_DETECTION,
-      buildDetectionLookupMaps: detectionModule.buildDetectionLookupMaps,
-      SIGNALR_REFRESH_EVENTS: signalRTypes.SIGNALR_REFRESH_EVENTS,
-      isSkippedRun: signalRTypes.isSkippedRun,
-      DISCONNECTED_POLL_MS: speedConstants.DISCONNECTED_POLL_MS,
-      useTimeFilter: () => timeFilter,
-      useRefreshRate: () => refreshRate,
-      useRefreshThrottle: () => scheduleLiveRefresh,
-      useSignalR: () => signalR,
-      useAuth: () => ({ hasSession: true, isLoading: false }),
-      useConnectionLost: () => false,
-      useReconnectRefetch: () => undefined,
-      // The clear's repair runs on for the whole case: the outdated mark must not wait for its end.
-      useRepairEnd: () => undefined,
-      useTimezone: () => undefined,
-      getEffectiveTimezone: () => 'UTC',
-      DashboardDataContext: { Provider: inert('DashboardDataContextProvider') },
-      DownloadFilterFetchContext: { Provider: inert('DownloadFilterFetchProvider') }
-    })
-  );
-
-  let value = null;
-  const frames = [];
-  const draw = () =>
-    store.draw(() => {
-      value = DashboardState({ children: null }).props.value;
-      frames.push(value);
-    });
-  /** Lets every answer land, and runs each timer the provider set, as the clock would. */
-  const settle = async () => {
-    for (let pass = 0; pass < 8; pass += 1) {
-      await turn();
-      draw();
-      const due = timers.filter((timer) => !timer.done);
-      for (const timer of due) {
-        timer.done = true;
-        timer.run();
-      }
-    }
-  };
-  const fire = (name, message) => (handlers.get(name) ?? []).forEach((handler) => handler(message));
-  return {
-    draw,
-    settle,
-    fire,
-    events: () => [...handlers.keys()],
-    cacheInfo: () => value.cacheInfo,
-    clientStats: () => value.clientStats,
-    frames: () => frames,
-    batches: () => batches
-  };
 };
 
 test('a clear that ends without success brings the outdated Cache Size mark to the cards on its Complete event', async () => {
@@ -274,15 +124,7 @@ const ORDERS = {
 /** Whether the dashboard shows the clients the server lists after `name` ends as `ending`. */
 const clientsAfterEnding = async (name, range, ending, order) => {
   const server = { scanStale: false, clients: [DELETED_CLIENT] };
-  const dashboard = mountDashboard(range, server);
-  dashboard.draw();
-  await dashboard.settle();
-  assert.equal(
-    dashboard.clientStats().length,
-    1,
-    `in the ${range} range the dashboard did not list the client before ${name}, so this case proves nothing`
-  );
-  const loaded = dashboard.batches();
+  const { dashboard, loaded } = await mountListingOneClient(range, server, name);
 
   server.clients = [];
   for (const step of order) {
@@ -342,7 +184,7 @@ test('an operation that ends without success refreshes the dashboard wherever it
 
 /** A game the server's detection lists, which a Clear all does not change. */
 const DETECTED = {
-  ...detectionModule.EMPTY_CACHED_DETECTION,
+  ...NO_DETECTION,
   hasCachedResults: true,
   games: [
     {

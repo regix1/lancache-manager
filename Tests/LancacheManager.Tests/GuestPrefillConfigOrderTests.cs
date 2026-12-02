@@ -56,7 +56,9 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
 
     /// <summary>
     /// Admin A turns Steam guest prefill on and its grant pass is still running when admin B turns it
-    /// off. The screens must end on off, the value stored last.
+    /// off. The screens must end on off, the value stored last. A window that stopped reading holds every
+    /// send, the grant push and both config pushes, until it is dropped, then gets them in the order they
+    /// were sent.
     /// </summary>
     [Fact]
     public async Task SteamSaveOverlappingAGrantPass_LastPushCarriesTheStoredValue()
@@ -65,27 +67,36 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
         await SeedEligibleGuestAsync(database);
         _stateService.SetGuestPrefillEnabledByDefault(false);
 
-        var notifier = new ScheduledRunReporterTests.CapturingNotificationService(
-            SignalREvents.GuestPrefillPermissionChanged);
+        var notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
+        var held = (HeldNotifications)(object)notifier;
+        held.HoldsEverySend = true;
         var controller = NewController(database, notifier);
 
-        var first = controller.SetGuestPrefillConfigAsync(
-            new GuestPrefillConfigRequest { EnabledByDefault = true, DurationHours = 1 });
-        await WaitUntilHeldAsync(notifier.WhenBlockedSendBeginsAsync(), first);
+        // Released whatever happens, so no held send is left waiting.
+        try
+        {
+            var first = controller.SetGuestPrefillConfigAsync(
+                new GuestPrefillConfigRequest { EnabledByDefault = true, DurationHours = 1 });
+            await WaitUntilHeldAsync(held.FirstEntered.Task, first);
 
-        var second = controller.SetGuestPrefillConfigAsync(
-            new GuestPrefillConfigRequest { EnabledByDefault = false, DurationHours = 3 });
-        await Task.WhenAny(second, Task.Delay(TimeSpan.FromSeconds(1)));
-
-        notifier.ReleaseBlockedSend();
-        await Task.WhenAll(first, second).WaitAsync(Bound);
+            var second = controller.SetGuestPrefillConfigAsync(
+                new GuestPrefillConfigRequest { EnabledByDefault = false, DurationHours = 3 });
+            await Task.WhenAll(first, second).WaitAsync(Bound);
+        }
+        finally
+        {
+            held.ReleaseHeld();
+        }
 
         var stored = Assert.IsType<GuestPrefillConfigResponse>(
             Assert.IsType<OkObjectResult>(controller.GetGuestPrefillConfig().Result).Value);
         Assert.False(stored.EnabledByDefault);
         Assert.Equal(3, stored.DurationHours);
 
-        var lastPush = notifier.Events.Last(push => push.EventName == SignalREvents.GuestPrefillConfigChanged);
+        var pushes = held.Delivered.Where(push => push.EventName == SignalREvents.GuestPrefillConfigChanged).ToList();
+        Assert.Equal(new[] { true, false },
+            pushes.Select(push => DefaultGuestPreferencesTests.ReadPayload<bool>(push.Payload, "enabledByDefault")));
+        var lastPush = pushes.Last();
         Assert.Equal(stored.EnabledByDefault,
             DefaultGuestPreferencesTests.ReadPayload<bool>(lastPush.Payload, "enabledByDefault"));
         Assert.Equal(stored.DurationHours,
@@ -95,8 +106,8 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
     /// <summary>
     /// The Epic route already builds its push from the store, but a push built before the other
     /// admin's save can still reach the screens after that save's push. The screens must end on off.
-    /// Only the first send is held: holding the second save's push too would leave their order to
-    /// the thread pool.
+    /// A window that stopped reading holds both pushes until it is dropped, then gets them in the order
+    /// they were sent.
     /// </summary>
     [Fact]
     public async Task EpicSaveWhosePushIsInFlight_LastPushCarriesTheStoredValue()
@@ -106,21 +117,30 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
 
         var notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
         var held = (HeldNotifications)(object)notifier;
+        held.HoldsEverySend = true;
         var controller = NewController(database, notifier);
 
-        var first = controller.SetEpicPrefillConfigAsync(
-            new EpicGuestPrefillConfigRequest { EnabledByDefault = true, DurationHours = 1 });
-        await WaitUntilHeldAsync(held.FirstEntered.Task, first);
+        // Released whatever happens, so no held send is left waiting.
+        try
+        {
+            var first = controller.SetEpicPrefillConfigAsync(
+                new EpicGuestPrefillConfigRequest { EnabledByDefault = true, DurationHours = 1 });
+            await WaitUntilHeldAsync(held.FirstEntered.Task, first);
 
-        var second = controller.SetEpicPrefillConfigAsync(
-            new EpicGuestPrefillConfigRequest { EnabledByDefault = false, DurationHours = 3 });
-        await Task.WhenAny(second, Task.Delay(TimeSpan.FromSeconds(1)));
-
-        held.ReleaseFirst.SetResult();
-        await Task.WhenAll(first, second).WaitAsync(Bound);
+            var second = controller.SetEpicPrefillConfigAsync(
+                new EpicGuestPrefillConfigRequest { EnabledByDefault = false, DurationHours = 3 });
+            await Task.WhenAll(first, second).WaitAsync(Bound);
+        }
+        finally
+        {
+            held.ReleaseHeld();
+        }
 
         Assert.False(_stateService.GetEpicGuestPrefillEnabledByDefault());
-        var lastPush = held.Delivered.Last(push => push.EventName == SignalREvents.EpicGuestPrefillConfigChanged);
+        var pushes = held.Delivered.Where(push => push.EventName == SignalREvents.EpicGuestPrefillConfigChanged).ToList();
+        Assert.Equal(new[] { true, false },
+            pushes.Select(push => DefaultGuestPreferencesTests.ReadPayload<bool>(push.Payload, "enabledByDefault")));
+        var lastPush = pushes.Last();
         Assert.False(DefaultGuestPreferencesTests.ReadPayload<bool>(lastPush.Payload, "enabledByDefault"));
         Assert.Equal(_stateService.GetEpicGuestPrefillDurationHours(),
             DefaultGuestPreferencesTests.ReadPayload<int>(lastPush.Payload, "durationHours"));
@@ -149,8 +169,7 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
     }
 
     /// <summary>
-    /// Waits for the first save to reach its held send. A save that ends before it gets there
-    /// rethrows its own failure here instead of leaving the wait to time out.
+    /// Waits for the first save's held send to begin; a save that failed rethrows its own failure here.
     /// </summary>
     private static async Task WaitUntilHeldAsync<T>(Task heldSend, Task<T> save)
     {
@@ -160,7 +179,8 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
             await save;
         }
 
-        Assert.True(heldSend.IsCompleted, "the first save ended without sending the held event");
+        await Record.ExceptionAsync(() => heldSend.WaitAsync(Bound));
+        Assert.True(heldSend.IsCompleted, "the first save queued no held event, so the order proves nothing");
     }
 
     private static async Task SeedEligibleGuestAsync(TestDatabase database)

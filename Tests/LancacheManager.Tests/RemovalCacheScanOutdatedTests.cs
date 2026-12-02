@@ -8,10 +8,10 @@ using static LancacheManager.Tests.StateTestMethods;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// The dashboard Cache Size card shows the saved Cache Size scan. A removal that deletes only some
-/// cache files keeps that scan, and the card shows it marked outdated until the next scan, however
-/// little the used space moved. A clear that fails before it deletes any file, Clear All Cache too,
-/// keeps the figure unmarked.
+/// The dashboard Cache Size card shows the saved Cache Size scan. A removal keeps that scan, and the
+/// card shows it marked outdated until the next scan whatever the removal's count of deleted files
+/// says, however little the used space moved. A clear refused before its repair record exists, Clear
+/// All Cache too, keeps the figure unmarked.
 /// The removals run through the shipped Cache controller routes on RemovalRepairHarness
 /// (GamesControllerGameRemovalWaitlistTests.cs), and the card's figures are read the way the
 /// dashboard reads them.
@@ -21,12 +21,13 @@ public sealed class RemovalCacheScanOutdatedTests
     private enum ClickedRemoval
     {
         ServiceRemoval,
+        ServiceRemovalCountingNoFile,
         DatasourceClear,
         ClearAll
     }
 
     [Fact]
-    public async Task ARemovalMarksTheScanOutdatedOnlyWhenItDeletedFilesAsync()
+    public async Task ARemovalMarksTheScanOutdatedWhateverItsCountOfDeletedFilesSaysAsync()
     {
         var wrong = new List<string>();
         foreach (var removal in Enum.GetValues<ClickedRemoval>())
@@ -34,6 +35,9 @@ public sealed class RemovalCacheScanOutdatedTests
             var root = Path.Combine(Path.GetTempPath(), "lm-removal-scan-outdated-" + Guid.NewGuid().ToString("N"));
             await using var harness = await RemovalRepairHarness.CreateProducerAsync(root, OperationType.ServiceRemoval);
             harness.Rust.BetaSucceeds = true;
+            // A count can be wrong (a file deleted meanwhile, a partial report), so it decides nothing.
+            if (removal == ClickedRemoval.ServiceRemovalCountingNoFile)
+                harness.Rust.ReportedFiles = 0;
 
             // A Cache Size scan saved at today's used space, so the used space alone does not mark it outdated.
             if (await SaveScanAtTodaysUsageAsync(harness.Manager) is { } notProving)
@@ -58,7 +62,7 @@ public sealed class RemovalCacheScanOutdatedTests
             }
             else if (!after.HasCacheScan || !after.ScanStale)
             {
-                wrong.Add($"{removal}: after a removal that deleted some cache files ({ended}) the card showed scan "
+                wrong.Add($"{removal}: after a removal ({ended}, {harness.Rust.ReportedFiles} files counted) the card showed scan "
                     + $"{after.HasCacheScan}, outdated {after.ScanStale}, instead of the last scan's figure marked outdated");
             }
         }
@@ -70,7 +74,7 @@ public sealed class RemovalCacheScanOutdatedTests
     private static async Task<string> RunAsync(RemovalRepairHarness harness, string root, ClickedRemoval removal)
     {
         IActionResult answer;
-        if (removal == ClickedRemoval.ServiceRemoval)
+        if (removal is ClickedRemoval.ServiceRemoval or ClickedRemoval.ServiceRemovalCountingNoFile)
         {
             answer = await harness.CreateCacheController()
                 .ClearServiceCacheAsync("steam", CancellationToken.None, CacheRemovalScope.CacheFiles);

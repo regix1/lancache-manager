@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, quietConsole, turn } from './component-hooks.mjs';
-import { inert as stub, withStubs } from './component-tree.mjs';
+import { errorBlockOn, inert as stub, withStubs } from './component-tree.mjs';
 import { make } from './transpile-module.mjs';
 
 /**
@@ -17,7 +17,6 @@ import { make } from './transpile-module.mjs';
 
 const MEMORY = 'src/components/features/memory/MemoryDiagnostics.tsx';
 const CATALOG = 'src/components/features/management/game-mappings/GameMappingsCatalog.tsx';
-const ERROR_BLOCK = 'src/components/ui/ErrorBlock.tsx';
 const MESSAGE = 'The read failed';
 
 const Button = stub('Button');
@@ -44,13 +43,7 @@ const heldReads = () => {
  */
 const mountWithErrorBlock = (path, name, bindings, props) => {
   const blockStore = hookStore();
-  const ErrorBlock = make(ERROR_BLOCK, 'ErrorBlock', {
-    ...withStubs(ERROR_BLOCK, {}),
-    React: { ...React, ...blockStore.hooks },
-    ...blockStore.hooks,
-    useConnectionLost: () => false,
-    Button
-  });
+  const ErrorBlock = errorBlockOn(blockStore.hooks, { Button });
   const store = hookStore();
   const Component = make(path, name, {
     ...withStubs(path, {}),

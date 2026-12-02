@@ -32,7 +32,8 @@ const SteamWebApiStatus: React.FC = () => {
     (authenticationEnabled === false ||
       (authMode === 'authenticated' && Boolean(accountId && sessionId)));
   const { updateProgress } = usePicsProgress();
-  const { addNotification, updateNotification, scheduleAutoDismiss } = useNotifications();
+  const { addNotification, updateNotification, removeNotification, scheduleAutoDismiss } =
+    useNotifications();
   const [showConfigModal, setShowConfigModal] = useState(false);
   const [showRemoveModal, setShowRemoveModal] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -96,7 +97,9 @@ const SteamWebApiStatus: React.FC = () => {
       });
       scheduleAutoDismiss(cardId);
     } finally {
-      if (identityRef.current === caller) setRemoving(false);
+      // A request the signed-in person changed under is abandoned, so its running card goes too.
+      if (identityRef.current !== caller) removeNotification(cardId);
+      else setRemoving(false);
     }
   };
 
@@ -243,7 +246,7 @@ const SteamWebApiStatus: React.FC = () => {
                         if (identityRef.current === caller) setRefreshing(false);
                       }
                     }}
-                    disabled={!hasAccess || loading || refreshing}
+                    disabled={!hasAccess || loading}
                     loading={refreshing}
                   >
                     {t('common.refresh')}

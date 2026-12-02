@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Text.Json;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 
 namespace LancacheManager.Core.Services.StatusCheck;
@@ -164,7 +165,7 @@ public sealed class CacheDomainsService : ICacheDomainsService
             var known = new HashSet<string>(knownEntries, StringComparer.OrdinalIgnoreCase);
             var commitsUrl = $"https://api.github.com/repos/{repo.Owner}/{repo.Repo}/commits";
 
-            using var httpClient = _httpClientFactory.CreateClient();
+            using var httpClient = _httpClientFactory.CreateClient(GitHubMappingHttpClient.ClientName);
             httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("LancacheManager/1.0");
             httpClient.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
 
@@ -419,7 +420,7 @@ public sealed class CacheDomainsService : ICacheDomainsService
 
         try
         {
-            using var httpClient = _httpClientFactory.CreateClient();
+            using var httpClient = _httpClientFactory.CreateClient(GitHubMappingHttpClient.ClientName);
             httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("LancacheManager/1.0");
             httpClient.Timeout = TimeSpan.FromSeconds(30);
             httpClient.MaxResponseContentBufferSize = MaxArchiveBytes;

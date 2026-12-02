@@ -251,7 +251,7 @@ function ScheduledPrefillRecentRun({ run, serviceKey }: ScheduledPrefillRecentRu
                     {t(`${baseKey}.activity.noFailedGames`)}
                   </p>
                 ) : failedGames !== null ? (
-                  <ul className="divided-list">
+                  <ul>
                     {failedGames.map((game) => (
                       <li key={game.appId} className="py-2">
                         <p className="text-themed-primary break-words">
@@ -533,7 +533,8 @@ export function ScheduledPrefillActivityModal({
                                       run.runId
                                     )
                                   }
-                                  disabled={disabled || canceling}
+                                  loading={canceling}
+                                  disabled={disabled}
                                   aria-label={t('prefill.runs.cancel', { name })}
                                 >
                                   {t('common.cancel')}

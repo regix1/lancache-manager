@@ -15,21 +15,6 @@ namespace LancacheManager.Tests;
 /// </summary>
 public class UserSessionActivityReconcilerTests
 {
-    private sealed class InMemoryDbContextFactory : IDbContextFactory<AppDbContext>
-    {
-        private readonly DbContextOptions<AppDbContext> _options;
-
-        public InMemoryDbContextFactory(DbContextOptions<AppDbContext> options)
-        {
-            _options = options;
-        }
-
-        public AppDbContext CreateDbContext() => new AppDbContext(_options);
-
-        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(new AppDbContext(_options));
-    }
-
     /// <summary>Inert notifier - these tests assert on the registry's own snapshot, not broadcasts.</summary>
     private sealed class NullNotifier : ISignalRNotificationService
     {
@@ -72,7 +57,7 @@ public class UserSessionActivityReconcilerTests
     public async Task ReconcileOnceAsync_MarksOnlyValidSessionsPresent()
     {
         var options = NewInMemoryOptions();
-        var factory = new InMemoryDbContextFactory(options);
+        var factory = new TestDbContextFactory(options);
 
         var validSession = NewSession(revoked: false, expiresAtUtc: DateTime.UtcNow.AddDays(1));
         var revokedSession = NewSession(revoked: true, expiresAtUtc: DateTime.UtcNow.AddDays(1));
@@ -108,7 +93,7 @@ public class UserSessionActivityReconcilerTests
     public async Task ReconcileOnceAsync_TracksSessionNeverIndividuallyReported()
     {
         var options = NewInMemoryOptions();
-        var factory = new InMemoryDbContextFactory(options);
+        var factory = new TestDbContextFactory(options);
 
         var preExistingSession = NewSession(revoked: false, expiresAtUtc: DateTime.UtcNow.AddDays(1));
         await using (var seed = factory.CreateDbContext())
@@ -135,7 +120,7 @@ public class UserSessionActivityReconcilerTests
     public async Task ReconcileOnceAsync_RevokedAfterFirstPass_IsRemovedOnNextPass()
     {
         var options = NewInMemoryOptions();
-        var factory = new InMemoryDbContextFactory(options);
+        var factory = new TestDbContextFactory(options);
 
         var session = NewSession(revoked: false, expiresAtUtc: DateTime.UtcNow.AddDays(1));
         await using (var seed = factory.CreateDbContext())

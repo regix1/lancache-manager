@@ -25,7 +25,7 @@ namespace LancacheManager.Tests;
 /// next switch to a signed-in mode starts by creating a new admin. A start that finds
 /// <c>Security__SignInMode</c> forcing the mode does the same, since no save runs then.
 /// </summary>
-// Ending every session touches the process-wide shared session (SessionService.cs:44).
+// Ending every session touches the process-wide shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class UnauthenticatedModeWipesAccountsTests : IDisposable
 {

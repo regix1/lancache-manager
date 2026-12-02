@@ -7,12 +7,12 @@ import { MemoryStorage } from './transpile-module.mjs';
 /**
  * A Steam sign-in waits for the phone approval. The window acknowledges the phone wait, and that
  * acknowledgment is a credential the server answers by emptying its pending challenge
- * (`PrefillDaemonServiceBase.Login.cs:2271`). A daemon that takes a code beside the phone approval
+ * (`PrefillDaemonServiceBase.ProvideCredentialAsync`). A daemon that takes a code beside the phone approval
  * then asks for one, and the server caches that ask alone, flagged `duringPhoneApproval`
- * (`PrefillDaemonServiceBase.Notifications.cs:57-59`, `:77`). A reload or a reopened window rereads
+ * (`PrefillDaemonServiceBase.OnCredentialChallengeAsync`). A reload or a reopened window rereads
  * the sign-in and gets that ask: the persistent window from `GET .../challenge`
- * (`PersistentPrefillController.cs:677-697`), the prefill window as the answer to its next sign-in
- * (`PrefillDaemonServiceBase.Login.cs:1833-1844`). The sign-in still waits on the phone, so each
+ * (`PersistentPrefillController.GetChallengeAsync`), the prefill window as the answer to its next sign-in
+ * (the cached-challenge resume in `PrefillDaemonServiceBase.StartLoginCoreAsync`). The sign-in still waits on the phone, so each
  * window must show the phone wait with a deadline and offer the code beside it.
  */
 

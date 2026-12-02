@@ -1,6 +1,9 @@
+import React from 'react';
 import typescript from 'typescript';
-import { eventHub, turn } from './component-hooks.mjs';
-import { bindLifted, collectNodes, compileTree, parseSource } from './transpile-module.mjs';
+import { eventHub, heldPage, hookStore, loadLifecycle, turn } from './component-hooks.mjs';
+import { withStubs } from './component-tree.mjs';
+import { deferred } from './login-hook-drivers.mjs';
+import { bindLifted, collectNodes, compileTree, make, parseSource } from './transpile-module.mjs';
 
 /**
  * What a database reset sends a page, and a screen's own socket subscriptions lifted out of its
@@ -61,7 +64,7 @@ export const completed = {
 };
 
 /**
- * What the server sends when a reset finishes (`DatabaseService.cs:1282-1293`): the completed
+ * What the server sends when a reset finishes (`DatabaseService.ExecuteDatabaseResetAsync`): the completed
  * progress report, which names no tables, then the reset's end.
  */
 export const finishReset = (socket) => {
@@ -75,10 +78,111 @@ export const finishReset = (socket) => {
   });
 };
 
+const APP_SHELL = 'src/components/AppProviders.tsx';
+
+/**
+ * The image cache provider just mounted, with its reset-status read held. Moved from
+ * `test-banner-reset-flag-survives-reload.mjs`; `auth` is the session the page signed in as, and
+ * `requested` lists every URL the provider fetched.
+ */
+export const mountImageCache = (auth = { authMode: 'authenticated', isLoading: false }) => {
+  const { hooks, draw } = hookStore();
+  const socket = eventHub();
+  const resetStatus = deferred();
+  const requested = [];
+  const ImageCache = make(
+    APP_SHELL,
+    'ImageCacheProvider',
+    withStubs(APP_SHELL, {
+      React: { ...React, ...hooks },
+      ...hooks,
+      useSignalR: () => socket,
+      useReconnectRefetch: () => undefined,
+      useAuth: () => auth,
+      failedResetIncludes: () => false,
+      ApiService: {
+        getImageCacheVersion: async () => 0,
+        getFetchOptions: () => ({}),
+        handleResponse: async (response) => response.json()
+      },
+      API_BASE: '/api',
+      fetch: (url) => {
+        requested.push(url);
+        return url === '/api/database/reset-status' ? resetStatus.promise : undefined;
+      },
+      ImageCacheContext: { Provider: 'ImageCacheProvider' },
+      ImageInvalidateContext: { Provider: 'ImageInvalidateProvider' }
+    })
+  );
+  const version = () => draw(() => ImageCache({ children: null })).props.value;
+  return { socket, resetStatus, version, requested };
+};
+
 /** The exports of the SignalR types file, bound as they ship so a reader's own reset check runs. */
 export const signalRTypes = await import(
   await compileTree('../src/contexts/SignalRContext/types.ts')
 );
+
+/**
+ * A signed-in account and one client group, and the client group list mounted for that account.
+ * Moved unchanged from `test-failed-reset-drops-deleted-rows.mjs`.
+ */
+export const signedIn = {
+  hasSession: true,
+  authMode: 'authenticated',
+  sessionId: 'admin-session',
+  isLoading: false
+};
+
+export const lounge = {
+  id: 3,
+  nickname: 'Lounge',
+  description: null,
+  separateMemberRows: false,
+  createdAtUtc: '2026-11-01T10:00:00Z',
+  updatedAtUtc: '2026-11-01T10:00:00Z',
+  memberIps: ['10.0.0.5', '10.0.0.6']
+};
+
+/** The nicknames on every client row and the Management > Clients group list. */
+export const mountClientGroups = () => {
+  const { hooks, draw, unmount } = hookStore();
+  const socket = eventHub();
+  const fireNow = (fire) => fire();
+  let page;
+  const Groups = make(
+    'src/contexts/ClientGroupContext.tsx',
+    'ClientGroupProvider',
+    withStubs('src/contexts/ClientGroupContext.tsx', {
+      ...signalRTypes,
+      React: { ...React, ...hooks },
+      ...hooks,
+      ApiService: { getClientGroups: (...args) => page.held('getClientGroups')(...args) },
+      useAuth: () => signedIn,
+      useDefaultGuestPreferences: () => ({ prefs: { showClientNicknames: false } }),
+      useMockMode: () => ({ mockMode: false }),
+      useSignalR: () => socket,
+      useReconnectRefetch: () => undefined,
+      useTimeoutCallback: () => fireNow,
+      useManagerLoading: make('src/hooks/useManagerLoading.ts', 'useManagerLoading', hooks),
+      useLoadLifecycle: loadLifecycle(hooks)
+    })
+  );
+  const shown = () => draw(() => Groups({ children: null })).props.value;
+  page = heldPage(shown, unmount);
+  return {
+    ...page,
+    socket,
+    before: () => [lounge],
+    after: () => [],
+    changeBeforeReset: () => socket.deliver('ClientGroupUpdated', { id: lounge.id }),
+    rows: () => shown().clientGroups.map((group) => group.nickname),
+    rowsBefore: ['Lounge'],
+    rowsAfter: [],
+    tables: ['ClientGroups'],
+    elsewhere: ['Events']
+  };
+};
 
 /** The calls that add a handler to the socket, under the names the screens give them. */
 const SUBSCRIBE_CALLS = ['on', 'onSignalR'];

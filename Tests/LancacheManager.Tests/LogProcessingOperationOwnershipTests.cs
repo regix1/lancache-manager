@@ -2274,7 +2274,7 @@ public sealed class LogProcessingOperationOwnershipTests
     {
         private readonly string _name = "log-processing-" + Guid.NewGuid().ToString("N");
         private readonly List<Process> _processes = [];
-        private NamedPipeServerStream? _pipe;
+        private readonly NamedPipeServerStream _pipe;
         private StreamReader? _reader;
         private StreamWriter? _writer;
 
@@ -2290,11 +2290,14 @@ public sealed class LogProcessingOperationOwnershipTests
             {
                 _reader.Dispose();
                 await _writer!.DisposeAsync();
-                await _pipe!.DisposeAsync();
-                _pipe = CreateServer();
+                _reader = null;
+                _writer = null;
+                // On Unix, Disconnect closes only the accepted socket; disposing the stream would unlink the
+                // socket path and close the listener, refusing a child that connects before the next wait.
+                _pipe.Disconnect();
             }
 
-            await _pipe!.WaitForConnectionAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await _pipe.WaitForConnectionAsync().WaitAsync(TimeSpan.FromSeconds(10));
             _reader = new StreamReader(_pipe, leaveOpen: true);
             _writer = new StreamWriter(_pipe, leaveOpen: true) { AutoFlush = true };
             var line = await _reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
@@ -2331,10 +2334,7 @@ public sealed class LogProcessingOperationOwnershipTests
             {
                 await _writer.DisposeAsync();
             }
-            if (_pipe != null)
-            {
-                await _pipe.DisposeAsync();
-            }
+            await _pipe.DisposeAsync();
             foreach (var process in _processes)
             {
                 if (!process.HasExited)

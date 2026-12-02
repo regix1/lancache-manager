@@ -133,7 +133,9 @@ public class OperationsController : ControllerBase
     /// </summary>
     /// <remarks>
     /// Aggressively cancels a running operation: kills any associated process tree, then cancels
-    /// the token. Idempotent — returns 200 OK if already canceling (re-attempts process kill).
+    /// the token. A run whose work has committed keeps its child, which its own token stops: a log
+    /// child that has published its rewrite is left to finish. Idempotent — returns 200 OK if
+    /// already canceling (re-attempts the kill of an uncommitted run's process).
     /// A cancel that arrives after the operation finished is also 200, because the caller's
     /// intent is satisfied, but it carries <c>alreadyFinished: true</c> so the browser can drop
     /// the stale card instead of waiting for a cancellation that will never arrive.
@@ -251,6 +253,7 @@ public class OperationsController : ControllerBase
     /// <remarks>
     /// This is the only force-kill surface for every operation type: kill process tree → wait →
     /// SignalR completion → tracker cleanup (which runs the owning service's OnTerminalCleanup).
+    /// A run whose work has committed is canceled instead, so its child is left to finish its tail.
     /// </remarks>
     [HttpPost("{id}/force-kill")]
     [ProducesResponseType(typeof(OperationForceKillResponse), StatusCodes.Status200OK)]

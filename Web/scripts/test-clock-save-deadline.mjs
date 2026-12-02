@@ -76,7 +76,7 @@ test('a clock save the server refuses is told apart from one it never answered',
 });
 
 /**
- * Runs second, because the save it leaves outstanding is one every later clock save queues behind.
+ * Runs last, because the save it leaves outstanding is one every later clock save queues behind.
  */
 test('a clock save nothing ever answers ends by itself', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

@@ -66,6 +66,12 @@
   animation: dropdownSlideDown 0.15s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .schedule-interval-popover {
+    animation: none;
+  }
+}
+
 /* Dark themes separate a floating layer from what it floats over with a lighter fill and a
    border, never a shadow; light themes keep the shadow. */
 [data-theme='dark'] .schedule-interval-popover {

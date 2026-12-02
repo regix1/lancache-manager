@@ -91,7 +91,7 @@ test('only the newest thread-limit read writes the limits or the box', () => {
   assert.doesNotMatch(preferencesSource, /notifyError\(t\('user\.errors\.loadThreadConfig'\)/);
   assert.match(
     threadDefaultsSource,
-    /useReconnectRefetch\(isConnected, \(\) => \{\s*if \(requestRef\.current > 0\) void load\(\);\s*\}\)/
+    /useReconnectRefetch\(isConnected, \(\) => \{\s*if \(askedRef\.current\) void load\(\);\s*\}\)/
   );
 });
 

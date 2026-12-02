@@ -424,25 +424,44 @@ public sealed class AccessService
         Guid? performedByAccountId, Guid? performedBySessionId, IServiceProvider services)
     {
         await using var context = await _dbContextFactory.CreateDbContextAsync();
-        var accounts = await context.UserAccounts.ToListAsync();
-
-        // Before the rows go, as the account reset does: a clear that fails deletes no account and can
-        // be retried, while a clear after the delete would leave files no later wipe reaches.
-        var ids = accounts.Select(account => account.Id).ToHashSet();
-        await services.GetRequiredService<SteamAuthStorageService>().ClearAccountLoginsAsync(ids, CancellationToken.None);
-        await services.GetRequiredService<EpicAuthStorageService>().ClearAccountLoginsAsync(ids, CancellationToken.None);
-        await services.GetRequiredService<XboxAuthStorageService>().ClearAccountLoginsAsync(ids, CancellationToken.None);
-        var now = DateTime.UtcNow;
-        context.UserAccounts.RemoveRange(accounts);
-        context.IdentityAuditEntries.AddRange(accounts.Select(account => new IdentityAuditEntry
+        List<UserAccount> accounts;
+        // A conflict means another request changed or deleted an account between this attempt's load and
+        // its save. Three attempts clear the case seen, one other request deleting an account, with room
+        // for a second.
+        const int maxAttempts = 3;
+        for (var attempt = 1; ; attempt++)
         {
-            Event = IdentityAuditEvent.AccountDeleted,
-            PerformedByAccountId = performedByAccountId,
-            PerformedBySessionId = performedBySessionId,
-            TargetAccountId = account.Id,
-            PerformedAtUtc = now
-        }));
-        await context.SaveChangesAsync();
+            // A failed attempt leaves its deletes and audit rows tracked. Sent again, they would delete an
+            // account that is already gone, fail the same way, and audit each account twice.
+            context.ChangeTracker.Clear();
+            accounts = await context.UserAccounts.ToListAsync();
+
+            // Before the rows go, as the account reset does: a clear that fails deletes no account and can
+            // be retried, while a clear after the delete would leave files no later wipe reaches.
+            var ids = accounts.Select(account => account.Id).ToHashSet();
+            await services.GetRequiredService<SteamAuthStorageService>().ClearAccountLoginsAsync(ids, CancellationToken.None);
+            await services.GetRequiredService<EpicAuthStorageService>().ClearAccountLoginsAsync(ids, CancellationToken.None);
+            await services.GetRequiredService<XboxAuthStorageService>().ClearAccountLoginsAsync(ids, CancellationToken.None);
+            var now = DateTime.UtcNow;
+            context.UserAccounts.RemoveRange(accounts);
+            context.IdentityAuditEntries.AddRange(accounts.Select(account => new IdentityAuditEntry
+            {
+                Event = IdentityAuditEvent.AccountDeleted,
+                PerformedByAccountId = performedByAccountId,
+                PerformedBySessionId = performedBySessionId,
+                TargetAccountId = account.Id,
+                PerformedAtUtc = now
+            }));
+            try
+            {
+                await context.SaveChangesAsync();
+                break;
+            }
+            catch (DbUpdateConcurrencyException) when (attempt < maxAttempts)
+            {
+                // The save rolled back whole, so the next attempt loads the accounts that remain.
+            }
+        }
         // The accounts are already gone. Open the hour before the session clear or the sign-in link
         // removal can throw, or first-admin stays refused until a restart.
         services.GetRequiredService<AccountClaimWindow>().Reopen();

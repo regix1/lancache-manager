@@ -1,7 +1,6 @@
 import {
   Clock,
   Download,
-  List,
   Trash2,
   RefreshCw,
   Gamepad2,
@@ -16,6 +15,7 @@ import type { MultiSelectOption } from '@components/ui/MultiSelectDropdown';
 import type { NetworkDiagnostics } from '@services/api.service';
 import type { DaemonSessionStatus, DaemonAuthState } from '@/types/operations';
 import type { PrefillRun } from './hooks/prefillTypes';
+import type { EstimateReasonCode } from './estimateText';
 import { MAX_THREAD_VALUE, STATIC_THREAD_VALUES } from './hooks/prefillConstants';
 
 export interface PrefillSessionDto {
@@ -52,8 +52,11 @@ export interface EstimatedSizeApp {
   appId: string;
   name: string;
   downloadSize: number;
+  /** The game is already in the cache at its current version, so it downloads nothing. */
+  isUpToDate: boolean;
   isUnsupportedOs?: boolean;
-  unavailableReason?: string;
+  /** Why the daemon could not size the game; absent from an older daemon image. */
+  unavailableReasonCode?: EstimateReasonCode;
 }
 
 /** Size-estimate state shared by the panel and the confirmation modal. */
@@ -90,15 +93,6 @@ export interface CommandButton {
 // Grouped command buttons for better organization.
 // Note: ALL commands require login - nothing works without Steam auth.
 // Labels/descriptions are resolved via i18n in the consumer (keyed by `id`).
-export const SELECTION_COMMANDS: CommandButton[] = [
-  {
-    id: 'select-apps',
-    icon: List,
-    variant: 'filled',
-    color: 'blue'
-  }
-];
-
 export const PREFILL_COMMANDS: CommandButton[] = [
   {
     id: 'prefill',
@@ -162,6 +156,8 @@ export interface PrefillDefaults {
   maxConcurrency: string;
   maxThreadLimit: number | null;
   autoMaxConcurrency: number;
+  /** Steam download mode: `full` or `incremental`. */
+  mode: string;
 }
 
 // Build dynamic thread options based on optional guest thread limit

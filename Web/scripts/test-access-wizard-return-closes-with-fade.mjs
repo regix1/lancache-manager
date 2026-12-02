@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { turn } from './component-hooks.mjs';
+import { hookStore, turn } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
 import { make } from './transpile-module.mjs';
 
@@ -38,43 +38,7 @@ const mountApp = async () => {
     json: async () => ({ database: { totalMappings: 5 } })
   });
 
-  const slots = [];
-  let cursor = 0;
-  let effects = [];
-  const hooks = {
-    useState: (initial) => {
-      const index = cursor++;
-      const slot = (slots[index] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => {
-      const index = cursor++;
-      return (slots[index] ??= { current: initial });
-    },
-    useMemo: (build) => {
-      const index = cursor++;
-      return (slots[index] ??= { value: build() }).value;
-    },
-    useCallback: (callback) => {
-      cursor++;
-      return callback;
-    },
-    useEffect: (effect) => {
-      cursor++;
-      effects.push(effect);
-    },
-    useLayoutEffect: (effect) => {
-      cursor++;
-      effects.push(effect);
-    }
-  };
+  const { hooks, draw } = hookStore();
   const signalR = { on: () => undefined, off: () => undefined, isConnected: true };
   const auth = {
     authMode: 'authenticated',
@@ -137,16 +101,11 @@ const mountApp = async () => {
     AccessSetup
   });
 
-  const render = () => {
-    cursor = 0;
-    effects = [];
-    return AppContent({});
-  };
+  const render = () => draw(() => AppContent({}));
 
   // The first draw, its effects (the depot status check ends the loading screen), then the
   // draw the person sees once the checks have answered.
   render();
-  effects.forEach((effect) => effect());
   await turn();
   await turn();
 

@@ -1,6 +1,8 @@
 import React from 'react';
-import { hookStore } from './component-hooks.mjs';
-import { withStubs } from './component-tree.mjs';
+import { eventHub, hookStore } from './component-hooks.mjs';
+import { buttonLabeled, elementsIn, ERROR_COLORS, withStubs } from './component-tree.mjs';
+import { ApiError, failedAttempt } from './failure-attempt.mjs';
+import { deferred } from './login-hook-drivers.mjs';
 import { make } from './transpile-module.mjs';
 
 /**
@@ -31,6 +33,9 @@ export const running = {
   errorMessage: null
 };
 
+/** What the step holds once that crawl failed: the last read of the run, no longer processing. */
+export const failed = { ...running, isProcessing: false, status: 'failed' };
+
 /** The step drawn on `progress`, with every prop and API call it makes recorded in `calls`. */
 export const mountStep = (progress) => {
   const { hooks, draw } = hookStore();
@@ -55,13 +60,203 @@ export const mountStep = (progress) => {
       React: { ...React, ...hooks },
       ...hooks,
       useTranslation: () => ({ t: (key) => key }),
-      usePicsProgress: () => ({ progress }),
+      usePicsProgress: () => ({
+        progress,
+        dropProgressReads: () => undefined,
+        refreshProgress: async () => undefined
+      }),
       ApiService: recorder('api'),
-      getErrorMessage: (error) => String(error)
+      getErrorMessage: (error) => String(error),
+      failedAttempt: (text) => ({ attempt: 1, text })
     })
   );
   const props = recorder('props');
   return { calls, shown: () => draw(() => Step(props)) };
+};
+
+const RETRY = 'common.retry';
+
+/**
+ * The depot step drawn on whatever `box.progress` holds, with the rebuild request held. A test that
+ * draws it over the shipped provider passes that provider's value as `usePicsProgress`, and the
+ * held `rebuild` it also hands the provider.
+ */
+export const mountRetryStep = (
+  box,
+  {
+    usePicsProgress = () => ({
+      progress: box.progress,
+      dropProgressReads: () => undefined,
+      refreshProgress: async () => undefined
+    }),
+    rebuild = deferred()
+  } = {}
+) => {
+  const { hooks, draw } = hookStore();
+  const Step = make(
+    STEP,
+    'PicsProgressStep',
+    withStubs(STEP, {
+      React: { ...React, ...hooks },
+      ...hooks,
+      useTranslation: () => ({ t: (key) => key }),
+      usePicsProgress,
+      ApiService: { triggerSteamKitRebuild: () => rebuild.promise },
+      getErrorMessage: (error) => String(error),
+      failedAttempt: (text) => ({ attempt: 1, text })
+    })
+  );
+  const shown = () => draw(() => Step({}));
+  return { rebuild, shown, retry: () => buttonLabeled(shown(), RETRY) };
+};
+
+/**
+ * The depot step drawn on `initialProgress` with each cancel request held and counted, and the
+ * wizard's `onCancel` counted. Moved from `test-pics-step-cancel-failure.mjs`; `bindings` replaces
+ * any of its stand-ins (an `ApiError` class, an `ApiService` that answers Retry).
+ */
+export const mountCancelStep = (initialProgress, bindings = {}) => {
+  const { hooks, draw, unmount } = hookStore();
+  let progress = initialProgress;
+  let pendingCancel = null;
+  let apiCancelCount = 0;
+  let wizardCancelCount = 0;
+
+  const Step = make(
+    STEP,
+    'PicsProgressStep',
+    withStubs(STEP, {
+      React: { ...React, ...hooks },
+      ...hooks,
+      failedAttempt,
+      useTranslation: () => ({ t: (key) => key }),
+      usePicsProgress: () => ({
+        progress,
+        dropProgressReads: () => undefined,
+        refreshProgress: () => Promise.resolve()
+      }),
+      ApiService: {
+        cancelSteamKitRebuild: () => {
+          apiCancelCount += 1;
+          pendingCancel = deferred();
+          return pendingCancel.promise;
+        },
+        triggerSteamKitRebuild: () => new Promise(() => undefined)
+      },
+      getErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
+      ApiError,
+      ...bindings
+    })
+  );
+
+  const shown = () =>
+    draw(() =>
+      Step({
+        onComplete: () => undefined,
+        onCancel: () => {
+          wizardCancelCount += 1;
+        }
+      })
+    );
+
+  const cancelButton = (tree) =>
+    elementsIn(tree).find((el) => el.type?.name === 'Button' && el.props.color === 'stop');
+
+  const alertsIn = (tree) =>
+    elementsIn(tree).filter(
+      (el) =>
+        el.props?.role === 'alert' ||
+        (el.type?.name === 'Alert' && ERROR_COLORS.includes(el.props.color))
+    );
+
+  return {
+    shown,
+    cancelButton,
+    alertsIn,
+    pendingCancel: () => pendingCancel,
+    apiCancelCount: () => apiCancelCount,
+    wizardCancelCount: () => wizardCancelCount,
+    setProgress: (next) => {
+      progress = next;
+    },
+    unmount
+  };
+};
+
+/**
+ * A server with one crawl slot: a start begins a crawl, a cancel stops it or answers 404. Moved from
+ * `test-pics-step-cancel-during-retry-start.mjs`.
+ */
+export const crawlServer = () => {
+  const server = { crawlRunning: false, held: [] };
+  const hold = (answer) => {
+    const reply = deferred();
+    server.held.push({ reply, answer });
+    return reply.promise;
+  };
+  server.api = {
+    triggerSteamKitRebuild: () =>
+      hold(() => {
+        server.crawlRunning = true;
+        return { started: true, rebuildInProgress: false };
+      }),
+    cancelSteamKitRebuild: () =>
+      hold(() => {
+        if (!server.crawlRunning) {
+          throw new ApiError({
+            message: 'No active rebuild to cancel',
+            status: 404,
+            kind: 'http',
+            body: { error: 'No active rebuild to cancel', stageKey: 'errors.depot.noActiveRebuild' }
+          });
+        }
+        server.crawlRunning = false;
+        return undefined;
+      })
+  };
+  /** Answers one held request the way the server would at that moment. */
+  server.answer = (request) => {
+    server.held.splice(server.held.indexOf(request), 1);
+    try {
+      request.reply.resolve(request.answer());
+    } catch (error) {
+      request.reply.reject(error);
+    }
+  };
+  return server;
+};
+
+const CONTEXT = 'src/contexts/PicsProgressContext.tsx';
+
+/**
+ * The provider for a signed-in admin whose page restored `cached`, with every read held. Moved from
+ * `test-depot-push-drops-older-read.mjs`; `api` is the API service it is handed.
+ */
+export const mountProgress = (cached, api = { getFetchOptions: () => ({}) }) => {
+  const { hooks, draw, unmount } = hookStore();
+  const hub = eventHub();
+  const reads = [];
+  const PicsProgress = make(
+    CONTEXT,
+    'PicsProgressProvider',
+    withStubs(CONTEXT, {
+      React: { ...React, ...hooks },
+      ...hooks,
+      useSignalR: () => hub,
+      useAuth: () => ({ authMode: 'authenticated', isLoading: false }),
+      useReconnectRefetch: () => undefined,
+      ApiService: api,
+      PicsProgressContext: { Provider: 'Provider' },
+      sessionStore: { getJSON: () => cached, setItem: () => undefined },
+      fetch: () => {
+        const read = deferred();
+        reads.push(read);
+        return read.promise;
+      }
+    })
+  );
+  const shown = () => draw(() => PicsProgress({ children: null })).props.value;
+  return { hub, reads, shown, unmount };
 };
 
 // A control the person can press: a button's onClick, or a box's onRetry and the like.

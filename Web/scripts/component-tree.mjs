@@ -13,6 +13,54 @@ import { compileTree, importsOf, make, parseSource } from './transpile-module.mj
  * the props a `ui/` control was handed.
  */
 
+/**
+ * A page element that keeps its children and its parent, for code that builds elements with
+ * `document.createElement`; it counts as on the page under `globalThis.document.body`.
+ */
+export function createEl() {
+  const el = {
+    className: '',
+    hidden: false,
+    children: [],
+    parentNode: null,
+    textContent: '',
+    isConnected: false,
+    style: {
+      props: {},
+      setProperty(name, value) {
+        this.props[name] = value;
+      }
+    },
+    offsetWidth: 160,
+    offsetHeight: 48,
+    appendChild(child) {
+      this.children.push(child);
+      child.parentNode = this;
+      child.isConnected = this.isConnected || this === globalThis.document?.body;
+      return child;
+    },
+    append(...nodes) {
+      for (const node of nodes) {
+        this.appendChild(node);
+      }
+    },
+    replaceChildren(...nodes) {
+      this.children = [];
+      for (const node of nodes) {
+        this.appendChild(node);
+      }
+    },
+    remove() {
+      if (!this.parentNode) return;
+      const siblings = this.parentNode.children;
+      siblings.splice(siblings.indexOf(this), 1);
+      this.parentNode = null;
+      this.isConnected = false;
+    }
+  };
+  return el;
+}
+
 /** Draws nothing; the test reads the props it was handed from the element tree. */
 export const inert = (name) => {
   const component = () => null;
@@ -69,10 +117,31 @@ export const errorAlertsIn = (tree) =>
     (element) => element.type?.name === 'Alert' && ERROR_COLORS.includes(element.props.color)
   );
 
+const ERROR_BLOCK = 'src/components/ui/ErrorBlock.tsx';
+
+/**
+ * The shipped error block on `hooks`, with the connection never lost. `bindings` give the stand-ins
+ * a test finds by identity (its `Button`) and any other import it runs for real.
+ */
+export const errorBlockOn = (hooks, bindings) =>
+  make(ERROR_BLOCK, 'ErrorBlock', {
+    ...withStubs(ERROR_BLOCK, {}),
+    React: { ...React, ...hooks },
+    ...hooks,
+    useConnectionLost: () => false,
+    ...bindings
+  });
+
 /** The drawn `Button` whose label is `label` (with `t` stood in by the key), or undefined. */
 export const buttonLabeled = (tree, label) =>
   elementsIn(tree).find(
     (element) => element.type.name === 'Button' && [element.props.children].flat().includes(label)
+  );
+
+/** The drawn `ConfirmationModal` whose title holds `titlePart`, or undefined. */
+export const modalTitled = (tree, titlePart) =>
+  elementsIn(tree).find(
+    (el) => el.type?.name === 'ConfirmationModal' && String(el.props.title).includes(titlePart)
   );
 
 /** The app file an import names, relative to `Web/`, or null for a package. */

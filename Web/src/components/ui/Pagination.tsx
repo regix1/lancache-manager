@@ -394,7 +394,7 @@ export const Pagination: React.FC<PaginationProps> = React.memo(
 
       return (
         <div
-          className={`pagination-card-bleed relative mt-4 z-20 pt-3 bg-[var(--theme-card-bg)] border-t border-[var(--theme-border-primary)] rounded-b-xl overflow-x-auto ${className}`}
+          className={`pagination-card-bleed relative mt-4 z-20 pt-3 bg-[var(--theme-card-bg)] rounded-b-xl overflow-x-auto ${className}`}
           style={{ '--pagination-offset': offset } as React.CSSProperties}
         >
           {compactContent}
@@ -520,7 +520,7 @@ export const Pagination: React.FC<PaginationProps> = React.memo(
 
     return (
       <div
-        className={`pagination-card-bleed relative mt-4 z-20 pt-4 bg-[var(--theme-card-bg)] border-t border-[var(--theme-border-primary)] rounded-b-xl overflow-x-auto ${className}`}
+        className={`pagination-card-bleed relative mt-4 z-20 pt-4 bg-[var(--theme-card-bg)] rounded-b-xl overflow-x-auto ${className}`}
         style={{ '--pagination-offset': offset } as React.CSSProperties}
       >
         {content}

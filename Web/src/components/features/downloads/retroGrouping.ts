@@ -26,7 +26,7 @@ export interface DepotGroupedData {
   requestCount: number;
   clientsSet: Set<string>;
   depotsSet: Set<number>;
-  datasource?: string;
+  datasource: string;
   averageBytesPerSecond: number;
   downloadIds: number[]; // Track original download IDs for event associations
   isEvicted?: boolean;

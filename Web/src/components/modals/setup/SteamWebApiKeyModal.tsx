@@ -164,16 +164,18 @@ const SteamWebApiKeyModal: React.FC<SteamWebApiKeyModalProps> = ({
 
         {/* Action Buttons */}
         <div className="flex flex-col sm:flex-row gap-3 pt-2">
+          <Button onClick={handleClose} variant="default" disabled={testing || saving}>
+            {t('common.cancel')}
+          </Button>
+
           <Button
             onClick={() => handleTest(t('modals.steamWebApi.errors.enterKey'))}
             variant="default"
-            disabled={!canManage || !apiKey.trim() || testing || saving}
+            disabled={!canManage || !apiKey.trim() || saving}
             loading={testing}
             className="flex-1"
           >
-            {testing
-              ? t('modals.steamWebApi.actions.testing')
-              : t('modals.steamWebApi.actions.testConnection')}
+            {t('modals.steamWebApi.actions.testConnection')}
           </Button>
 
           <Button
@@ -181,22 +183,12 @@ const SteamWebApiKeyModal: React.FC<SteamWebApiKeyModalProps> = ({
             variant="filled"
             color="primary"
             disabled={
-              !canManage ||
-              !apiKey.trim() ||
-              testing ||
-              saving ||
-              !!(testResult && !testResult.valid)
+              !canManage || !apiKey.trim() || testing || !!(testResult && !testResult.valid)
             }
             loading={saving}
             className="flex-1"
           >
-            {saving
-              ? t('modals.steamWebApi.actions.saving')
-              : t('modals.steamWebApi.actions.saveApiKey')}
-          </Button>
-
-          <Button onClick={handleClose} variant="default" disabled={testing || saving}>
-            {t('common.cancel')}
+            {t('modals.steamWebApi.actions.saveApiKey')}
           </Button>
         </div>
       </div>

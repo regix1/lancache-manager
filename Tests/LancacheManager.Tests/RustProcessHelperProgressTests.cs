@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Reflection;
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Utilities;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -331,6 +333,137 @@ public sealed class RustProcessHelperProgressTests
         finally
         {
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ACancelAfterTheChildExitedZeroStillReturnsItsResultAsync()
+    {
+        const string progressEvent = """{"event":"progress","operationId":"scan","percentComplete":50,"status":"running"}""";
+        const string resultLine = """{"success":true}""";
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            string script;
+            if (OperatingSystem.IsWindows())
+            {
+                script = Path.Combine(root, "child.cmd");
+                File.WriteAllText(
+                    script,
+                    $"@echo off\r\necho {progressEvent}\r\necho {resultLine}\r\nexit /b 0\r\n");
+            }
+            else
+            {
+                script = Path.Combine(root, "child.sh");
+                File.WriteAllText(
+                    script,
+                    $"#!/bin/sh\nprintf '%s\\n' '{progressEvent}' '{resultLine}'\nexit 0\n");
+                File.SetUnixFileMode(
+                    script,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+
+            using var cts = new CancellationTokenSource();
+            using var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
+            var tracker = DispatchProxy.Create<IUnifiedOperationTracker, AssociateProcessProxy>();
+            var proxy = (AssociateProcessProxy)(object)tracker;
+            var helper = new RustProcessHelper(
+                NullLogger<RustProcessHelper>.Instance,
+                processManager,
+                pathResolver: null!,
+                operationTracker: tracker);
+
+            RustProcessHelper.DropProgressStdout.Value = true;
+            ProcessExecutionResult result;
+            try
+            {
+                result = await helper.ExecuteTrackedProcessWithProgressEventsAsync(
+                    helper.CreateProcessStartInfo(script, string.Empty),
+                    operationId: Guid.NewGuid(),
+                    cts.Token,
+                    async _ =>
+                    {
+                        await proxy.AssociatedProcess!.WaitForExitAsync();
+                        await cts.CancelAsync();
+                    },
+                    "test");
+            }
+            finally
+            {
+                RustProcessHelper.DropProgressStdout.Value = false;
+            }
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(resultLine, result.Output);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ACancelWhileTheChildRunsStillEndsAsCanceledAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            string script;
+            if (OperatingSystem.IsWindows())
+            {
+                script = Path.Combine(root, "child.cmd");
+                File.WriteAllText(
+                    script,
+                    "@echo off\r\necho {\"event\":\"progress\",\"operationId\":\"scan\",\"percentComplete\":10,\"status\":\"running\"}\r\nping -n 30 127.0.0.1 >nul\r\n");
+            }
+            else
+            {
+                script = Path.Combine(root, "child.sh");
+                File.WriteAllText(
+                    script,
+                    "#!/bin/sh\nprintf '%s\\n' '{\"event\":\"progress\",\"operationId\":\"scan\",\"percentComplete\":10,\"status\":\"running\"}'\nsleep 30\n");
+                File.SetUnixFileMode(
+                    script,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+
+            using var cts = new CancellationTokenSource();
+            using var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
+            var helper = new RustProcessHelper(
+                NullLogger<RustProcessHelper>.Instance,
+                processManager,
+                pathResolver: null!,
+                operationTracker: null!);
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                helper.ExecuteTrackedProcessWithProgressEventsAsync(
+                    helper.CreateProcessStartInfo(script, string.Empty),
+                    operationId: null,
+                    cts.Token,
+                    async _ => await cts.CancelAsync(),
+                    "test"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private class AssociateProcessProxy : DispatchProxy
+    {
+        public Process? AssociatedProcess { get; private set; }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod?.Name == nameof(IUnifiedOperationTracker.AssociateProcess)
+                && args is [_, Process process])
+            {
+                AssociatedProcess = process;
+            }
+
+            return null;
         }
     }
 

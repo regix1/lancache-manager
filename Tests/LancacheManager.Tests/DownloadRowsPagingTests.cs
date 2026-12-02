@@ -111,6 +111,25 @@ public class DownloadRowsPagingTests
         Assert.Equal([1L], page.Select(r => r.Id));
     }
 
+    /// <summary>
+    /// Every session that lists downloads reads this route, and a stored CDN URL can carry an
+    /// account token in its query, so the rows go out without their last URL.
+    /// </summary>
+    [Fact]
+    public async Task TheRowsGoOutWithoutTheirLastUrl()
+    {
+        var rows = SeedMinutes(1);
+        rows[0].LastUrl = "/depot/1/chunk/ab?token=SECRET";
+        var controller = await NewControllerAsync(rows);
+
+        var json = System.Text.Json.JsonSerializer.Serialize(
+            await GetRowsAsync(controller),
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+
+        Assert.DoesNotContain("lastUrl", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("SECRET", json);
+    }
+
     private static async Task<List<Download>> GetRowsAsync(
         DownloadRowsController controller,
         long? afterId = null)

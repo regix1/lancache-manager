@@ -44,7 +44,7 @@ public class SessionPublicIpRetentionTests
         // service, and every other constructor argument is stored without being touched
         // (SessionService.cs).
         var sessionService = new SessionService(
-            new InMemoryDbContextFactory(options),
+            new TestDbContextFactory(options),
             apiKeyService: null!,
             NullLogger<SessionService>.Instance,
             stateService: null!,
@@ -101,7 +101,7 @@ public class SessionPublicIpRetentionTests
         }
 
         var sessionService = new SessionService(
-            new InMemoryDbContextFactory(options),
+            new TestDbContextFactory(options),
             apiKeyService: null!,
             NullLogger<SessionService>.Instance,
             stateService: null!,
@@ -124,20 +124,5 @@ public class SessionPublicIpRetentionTests
         var persisted = await verifyContext.UserSessions.FindAsync(sessionId);
         Assert.NotNull(persisted);
         Assert.Null(persisted!.PublicIpAddress);
-    }
-
-    private sealed class InMemoryDbContextFactory : IDbContextFactory<AppDbContext>
-    {
-        private readonly DbContextOptions<AppDbContext> _options;
-
-        public InMemoryDbContextFactory(DbContextOptions<AppDbContext> options)
-        {
-            _options = options;
-        }
-
-        public AppDbContext CreateDbContext() => new AppDbContext(_options);
-
-        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(new AppDbContext(_options));
     }
 }

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Github, ExternalLink, Heart, ChevronRight } from 'lucide-react';
 import { Tooltip } from '@components/ui/Tooltip';
 import { useAnchoredPanel } from '@hooks/useAnchoredPanel';
+import { useMediaQuery } from '@hooks/useMediaQuery';
 import { useTimeoutCallback } from '@hooks/useTimeoutCallback';
 import { MENU_GUTTER_PX } from '@utils/viewportClamp';
 
@@ -68,8 +69,9 @@ function getFireworkColors(): string[] {
  *
  * @param x - The x coordinate in pixels (screen position)
  * @param y - The y coordinate in pixels (screen position)
+ * @param signal - Aborting it takes the burst off the page at once
  */
-function createParticleBurst(x: number, y: number): void {
+function createParticleBurst(x: number, y: number, signal: AbortSignal): void {
   const particleCount = 30;
   const particles: {
     element: HTMLDivElement;
@@ -133,6 +135,7 @@ function createParticleBurst(x: number, y: number): void {
   const gravity = 0.15;
 
   function animate(currentTime: number) {
+    if (signal.aborted) return;
     const elapsed = currentTime - startTime;
     let allExpired = true;
 
@@ -164,10 +167,14 @@ function createParticleBurst(x: number, y: number): void {
       requestAnimationFrame(animate);
     } else {
       // Cleanup
+      signal.removeEventListener('abort', stop);
       container.remove();
     }
   }
 
+  // The sparks leave the page at once; the frame already asked for sees the abort and ends the loop.
+  const stop = (): void => container.remove();
+  signal.addEventListener('abort', stop, { once: true });
   requestAnimationFrame(animate);
 }
 
@@ -519,8 +526,13 @@ const GitHubProjectsDropdown: React.FC<GitHubProjectsDropdownProps> = ({ iconOnl
   const fireworkOriginRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const nextFireworkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fireworkKeyRef = useRef(0);
+  // Every burst drawn since reduced motion last turned off; aborting it takes them all off the page,
+  // and it stays aborted while reduced motion is on, so no burst starts then.
+  const burstAbortRef = useRef(new AbortController());
 
   const scheduleBounceEnd = useTimeoutCallback(BOUNCE_MS);
+  // The spin, the fireworks it launches and the bounce they cause are all decoration.
+  const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
 
   // Launch a single firework by index from the queue
   const launchFireworkByIndex = useCallback(
@@ -542,8 +554,10 @@ const GitHubProjectsDropdown: React.FC<GitHubProjectsDropdownProps> = ({ iconOnl
   // Handle firework completion - trigger particle burst, then launch next
   const handleFireworkComplete = useCallback(
     (endX: number, endY: number) => {
+      // A flight frame that ran before the reduced-motion switch took the firework off ends nothing.
+      if (burstAbortRef.current.signal.aborted) return;
       // Trigger the particle burst at the firework's end position
-      createParticleBurst(endX, endY);
+      createParticleBurst(endX, endY, burstAbortRef.current.signal);
 
       // Dispatch custom event that other components can listen to
       const event = new CustomEvent(FIREWORK_EXPLOSION_EVENT, {
@@ -640,6 +654,25 @@ const GitHubProjectsDropdown: React.FC<GitHubProjectsDropdownProps> = ({ iconOnl
     setIsRocketSpinning(false);
   }, [launchFireworkByIndex]);
 
+  // Reduced motion turned on mid-spin takes the animation away, so no animationend comes to clear
+  // the spin (none starts at all when the switch lands before the class is drawn). It is cleared
+  // here instead, with no fireworks. A firework chain already under way stops with it: the drawn
+  // firework and its sparks go and the next launch is called off.
+  useEffect(() => {
+    if (!prefersReducedMotion) {
+      burstAbortRef.current = new AbortController();
+      return;
+    }
+    burstAbortRef.current.abort();
+    if (nextFireworkTimerRef.current) clearTimeout(nextFireworkTimerRef.current);
+    setFireworks([]);
+    completedCountRef.current = 0;
+    currentFireworkIndexRef.current = 0;
+    if (!spinningRef.current) return;
+    spinningRef.current = false;
+    setIsRocketSpinning(false);
+  }, [prefersReducedMotion]);
+
   // Handle button click - toggles dropdown AND launches firework only when opening
   const handleButtonClick = useCallback(
     (_e: React.MouseEvent) => {
@@ -647,7 +680,7 @@ const GitHubProjectsDropdown: React.FC<GitHubProjectsDropdownProps> = ({ iconOnl
         const willOpen = !prev;
 
         // Only launch firework when opening the dropdown, not when closing
-        if (willOpen && !isRocketSpinning) {
+        if (willOpen && !isRocketSpinning && !prefersReducedMotion) {
           setIsRocketSpinning(true);
           spinningRef.current = true;
         }
@@ -656,7 +689,7 @@ const GitHubProjectsDropdown: React.FC<GitHubProjectsDropdownProps> = ({ iconOnl
       });
       setHoveredIndex(null);
     },
-    [isRocketSpinning]
+    [isRocketSpinning, prefersReducedMotion]
   );
 
   const handleRepoClick = (url: string) => {

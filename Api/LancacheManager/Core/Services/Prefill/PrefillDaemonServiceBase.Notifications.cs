@@ -96,24 +96,21 @@ public abstract partial class PrefillDaemonServiceBase
     {
         try
         {
+            DaemonAuthState previousAuthState;
+            DaemonAuthState newAuthState;
+            var cancelMarkCleared = false;
+            var witnessArmed = false;
             // Post-detach/replace/terminate guard: daemon event callbacks are dispatched fire-and-forget,
             // so a status event still in flight can arrive after this session was detached at shutdown, replaced
             // (error-state), or terminated. Ignore it before any DB write / broadcast if it is no longer
             // the live registered instance for its id. Re-checked after each await below so a callback that
             // escaped the bounded teardown drain (took longer than the timeout) cannot resurrect teardown
-            // state (mirrors the OnCredentialChallengeAsync guard above).
-            if (!IsSessionLive(session) || session.AdmissionClosed)
-            {
-                return;
-            }
-
-            DaemonAuthState previousAuthState;
-            DaemonAuthState newAuthState;
-            var cancelMarkCleared = false;
-            var witnessArmed = false;
+            // state (mirrors the OnCredentialChallengeAsync guard above). A logout's closure lets the daemon's status
+            // through: a daemon that signed out stays signed out when the logout then fails or is aborted. The check
+            // holds the lock the logout writes its pair under, so it never sees the closure without the logout.
             lock (session.PrefillLock)
             {
-                if (!IsSessionLive(session) || session.AdmissionClosed)
+                if (!IsSessionLive(session) || session.AdmissionClosed && !session.LoggingOut)
                 {
                     return;
                 }
@@ -495,9 +492,12 @@ public abstract partial class PrefillDaemonServiceBase
 
     protected async Task NotifyAuthStateChangeAsync(DaemonSession session)
     {
-        if (!IsSessionLive(session) || session.AdmissionClosed)
+        lock (session.PrefillLock)
         {
-            return;
+            if (!IsSessionLive(session) || session.AdmissionClosed && !session.LoggingOut)
+            {
+                return;
+            }
         }
 
         var authState = session.AuthState;
@@ -643,12 +643,19 @@ public abstract partial class PrefillDaemonServiceBase
         await _notifications.NotifyAllAsync(EventPrefillHistoryUpdated, historyEvent);
     }
 
-    private async Task<List<PrefillRun>> LoadRunsAsync(DaemonSession session, CancellationToken cancellationToken,
-        RecoveryCheck? check = null)
+    /// <summary>
+    /// Lists the session's saved runs, open or ended in the last day, that it does not list yet. A commit that lands between the
+    /// row read and the add is missed here, so the caller re-reads the address-less runs afterward.
+    /// </summary>
+    /// <returns>The rows read, and the runs restored with no address, which the caller passes to
+    /// <see cref="ReadRestoredAddressesAsync"/> once the session is listed.</returns>
+    private async Task<(List<PrefillRun> Saved, List<DaemonRun> WithoutAddress)> LoadRunsAsync(DaemonSession session,
+        CancellationToken cancellationToken, RecoveryCheck? check = null)
     {
         List<PrefillRun> saved;
         try { saved = await DatabaseStepAsync(check, () => _sessionService.GetRunsAsync(session.Id, cancellationToken)); }
         catch (Exception ex) when (ex is not OperationCanceledException) { throw new RunStoreException(ex); }
+        var restoredWithoutAddress = new List<DaemonRun>();
         foreach (var row in saved.Where(row => row.CompletedAtUtc is null
             || row.CompletedAtUtc > DateTime.UtcNow.AddHours(-24)).OrderByDescending(row => row.StartedAtUtc))
         {
@@ -702,10 +709,34 @@ public abstract partial class PrefillDaemonServiceBase
                 restored.CancelDeadlineUtc = DateTime.UtcNow + GetRunStallTimeout(restored);
             if (restored.Recovering) restored.ReconnectDeadlineUtc = DateTime.UtcNow + GetRunStallTimeout(restored);
             session.Runs.TryAdd(row.Id, restored);
+            if (restored.PrefillAddresses.Count == 0) restoredWithoutAddress.Add(restored);
             if (!restored.IsActive)
                 restored.Completion.TrySetResult(DaemonSessionDto.FromRun(restored));
         }
-        return saved;
+        return (saved, restoredWithoutAddress);
+    }
+
+    /// <summary>
+    /// Gives each restored run that came back with no address the one a log ingest stored after the restore read its
+    /// row. That ingest found no listed run to give it to, so it is read again once the session and its runs are
+    /// listed; an ingest after this read reaches the listed run itself.
+    /// </summary>
+    private async Task ReadRestoredAddressesAsync(DaemonSession session, List<DaemonRun> restoredWithoutAddress,
+        CancellationToken cancellationToken, RecoveryCheck? check = null)
+    {
+        if (restoredWithoutAddress.Count == 0) return;
+        List<PrefillRun> stored;
+        try { stored = await DatabaseStepAsync(check, () => _sessionService.GetRunsAsync(session.Id, cancellationToken)); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { throw new RunStoreException(ex); }
+        foreach (var run in restoredWithoutAddress)
+        {
+            // Only a run still without an address takes a stored one: an ingest after this read may already have
+            // reached the listed run, and an empty list read here may be older than that ingest.
+            if (run.PrefillAddresses.Count == 0
+                && stored.FirstOrDefault(row => row.Id == run.PrefillRunId)?.ClientAddressesJson is { } json
+                && JsonSerializer.Deserialize<List<string>>(json) is { Count: > 0 } addresses)
+                run.PrefillAddresses = addresses;
+        }
     }
 
     public async Task RefreshRunsAsync(string sessionId, CancellationToken cancellationToken = default,
@@ -884,7 +915,8 @@ public abstract partial class PrefillDaemonServiceBase
                 .OrderByDescending(run => run.CompletedAtUtc).Select((run, index) => (run, index))
                 .Where(entry => entry.index >= 256 || entry.run.CompletedAtUtc < DateTime.UtcNow.AddHours(-24)))
                 session.Runs.TryRemove(expired.run.PrefillRunId, out _);
-            var saved = await LoadRunsAsync(session, cancellationToken, check);
+            var (saved, restoredWithoutAddress) = await LoadRunsAsync(session, cancellationToken, check);
+            await ReadRestoredAddressesAsync(session, restoredWithoutAddress, cancellationToken, check);
             session.Capabilities = status;
             var inventory = status.ActiveOperations!.Concat(status.RecentOperations!).ToArray();
             foreach (var snapshot in inventory)
@@ -928,8 +960,9 @@ public abstract partial class PrefillDaemonServiceBase
                     // A run adopted with no saved row has no logged request left to read except after a log
                     // reprocess, so the session's Docker list is the only address at hand; an empty list would leave
                     // the run unmarked for good. The row is saved before the run joins the session's runs, so a fill
-                    // in between updates only the row. No row records whether the run was on Auto, so its cap stays
-                    // null and no pass changes it.
+                    // in between updates only the row, and a refused save lists no run without a row: a listed run
+                    // counts as known, so only an unlisted one is adopted and saved again by the next pass. No row
+                    // records whether the run was on Auto, so its cap stays null and no pass changes it.
                     PrefillAddresses = session.PrefillAddresses
                 };
                 adopted.ReconnectDeadlineUtc = DateTime.UtcNow + GetRunStallTimeout(adopted);
@@ -1299,7 +1332,8 @@ public abstract partial class PrefillDaemonServiceBase
         if (terminal && run.Items.Values.Any(item => item.Result == "success"))
             FireAndForgetAsync(OnRunDownloadedAsync, nameof(OnRunDownloadedAsync));
         var progressEvent = new { sessionId = session.Id, progress = run.LastProgress };
-        if (!IsSessionLive(session))
+        var live = IsSessionLive(session);
+        if (!live)
         {
             // A Stop ends its runs after the session left the live list, and a Stop whose container removal fails
             // sends no SessionEnded, so the open pages learn each run's end here. A failed send keeps its
@@ -1318,11 +1352,15 @@ public abstract partial class PrefillDaemonServiceBase
                     _logger.LogWarning(ex, "Failed to send the end of prefill {RunId} to {ConnectionId}", run.PrefillRunId, connectionId);
                 }
             }
-            return;
         }
-        await RaisePrefillProgressAsync(session, run.LastProgress!, run.Snapshot.Sequence);
-        await BroadcastToSubscribersAsync(session, EventPrefillProgress, progressEvent);
-        // The admin Prefill Sessions list re-reads this session's games only when a save changed one of them.
+        else
+        {
+            await RaisePrefillProgressAsync(session, run.LastProgress!, run.Snapshot.Sequence);
+            await BroadcastToSubscribersAsync(session, EventPrefillProgress, progressEvent);
+        }
+        // The admin Prefill Sessions list re-reads this session's games only when a save changed one of them. The
+        // history and account-holder sends go to every page, so they also reach a run that ends after its session
+        // left the live list.
         if (terminal || changed.Count > 0)
             await BroadcastHistoryUpdatedAsync(session.Id);
         if (terminal)
@@ -1336,7 +1374,8 @@ public abstract partial class PrefillDaemonServiceBase
                 durationSeconds = (int)(run.Snapshot.UpdatedAt - run.Snapshot.StartedAt).TotalSeconds,
                 run = DaemonSessionDto.FromRun(run)
             };
-            await BroadcastToSubscribersAsync(session, EventPrefillStateChanged, terminalEvent);
+            if (live)
+                await BroadcastToSubscribersAsync(session, EventPrefillStateChanged, terminalEvent);
             // The run is already saved, so a notice that outlasts its bound is logged and does not fail the run.
             try
             {
@@ -1347,6 +1386,7 @@ public abstract partial class PrefillDaemonServiceBase
                 _logger.LogWarning(ex, "The ending of prefill {RunId} is still being sent to the account holders", run.PrefillRunId);
             }
         }
+        if (!live) return;
         // A run's end sends its session update from FinishRunAsync, once the run no longer holds its slot.
         if (!terminal)
             await SendRunSessionUpdateAsync(session, run.PrefillRunId);

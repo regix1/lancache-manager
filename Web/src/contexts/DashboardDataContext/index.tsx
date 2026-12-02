@@ -3,7 +3,7 @@ import i18n from '@/i18n';
 import ApiService from '@services/api.service';
 import { ApiError } from '@services/apiError';
 import { getErrorMessage, isAbortError } from '@utils/error';
-import { EMPTY_CACHED_DETECTION, buildDetectionLookupMaps } from '@utils/gameDetection';
+import { buildDetectionLookupMaps } from '@utils/gameDetection';
 import MockDataService from '../../test/mockData.service';
 import { useTimeFilter } from '../useTimeFilter';
 import { useRefreshRate } from '../useRefreshRate';
@@ -161,6 +161,9 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
   // Separate timer for dedicated always-refresh events (eviction scan/removal):
   // they bypass the live-only gate but still coalesce bursts into one fetch.
   const forcedRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Set when an event in the pending burst deleted download rows, so the coalesced fetch does not
+  // keep a failed section's figures, which still hold those rows.
+  const rowsDeletedRef = useRef(false);
 
   // Compared by value before it is stored: the refetch effect below keys on the object's identity,
   // so a caller re-sending the selection it already has would otherwise mint a new object and cost
@@ -178,10 +181,6 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
     setGameDetectionByKey(byKey);
     setGameDetectionByService(byService);
   }, []);
-
-  const clearDetectionState = useCallback(() => {
-    applyDetectionFromBatch(EMPTY_CACHED_DETECTION);
-  }, [applyDetectionFromBatch]);
 
   // Single writer for the batch-owned slices, so the failed path cannot drift from the successful
   // one. Kept sections pass their previous reference back, so React bails out of those.
@@ -557,34 +556,16 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
       });
     };
 
-    // Handler for database reset — clear stale dashboard slices as tables are wiped
-    const handleDatabaseResetProgress = (event: { status?: string; stageKey?: string }) => {
+    // Handler for database reset — read the dashboard again once the reset ends
+    const handleDatabaseResetProgress = (event: { status?: string }) => {
       const status = (event.status || '').toLowerCase();
-      const stageKey = event.stageKey;
-
-      if (status === 'starting' || status === 'deleting') {
-        if (stageKey === 'signalr.dbReset.clearedGameDetections') {
-          clearDetectionState();
-        }
-
-        if (stageKey === 'signalr.dbReset.clearedDownloads') {
-          // The dataset is being wiped from under the current range key; the next apply must treat every section as fresh, not "keep previous" filler from the pre-reset session.
-          appliedRangeKeyRef.current = null;
-          setDataStale(false);
-          setServiceStats([]);
-          setClientStats([]);
-          setLatestDownloads([]);
-          setDownloadTotals(null);
-          setFilteredDownloadTotals(null);
-          setServiceOptions([]);
-          setClientOptions([]);
-        }
-      }
 
       if (status === 'completed' || status === 'failed') {
         // A request started before the reset commit cannot stand in for this one. The server
         // invalidates every range before either terminal state because a late failure can follow
-        // the commit that deleted the rows.
+        // the commit that deleted the rows. The completed report names no tables, so any reset may
+        // have deleted the rows the slices hold, and a failed section of this read is drawn empty.
+        appliedRangeKeyRef.current = null;
         void fetchAllData({ forceRefresh: true, trigger: 'signalr:DatabaseResetCompleted' });
       }
     };
@@ -611,10 +592,20 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
     // each trigger an undebounced full batch fetch (heavy on small hosts).
     const handleForcedRefreshEvent = (eventName: string) => {
       if (forcedRefreshTimerRef.current) clearTimeout(forcedRefreshTimerRef.current);
-      forcedRefreshTimerRef.current = setTimeout(
-        () => fetchAllData({ forceRefresh: true, trigger: `signalr:${eventName}` }),
-        1000
-      );
+      forcedRefreshTimerRef.current = setTimeout(() => {
+        if (rowsDeletedRef.current) {
+          rowsDeletedRef.current = false;
+          appliedRangeKeyRef.current = null;
+        }
+        fetchAllData({ forceRefresh: true, trigger: `signalr:${eventName}` });
+      }, 1000);
+    };
+
+    // An operation that deleted download rows: its refetch draws a failed section empty instead of
+    // keeping the deleted rows as that range's figures.
+    const handleRowsDeletedEvent = (eventName: string) => {
+      rowsDeletedRef.current = true;
+      handleForcedRefreshEvent(eventName);
     };
 
     // A canceled, force-stopped or failed clear may have deleted files, and the server applies its
@@ -635,7 +626,7 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
     };
 
     const handleEvictionRemovalComplete = () => {
-      handleForcedRefreshEvent('EvictionRemovalComplete');
+      handleRowsDeletedEvent('EvictionRemovalComplete');
     };
 
     // Events with dedicated handlers — the keys of this map drive both the
@@ -663,15 +654,17 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
       // through handleForcedRefreshEvent's shared debounce.
       DepotMappingComplete: () => handleForcedRefreshEvent('DepotMappingComplete'),
       LogRemovalComplete: () => handleForcedRefreshEvent('LogRemovalComplete'),
-      CorruptionRemovalComplete: () => handleForcedRefreshEvent('CorruptionRemovalComplete'),
-      ServiceRemovalComplete: () => handleForcedRefreshEvent('ServiceRemovalComplete'),
-      GameRemovalComplete: () => handleForcedRefreshEvent('GameRemovalComplete'),
+      CorruptionRemovalComplete: () => handleRowsDeletedEvent('CorruptionRemovalComplete'),
+      ServiceRemovalComplete: () => handleRowsDeletedEvent('ServiceRemovalComplete'),
+      GameRemovalComplete: () => handleRowsDeletedEvent('GameRemovalComplete'),
       UnmappedFileRemovalComplete: () => handleForcedRefreshEvent('UnmappedFileRemovalComplete'),
       // The one-time merge deletes rows that every range may list.
-      DownloadHistoryMergeComplete: () => handleForcedRefreshEvent('DownloadHistoryMergeComplete'),
+      DownloadHistoryMergeComplete: () => handleRowsDeletedEvent('DownloadHistoryMergeComplete'),
       // A reset of the evicted flags, a removal of orphaned rows or a naming pass changes rows of
       // any age, so it reaches every range, not only the live one DownloadsRefresh refreshes.
-      DownloadHistoryChanged: () => handleForcedRefreshEvent('DownloadHistoryChanged'),
+      DownloadHistoryChanged: () => handleRowsDeletedEvent('DownloadHistoryChanged'),
+      // A clear or removal marks the Cache Size figure outdated when it starts, in every range.
+      CacheSizeOutdated: () => handleForcedRefreshEvent('CacheSizeOutdated'),
       // A date edit changes which downloads an event covers in every range.
       EventUpdated: () => handleForcedRefreshEvent('EventUpdated'),
       // A prefill rule change changes the totals, clients and sparklines in every time range.
@@ -704,7 +697,7 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
         forcedRefreshTimerRef.current = null;
       }
     };
-  }, [mockMode, signalR, fetchAllData, clearDetectionState, scheduleLiveRefresh]);
+  }, [mockMode, signalR, fetchAllData, scheduleLiveRefresh]);
 
   useEffect(() => {
     if (liveFollowUps === 0) return;
@@ -863,7 +856,7 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
   //
   // Subscribed to, not read from: without this hook React never re-runs the body and the
   // comparison below waits for an unrelated render. Not destructured either, because the request
-  // at api.service.ts:378 reads the preference itself and a second reader here would drift.
+  // in ApiService.getDashboardBatch reads the preference itself and a second reader here would drift.
   useTimezone();
   const readerZone = getEffectiveTimezone();
   const prevReaderZoneRef = useRef(readerZone);

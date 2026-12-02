@@ -25,6 +25,7 @@ use crate::cache_utils;
 use crate::db;
 use crate::progress_events::ProgressReporter;
 use crate::removal_core::{self, ProgressCadence, RemovalReport, RemovalStageKeys};
+use crate::service_utils;
 
 /// Positional args for a named removal bin. The owning service is pinned by the
 /// wrapper (it is NOT a positional arg), so the contract matches the Epic bin:
@@ -43,6 +44,12 @@ struct Args {
     /// Typed key of the game (product code, patchline or product id); it alone selects the rows.
     #[arg(long)]
     game_key: String,
+
+    /// The service the game's downloads are stored under, as the host's rows name it. One bin
+    /// covers a family (a cache-domains setup can name Blizzard's `blizzard-eu` or `battlenet`), and
+    /// the removal touches only this service's files, as the host deletes only its rows.
+    #[arg(long)]
+    service: String,
 
     /// Path to output JSON report
     output_json: String,
@@ -68,10 +75,15 @@ struct Args {
     #[arg(long = "count-only")]
     count_only: bool,
 
-    /// Accepted from the shared launch; this remover never deletes rows.
-    #[allow(dead_code)] // clap rejects an unknown flag, and every launch passes it
+    /// The datasource whose cache this run sweeps: only a download of that datasource holds a file
+    /// there, since no two datasources share a cache root.
     #[arg(long)]
-    datasource: Option<String>,
+    datasource: String,
+
+    /// The host's newest log row id before this removal began; a download logged after it keeps
+    /// the files it requested. A launch without it reads the newest row when the run starts.
+    #[arg(long = "newest-log-entry-id")]
+    newest_log_entry_id: Option<i64>,
 
     /// Accepted from the shared launch; this remover never deletes rows.
     #[allow(dead_code)] // clap rejects an unknown flag, and every launch passes it
@@ -119,6 +131,20 @@ fn normalize_service(service: &str) -> String {
     service.to_lowercase()
 }
 
+/// True when the bin pinned to `pinned` may remove a game of `service`: each bin removes its own
+/// family only, the Blizzard bin any name `is_blizzard_service` accepts, the Riot bin any name
+/// `is_riot_service` accepts, the Xbox bin its one name.
+/// Extracted as a pure fn so the family rule is unit-testable without a live removal run.
+fn in_family(pinned: &str, service: &str) -> bool {
+    if service_utils::is_blizzard_service(pinned) {
+        service_utils::is_blizzard_service(service)
+    } else if service_utils::is_riot_service(pinned) {
+        service_utils::is_riot_service(service)
+    } else {
+        service == pinned
+    }
+}
+
 /// The URL query for a game the daemon keys: $1 = lowercased owning service, $2 = the key.
 /// A download matches when its key is the game's, so a renamed game is removed under every
 /// name and a second edition sharing the title keeps its rows. The key test sits inside the id
@@ -127,6 +153,11 @@ fn normalize_service(service: &str) -> String {
 /// Gates identity on `LOWER(d."Service") = $1` (the Download side) and returns each row's own
 /// `le."Service"` (the cache-hash service) without constraining it. That last part is what lets
 /// an `xbox` identity return its `wsus`-tagged URLs.
+///
+/// A URL another download of the same service in the swept datasource ($3) also requested is left
+/// out, so its cache file stays: World of Warcraft products share one CDN path and request the same
+/// archive files. A same-service download with no key counts as another download, since it requested
+/// the file too. A download of another datasource holds a file in that datasource's own cache root.
 const KEYED_URL_QUERY: &str = "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"BytesServed\"
          FROM \"LogEntries\" le
          INNER JOIN \"Downloads\" d ON le.\"DownloadId\" = d.\"Id\"
@@ -134,7 +165,13 @@ const KEYED_URL_QUERY: &str = "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"
            AND d.\"SteamAppId\" IS NULL
            AND d.\"EpicAppId\" IS NULL
            AND LOWER(d.\"Service\") = $1
-           AND le.\"Url\" IS NOT NULL";
+           AND le.\"Url\" IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM \"LogEntries\" le2
+                 INNER JOIN \"Downloads\" d2 ON le2.\"DownloadId\" = d2.\"Id\"
+                 WHERE le2.\"Url\" = le.\"Url\"
+                   AND LOWER(le2.\"Datasource\") = LOWER($3)
+                   AND LOWER(d2.\"Service\") = $1
+                   AND COALESCE(d2.\"BattleNetAppId\", d2.\"RiotAppId\", d2.\"XboxAppId\") IS DISTINCT FROM $2)";
 
 /// Query the database for all URLs associated with a named game.
 /// Joins LogEntries with Downloads via DownloadId, scoped to the game's key, where the Download
@@ -145,12 +182,14 @@ async fn get_named_game_urls_from_db(
     service: &str,
     game_name: &str,
     game_key: &str,
+    datasource: &str,
 ) -> Result<HashMap<String, (String, i64)>> {
     eprintln!("Querying database for named game URLs...");
 
     let rows = sqlx::query(KEYED_URL_QUERY)
         .bind(service)
         .bind(game_key)
+        .bind(datasource)
         .fetch_all(pool)
         .await?;
 
@@ -197,9 +236,10 @@ pub async fn run(service: &str) -> Result<()> {
     let cache_dir = PathBuf::from(&args.cache_dir);
     let manual_slice_size =
         cache_utils::parse_slice_size_arg(&args.slice_size).map_err(anyhow::Error::msg)?;
-    // The service is pinned by the wrapper; normalize to lowercase so the DB gate
-    // (LOWER(Service) = $2) matches.
-    let service = normalize_service(service);
+    // The wrapper pins the family and the host names the service; normalize to lowercase so the
+    // DB gate (LOWER(Service) = $1) matches.
+    let pinned = normalize_service(service);
+    let service = normalize_service(&args.service);
     let game_name = &args.game_name;
     let output_json = PathBuf::from(&args.output_json);
     let progress_path = PathBuf::from(&args.progress_json);
@@ -216,6 +256,9 @@ pub async fn run(service: &str) -> Result<()> {
         eprintln!("  Cache directory: {}", cache_dir.display());
         eprintln!("  Service: {}", service);
         eprintln!("  Game name: {}", game_name);
+        if !in_family(&pinned, &service) {
+            anyhow::bail!("The {} remover cannot remove a game of service '{}'", pinned, service);
+        }
         // A sample read error stops the removal here, before it touches anything.
         let slice_sizes = cache_utils::slice_sizes_for_run(&cache_dir, manual_slice_size)?;
 
@@ -267,8 +310,17 @@ pub async fn run(service: &str) -> Result<()> {
             0,
             0,
         )?;
-        let url_data =
-            get_named_game_urls_from_db(&pool, &service, game_name, &args.game_key).await?;
+        // Read before the keep set, so a download logged after this id is reread during the sweep.
+        let keep_set_boundary =
+            removal_core::keep_set_boundary(&pool, args.newest_log_entry_id).await?;
+        let url_data = get_named_game_urls_from_db(
+            &pool,
+            &service,
+            game_name,
+            &args.game_key,
+            &args.datasource,
+        )
+        .await?;
 
         // A count run stops here. It walks the same list a removal would walk, reports how many of
         // those files exist on disk, and returns before the cache sweep below is reachable. A
@@ -356,6 +408,11 @@ pub async fn run(service: &str) -> Result<()> {
             removal_core::SliceReach::SweepKeyHeaders {
                 stage_key: NAMED_SWEEP_STAGE_KEY,
             },
+            Some(&removal_core::late_holder_reader(
+                &pool,
+                &args.datasource,
+                keep_set_boundary,
+            )),
             &write_failure_report,
         )?
         else {
@@ -410,6 +467,10 @@ mod tests {
             "progress.json",
             "--game-key",
             "fore",
+            "--datasource",
+            "default",
+            "--service",
+            "blizzard",
         ];
         assert!(Args::try_parse_from(base).unwrap().operation_id.is_none());
         let mut supplied = base.to_vec();
@@ -434,6 +495,18 @@ mod tests {
         // Defensive: any casing collapses to the gate form.
         assert_eq!(normalize_service("Blizzard"), "blizzard");
         assert_eq!(normalize_service("XBOX"), "xbox");
+    }
+
+    #[test]
+    fn the_riot_bin_removes_a_riotgames_game_and_no_other_family() {
+        assert!(in_family("riot", "riot"));
+        assert!(in_family("riot", "riotgames"));
+        assert!(!in_family("riot", "blizzard"));
+        assert!(!in_family("riot", "xbox"));
+        assert!(in_family("blizzard", "battlenet"));
+        assert!(!in_family("blizzard", "riotgames"));
+        assert!(in_family("xbox", "xbox"));
+        assert!(!in_family("xbox", "riot"));
     }
 
     /// Load-bearing, and it outlived the second query it was written for: constraining
@@ -463,11 +536,67 @@ mod tests {
         assert!(KEYED_URL_QUERY.contains(&key_clause), "{KEYED_URL_QUERY}");
         assert!(!KEYED_URL_QUERY.contains("\"GameName\""));
         assert!(!KEYED_URL_QUERY.contains("ANY("));
-        assert!(!KEYED_URL_QUERY.contains("NOT EXISTS"));
+        assert!(KEYED_URL_QUERY.contains("NOT EXISTS"));
         assert!(!KEYED_URL_QUERY.contains("LOWER(le.\"Service\")"));
         assert!(KEYED_URL_QUERY.starts_with(
             "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"BytesServed\"\n         FROM \"LogEntries\" le\n         INNER JOIN \"Downloads\" d ON le.\"DownloadId\" = d.\"Id\""
         ));
+    }
+
+    /// World of Warcraft products share the `tpr/wow` CDN path, so two games of one service can
+    /// hold the same cache file. Removing one keeps that file for the other and still returns the
+    /// files only it requested.
+    #[sqlx::test(migrations = false)]
+    async fn removing_one_game_keeps_a_file_another_game_of_the_service_holds(pool: PgPool) {
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE "Downloads" (
+                "Id" bigint PRIMARY KEY,
+                "Service" text NOT NULL,
+                "SteamAppId" bigint,
+                "EpicAppId" text,
+                "BattleNetAppId" text,
+                "RiotAppId" text,
+                "XboxAppId" text
+            );
+            CREATE TABLE "LogEntries" (
+                "Id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                "DownloadId" bigint NOT NULL REFERENCES "Downloads"("Id"),
+                "Service" text NOT NULL,
+                "Url" text NOT NULL,
+                "BytesServed" bigint NOT NULL,
+                "Datasource" text NOT NULL DEFAULT 'default'
+            );
+            INSERT INTO "Downloads" ("Id", "Service", "BattleNetAppId")
+                VALUES (1, 'blizzard', 'wow'), (2, 'blizzard', 'wow_classic');
+            INSERT INTO "LogEntries" ("DownloadId", "Service", "Url", "BytesServed") VALUES
+                (1, 'blizzard', '/tpr/wow/data/ab/cd/abcd0011.index', 100),
+                (2, 'blizzard', '/tpr/wow/data/ab/cd/abcd0011.index', 100),
+                (2, 'blizzard', '/tpr/wow/data/ef/01/ef012233', 200);
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .expect("create fixture rows");
+
+        let urls = get_named_game_urls_from_db(
+            &pool,
+            "blizzard",
+            "WoW Mists of Pandaria Classic",
+            "wow_classic",
+            "default",
+        )
+        .await
+        .expect("query named game urls");
+
+        assert_eq!(
+            urls.into_iter().collect::<Vec<_>>(),
+            vec![(
+                "/tpr/wow/data/ef/01/ef012233".to_string(),
+                ("blizzard".to_string(), 200)
+            )],
+            "removing wow_classic must keep the index file wow still holds"
+        );
     }
 
     /// The key is the only selector the removal has, so a launch without one must fail to parse
@@ -481,6 +610,10 @@ mod tests {
             "Overwatch 2",
             "report.json",
             "progress.json",
+            "--datasource",
+            "default",
+            "--service",
+            "blizzard",
         ];
         assert!(
             Args::try_parse_from(base).is_err(),

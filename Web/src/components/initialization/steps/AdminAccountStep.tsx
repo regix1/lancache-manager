@@ -299,25 +299,12 @@ export const AdminAccountStep: React.FC = () => {
 
       {/* Submit Button */}
       <div className="space-y-3">
-        <Button
-          variant="filled"
-          color="primary"
-          type="submit"
-          loading={isSubmitting}
-          disabled={isSubmitting}
-          fullWidth
-        >
-          {isSubmitting
-            ? t(
-                recovering
-                  ? 'initialization.adminAccount.recovering'
-                  : 'initialization.adminAccount.submitting'
-              )
-            : t(
-                recovering
-                  ? 'initialization.adminAccount.recoverSubmit'
-                  : 'initialization.adminAccount.submit'
-              )}
+        <Button variant="filled" color="primary" type="submit" loading={isSubmitting} fullWidth>
+          {t(
+            recovering
+              ? 'initialization.adminAccount.recoverSubmit'
+              : 'initialization.adminAccount.submit'
+          )}
         </Button>
       </div>
 

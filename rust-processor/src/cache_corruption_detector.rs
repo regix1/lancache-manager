@@ -378,7 +378,7 @@ pub fn repeated_miss_cache_paths(
     key_scheme: cache_utils::CacheKeyScheme,
 ) -> Vec<RepeatedMissCachePath> {
     if key_scheme == cache_utils::CacheKeyScheme::BareMetal {
-        let persisted_url = LogParser::normalize_url(raw_url);
+        let persisted_url = LogParser::normalize_url(service, raw_url);
         let Some(base_key) = cache_utils::bare_metal_object_key_base(service, &persisted_url)
         else {
             return Vec::new();

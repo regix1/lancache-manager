@@ -7,38 +7,32 @@ export const PERSISTENT_PREFILL_SERVICES = [
   {
     key: 'steam',
     service: 'Steam',
-    labelKey: 'prefill.persistent.services.steam',
-    rowClassName: 'persistent-prefill-service--steam'
+    labelKey: 'prefill.persistent.services.steam'
   },
   {
     key: 'epic',
     service: 'Epic',
-    labelKey: 'prefill.persistent.services.epic',
-    rowClassName: 'persistent-prefill-service--epic'
+    labelKey: 'prefill.persistent.services.epic'
   },
   {
     key: 'xbox',
     service: 'Xbox',
-    labelKey: 'prefill.persistent.services.xbox',
-    rowClassName: 'persistent-prefill-service--xbox'
+    labelKey: 'prefill.persistent.services.xbox'
   },
   {
     key: 'battleNet',
     service: 'BattleNet',
-    labelKey: 'prefill.persistent.services.battleNet',
-    rowClassName: 'persistent-prefill-service--battle-net'
+    labelKey: 'prefill.persistent.services.battleNet'
   },
   {
     key: 'riot',
     service: 'Riot',
-    labelKey: 'prefill.persistent.services.riot',
-    rowClassName: 'persistent-prefill-service--riot'
+    labelKey: 'prefill.persistent.services.riot'
   }
 ] as const satisfies readonly {
   key: PersistentPrefillServiceKey;
   service: PersistentPrefillServiceId;
   labelKey: string;
-  rowClassName: string;
 }[];
 
 export const PERSISTENT_PREFILL_VALIDITY_BOUNDS = {

@@ -521,7 +521,7 @@ public sealed class LogFileLockTests : IDisposable
         await using var next = await LockAsync(owner, LogFileLockKind.Ingest).WaitAsync(_wait);
     }
 
-    // A Retry starts the repair's log step, which would stop a running removal. [T24b]
+    // A Retry starts the repair's log step, which would stop a running removal.
     [Fact]
     public async Task APersonsRetryIsRefusedWhileAnUnmappedRemovalRunsAsync()
     {

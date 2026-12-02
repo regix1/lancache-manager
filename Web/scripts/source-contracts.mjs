@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -39,6 +39,21 @@ export function sourceFiles(root = repository) {
     walk(path.join(root, directory), extensions);
   if (!files.length) throw new Error('No shipped sources were found');
   return files.sort().map((file) => ({ file, text: readFileSync(file, 'utf8') }));
+}
+
+/** Every shipped `.tsx` file, with its path from the repository root as `shown`. */
+export const shippedTsx = () =>
+  sourceFiles()
+    .filter(({ file }) => file.endsWith('.tsx'))
+    .map(({ file, text }) => ({ shown: normalizePath(path.relative(repository, file)), text }));
+
+/** Every `.css` file at `target`, a file or a folder walked to its end. */
+export function* cssFiles(target) {
+  if (statSync(target).isDirectory()) {
+    for (const entry of readdirSync(target)) yield* cssFiles(path.join(target, entry));
+  } else if (target.endsWith('.css')) {
+    yield target;
+  }
 }
 
 export function parseSource(file, text) {
@@ -502,6 +517,34 @@ export function tokens(source, file = 'source') {
   }
   if (stack.length) throw new Error(`${file}: unclosed source delimiter`);
   return result;
+}
+
+/** Strip the wrappers that sit between a declaration and its value. */
+export function unwrap(node) {
+  let current = node;
+  while (
+    current &&
+    (ts.isParenthesizedExpression(current) ||
+      ts.isAsExpression(current) ||
+      ts.isSatisfiesExpression(current) ||
+      ts.isNonNullExpression(current) ||
+      ts.isTypeAssertionExpression(current))
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+/** Is this call t(...), i18n.t(...) or i18next.t(...)? */
+export function isTranslationCall(node) {
+  const callee = node.expression;
+  if (ts.isIdentifier(callee)) return callee.text === 't';
+  if (ts.isPropertyAccessExpression(callee) && callee.name.text === 't') {
+    return (
+      ts.isIdentifier(callee.expression) && ['i18n', 'i18next'].includes(callee.expression.text)
+    );
+  }
+  return false;
 }
 
 export function location(source, node) {

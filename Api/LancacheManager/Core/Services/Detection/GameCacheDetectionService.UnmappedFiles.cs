@@ -11,16 +11,14 @@ public partial class GameCacheDetectionService
     /// Runs the full claim over every datasource and counts the cache files no game or service
     /// claims (<paramref name="removeLimits"/> null), or deletes them within the remaining confirmed
     /// limits. A remove pass saves the remaining unmapped list from every datasource's report, and
-    /// clears it when the pass ends early after deleting files. <paramref name="onFilesRemoved"/> runs
-    /// once a remove pass ends having deleted files, or may have, whether it returns or throws.
+    /// clears it when the pass ends early after deleting files.
     /// </summary>
     internal async Task<UnmappedFilesPassResult> RunUnmappedFilesPassAsync(
         Guid operationId,
         UnmappedFilesLimits? removeLimits,
         long? downloadWatchStart,
         Func<double, string, IReadOnlyDictionary<string, object?>?, Task> onProgress,
-        CancellationToken cancellationToken,
-        Action? onFilesRemoved = null)
+        CancellationToken cancellationToken)
     {
         var operationsDir = _pathResolver.GetOperationsDirectory();
         var rustBinaryPath = _pathResolver.GetRustGameDetectorPath();
@@ -33,6 +31,10 @@ public partial class GameCacheDetectionService
         long removedFiles = 0;
         long removedBytes = 0;
         long removeFailures = 0;
+        // The walk totals of the datasources already scanned, so a later walk's live count
+        // continues from them instead of starting again at zero.
+        long earlierWalkFiles = 0;
+        long earlierWalkBytes = 0;
         var overLimit = false;
         var reports = 0;
         var emptyReports = 0;
@@ -156,7 +158,7 @@ public partial class GameCacheDetectionService
                                 await onProgress(
                                     (currentIndex + progress.PercentComplete / 100.0) / datasources.Count * 100.0,
                                     stageKey,
-                                    progress.Context);
+                                    AddEarlierDatasourceWalks(progress.Context, earlierWalkFiles, earlierWalkBytes));
                             },
                             "cache_game_detect");
                     }
@@ -207,6 +209,8 @@ public partial class GameCacheDetectionService
 
                     removeChildUnreported = false;
                     reports++;
+                    earlierWalkFiles += report.ScannedFiles ?? 0;
+                    earlierWalkBytes += report.ScannedBytes ?? 0;
                     if (report.IndexedCacheFiles == 0)
                     {
                         emptyReports++;
@@ -279,7 +283,6 @@ public partial class GameCacheDetectionService
         {
             // The run ended after files were deleted, so the saved list still names some of them.
             // It is cleared rather than kept, and the next full scan measures it again.
-            onFilesRemoved?.Invoke();
             try
             {
                 await SaveRemainingUnmappedAsync(null);
@@ -290,11 +293,6 @@ public partial class GameCacheDetectionService
                 _logger.LogError(saveError, "[UnmappedFiles] Could not clear the saved list after the pass failed");
             }
             throw;
-        }
-
-        if (removedFiles > 0)
-        {
-            onFilesRemoved?.Invoke();
         }
 
         if (removeLimits != null)

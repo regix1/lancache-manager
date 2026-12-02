@@ -32,7 +32,9 @@ public class OperationCancellationService
     }
 
     /// <summary>
-    /// Aggressive cancel — terminates any associated process tree, then cancels the token.
+    /// Aggressive cancel — terminates any associated process tree, then cancels the token. A run
+    /// whose work has committed keeps its child, which the token stops, so a log child that has
+    /// published its rewrite is left to finish.
     /// Delegates to <see cref="IUnifiedOperationTracker.CancelOperation"/>, which writes
     /// <c>CANCEL</c> to the Rust child's stdin (graceful exit) and then cancels the managed
     /// <see cref="System.Threading.CancellationToken"/> — the universal cancel path exposed via
@@ -89,27 +91,51 @@ public class OperationCancellationService
         operationId = operation.Id;
         System.Diagnostics.Process? process = null;
         bool finished;
+        var committed = false;
+        var cancelRequested = false;
         lock (operation)
         {
             if (caller is not null) ValidateCaller(operation, caller);
             finished = operation.CompletedFlag != 0 || operation.Status.IsTerminal();
             if (!finished)
             {
-                process = operation.AssociatedProcess;
-                _logger.LogWarning(
-                    "Force killing operation {Id} ({Type}: {Name})",
-                    operationId, operation.Type, operation.Name);
+                if (operation.WorkCommitted)
+                {
+                    // Once the operation's deletes or log rewrites committed, degrade force stop to a soft cancel
+                    // so the owner finishes its post-commit tail and records the Completed outcome. A log child that
+                    // has not published its rewrite is still stopped by the cancel, and that run ends canceled.
+                    committed = true;
+                    cancelRequested = _operationTracker.CancelOperation(operationId, followHandoff: false)
+                        == OperationCancelResult.Requested;
+                }
+                else
+                {
+                    process = operation.AssociatedProcess;
+                    _logger.LogWarning(
+                        "Force killing operation {Id} ({Type}: {Name})",
+                        operationId, operation.Type, operation.Name);
 
-                // Cancel the run and its token before the child is stopped, in the order CancelOperation uses:
-                // a child stopped while the token is live reads as a failed exit, and the run would end red.
-                // The card is marked canceled under the same lock that read it as live, so a promotion that
-                // completes it afterwards reads the cancel and stops the run it started. The id was resolved
-                // through its handoff above, and following it again here would hold two operation locks.
-                _operationTracker.ForceKillOperation(operationId, followHandoff: false);
+                    // Cancel the run and its token before the child is stopped, in the order CancelOperation uses:
+                    // a child stopped while the token is live reads as a failed exit, and the run would end red.
+                    // The card is marked canceled under the same lock that read it as live, so a promotion that
+                    // completes it afterwards reads the cancel and stops the run it started. The id was resolved
+                    // through its handoff above, and following it again here would hold two operation locks.
+                    _operationTracker.ForceKillOperation(operationId, followHandoff: false);
+                }
             }
+        }
+        if (committed)
+        {
+            if (cancelRequested)
+            {
+                await _operationStateService.RecordCancelAsync(operationId);
+            }
+            return true;
         }
         if (finished)
         {
+            // An ended step whose next step has not registered yet keeps the stop for it, as a cancel does.
+            _operationTracker.CancelOperation(operationId, followHandoff: false);
             // A promotion between the lookup and the lock completed the waiting card after recording its handoff.
             var successor = _operationTracker.GetOperation(operationId, followHandoff: true);
             return successor is null || successor.Id == operationId || await ForceKillAsync(successor.Id, caller);

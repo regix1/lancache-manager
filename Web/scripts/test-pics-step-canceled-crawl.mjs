@@ -20,7 +20,7 @@ import {
  * that runs the crawl again, beside the choice to use GitHub.
  */
 
-/** The running crawl after its canceled `DepotMappingComplete` (`PicsProgressContext.tsx:176-196`). */
+/** The running crawl after its canceled `DepotMappingComplete` (`handleDepotMappingComplete` in `PicsProgressContext.tsx`). */
 const canceled = {
   ...running,
   isProcessing: false,

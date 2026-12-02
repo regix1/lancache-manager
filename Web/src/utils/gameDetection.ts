@@ -1,16 +1,6 @@
 import type { CachedDetectionResponse } from '../contexts/DashboardDataContext/types';
 import type { GameCacheInfo, GameDetectionSummary } from '../types';
 
-export const EMPTY_CACHED_DETECTION: CachedDetectionResponse = {
-  hasCachedResults: false,
-  games: [],
-  services: [],
-  games_on_disk_bytes: 0,
-  games_on_disk_count: 0,
-  identified_cache_bytes: 0,
-  identified_service_bytes: 0
-};
-
 /** Returns true when persisted on-disk totals are present and non-zero. */
 function hasOnDiskDetectionData(detection: CachedDetectionResponse | null | undefined): boolean {
   return (

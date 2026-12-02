@@ -92,6 +92,7 @@ const openPage = ({ cached, statusReads, runStatusCheck }) => {
     setDomainGroups: () => undefined,
     setReloadError: () => undefined,
     setIsLoading: () => undefined,
+    clearCancel: () => undefined,
     isAbortError: () => false,
     getErrorMessage: (error) => error.message
   });
@@ -106,6 +107,7 @@ const openPage = ({ cached, statusReads, runStatusCheck }) => {
     setIsRunning,
     setProgress: () => undefined,
     setStatus,
+    clearCancel: () => undefined,
     keys: KEYS
   });
   return { page, currentOperationRef, loadAll, handleRun };

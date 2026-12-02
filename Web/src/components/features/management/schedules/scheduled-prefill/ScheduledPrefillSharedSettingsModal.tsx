@@ -487,9 +487,8 @@ export function ScheduledPrefillSharedSettingsModal({
             </Button>
             <Button
               onClick={() => (clearPending ? setClearOpen(true) : void save())}
-              disabled={
-                saving || clearing || (!dirty.current.days && !dirty.current.mode && !clearPending)
-              }
+              disabled={clearing || (!dirty.current.days && !dirty.current.mode && !clearPending)}
+              aria-disabled={saving || undefined}
               color="primary"
               variant="filled"
             >

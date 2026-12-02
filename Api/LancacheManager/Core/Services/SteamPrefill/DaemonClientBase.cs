@@ -879,7 +879,7 @@ public abstract class DaemonClientBase : IDaemonClient
                 try
                 {
                     await EnsureConnectedAsync(cancellationToken);
-                    await SendCoreAsync(
+                    var reply = await SendCoreAsync(
                         "login",
                         parameters: null,
                         timeout: TimeSpan.FromMinutes(10),
@@ -887,6 +887,9 @@ public abstract class DaemonClientBase : IDaemonClient
                         dispatchCompletion is null
                             ? null
                             : () => dispatchCompletion.TrySetResult());
+                    // A daemon that refuses the login for a known reason sends no challenge, so the reason ends the wait now.
+                    if (CodedRefusal(reply) is { } refusal)
+                        challengeTcs.TrySetException(refusal);
                 }
                 catch (Exception ex)
                 {
@@ -943,6 +946,15 @@ public abstract class DaemonClientBase : IDaemonClient
             credential,
             HkdfInfo);
 
+        // An ask that arrived while nothing waited sits in the queue, and the next wait would hand it back as a new ask.
+        lock (_challengeLock)
+        {
+            var kept = _challengeQueue.Where(queued => queued.ChallengeId != challenge.ChallengeId).ToList();
+            _challengeQueue.Clear();
+            foreach (var queued in kept)
+                _challengeQueue.Enqueue(queued);
+        }
+
         var response = await SendCommandAsync("provide-credential", new Dictionary<string, string>
         {
             ["challengeId"] = encrypted.ChallengeId,
@@ -965,15 +977,6 @@ public abstract class DaemonClientBase : IDaemonClient
                 ?? "The daemon rejected the credential: no matching login challenge was pending.");
         }
     }
-
-    /// <summary>
-    /// Request a non-interactive auto-login (ECDH) challenge from the daemon.
-    /// Mirrors <see cref="StartLoginAsync"/> but sends the <c>get-auto-login-challenge</c> command.
-    /// </summary>
-    public Task<CredentialChallenge?> GetAutoLoginChallengeAsync(
-        string sessionId,
-        CancellationToken cancellationToken = default)
-        => RequestLoginChallengeAsync(sessionId, "get-auto-login-challenge", null, cancellationToken);
 
     private async Task<CredentialChallenge?> RequestLoginChallengeAsync(
         string sessionId,
@@ -1000,6 +1003,8 @@ public abstract class DaemonClientBase : IDaemonClient
                 cancellationToken: cancellationToken,
                 onCommandDispatched: onCommandDispatched);
 
+            if (CodedRefusal(response) is { } refusal)
+                throw refusal;
             if (!response.Success)
             {
                 throw new DaemonCredentialRejectedException(
@@ -1139,7 +1144,16 @@ public abstract class DaemonClientBase : IDaemonClient
         string challengeCommand = "get-auto-login-challenge")
         where TPayload : class
     {
-        var challenge = await RequestLoginChallengeAsync(sessionId, challengeCommand, null, cancellationToken);
+        CredentialChallenge? challenge;
+        try
+        {
+            challenge = await RequestLoginChallengeAsync(sessionId, challengeCommand, null, cancellationToken);
+        }
+        catch (DaemonCommandException ex) when (ex.ErrorCode == "already-logged-in")
+        {
+            // The daemon is already signed in, so there is nothing to send; the caller reads its signed-in status.
+            return true;
+        }
         if (challenge == null)
         {
             _logger?.LogWarning("Failed to obtain auto-login challenge for session {SessionId}", sessionId);
@@ -1170,8 +1184,21 @@ public abstract class DaemonClientBase : IDaemonClient
             cancellationToken,
             onCommandDispatched);
 
+        if (CodedRefusal(response) is { } refusal)
+            throw refusal;
         return response.Success;
     }
+
+    /// <summary>
+    /// A refusal whose code the manager knows, as the exception that names its reason by key; null for an accepted
+    /// answer or one without a known code, which keeps its own handling.
+    /// </summary>
+    private DaemonCommandException? CodedRefusal(CommandResponse response)
+        => !response.Success
+            && new DaemonCommandException(response.ErrorCode, response.RequiresLogin == true, SignInLostStageKey)
+                is { ErrorCode: not null } refusal
+            ? refusal
+            : null;
 
     /// <summary>
     /// Wait for next credential challenge.
@@ -1349,22 +1376,8 @@ public abstract class DaemonClientBase : IDaemonClient
     public async Task<ClearCacheResult> ClearCacheAsync(CancellationToken cancellationToken = default)
     {
         var response = await SendCommandAsync("clear-cache", cancellationToken: cancellationToken);
-
-        if (response.Data is JsonElement element)
-        {
-            return JsonSerializer.Deserialize<ClearCacheResult>(element.GetRawText(), _jsonOptions)
-                   ?? new ClearCacheResult { Success = false, Message = "Failed to parse result" };
-        }
-
-        return new ClearCacheResult { Success = response.Success, Message = response.Message };
-    }
-
-    /// <summary>
-    /// Get cache info.
-    /// </summary>
-    public async Task<ClearCacheResult> GetCacheInfoAsync(CancellationToken cancellationToken = default)
-    {
-        var response = await SendCommandAsync("get-cache-info", cancellationToken: cancellationToken);
+        if (!response.Success)
+            throw new DaemonCommandException(response.ErrorCode, response.RequiresLogin == true, SignInLostStageKey);
 
         if (response.Data is JsonElement element)
         {
@@ -1418,7 +1431,8 @@ public abstract class DaemonClientBase : IDaemonClient
             scope,
             expiresAtUtc: null,
             operatingSystems: null,
-            cancellationToken);
+            cancellationToken,
+            cacheGeneration: null);
     }
 
     public Task<CacheStatusResult> CheckCacheStatusAsync(
@@ -1427,7 +1441,7 @@ public abstract class DaemonClientBase : IDaemonClient
         IReadOnlyList<CacheAppScope> scope,
         DateTimeOffset expiresAtUtc,
         CancellationToken cancellationToken = default)
-        => CheckCacheStatusAsync(appIds, cachedDepots, scope, (DateTimeOffset?)expiresAtUtc, null, cancellationToken);
+        => CheckCacheStatusAsync(appIds, cachedDepots, scope, (DateTimeOffset?)expiresAtUtc, null, cancellationToken, null);
 
     public Task<CacheStatusResult> CheckCacheStatusAsync(
         IReadOnlyList<uint> appIds,
@@ -1435,14 +1449,16 @@ public abstract class DaemonClientBase : IDaemonClient
         IReadOnlyList<CacheAppScope> scope,
         DateTimeOffset expiresAtUtc,
         IReadOnlyList<string>? operatingSystems,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? cacheGeneration = null)
         => CheckCacheStatusAsync(
             appIds,
             cachedDepots,
             scope,
             (DateTimeOffset?)expiresAtUtc,
             operatingSystems,
-            cancellationToken);
+            cancellationToken,
+            cacheGeneration);
 
     private async Task<CacheStatusResult> CheckCacheStatusAsync(
         IReadOnlyList<uint> appIds,
@@ -1450,7 +1466,8 @@ public abstract class DaemonClientBase : IDaemonClient
         IReadOnlyList<CacheAppScope> scope,
         DateTimeOffset? expiresAtUtc,
         IReadOnlyList<string>? operatingSystems,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? cacheGeneration)
     {
         var requested = appIds.Distinct().Select(appId => appId.ToString()).ToList();
         if (requested.Count == 0)
@@ -1529,6 +1546,8 @@ public abstract class DaemonClientBase : IDaemonClient
             parameters["cacheStatusVersion"] = "2";
             parameters["scope"] = JsonSerializer.Serialize(sentScope, _jsonOptions);
             parameters["expiresAtUtc"] = expiresAtUtc!.Value.ToString("O");
+            if (cacheGeneration is not null)
+                parameters["cacheGeneration"] = cacheGeneration;
         }
 
         if (expiresAtUtc.HasValue && CacheStatusClock.GetUtcNow() >= expiresAtUtc.Value)
@@ -1773,6 +1792,10 @@ public abstract class DaemonClientBase : IDaemonClient
             ["maxConcurrency"] = options.MaxConcurrency.ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["os"] = FormatOperatingSystems(options.OperatingSystems.ToList())
         };
+        if (options.Mode is not null)
+            parameters["mode"] = options.Mode;
+        if (options.CacheGeneration is not null)
+            parameters["cacheGeneration"] = options.CacheGeneration;
         if (options.AppIds is not null)
             parameters["appIds"] = JsonSerializer.Serialize(options.AppIds, _jsonOptions);
         switch (options.Selection)

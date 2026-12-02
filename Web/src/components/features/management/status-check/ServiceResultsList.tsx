@@ -163,7 +163,7 @@ const ServiceResultItem: React.FC<ServiceResultItemProps> = ({
                 </p>
               </>
             )}
-            <div className="mgmt-list divided-list">
+            <div className="mgmt-list">
               {sortedDomains.map((domain) => (
                 <div key={domain.originalEntry} className="status-check-domain-item">
                   <DomainLeafRow result={domain} />

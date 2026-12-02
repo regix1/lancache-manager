@@ -33,10 +33,8 @@ public record EvictionScanProgress(
 public record EvictionScanComplete(
     bool Success,
     Guid OperationId,
-    // Nullable because a terminal that always carries its own sentence has nothing for a key to
-    // say: the reader's message resolver prefers the sentence, so a key sent beside one can never
-    // render, and one that can never render still costs a translated entry in every locale.
-    string? StageKey,
+    // Every terminal names its key; a skipped scan sends the generic skip key.
+    string StageKey,
     int Processed,
     int Evicted,
     int UnEvicted,

@@ -168,6 +168,11 @@ public abstract class DaemonControllerBase<TService> : ControllerBase
                 request.MaxConcurrency = Math.Min(picked, threadLimit.Value);
         }
 
+        PrefillDownloadMode.RefuseUnknown(request?.Mode);
+        // Only an admin picks the download mode (the defaults route refuses anyone else), so any other caller's run
+        // takes the stored one. A request with no session keeps its pick, as it keeps its thread choice above.
+        var mode = userSession is { SessionType: not SessionType.Admin } ? null : request?.Mode;
+
         _logger.LogInformation("Starting {Platform} prefill for session {SessionId}", _platformName, sessionId);
 
         try
@@ -182,7 +187,7 @@ public abstract class DaemonControllerBase<TService> : ControllerBase
                 operatingSystems: request?.OperatingSystems,
                 maxConcurrency: request?.MaxConcurrency, appIds: request?.AppIds,
                 cancellationToken: HttpContext.RequestAborted,
-                autoConcurrencyCap: threadLimit);
+                autoConcurrencyCap: threadLimit, mode: mode);
 
             if (result.RequiresLogin)
             {

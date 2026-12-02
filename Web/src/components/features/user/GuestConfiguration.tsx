@@ -54,6 +54,7 @@ import {
 import { getThreadOptions } from './threadOptions';
 import { MAX_THREAD_VALUE } from '@components/features/prefill/hooks/prefillConstants';
 import { withoutSent } from './draftEdits';
+import { sameStoredValue } from './preferenceDraftUtils';
 import './user-settings.css';
 
 interface DefaultGuestPreferencesResponse {
@@ -63,6 +64,7 @@ interface DefaultGuestPreferencesResponse {
   sharpCorners: boolean;
   disableTooltips: boolean;
   showDatasourceLabels: boolean;
+  showClientNicknames: boolean;
   allowedTimeFormats?: string[];
 }
 
@@ -80,6 +82,7 @@ type DraftedPreference =
   | 'sharpCorners'
   | 'disableTooltips'
   | 'showDatasourceLabels'
+  | 'showClientNicknames'
   | 'allowedTimeFormats';
 
 // A setting Save could not store: the title that names it and the reason its request failed.
@@ -139,6 +142,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     sharpCorners: false,
     disableTooltips: false,
     showDatasourceLabels: true,
+    showClientNicknames: false,
     allowedTimeFormats: [...TIME_SETTING_VALUES]
   });
   const [loadingDefaultPrefs, setLoadingDefaultPrefs] = useState(false);
@@ -284,7 +288,8 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     sharpCorners: t('user.guest.preferences.sharpCorners.label'),
     // The row reads "Tooltips" with On meaning shown, so its save error names it the same way
     disableTooltips: t('activeSessions.preferencesModal.tooltips'),
-    showDatasourceLabels: t('user.guest.preferences.datasourceLabels.label')
+    showDatasourceLabels: t('user.guest.preferences.datasourceLabels.label'),
+    showClientNicknames: t('user.guest.preferences.clientNicknames.label')
   };
 
   const loadDefaultGuestPreferences = async () => {
@@ -307,6 +312,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
         sharpCorners: preferences.sharpCorners,
         disableTooltips: preferences.disableTooltips,
         showDatasourceLabels: preferences.showDatasourceLabels,
+        showClientNicknames: preferences.showClientNicknames,
         allowedTimeFormats: preferences.allowedTimeFormats ?? [...TIME_SETTING_VALUES]
       };
       setDefaultGuestPreferences((prev: DefaultGuestPreferences) => {
@@ -490,13 +496,79 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   };
 
   // The saved host settings, which the host's loads and pushes keep current.
+  const durationHours = guestDuration?.durationHours ?? null;
   const savedHost: GuestAccessSettings = {
     guestModeLocked,
-    durationHours: guestDuration?.durationHours ?? null,
+    durationHours,
     theme: defaultGuestTheme,
     refreshRate: defaultGuestRefreshRate,
     refreshRateLocked: guestRefreshRateLocked
   };
+
+  useEffect(() => {
+    const currentHost: GuestAccessSettings = {
+      guestModeLocked,
+      durationHours,
+      theme: defaultGuestTheme,
+      refreshRate: defaultGuestRefreshRate,
+      refreshRateLocked: guestRefreshRateLocked
+    };
+    setDraftHost((previous: Partial<GuestAccessSettings>) => {
+      const keys = Object.keys(previous) as (keyof GuestAccessSettings)[];
+      const matched = keys.filter(
+        (key: keyof GuestAccessSettings) => previous[key] === currentHost[key]
+      );
+      if (matched.length === 0) return previous;
+      const rest = { ...previous };
+      for (const key of matched) delete rest[key];
+      return rest;
+    });
+  }, [
+    guestModeLocked,
+    durationHours,
+    defaultGuestTheme,
+    defaultGuestRefreshRate,
+    guestRefreshRateLocked
+  ]);
+
+  useEffect(() => {
+    setDraftPrefs((previous: Partial<Pick<DefaultGuestPreferences, DraftedPreference>>) => {
+      const keys = Object.keys(previous) as DraftedPreference[];
+      const matched = keys.filter((key: DraftedPreference) =>
+        sameStoredValue(previous[key], defaultGuestPreferences[key])
+      );
+      if (matched.length === 0) return previous;
+      const rest = { ...previous };
+      for (const key of matched) delete rest[key];
+      return rest;
+    });
+  }, [defaultGuestPreferences]);
+
+  useEffect(() => {
+    setDraftPrefill((previous: Partial<Record<GameServiceId, Partial<GuestPrefillConfig>>>) => {
+      let anyChanged = false;
+      const rest: Partial<Record<GameServiceId, Partial<GuestPrefillConfig>>> = { ...previous };
+      for (const service of PREFILL_SERVICES) {
+        const current = previous[service.id];
+        if (current === undefined) continue;
+        const savedConfig = prefillConfigs[service.id];
+        const edits: Partial<GuestPrefillConfig> = { ...current };
+        let serviceChanged = false;
+        for (const key of Object.keys(edits) as (keyof GuestPrefillConfig)[]) {
+          if (edits[key] === savedConfig[key]) {
+            delete edits[key];
+            serviceChanged = true;
+          }
+        }
+        if (serviceChanged) {
+          anyChanged = true;
+          if (Object.keys(edits).length === 0) delete rest[service.id];
+          else rest[service.id] = edits;
+        }
+      }
+      return anyChanged ? rest : previous;
+    });
+  }, [prefillConfigs]);
 
   // What the controls draw: the saved values with the changes waiting for Save on top.
   const shownHost: GuestAccessSettings = { ...savedHost, ...draftHost };
@@ -524,11 +596,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     key: K,
     value: DefaultGuestPreferences[K]
   ): void => {
-    const saved = defaultGuestPreferences[key];
-    const same =
-      Array.isArray(value) && Array.isArray(saved)
-        ? value.length === saved.length && value.every((format: string) => saved.includes(format))
-        : value === saved;
+    const same = sameStoredValue(value, defaultGuestPreferences[key]);
     setDraftPrefs((previous: Partial<Pick<DefaultGuestPreferences, DraftedPreference>>) => {
       const rest = { ...previous };
       if (same) delete rest[key];
@@ -937,15 +1005,6 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
               {/* One row across the field column: the dropdown alone fills it, and with Reset
                   beside it the two take equal halves. */}
               <div className="grid grid-flow-col auto-cols-fr gap-2 w-full max-w-md">
-                {isAdmin && guestDuration.source === 'ui' && shownHost.durationHours !== null && (
-                  <Button
-                    variant="default"
-                    size="md"
-                    onClick={() => editHost('durationHours', null)}
-                  >
-                    {t('common.reset')}
-                  </Button>
-                )}
                 {isAdmin ? (
                   sessionLengthDropdown
                 ) : (
@@ -955,6 +1014,15 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
                   >
                     {sessionLengthDropdown}
                   </Tooltip>
+                )}
+                {isAdmin && guestDuration.source === 'ui' && shownHost.durationHours !== null && (
+                  <Button
+                    variant="default"
+                    size="md"
+                    onClick={() => editHost('durationHours', null)}
+                  >
+                    {t('common.reset')}
+                  </Button>
                 )}
               </div>
             </PaneSettingRow>
@@ -1082,6 +1150,24 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
                   disabled={loadingDefaultPrefs}
                   onChange={(value: string) =>
                     editPreference('showDatasourceLabels', value === 'on')
+                  }
+                />
+              </PaneSettingRow>
+              <PaneSettingRow
+                label={t('user.guest.preferences.clientNicknames.label')}
+                help={
+                  <HelpPopover aria-label={t('user.guest.preferences.clientNicknames.label')}>
+                    <p>{t('user.guest.preferences.clientNicknames.description')}</p>
+                  </HelpPopover>
+                }
+              >
+                <ToggleSwitch
+                  size="md"
+                  options={onOffOptions}
+                  value={shownPrefs.showClientNicknames ? 'on' : 'off'}
+                  disabled={loadingDefaultPrefs}
+                  onChange={(value: string) =>
+                    editPreference('showClientNicknames', value === 'on')
                   }
                 />
               </PaneSettingRow>

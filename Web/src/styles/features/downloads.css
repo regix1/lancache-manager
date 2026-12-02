@@ -206,21 +206,6 @@
     text-overflow: ellipsis;
   }
 
-  .dl-card-cache-bar {
-    height: 3px;
-    border-radius: var(--theme-border-radius-sm);
-    background: var(--theme-bg-tertiary);
-    overflow: hidden;
-  }
-
-  .dl-card-cache-bar-fill,
-  .card-grid-item-cache-bar-fill {
-    height: 100%;
-    border-radius: var(--theme-border-radius-sm);
-    background: var(--theme-success);
-    transition: width 0.3s ease;
-  }
-
   @media (min-width: 640px) {
     .dl-card-header {
       flex-direction: row;
@@ -376,12 +361,6 @@
     gap: 0.25rem;
   }
 
-  /* Size/weight/uppercase/color come from the shared .caps-label; keep the
-     wider 0.08em tracking. */
-  .downloads-header .speed-label {
-    letter-spacing: 0.08em;
-  }
-
   .downloads-header .speed-value {
     display: flex;
     align-items: baseline;
@@ -407,37 +386,13 @@
     color: var(--theme-text-muted);
   }
 
+  /* The live counts or the idle status: plain muted text under the speed, apart by space. */
   .downloads-header .stats-row {
     display: flex;
-    gap: 0.5rem;
+    flex-wrap: wrap;
+    column-gap: 1rem;
     margin-top: 0.25rem;
-  }
-
-  .downloads-header .stat-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    padding: 0.25rem 0.6rem;
-    font-size: var(--font-size-xs);
-    font-weight: 500;
-    border-radius: var(--theme-border-radius);
-    background: var(--theme-bg-tertiary);
-    color: var(--theme-text-secondary);
-    border: 1px solid var(--theme-border-secondary);
-  }
-
-  .downloads-header .stat-chip svg {
-    width: 12px;
-    height: 12px;
-    opacity: 0.7;
-  }
-
-  .downloads-header .stat-chip.highlight {
-    /* App-wide selected-state tokens: tinted fill + normal text (primary-hued text
-       collapses into the primary-tinted fill in themes whose primary runs light). */
-    background: var(--theme-selected-bg);
-    border-color: var(--theme-primary-on-border);
-    color: var(--theme-selected-text);
+    font-size: var(--font-size-sm);
   }
 
   .downloads-header .right-section {
@@ -453,54 +408,40 @@
     }
   }
 
+  /* Today and Hit rate: two label-value rows on one recessed well, apart by space. The well
+     spans the tab pair's width above it. */
   .downloads-header .today-stats {
+    align-self: stretch;
     display: flex;
     flex-direction: column;
-    align-items: stretch;
     gap: 0.5rem;
+    padding: 0.75rem;
   }
 
-  .downloads-header .today-stat {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.5rem 0.75rem;
-    border-radius: var(--theme-border-radius);
-    background: var(--theme-bg-tertiary-emphasis);
-    border: 1px solid var(--theme-border-secondary);
+  /* Phones: each row's help button takes taps across 44px, so the rows sit far enough apart
+     that the two tap areas do not overlap. */
+  @media (max-width: 639.98px) {
+    .downloads-header .today-stats {
+      gap: 1.25rem;
+    }
   }
 
-  .downloads-header .today-stat.is-live {
-    border-color: var(--theme-success-on-border);
-    background: var(--theme-success-on-bg);
-  }
-
-  .downloads-header .today-stat.disabled {
+  .downloads-header .today-stats.disabled {
     opacity: 0.5;
   }
 
-  .downloads-header .today-stat svg {
-    width: 16px;
-    height: 16px;
-    color: var(--theme-text-muted);
-  }
-
-  .downloads-header .today-stat-help {
-    margin-left: auto;
-    display: inline-flex;
+  .downloads-header .stat-pair {
     align-items: center;
   }
 
-  .downloads-header .today-label {
-    white-space: nowrap;
-    font-size: var(--font-size-xs);
-    color: var(--theme-text-muted);
-  }
-
-  .downloads-header .today-value {
+  /* One value size for both rows; the help icon sits right after its value. */
+  .downloads-header .stat-pair__value {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
     font-size: var(--font-size-md);
     font-weight: 600;
-    color: var(--theme-text-primary);
+    white-space: nowrap;
   }
 
   /* Downloads Header - Mobile overrides */
@@ -523,11 +464,9 @@
       font-size: var(--font-size-2xl);
     }
 
+    /* The tab pair and the Today and Hit rate rows stack at full width under the speed. */
     .downloads-header .right-section {
-      flex-direction: row;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 0.5rem;
+      align-items: stretch;
     }
 
     /* The tab pair spans the row on narrow screens, so both segments stay thumb-sized. */
@@ -537,23 +476,6 @@
 
     .downloads-header .segmented-control-button {
       flex: 1;
-    }
-
-    .downloads-header .today-stats {
-      flex-direction: row;
-      flex: 1;
-      min-width: 0;
-    }
-
-    .downloads-header .today-stat {
-      flex: 1;
-      min-width: 0;
-      padding: 0.4rem 0.6rem;
-      justify-content: flex-start;
-    }
-
-    .downloads-header .stats-row {
-      flex-wrap: wrap;
     }
   }
 
@@ -650,15 +572,6 @@
     margin-top: 0.25rem;
     font-size: var(--font-size-base);
     color: var(--theme-text-secondary);
-  }
-
-  .card-grid-item-cache-bar {
-    width: 100%;
-    height: 4px;
-    border-radius: var(--theme-border-radius-sm);
-    background: var(--theme-bg-tertiary);
-    margin-top: 0.5rem;
-    overflow: hidden;
   }
 
   /* Banner-only mode: show just the game banner with no info text */
@@ -1127,26 +1040,7 @@
 
   /* ===== SECTION DIVIDERS ===== */
 
-  .section-divider {
-    position: relative;
-  }
-
-  .section-divider::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 1px;
-    background: linear-gradient(
-      to right,
-      var(--theme-primary) 0%,
-      var(--theme-primary) 30%,
-      var(--theme-border-secondary) 30%,
-      transparent 100%
-    );
-  }
-
+  /* A section heading: set apart by the gap above it and its heading, no rule line. */
   .section-divider-inner {
     display: flex;
     align-items: stretch;
@@ -1582,12 +1476,6 @@
     text-transform: uppercase;
   }
 
-  /* First-load skeleton: shimmer rows under the real header keep the table
-     frame stable, so there is no header-only flash while fetching */
-  .retro-skeleton > * {
-    border-bottom: 1px solid var(--theme-border-secondary);
-  }
-
   .retro-skeleton-bar {
     height: 0.625rem;
     border-radius: var(--theme-border-radius-sm);
@@ -1720,7 +1608,6 @@
     .card-grid-item,
     .dl-card,
     .dl-card-chevron,
-    .dl-card-cache-bar-fill,
     .retro-row,
     .retro-cache-bar-hit,
     .retro-cache-bar-miss,

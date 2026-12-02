@@ -295,7 +295,7 @@ const SessionFilterBar: React.FC<SessionFilterBarProps> = ({
         )}
       </div>
 
-      {activeChips.length > 0 && <div className="flex flex-wrap gap-2 mt-2">{activeChips}</div>}
+      {activeChips.length > 0 && <div className="cluster ip-chip-list mt-2">{activeChips}</div>}
     </div>
   );
 };

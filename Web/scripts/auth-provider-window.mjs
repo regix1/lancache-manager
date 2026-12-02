@@ -1,5 +1,5 @@
 import React from 'react';
-import { turn } from './component-hooks.mjs';
+import { hookStore, turn } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
 import { bareAnswer, loadAuthService, noAnswer } from './sign-out-auth-service.mjs';
 import { bindLifted, liftConstArrow, make, translator } from './transpile-module.mjs';
@@ -58,17 +58,15 @@ export const signedInAnswer = (sessionId, authenticationEnabled) => ({
   incompleteLoginServices: []
 });
 
-/** Whether a dependency list changed since the last render. */
-const changed = (previous, next) =>
-  !previous || !next || next.some((value, index) => !Object.is(value, previous[index]));
-
 const consoleError = console.error;
 const consoleWarn = console.warn;
+let unmountStore = null;
 
 /**
  * Mounts the provider and answers its first status read with `firstAnswer`.
  *
- * @param {Record<string, unknown>} firstAnswer The answer to the first status read.
+ * @param {Record<string, unknown>} firstAnswer The answer to the first status read. A held read is
+ *   answered with a status answer, an HTTP status with no JSON body, or null for no answer.
  * @param {number | null} signOutStatus The HTTP status the sign-out is answered with, or null for a
  *   sign-out that gets no answer at all.
  * @returns {Promise<{ auth: () => Record<string, unknown>, statusReads: Function[], toasts: object[],
@@ -101,6 +99,12 @@ export const mountAuthWindow = async (firstAnswer, signOutStatus) => {
       this.type = type;
     }
   };
+  globalThis.CustomEvent = class {
+    constructor(type, init) {
+      this.type = type;
+      this.detail = init?.detail;
+    }
+  };
   // A refused sign-out and an unanswered read log on purpose.
   console.error = () => undefined;
   console.warn = () => undefined;
@@ -114,7 +118,9 @@ export const mountAuthWindow = async (firstAnswer, signOutStatus) => {
         resolve(
           answer === null
             ? Promise.resolve().then(noAnswer)
-            : { ...bareAnswer(200), json: async () => answer }
+            : typeof answer === 'number'
+              ? bareAnswer(answer)
+              : { ...bareAnswer(200), json: async () => answer }
         )
       );
     });
@@ -154,48 +160,8 @@ export const mountAuthWindow = async (firstAnswer, signOutStatus) => {
     isConnected: false
   };
 
-  const slots = [];
-  let cursor = 0;
-  let effects = [];
-  const hooks = {
-    useState: (initial) => {
-      const slot = (slots[cursor++] ??= {
-        value: typeof initial === 'function' ? initial() : initial
-      });
-      return [
-        slot.value,
-        (next) => {
-          slot.value = typeof next === 'function' ? next(slot.value) : next;
-        }
-      ];
-    },
-    useRef: (initial) => (slots[cursor++] ??= { current: initial }),
-    useMemo: (build, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!('value' in slot) || changed(slot.deps, deps)) {
-        slot.value = build();
-        slot.deps = deps;
-      }
-      return slot.value;
-    },
-    useCallback: (callback, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!slot.callback || changed(slot.deps, deps)) {
-        slot.callback = callback;
-        slot.deps = deps;
-      }
-      return slot.callback;
-    },
-    useEffect: (effect, deps) => {
-      const slot = (slots[cursor++] ??= {});
-      if (!slot.ran || changed(slot.deps, deps)) {
-        slot.ran = true;
-        slot.deps = deps;
-        effects.push({ slot, effect });
-      }
-    }
-  };
-  hooks.useLayoutEffect = hooks.useEffect;
+  const { hooks, draw, unmount } = hookStore();
+  unmountStore = unmount;
   const AuthState = make(AUTH_CONTEXT, 'AuthProvider', {
     ...withStubs(AUTH_CONTEXT, {}),
     React: { ...React, ...hooks },
@@ -204,7 +170,7 @@ export const mountAuthWindow = async (firstAnswer, signOutStatus) => {
     isAccountHolder: (sessionType) => sessionType === 'admin' || sessionType === 'user',
     useSignalR: () => signalR,
     AuthContext: { Provider: stub('AuthContext') },
-    APP_EVENTS: { AUTH_STATE_CHANGED, AUTH_SESSION_UPDATED },
+    APP_EVENTS: { AUTH_STATE_CHANGED, AUTH_SESSION_UPDATED, SHOW_TOAST },
     // One window, so nothing hears its session notices, which are recorded instead; Node's own
     // channel would keep the run alive.
     BroadcastChannel: class {
@@ -215,16 +181,7 @@ export const mountAuthWindow = async (firstAnswer, signOutStatus) => {
     }
   });
 
-  const auth = () => {
-    cursor = 0;
-    effects = [];
-    const value = AuthState({ children: null }).props.value;
-    for (const { slot, effect } of effects) {
-      if (typeof slot.cleanup === 'function') slot.cleanup();
-      slot.cleanup = effect();
-    }
-    return value;
-  };
+  const auth = () => draw(() => AuthState({ children: null })).props.value;
 
   auth();
   await turn();
@@ -243,20 +200,22 @@ export const mountAuthWindow = async (firstAnswer, signOutStatus) => {
 
 /**
  * Clicks Log Out in Settings, which signs out and then reads the status again
- * (`AuthenticationManager.tsx:285-286`). Every status read the provider starts, inside the sign-out
+ * (`handleLogout` in `AuthenticationManager.tsx`). Every status read the provider starts, inside the sign-out
  * or after it, is answered with `readAnswer`, and only after the auth mode the window shows has been
  * read.
  *
  * @param {{ auth: () => Record<string, unknown>, statusReads: Function[] }} tab The mounted window.
- * @param {Record<string, unknown> | null} readAnswer The answer to every status read from here on,
- *   or null for reads that get no answer.
+ * @param {Record<string, unknown> | number | null} readAnswer The answer to every status read from
+ *   here on: a status answer, an HTTP status with no JSON body, or null for reads that get no answer.
+ * @param {{ reread?: boolean }} [options] `reread: false` stops after the sign-out's own status
+ *   check, without the Settings page's read that follows it.
  * @returns {Promise<string[]>} The auth mode the window showed at each step, the last one at the end.
  */
-export const logOutAndWatch = async (tab, readAnswer) => {
+export const logOutAndWatch = async (tab, readAnswer, { reread = true } = {}) => {
   let done = false;
   const click = (async () => {
     await tab.auth().logout();
-    await tab.auth().refreshAuth();
+    if (reread) await tab.auth().refreshAuth();
   })().finally(() => {
     done = true;
   });
@@ -274,8 +233,11 @@ export const logOutAndWatch = async (tab, readAnswer) => {
 
 /** Removes the browser globals `mountAuthWindow` set and gives the console back. */
 export const unmountAuthWindow = () => {
+  unmountStore?.();
+  unmountStore = null;
   delete globalThis.window;
   delete globalThis.Event;
+  delete globalThis.CustomEvent;
   delete globalThis.fetch;
   console.error = consoleError;
   console.warn = consoleWarn;

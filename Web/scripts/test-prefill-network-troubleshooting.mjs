@@ -27,8 +27,9 @@ test('an unanswered docker exec leaves the internet check not tested', () => {
   assert.doesNotMatch(networkSection, /!diagnostics\.internetConnectivity/);
 });
 
-// The card is collapsed by default, so its header line and box color are what a person reads.
-// The real component is compiled and rendered; only its UI children and icons are stubbed.
+// The checks wait behind the header line's help button, so the line and its status dot color are
+// what a person reads. The real component is compiled and rendered; only its UI children and
+// icons are stubbed.
 // The automatic JSX runtime emits a double-quoted import that the alias rewrite does not match,
 // so the classic transform is used and its React.createElement resolves through this global.
 globalThis.React = React;
@@ -43,12 +44,12 @@ const { NetworkStatusSection } = await import(
       react: import.meta.resolve('react'),
       'react-i18next': moduleUrl('export const useTranslation = () => ({ t: (key) => key });'),
       'lucide-react': moduleUrl(
-        'export const CheckCircle2 = () => null, XCircle = CheckCircle2, AlertTriangle = CheckCircle2, Wifi = CheckCircle2, Info = CheckCircle2, ChevronDown = CheckCircle2;'
+        'export const CheckCircle2 = () => null, XCircle = CheckCircle2, AlertTriangle = CheckCircle2, Info = CheckCircle2, ChevronDown = CheckCircle2;'
       ),
       '../../ui/Alert': stub('Alert'),
       '../../ui/Button': stub('Button'),
-      '../../ui/Card': stub('Card'),
-      '../../ui/CollapsibleRegion': stub('CollapsibleRegion')
+      '../../ui/CollapsibleRegion': stub('CollapsibleRegion'),
+      '../../ui/HelpPopover': stub('HelpPopover')
     },
     { jsx: typescript.JsxEmit.React }
   )
@@ -71,10 +72,10 @@ const header = (diagnostics) => {
       }
     })
   );
-  return {
-    subtitle: html.match(/<p class="text-sm text-themed-muted">([^<]+)<\/p>/)[1],
-    box: html.match(/prefill-network-status-box--(\w+)/)[1]
-  };
+  const [, tone, subtitle] = html.match(
+    /<span class="status-dot (\w+)" aria-hidden="true"><\/span>([^<]+)</
+  );
+  return { subtitle, box: tone };
 };
 
 const primaryOkSecondFailed = [
@@ -142,7 +143,7 @@ test('a finished sweep where every domain resolves privately passes', () => {
         dnsRow('steam.cache.lancache.net', true, true)
       ]
     }),
-    { subtitle: 'prefill.network.allChecksPassed', box: 'success' }
+    { subtitle: 'prefill.network.allChecksPassed', box: 'running' }
   );
 });
 

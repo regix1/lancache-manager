@@ -246,6 +246,10 @@
       "title": "需要进行全面扫描"
     }
   },
+  "appVersion": {
+    "newVersion": "新版本的 LANCache Manager 正在运行。",
+    "reload": "重新加载"
+  },
   "common": {
     "loading": "加载中...",
     "refresh": "刷新",
@@ -835,6 +839,22 @@
         "description": "与服务（而非具体游戏）匹配的缓存，通常是 Windows 更新、Xbox、暴雪和 Epic 的内容。"
       }
     },
+    "analytics": {
+      "center": {
+        "served": "已服务",
+        "saved": "已节省",
+        "fromInternet": "来自互联网",
+        "onDisk": "磁盘上"
+      },
+      "compareKeyCache": "来自缓存",
+      "compareKeyInternet": "来自互联网",
+      "compareCached": "已缓存 {{value}}",
+      "missesNote": "首次下载出现未命中属于正常情况"
+    },
+    "downloads": {
+      "hitPercent": "命中 {{value}}",
+      "showAll": "显示全部 {{count}} 项"
+    },
     "downloadsPanel": {
       "title": "下载",
       "loadFailed": "加载最近下载失败",
@@ -843,25 +863,31 @@
       "inProgress": "进行中",
       "allServices": "所有服务",
       "allClients": "所有客户端",
-      "servicePrefix": "服务：",
-      "serviceGroup": "{{service}} 下载",
-      "clientPrefix": "客户端：",
       "hitRate": "命中率",
       "period": "时间范围",
       "speed": "当前传输速度",
       "live": "实时",
-      "req": "请求",
       "game": "个下载",
       "game_other": "个下载",
-      "onDisk": "磁盘 {{size}}",
-      "hitLabel": "命中",
       "downloadCount_one": "{{count}} 个下载",
       "downloadCount_other": "{{count}} 个下载",
-      "hitTooltip": "{{percent}} 命中率",
-      "hitTooltipSaved": "{{percent}} 命中率 · {{saved}} 从缓存提供",
-      "hitTooltipDetailed": "{{percent}} 命中率 · {{saved}} 从缓存提供（磁盘 {{disk}}）",
-      "showDetails": "详细统计",
       "showingLabel": "显示",
+      "settings": "列表设置",
+      "serviceLabel": "服务",
+      "serviceGroup": "{{service}} 下载",
+      "clientLabel": "客户端",
+      "chips": {
+        "service": "服务：{{value}}",
+        "client": "客户端：{{value}}",
+        "removeService": "移除服务筛选器",
+        "removeClient": "移除客户端筛选器"
+      },
+      "req": "请求",
+      "onDisk": "磁盘 {{size}}",
+      "hitTooltip": "{{percent}} 命中率",
+      "hitTooltipSaved": "{{saved}} 来自缓存，命中率 {{percent}}。",
+      "hitTooltipDetailed": "{{saved}} 来自缓存，命中率 {{percent}}。磁盘上存有 {{disk}}。",
+      "showDetails": "详细统计",
       "emptyStates": {
         "noActive": "没有活跃下载",
         "noActiveDesc": "下载将实时显示在此处",
@@ -871,15 +897,12 @@
         "loading": "加载下载中..."
       },
       "timeRanges": {
-        "15m": "最近15分钟",
-        "30m": "最近30分钟",
         "1h": "最近一小时",
         "6h": "最近6小时",
         "12h": "最近12小时",
         "24h": "最近24小时",
         "7d": "最近7天",
         "30d": "最近30天",
-        "90d": "最近90天",
         "live": "全部时间",
         "custom": "自定义"
       }
@@ -922,15 +945,11 @@
         "games": "游戏",
         "gamesFull": "磁盘上的游戏"
       },
-      "centerLabels": {
-        "saved": "缓存命中",
-        "internet": "缓存未命中",
-        "total": "已服务总量",
-        "onDisk": "磁盘上"
-      },
       "gameService": {
-        "prefix": "服务：",
-        "all": "所有服务"
+        "label": "服务",
+        "all": "所有服务",
+        "chip": "服务：{{value}}",
+        "remove": "移除服务筛选器"
       },
       "games": {
         "files": "文件：{{count}}",
@@ -939,12 +958,10 @@
       },
       "compare": {
         "cacheHits": "缓存命中",
-        "cacheMisses": "缓存未命中",
-        "missesNote": "（首次下载出现未命中属于正常情况）",
-        "hitRateNote": "（命中率 {{percent}}%）"
+        "cacheMisses": "缓存未命中"
       },
-      "hideList": "隐藏详情",
-      "showList": "显示详情",
+      "showList": "明细列表",
+      "settings": "图表设置",
       "help": {
         "aboutTitle": "关于此面板",
         "about": "每个按钮将图表切换为同一批缓存流量的不同视图。",
@@ -956,20 +973,6 @@
         "bandwidth": "从缓存而非互联网提供的数据量。份额越大，表示该服务越常从缓存提供。",
         "misses": "从互联网新下载的数据量。份额越大，表示该服务的新内容越多。首次下载属于正常情况。",
         "games": "检测到的游戏安装及其占用的磁盘空间。"
-      },
-      "footer": {
-        "totalData": "总数据量",
-        "totalDisk": "磁盘总量",
-        "services": "服务",
-        "hitRate": "命中率",
-        "gamesDetected": "游戏",
-        "cacheHits": "缓存命中",
-        "bandwidthSaved": "节省带宽",
-        "topService": "主要服务",
-        "topSource": "主要来源",
-        "originPulls": "来自互联网",
-        "missRate": "未命中率",
-        "largestGameValue": "最大"
       },
       "empty": {
         "title": "无可用数据",
@@ -1287,6 +1290,10 @@
         "datasourceLabels": {
           "label": "数据源标签",
           "description": "在多数据源模式下显示"
+        },
+        "clientNicknames": {
+          "label": "客户端昵称",
+          "description": "向访客显示客户端昵称。关闭后，访客只能看到主机名。"
         }
       },
       "prefillDurationOptions": {
@@ -1622,7 +1629,7 @@
       "historical": {
         "title": "历史视图"
       },
-      "transferSpeed": "当前传输速度",
+      "transferSpeed": "当前速度",
       "activeGames": "{{count}} 个下载",
       "activeGames_other": "{{count}} 个下载",
       "activeClients": "{{count}} 个客户端",
@@ -1630,9 +1637,9 @@
       "noActive": "没有活跃下载",
       "activeTab": "活跃",
       "recentTab": "最近",
-      "todayLabel": "今天：",
+      "todayLabel": "今天",
       "disabled": "已禁用",
-      "hitRateLabel": "命中率：",
+      "hitRateLabel": "命中率",
       "help": {
         "totalBytes": {
           "title": "总服务字节数",
@@ -1820,8 +1827,7 @@
           "miss": "未命中：",
           "last": "最后：",
           "store": "商店",
-          "sessions": "会话（{{count}}）",
-          "excluded": "{{count}} 个已排除"
+          "sessions": "会话（{{count}}）"
         },
         "pagination": {
           "previous": "上一页（长按跳过）",
@@ -1868,8 +1874,7 @@
         "sessions": {
           "title": "下载会话",
           "count": "{{count}} 个会话",
-          "count_other": "{{count}} 个会话",
-          "excluded": "{{count}} 个已排除"
+          "count_other": "{{count}} 个会话"
         },
         "pagination": {
           "previous": "上一页（长按跳过多个）",
@@ -2484,8 +2489,7 @@
       "storage": {
         "logOperations": "日志操作",
         "cacheOperations": "缓存操作",
-        "recheckPermissions": "重新检查权限",
-        "recheckingPermissions": "检查中..."
+        "recheckPermissions": "重新检查权限"
       },
       "settings": {
         "help": {
@@ -2569,8 +2573,7 @@
           "summary": "用于登录并识别 Epic 下载的 Epic 守护进程。",
           "authSuccess": "Epic Games 认证成功。",
           "logoutSuccess": "已登出 Epic Games。",
-          "logoutError": "从 Epic Games 登出失败。",
-          "defaultUserName": "Epic 用户"
+          "logoutError": "从 Epic Games 登出失败。"
         },
         "battlenetDaemonStatus": {
           "title": "Battle.net",
@@ -2699,11 +2702,7 @@
       },
       "clients": {
         "trafficAll": "全部流量",
-        "servicesLabel": "服务",
         "allServices": "全部服务",
-        "prefillRuleTitle": "预填充流量：{{services}}",
-        "serviceCount_other": "{{count}} 个服务",
-        "addPrefillRule": "添加预填充规则",
         "title": "客户端",
         "searchPlaceholder": "搜索名称和地址",
         "addNickname": "添加昵称",
@@ -2723,7 +2722,6 @@
         "deleteNicknameConfirm": "删除昵称 {{nickname}}？其地址保留各自的规则，并以无昵称的形式显示。",
         "deleteNicknameWarning": "此操作无法撤销。",
         "delete": "删除",
-        "loadingClients": "加载客户端中...",
         "nameSelected": "命名所选的 {{count}} 个",
         "noAddressesYet": "尚无地址",
         "placeholders": {
@@ -2743,10 +2741,7 @@
           "nameFromDns": "{{address}}，名称来自 DNS",
           "addressCount_other": "{{count}} 个地址",
           "selectAddress": "选择 {{address}}",
-          "mixed": "混合",
-          "prefillOnlyRule": "{{mode}}，仅预填充",
-          "prefillNoRun": "预填充规则，暂无运行记录",
-          "ruleCount_other": "{{count}} 条规则"
+          "mixed": "混合"
         },
         "pane": {
           "newNickname": "新昵称",
@@ -2754,7 +2749,6 @@
           "pickedCount_other": "已选择 {{count}} 个地址",
           "mixedRule": "混合：{{summary}}",
           "mixedPart_other": "{{count}} 个地址为{{mode}}",
-          "removedOnSave": "保存时移除",
           "ruleChangedElsewhere": "另一个会话已将此规则改为{{mode}}",
           "ruleRemovedElsewhere": "另一个会话已移除此规则",
           "reviewChangedRules": "请检查另一个会话更改的规则",
@@ -2788,17 +2782,17 @@
           "subtitle": "来自任意地址、由预填充运行发起的下载。",
           "everyClient": "任意地址",
           "appliesToPast": "保存后，读取日志时也会应用到更早的预填充运行。",
-          "noRules": "没有规则：预填充流量会被计入。",
-          "noRunAddress": "尚未记录过来自 {{addresses}} 的预填充运行，因此此规则暂不匹配任何内容。在缓存主机上或 Docker 网关后的运行记录在该地址下；预填充流量适用于所有地址。",
           "helpLabel": "如何识别预填充运行",
-          "cannotRecognize": "每次预填充运行（主机模式和桥接模式均如此）都按缓存为其启动请求记录的地址来识别。当该地址与其他设备共用时（Docker Desktop，或另一台机器上的缓存），只有运行的时间和服务能区分预填充流量，因此预填充期间另一台设备下载同一服务的流量会被算作预填充。以下运行无法识别，仍会计入：在 {{date}} 或更早开始的运行（本安装尚未记录运行地址时）、本次更新之前且其 Docker 网络已不存在的桥接运行、启动请求失败的运行，以及启动请求由本管理器不读取其日志的缓存应答的运行。",
-          "cannotRecognizeNoEarlierRuns": "每次预填充运行（主机模式和桥接模式均如此）都按缓存为其启动请求记录的地址来识别。当该地址与其他设备共用时（Docker Desktop，或另一台机器上的缓存），只有运行的时间和服务能区分预填充流量，因此预填充期间另一台设备下载同一服务的流量会被算作预填充。以下运行无法识别，仍会计入：本次更新之前且其 Docker 网络已不存在的桥接运行、启动请求失败的运行，以及启动请求由本管理器不读取其日志的缓存应答的运行。",
-          "olderImages": "来自早于此版本的预填充镜像的运行只按以前的方式识别：主机模式，以及缓存记录容器自身地址的桥接模式。",
-          "lastRunUnmeasured": "最近一次 {{service}} 预填充运行没有记录地址，因此预填充规则不适用于它。上方的帮助列出了出现这种情况的原因。",
-          "everyServiceHasRule": "所有服务和每个单独的服务都已有规则。请改为更改上方某条规则的服务。",
-          "duplicateServices": "有两条规则覆盖 {{services}}。请更改或移除其中一条后再保存。",
-          "servicesTaken": "{{services}} 在这里已有规则。请改为更改那条规则。",
-          "servicesTakenRemoved": "{{services}} 有一条标记为移除的规则在上方。请撤销移除，然后选择它的模式。"
+          "recognizedBy": "预填充运行按缓存在其开始时记录的地址识别。",
+          "sharedAddress": "该地址上的其他设备在运行期间下载同一服务时也算作预填充。",
+          "keepCounting": "未被识别，因此按普通下载计入",
+          "unrecognized": {
+            "beforeDate": "在 {{date}} 或更早开始的运行",
+            "startFailed": "启动请求失败的运行",
+            "unreadLog": "所用缓存的日志未被读取的运行",
+            "olderImages": "部分来自较旧预填充镜像或 Docker 网络已删除的桥接运行"
+          },
+          "lastRunUnmeasured": "最近一次 {{service}} 预填充运行没有记录地址，因此其下载仍计入总计。上方的帮助说明了原因。"
         },
         "errors": {
           "deleteNicknameFailed": "删除昵称失败",
@@ -3386,7 +3380,8 @@
       "summary": "按服务删除访问日志记录以缩减日志。",
       "noEntriesForDatasource": "没有包含日志条目的服务",
       "labels": {
-        "entries": "条"
+        "entries": "条",
+        "countUnavailable": "计数不可用"
       },
       "removalRunning": "日志移除正在运行或等待中，暂时无法使用。请在其完成后重试。",
       "otherRemovalRunning": "{{operation}}正在运行，暂时无法使用。请在其完成后重试。",
@@ -3418,7 +3413,9 @@
         "removeServiceFailed": "移除 {{service}} 日志失败",
         "unexpectedResponse": "启动 {{service}} 的日志移除时出现意外响应",
         "deleteFailed": "删除日志文件失败",
-        "loadFailed": "加载日志计数失败"
+        "loadFailed": "加载日志计数失败",
+        "countFailedTitle": "无法读取日志计数",
+        "countFailedForDatasource": "此数据源的日志目录不存在、没有响应或无法计数，因此其条目数未知。请检查日志挂载，然后重试。"
       },
       "help": {
         "aboutTitle": "关于"
@@ -3666,7 +3663,8 @@
       "errors": {
         "githubUnreachable": "无法连接到 GitHub。",
         "failedToUpdate": "更新主题失败",
-        "failedToLoadCommunity": "加载社区主题失败"
+        "failedToLoadCommunity": "加载社区主题失败",
+        "unreadable": "无法读取主题文件。"
       },
       "colorLabels": {
         "primary": "主要",
@@ -3689,8 +3687,7 @@
           "title": "所有主题已导入！",
           "description": "所有社区主题均已导入。可通过分区菜单再次显示。"
         },
-        "showImported": "显示已导入的主题",
-        "hideImported": "隐藏已导入的主题",
+        "showImported": "已导入的主题",
         "refresh": "刷新",
         "github": "GitHub",
         "import": "导入",
@@ -3736,6 +3733,8 @@
         "deleteFailed": "删除主题失败",
         "loadFailed": "加载主题失败",
         "preferenceChangeFailed": "无法应用该设置。",
+        "previewFailed": "无法预览该主题。",
+        "restoreFailed": "无法恢复您的主题，因此在重新加载前将显示默认主题。",
         "preferencesReset": "偏好设置已重置为默认值",
         "preferencesResetGuest": "管理员已将您的偏好设置重置为默认值"
       },
@@ -4602,7 +4601,9 @@
         "message": "应用只显示这一次此密钥（它还会在服务器日志中打印一次）。请立即复制，因为所有人都已被登出，重新登录需要它。",
         "copied": "已复制！",
         "copyFailed": "此浏览器不允许页面代为复制。请在关闭前手动选中上方的密钥并复制。",
-        "accountsKept": "无法删除其他用户账户，因此它们仍然可以登录。请在“用户”页面删除它们，或再次重新生成密钥。"
+        "accountsKept": "无法删除其他用户账户，因此它们仍然可以登录。请在“用户”页面删除它们，或再次重新生成密钥。",
+        "loginsKept": "已保存的 Steam、Epic 或 Xbox 登录未能全部清除，因此仍被保存。请在“管理”页面退出这些登录，或再次重新生成密钥。",
+        "loginsAndAccountsKept": "已保存的 Steam、Epic 或 Xbox 登录未能全部清除，因此仍被保存；其他用户账户也无法删除，因此它们仍然可以登录。请在“管理”页面退出这些登录并在“用户”页面删除这些账户，或再次重新生成密钥。"
       },
       "notifications": {
         "sessionRevoked": "您的会话已过期或被撤销。请重新认证。",
@@ -4613,7 +4614,8 @@
       },
       "errors": {
         "startGuestFailed": "启动访客模式失败",
-        "logoutFailed": "登出失败"
+        "logoutFailed": "登出失败",
+        "keySaveFailed": "新的 API 密钥未能保存，因此旧密钥仍然有效，也没有人被登出。请检查服务器日志以及数据目录的权限。"
       }
     },
     "prefillSessions": {
@@ -4978,8 +4980,6 @@
       "processedLabel": "处理进度",
       "skipped": "已跳过",
       "transferredLabel": "传输量",
-      "connections": "连接数：{{connections}}",
-      "connectionsAuto": "连接数：{{connections}}（自动）",
       "completedCount_one": "{{count}} 项已完成",
       "completedCount_other": "{{count}} 项已完成",
       "failedCount_one": "{{count}} 项失败",
@@ -5115,7 +5115,9 @@
         "authCodeRequired": "请输入授权码",
         "credentialsRequired": "请输入用户名和密码",
         "noChallenge": "未收到来自守护进程的验证请求",
-        "noPasswordChallenge": "未收到密码验证请求"
+        "noPasswordChallenge": "未收到密码验证请求",
+        "confirmationSendFailed": "无法将批准发送到登录流程。下次 Steam 请求时将再次发送。",
+        "signInStepFailed": "此登录步骤无法发送到预填充服务。请重试。"
       },
       "status": {
         "twoFactorSent": "两步验证码已发送",
@@ -5308,7 +5310,9 @@
       "gamesSelectedLabel": "已选择 {{count}} 个游戏",
       "gamesSelectedLabel_other": "已选择 {{count}} 个游戏",
       "cachedSelectedLabel_one": "已缓存 {{count}} 个",
-      "cachedSelectedLabel_other": "已缓存 {{count}} 个"
+      "cachedSelectedLabel_other": "已缓存 {{count}} 个",
+      "alreadyCached": "已全部缓存，无需下载",
+      "cachedSkipped_other": "{{size}} · 已跳过 {{count}} 个已缓存的游戏"
     },
     "confirm": {
       "downloadTitle": "确认下载",
@@ -5333,7 +5337,10 @@
       "breakdown_other": "明细（{{count}} 个游戏）",
       "unsupportedOs": "不支持的操作系统",
       "startDownload": "开始下载",
-      "yesContinue": "是的，继续"
+      "yesContinue": "是的，继续",
+      "alreadyCached": "已缓存",
+      "noDepots": "没有可下载的文件",
+      "sizeFailed": "无法计算大小"
     },
     "errors": {
       "failedConnect": "连接预填充服务失败",
@@ -5384,11 +5391,13 @@
       "tempCacheCleared": "临时缓存已清除",
       "alreadyRunning": "此会话已有预填充正在运行",
       "failedCancelPrefill": "取消预填充失败",
+      "failedClearTempCache": "清除临时缓存失败",
       "failedEndRun": "结束预填充失败",
       "selectedGames": "已选择 {{count}} 个游戏进行预填充",
       "selectedGames_other": "已选择 {{count}} 个游戏进行预填充",
       "failedSaveSelection": "保存游戏选择失败",
       "estimatedSizeReady": "预计下载大小：{{size}}",
+      "estimateAllCached": "所选内容均已缓存",
       "platformsChanged": "目标平台已设为 {{platforms}}",
       "connectionsChanged": "下载连接数已设为 {{value}}",
       "endingSession": "正在结束会话...",
@@ -5411,9 +5420,17 @@
       "sessionCreated": "会话已成功创建",
       "loginBeforePrefill": "请在开始预填充前登录 {{service}}"
     },
+    "mode": {
+      "label": "下载模式",
+      "full": "完整",
+      "incremental": "增量",
+      "help": "增量模式只下载自上次完整预填充以来更改的内容。任何缓存清除或移除都会让它重新开始。"
+    },
     "gameSelection": {
       "lastKnownCached": "上次已缓存",
       "updateAvailable": "有可用更新",
+      "updateAvailableWithSize": "有可用更新 · {{size}}",
+      "loadingLibrary": "正在加载您的游戏库…",
       "statusUnknown": "状态未知",
       "cacheReasons": {
         "unsupportedDaemon": "已连接的预填充服务不支持缓存验证。",
@@ -5539,7 +5556,6 @@
       },
       "actions": {
         "pleaseWait": "请稍候...",
-        "authenticating": "登录中...",
         "authenticate": "登录"
       },
       "guestMode": {
@@ -5736,7 +5752,6 @@
         "title": "从 GitHub 下载",
         "recommended": "推荐",
         "summary": "导入 30 万+ 仓库映射，1-2 分钟即可完成。",
-        "downloading": "下载中...",
         "downloadButton": "下载"
       },
       "full": {
@@ -5768,9 +5783,7 @@
         "description": "您的 API 密钥将使用 Microsoft Data Protection API 加密并与您的 Steam 凭据一起安全存储。"
       },
       "actions": {
-        "testing": "测试中...",
         "testConnection": "测试连接",
-        "saving": "保存中...",
         "saveApiKey": "保存 API 密钥"
       },
       "errors": {
@@ -5910,7 +5923,7 @@
         },
         "platforms": {
           "title": "平台",
-          "description": "Steam、Epic、Origin、Blizzard、WSUS、Riot、Xbox、Ubisoft - 徽章和图表的平台特定颜色"
+          "description": "Steam、Epic、Origin、Blizzard、Wsus、Riot、Xbox、Ubisoft - 徽章和图表的平台特定颜色"
         },
         "performance": {
           "title": "性能",
@@ -6574,7 +6587,7 @@
         "wsusColor": {
           "label": "Windows 更新",
           "description": "Windows 更新服务颜色",
-          "affects": ["WSUS 徽章", "更新图表"]
+          "affects": ["Wsus 徽章", "更新图表"]
         },
         "riotColor": {
           "label": "Riot Games",
@@ -6937,7 +6950,6 @@
     "externalDb": {
       "title": "外部 PostgreSQL 连接",
       "body": "POSTGRES_MODE 已设置为 external，但未通过环境变量提供连接详细信息。请在下方输入您的 PostgreSQL 服务器的详细信息。",
-      "testingConnection": "正在测试连接...",
       "submit": "测试并保存连接",
       "tip": "凭据在保存前会针对实际服务器进行验证。验证通过后会写入 /data/config/postgres-credentials.json。",
       "successTitle": "凭据已保存",
@@ -7005,9 +7017,7 @@
       "step4": "复制并粘贴您的密钥到下面",
       "label": "API 密钥",
       "placeholder": "输入您的 Steam Web API 密钥",
-      "testing": "测试中...",
       "testConnection": "测试连接",
-      "saving": "保存中...",
       "saveAndContinue": "保存并继续",
       "securityNote": "您的 API 密钥使用 Microsoft Data Protection API 加密并安全存储。",
       "pleaseEnter": "请输入 API 密钥"
@@ -7021,7 +7031,6 @@
       "anonymousModeDesc": "无需认证",
       "accountMode": "账户登录（测试版/受限）",
       "accountModeDesc": "通过 V2 访问测试版和受限游戏",
-      "saving": "保存中...",
       "continueAnonymous": "以匿名模式继续",
       "networkError": "网络错误 - 保存认证模式失败"
     },
@@ -7040,7 +7049,6 @@
       "preparing": "准备中...",
       "timeEstimate": "通常需要 1-5 分钟，具体取决于您的网络连接。",
       "continue": "继续",
-      "canceling": "取消中...",
       "cancelUseGithub": "取消并改用 GitHub",
       "failed": "Steam 仓库映射构建失败",
       "failedDesc": "构建在完成前停止了。请重试，或改用 GitHub 数据。",
@@ -7054,9 +7062,7 @@
       "downloadingMappings": "正在下载仓库映射",
       "downloadComplete": "下载完成！",
       "downloadCompleteDesc": "GitHub 仓库数据已成功导入",
-      "importSuccess": "仓库映射导入成功！",
       "fetchingDesc": "正在从 GitHub 获取预创建的仓库映射...",
-      "downloading": "下载中...",
       "currentStatus": "当前状态：",
       "jsonMappings": "JSON：{{formattedCount}} 个映射。",
       "dbMappings": "数据库：{{formattedCount}} 个映射。",
@@ -7067,11 +7073,9 @@
       "download": "下载",
       "generateFresh": "全新生成",
       "generateDesc": "从 Steam 构建。需要 10-30 分钟。",
-      "processing": "处理中...",
       "generate": "生成",
       "continue": "继续",
       "continueDesc": "增量更新。快速（约1-2分钟）。",
-      "updating": "更新中...",
       "update": "更新",
       "githubUnavailable": "使用 Steam 登录时 GitHub 下载不可用。您的个性化仓库数据将从 Steam 生成。",
       "changeAuthMethod": "更改认证方式",
@@ -7115,7 +7119,6 @@
       "failedToProcess": "日志处理失败",
       "failedToProcessDatasource": "启动处理失败",
       "cancel": "取消处理",
-      "canceling": "正在取消...",
       "canceled": "处理已取消",
       "cancelFailed": "取消处理失败",
       "formatHint": "没有从日志中读取到任何下载记录。日志格式可能无法识别。请在“管理”中打开数据源详情查看具体情况。"
@@ -7130,7 +7133,6 @@
       "advancedOptions": "高级选项",
       "batchSize": "批处理大小",
       "updateExisting": "更新现有记录（合并模式）",
-      "validating": "验证中...",
       "validate": "验证",
       "importing": "导入中...",
       "checkNotifications": "查看通知栏了解进度",
@@ -7193,12 +7195,10 @@
       "codeLabel": "授权码",
       "codePlaceholder": "在此粘贴授权码...",
       "submitCode": "完成认证",
-      "authenticating": "正在与 Epic Games 进行认证...",
       "success": "Epic Games 账户连接成功！",
       "successSubtitle": "您的 Epic 游戏库现在将用于识别缓存的下载",
       "skipNote": "您也可以稍后从管理标签页进行设置",
-      "back": "返回",
-      "connecting": "连接中..."
+      "back": "返回"
     },
     "xboxAuth": {
       "title": "Xbox 认证",
@@ -7213,8 +7213,7 @@
       "success": "Xbox 账户连接成功！",
       "successSubtitle": "您的 Xbox 游戏库现在将用于识别缓存的下载",
       "skipNote": "您也可以稍后从管理标签页进行设置",
-      "back": "返回",
-      "connecting": "连接中..."
+      "back": "返回"
     },
     "adminAccount": {
       "heading": "管理员账户",
@@ -7229,13 +7228,11 @@
       "apiKeyPlaceholder": "输入 API 密钥",
       "apiKeyHint": "该密钥会打印在容器日志中，并保存在 /data/security/api_key.txt。它用于证明本次安装归您所有，因此他人无法抢先创建第一个账户。",
       "submit": "创建账户",
-      "submitting": "创建账户中...",
       "createdHeading": "账户已创建",
       "createdDescription": "今后请使用此用户名和密码登录。正在继续...",
       "recoveryHeading": "管理员账户",
       "recoveryDescription": "请输入 API 密钥、主管理员用户名和新密码。",
       "recoverSubmit": "保存密码",
-      "recovering": "正在保存密码...",
       "recoveredHeading": "密码已保存",
       "recoveredDescription": "密码已保存，此设备已作为主管理员登录。您可以在用户 → 登录 → 更改中更改登录方式。",
       "insecureConnection": {
@@ -7271,7 +7268,6 @@
       "apiKeyPlaceholder": "输入 API 密钥",
       "apiKeyHint": "身份验证已禁用，因此数据库设置仍需要打印在容器日志中或保存在 /data/security/api_key.txt 的密钥。",
       "submit": "配置数据库",
-      "submitting": "正在保存凭据...",
       "savedHeading": "设置完成",
       "savedDescription": "数据库凭据已成功保存。正在跳转...",
       "infoTitle": "首次设置：",
@@ -7749,7 +7745,8 @@
       }
     },
     "evictionScan": {
-      "detectingGames": "正在运行完整的游戏检测...",
+      "detectingGames": "正在后台运行完整的游戏检测...",
+      "detectingGamesScanned": "正在后台运行完整的游戏检测：目前已扫描 {{filesScanned}} 个文件（{{gbScanned}} GB）",
       "scanning": "正在扫描缓存文件...",
       "scanningFiles": "正在扫描缓存文件...（目前已找到 {{filesFound}} 个）",
       "progress": "已处理 {{totalProcessed}} / ~{{totalEstimate}} 个下载...",
@@ -7826,6 +7823,7 @@
       "scan": {
         "skippedIncremental": "跳过缓存文件扫描（增量模式）...",
         "inProgress": "正在扫描缓存文件...",
+        "counting": "正在扫描缓存文件...目前已扫描 {{filesScanned}} 个文件（{{gbScanned}} GB）",
         "complete": "缓存文件扫描完成"
       },
       "db": {
@@ -7933,7 +7931,8 @@
       "progressWithCount": "正在移除 {{service}} 条目（已移除 {{linesRemoved}} 行）...",
       "removing": "正在从日志中移除 {{service}} 条目...",
       "complete": "已从日志中移除 {{service}} 条目。",
-      "completeNoFiles": "未找到匹配的日志条目，无需移除",
+      "completeNoFiles": "未找到日志文件，无需移除",
+      "nothingMatched": "没有匹配的 {{service}} 条目，因此未移除任何内容。",
       "otherLogsGone": "移除期间有日志在应用外被删除：{{fileNames}}。该日志将重新读取一次。",
       "starting": {
         "default": "开始从日志中移除 {{service}} 条目...",
@@ -8158,7 +8157,8 @@
       "cacheFileScanActive": "正在进行缓存文件扫描。请等待其完成后再开始缓存操作。",
       "heavyOperationActive": "另一个数据操作正在运行。此操作正在等待，将在其完成后开始。",
       "downloadHistoryUpgradeActive": "一次性下载历史升级正在进行，请在完成后重试。",
-      "evictionResetBusy": "淘汰数据正在更新，请在完成后重试。"
+      "evictionResetBusy": "淘汰数据正在更新，请在完成后重试。",
+      "exclusionsChanged": "在您打开这些规则期间，它们已在别处被更改。请检查重新加载的规则，然后重新保存。"
     },
     "corruption": {
       "scanIdRequired": "需要提供损坏扫描 ID",
@@ -8244,7 +8244,9 @@
       "filesChanged": "删除准备期间日志文件发生了变化，很可能是 logrotate 运行了。未删除任何内容。请重试。详细信息：{{reason}}",
       "fileMovedDuringDelete": "删除过程中 logrotate 移动了 access.log，因此被删除的是 nginx 刚刚新建的 access.log。你选择的文件已作为轮转文件保留，其中的条目仍可处理。",
       "writerCheckFailed": "删除无法确认没有其他程序正在写入日志文件，因此未删除任何内容。请稍后重试；如果 logrotate 正在压缩或复制日志，请在其完成后重试。详细信息：{{reason}}",
-      "windowsDockerUnsupported": "此实现不支持原生 Windows Manager 修改由 Docker 写入进程占用的日志。请在挂载相同日志路径的 Linux 环境中运行 Manager，或使用静态日志源。"
+      "windowsDockerUnsupported": "此实现不支持原生 Windows Manager 修改由 Docker 写入进程占用的日志。请在挂载相同日志路径的 Linux 环境中运行 Manager，或使用静态日志源。",
+      "countFailed": "无法读取“{{datasource}}”的日志计数。请检查其日志目录，然后重试。",
+      "mountNotAnswering": "日志目录 {{path}} 没有响应。请检查日志挂载，然后重试。"
     },
     "migration": {
       "notConfigured": "服务器数据库连接未配置"
@@ -8285,6 +8287,9 @@
       "requestFailed": "预填充守护进程无法完成此请求。请重试。",
       "ownedGamesTimedOut": "服务未能及时返回游戏列表。请重试。",
       "runLimit": "预填充守护进程没有可用的运行名额。",
+      "prefillActive": "预填充正在运行。请在其完成后重试。",
+      "cacheInUse": "正在读取游戏详情或清单。请在读取完成后重试。",
+      "clearFailed": "无法删除临时缓存。请重试。",
       "daemonOutdated": "此预填充守护进程镜像版本过旧，与当前版本的 LANCache Manager 不兼容。请停止容器，然后在 LANCache Manager 中重新启动，以使用最新镜像。如果您在 LANCache Manager 的环境设置中固定了预填充镜像标签，请先将其改为当前版本的标签。",
       "operationConflict": "此操作标识符已用于另一项预填充。",
       "operationNotFound": "守护进程已不再保留此预填充操作。",
@@ -8301,6 +8306,10 @@
       "runNotFound": "此运行记录已不再保存，无法显示失败的游戏。",
       "cleanupIncomplete": "预填充清理未完成。请重试此操作。",
       "terminateAllIncomplete": "部分预填充会话无法结束。请重试此操作。",
+      "invalidMode": "预填充服务不接受此下载模式。",
+      "invalidCacheGeneration": "预填充服务不接受此缓存记录 ID。",
+      "modeNeedsNewerDaemon": "增量模式需要更新版本的 Steam 预填充镜像。请更新镜像，或将模式切换为完整。",
+      "modeUnknown": "下载模式必须是完整或增量。",
       "banSavedCleanupIncomplete": "封禁已保存，但预填充清理未完成。请重试此操作。",
       "validityDatesNotSaved": "有效期已保存，但重新登录日期未更新。请再次保存以完成。",
       "lancacheIpUnresolved": "Prefill__LancacheIp 中设置的 LANCache 地址无法解析为 IP 地址。请检查该设置，然后重试。",
@@ -8324,6 +8333,7 @@
     },
     "stats": {
       "invalidExclusions": "一个或多个排除项无效。请更正后重试。",
+      "prefillRuleRefused": "预填充流量现在是单一设置。请重新加载页面，然后选择计入、仅统计或隐藏。",
       "invalidEvictionMode": "模式必须是以下之一：{{modes}}"
     },
     "statusCheck": {

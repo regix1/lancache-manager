@@ -718,7 +718,7 @@ public sealed class DashboardRecentGroupingTests(ITestOutputHelper output)
         var service = (DashboardBatchService)RuntimeHelpers.GetUninitializedObject(typeof(DashboardBatchService));
         typeof(DashboardBatchService)
             .GetField("_dbContextFactory", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(service, new RecentDbContextFactory(options));
+            .SetValue(service, new TestDbContextFactory(options));
 
         var method = typeof(DashboardBatchService)
             .GetMethod("GetRecentDownloadsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -735,15 +735,6 @@ public sealed class DashboardRecentGroupingTests(ITestOutputHelper output)
     private static List<DashboardBatchService.DashboardDownloadRow> RowsOf(object section) =>
         (List<DashboardBatchService.DashboardDownloadRow>)section.GetType()
             .GetProperty("rows")!.GetValue(section)!;
-
-    private sealed class RecentDbContextFactory(DbContextOptions<AppDbContext> options)
-        : IDbContextFactory<AppDbContext>
-    {
-        public AppDbContext CreateDbContext() => new(options);
-
-        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(new AppDbContext(options));
-    }
 }
 
 /// <summary>

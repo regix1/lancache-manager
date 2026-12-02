@@ -5,7 +5,7 @@
    any management section component that uses these classes so the styles ship
    even if the component is rendered outside StorageSection. */
 
-/* Shared recessed-well surface (see .dash-well / .rdl-well for the app-wide idiom). */
+/* Shared recessed-well surface (see .dash-well for the app-wide idiom). */
 .mgmt-stat,
 .mgmt-panel,
 .mgmt-list {
@@ -93,10 +93,10 @@
   flex-basis: 100%;
 }
 
-/* Contained data list: ONE bordered tertiary surface with hairline dividers
-   between items instead of per-item rounded boxes. Direct children are items -
-   either a .mgmt-row, or a plain wrapper holding a row plus its expanded
-   detail well - so the divider always falls between items. */
+/* Contained data list: ONE bordered tertiary surface instead of per-item rounded
+   boxes. Direct children are items - either a .mgmt-row, or a plain wrapper
+   holding a row plus its expanded detail well. Rows are told apart by their own
+   padding, never a line between them (visual rule 31). */
 .mgmt-list {
   border-radius: var(--theme-border-radius);
   overflow: hidden;
@@ -183,11 +183,11 @@
 
 /* Expanded detail well under a list row (corruption chunks, sample URLs,
    cache paths). A translucent step back toward the card surface reads as a
-   recessed area on every theme without hard-coding a color. */
+   recessed area on every theme without hard-coding a color. The fill change is
+   its only edge (visual rule 25). */
 .mgmt-row-detail {
   padding: 0.75rem;
   background: var(--theme-bg-primary-emphasis);
-  border-top: 1px solid var(--theme-border-secondary);
 }
 
 /* ── Corrupt cache file detail ──────────────────────────────────────────────
@@ -198,7 +198,7 @@
   flex-direction: column;
   gap: 0.5rem;
   /* comfortable padding on all sides so a finding is not crushed against the container edges
-     or the scrollbar; the row divider is drawn on the element box so it still spans full width. */
+     or the scrollbar; the padding of two findings is the space that tells them apart. */
   padding: 0.75rem;
 }
 
@@ -306,9 +306,7 @@
 }
 
 .mgmt-evidence__reason p + p {
-  margin-top: 0.625rem;
-  padding-top: 0.625rem;
-  border-top: 1px solid var(--theme-border-secondary);
+  margin-top: 0.75rem;
 }
 
 .mgmt-evidence__reason span {
@@ -325,7 +323,6 @@
 
 .mgmt-evidence__technical {
   min-width: 0;
-  border-top: 1px solid var(--theme-border-secondary);
 }
 
 .mgmt-evidence__technical summary {

@@ -219,7 +219,36 @@ public class RustLogRemovalService
             {
                 throw new IOException(step.Reopen.ErrorMessage!);
             }
+            // A zero count here cannot show that nothing matched, since the first attempt may have
+            // removed the lines, so only the other-logs warning is set again.
+            await WarnOtherLogsGoneAsync(repair.Id, repair.LogRemoval.Service, source.Datasource, step.OtherLogsGone);
         }
+    }
+
+    /// <summary>
+    /// Names the other services' logs deleted outside the app, whose series are read again, on the
+    /// run's warnings and its repair record.
+    /// </summary>
+    private async Task WarnOtherLogsGoneAsync(
+        Guid operationId,
+        string service,
+        string datasourceName,
+        IReadOnlyList<string> otherLogsGone)
+    {
+        if (otherLogsGone.Count == 0)
+        {
+            return;
+        }
+
+        var otherLogs = string.Join(", ", otherLogsGone);
+        _logger.LogWarning(
+            "Log removal for {Service} in datasource {Datasource} found other logs deleted outside the app ({Logs}); their series will be read again",
+            service,
+            datasourceName,
+            otherLogs);
+        await _operationStateService.SetRunWarningAsync(operationId, new RunWarning(
+            "signalr.logRemoval.otherLogsGone",
+            new Dictionary<string, object?> { ["fileNames"] = otherLogs }));
     }
 
     private OperationRepair BuildRepair(
@@ -557,7 +586,9 @@ public class RustLogRemovalService
                     cancellationToken);
                 var exitCode = step.Result.ExitCode;
 
-                if (WasCanceled(operationId, cancellationToken))
+                // A child stopped by the cancel never exits 0, so a child that did has rewritten the log and the
+                // run reports done whatever cancel lands now.
+                if (exitCode != 0 && WasCanceled(operationId, cancellationToken))
                 {
                     if (!step.Reopen.Success)
                     {
@@ -596,18 +627,15 @@ public class RustLogRemovalService
                         StageKey = string.IsNullOrEmpty(finalProgress?.StageKey) ? completionMetrics.StageKey : finalProgress.StageKey
                     };
 
-                    if (step.OtherLogsGone.Count > 0)
+                    // Set before CompleteOperation and kept on the repair record, so a restored run keeps it.
+                    await WarnOtherLogsGoneAsync(operationId!.Value, service, datasourceName, step.OtherLogsGone);
+
+                    // The child ends on this key when it removed no line, so the run ends amber instead of as a removal.
+                    if (finalProgress?.StageKey == "signalr.logRemoval.nothingMatched")
                     {
-                        var otherLogs = string.Join(", ", step.OtherLogsGone);
-                        _logger.LogWarning(
-                            "Log removal for {Service} in datasource {Datasource} found other logs deleted outside the app ({Logs}); their series will be read again",
-                            service,
-                            datasourceName,
-                            otherLogs);
-                        // Set before CompleteOperation and kept on the repair record, so a restored run keeps it.
                         await _operationStateService.SetRunWarningAsync(operationId!.Value, new RunWarning(
-                            "signalr.logRemoval.otherLogsGone",
-                            new Dictionary<string, object?> { ["fileNames"] = otherLogs }));
+                            finalProgress.StageKey,
+                            new Dictionary<string, object?> { ["service"] = service }));
                     }
 
                     _logger.LogInformation("Log removal completed for {Service} in datasource {Datasource}: Removed {LinesRemoved} lines",
@@ -786,14 +814,30 @@ public class RustLogRemovalService
         {
             // Prepared under the lock, so another step's rename cannot change the files it binds to. With no
             // log file left the check binds none, so the child refuses a log file that appears before it
-            // scans the folder.
+            // scans the folder. Its reads of the log mount have the mount limit and end on cancel, so a stalled
+            // mount does not hold the lock.
+            var affectedPaths = await LogMount.AskAsync(
+                () => NginxLogRotationService.GetAffectedLogPaths(datasource),
+                datasource.LogPath,
+                cancellationToken);
             await using var reopenCheck = await _nginxLogRotationService.PrepareReopenCheckAsync(
                 new[] { datasource },
-                NginxLogRotationService.GetAffectedLogPaths(datasource),
+                affectedPaths,
                 expectsPublication: true,
                 cancellationToken);
-            _nginxLogRotationService.ValidateReopenCheck(reopenCheck);
+            await LogMount.AskAsync(
+                () =>
+                {
+                    _nginxLogRotationService.ValidateReopenCheck(reopenCheck);
+                    return true;
+                },
+                datasource.LogPath,
+                cancellationToken);
 
+            // Marked before the child starts: a force stop after this line becomes a cancel, which stops a child that
+            // has not published its rewrite and lets one that has finish. One that came first canceled the token, so
+            // the check below stops the step.
+            _operationTracker.MarkWorkCommitted(operationId);
             // A cancel up to here has not touched the logs, so the repair has nothing to finish.
             cancellationToken.ThrowIfCancellationRequested();
             await _operationStateService.MarkLogRewriteStartedAsync(operationId, datasource.Name);
@@ -829,13 +873,21 @@ public class RustLogRemovalService
             // Hybrid transport (mirrors CacheClearingService): the stdout progress event is a
             // zero-latency wake-up; the progress-file DTO is unchanged, so the callback still
             // re-reads it for the real data on every tick.
+            // The run's stop reaches the child through this token: a child that has published is left to finish its
+            // tail and is killed only if it outlives the limit.
+            using var childStop = new CancellationTokenSource();
+            using var stopBeforePublish = cancellationToken.Register(() =>
+            {
+                if (reopenCheck.Published) childStop.CancelAfter(NginxReopenCheck.PublishedTailLimit);
+                else childStop.Cancel();
+            });
             ProcessExecutionResult result;
             try
             {
                 result = await _rustProcessHelper.ExecuteTrackedProcessWithProgressEventsAsync(
                     start,
                     operationId,
-                    cancellationToken,
+                    childStop.Token,
                     onProgress is null
                         ? null
                         : async (RustProgressEvent _) =>
@@ -858,8 +910,8 @@ public class RustLogRemovalService
                     CancellationToken.None);
                 if (!failedReopen.Success)
                 {
-                    // A canceled child stops before it publishes. The record already holds the
-                    // started step, so the repair redoes it and reopens nginx then.
+                    // A canceled child stopped before it published, or outlived the limit after it did. The record
+                    // already holds the started step, so the repair redoes it and reopens nginx then.
                     if (error is OperationCanceledException && cancellationToken.IsCancellationRequested)
                     {
                         _logger.LogWarning(
@@ -904,7 +956,11 @@ public class RustLogRemovalService
             var removalProgress = await ReadProgressFileAsync(progressPath);
             // Read before the reopen: nginx recreates a log it writes by a fixed path, so after the reopen
             // a file deleted outside the app is back, empty, and would no longer read as gone.
-            var goneBeforeReopen = reopenCheck.AffectedPaths.Where(path => !File.Exists(path)).ToList();
+            // A mount that does not answer ends the step before the reopen; the repair redoes the started step.
+            var goneBeforeReopen = await LogMount.AskAsync(
+                () => reopenCheck.AffectedPaths.Where(path => !File.Exists(path)).ToList(),
+                datasource.LogPath,
+                CancellationToken.None);
             // The child records each bound file it deleted itself (a monolithic access.log whose every line
             // matched, a deleted series). Read before the reopen too: the reopen recreates those files, and
             // the publication check then reads them as deleted files that still exist.

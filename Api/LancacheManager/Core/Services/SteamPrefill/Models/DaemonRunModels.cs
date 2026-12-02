@@ -12,6 +12,8 @@ public sealed record DaemonRunOptions
     public int MaxConcurrency { get; init; }
     public int? TopCount { get; init; }
     public IReadOnlyList<CachedAppInput> CachedApps { get; init; } = [];
+    public string? Mode { get; init; }
+    public string? CacheGeneration { get; init; }
 }
 
 public sealed record CachedAppInput

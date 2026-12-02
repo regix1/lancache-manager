@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { dashboardBatch } from './live-refetch-harness.mjs';
-import { showTab } from './tab-page.mjs';
+import { measureTaps, showTab, tapHeight } from './tab-page.mjs';
 import {
   builtAppOrigin,
   fakeHub,
@@ -97,40 +97,6 @@ const showWidth = async (page, width) => {
   await page.setViewportSize({ width, height: 900 });
   await page.waitForFunction((wanted) => globalThis.innerWidth === wanted, width);
   await page.evaluate(settle);
-};
-
-/**
- * Runs in the page: the tallest strip, through the middle of `element`, where a tap lands on
- * `element` (or on something inside it). A control can draw a small box and still take taps
- * across a larger area around it.
- */
-const tapHeight = (element) => {
-  const document = globalThis.document;
-  element.scrollIntoView({ block: 'center', inline: 'nearest' });
-  const box = element.getBoundingClientRect();
-  const x = box.left + box.width / 2;
-  const middle = box.top + box.height / 2;
-  const lands = (y) => {
-    const hit = document.elementFromPoint(x, y);
-    return hit !== null && (hit === element || element.contains(hit));
-  };
-  let top = middle;
-  while (top > middle - 40 && lands(top - 0.5)) top -= 0.5;
-  let bottom = middle;
-  while (bottom < middle + 40 && lands(bottom + 0.5)) bottom += 0.5;
-  return { drawn: box.height, taps: bottom - top + 0.5 };
-};
-
-/** The name, drawn height and tap height of every drawn control `controls` finds. */
-const measureTaps = async (controls) => {
-  const measured = [];
-  for (const control of await controls.filter({ visible: true }).all()) {
-    const name = await control.evaluate((element) =>
-      (element.getAttribute('aria-label') ?? element.innerText).replace(/\s+/g, ' ').trim()
-    );
-    measured.push({ name, ...(await control.evaluate(tapHeight)) });
-  }
-  return measured;
 };
 
 const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };

@@ -154,7 +154,9 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
             {
                 var session = PrefillDaemonServiceBase.ResolveDaemon(scope.ServiceProvider, platform)?.GetActivePersistentSession();
                 if (session is null) continue;
-                recovering |= session.Recovering || session.AdmissionClosed;
+                // The logout writes its closure and its mark under this lock, so the pair is read whole.
+                lock (session.PrefillLock)
+                    recovering |= session.Recovering || session.AdmissionClosed && !session.LoggingOut;
                 foreach (var run in session.Runs.Values)
                 {
                     recovering |= run.Recovering;
@@ -1264,13 +1266,20 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 stageKey: "errors.prefill.runLimit");
             return ScheduledPrefillServiceRunResult.Unavailable;
         }
-        catch (ConflictException)
+        catch (ConflictException ex) when (ex.StageKey == "errors.conflict.overlappingEntity")
         {
             // A removal or a cache clear is deleting this platform's cache files, and the run would record games whose
             // files it deletes. The schedule does not wait for it, so the reason names the next scheduled time.
             await ReportProgressAsync(notifications, serviceRun, "skipped",
                 "A cache removal or cache clear is running. This attempt was skipped and the schedule runs again at its next scheduled time.",
                 stageKey: "signalr.scheduledPrefill.skippedCacheRemoval");
+            return ScheduledPrefillServiceRunResult.Unavailable;
+        }
+        catch (ConflictException ex) when (ex.StageKey == "errors.prefill.modeNeedsNewerDaemon")
+        {
+            await ReportProgressAsync(notifications, serviceRun, "skipped",
+                "This Steam prefill image cannot run an Incremental prefill. Update the image, or choose Full.",
+                stageKey: "errors.prefill.modeNeedsNewerDaemon");
             return ScheduledPrefillServiceRunResult.Unavailable;
         }
         catch (DaemonCommandException ex) when (ex.ErrorCode == "daemon-outdated")
@@ -1296,6 +1305,11 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
         catch (DaemonCommandException ex) when (ex.ErrorCode == "outcome-unknown")
         {
             // The live session refused the run before adding it, while an image update or a recovery holds it.
+            return await ReportContainerBusyAsync(notifications, serviceRun);
+        }
+        catch (ConflictException ex) when (ex.StageKey == "errors.prefill.persistentContainerBusy")
+        {
+            // The same refusal while the session is logging out.
             return await ReportContainerBusyAsync(notifications, serviceRun);
         }
         var run = daemon.GetRun(session.Id, serviceRun.OperationId);

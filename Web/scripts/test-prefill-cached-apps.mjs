@@ -154,6 +154,7 @@ const pickerRow = ({ cached = [], outdated = [], unknown = [], selected = false 
       outdatedAppIdsSet: new Set(outdated.map((id) => id.toLowerCase())),
       unknownAppIdsSet: new Set(unknown.map((id) => id.toLowerCase())),
       cacheReasonByAppId: new Map(),
+      updateSizeByAppId: new Map(),
       resolveCacheStatus,
       CACHE_REASON_KEYS,
       toggleGame: (appId) => toggled.push(appId),
@@ -430,6 +431,7 @@ test('normal selection and Force retain their existing request options', async (
       selectedAppIds: ['251570'],
       selectedOS: ['windows', 'linux', 'macos'],
       maxConcurrency: 'auto',
+      localModePickRef: { current: null },
       serviceBasePath: 'steam-prefill',
       API_BASE: '/api',
       ApiService: {

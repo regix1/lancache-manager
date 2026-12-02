@@ -218,12 +218,10 @@ export const XboxAuthStep: React.FC<XboxAuthStepProps> = ({
         color="primary"
         onClick={handleStartLogin}
         loading={state.loading}
-        disabled={state.canAuthenticate === false || state.loading}
+        disabled={state.canAuthenticate === false}
         fullWidth
       >
-        {state.loading
-          ? t('initialization.xboxAuth.connecting')
-          : t('initialization.xboxAuth.connectButton')}
+        {t('initialization.xboxAuth.connectButton')}
       </Button>
 
       {/* Skip */}

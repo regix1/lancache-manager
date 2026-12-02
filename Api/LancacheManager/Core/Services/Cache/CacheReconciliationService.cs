@@ -1398,7 +1398,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             var prefillRemoved = await context.PrefillCachedDepots.ExecuteDeleteAsync(stoppingToken)
                 + await context.PrefillCachedApps.ExecuteDeleteAsync(stoppingToken);
 
-            await transaction.CommitAsync(stoppingToken);
+            // No token: a stop while the commit's answer is out cannot tell whether the rows were evicted.
+            await transaction.CommitAsync(CancellationToken.None);
             return (evicted, prefillRemoved);
         });
 
@@ -1412,14 +1413,16 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             return;
         }
 
-        await EvictCachedGameDetectionsAsync(context, _logger, stoppingToken);
-        await EvictCachedServiceDetectionsAsync(context, _logger, stoppingToken);
-        await _gameCacheDetectionService.RecoverEvictedGamesAsync(stoppingToken);
-        await _gameCacheDetectionService.RecoverEvictedServicesAsync(stoppingToken);
+        // The eviction is committed, so the steps below take no token: the repair run again after a stop
+        // finds nothing left to evict and returns above, so a step a stop skipped here would never run.
+        await EvictCachedGameDetectionsAsync(context, _logger, CancellationToken.None);
+        await EvictCachedServiceDetectionsAsync(context, _logger, CancellationToken.None);
+        await _gameCacheDetectionService.RecoverEvictedGamesAsync(CancellationToken.None);
+        await _gameCacheDetectionService.RecoverEvictedServicesAsync(CancellationToken.None);
         await scope.ServiceProvider
             .GetRequiredService<CorruptionDetectionService>()
-            .InvalidateRepairAsync(repair, stoppingToken);
-        await _gameCacheDetectionService.RefreshDiskSummaryAndInvalidateAsync(stoppingToken);
+            .InvalidateRepairAsync(repair, CancellationToken.None);
+        await _gameCacheDetectionService.RefreshDiskSummaryAndInvalidateAsync(CancellationToken.None);
     }
 
     private async Task FinalizeEvictionRemovalAsync(
@@ -1600,10 +1603,10 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     return _notifications.NotifyAllAsync(SignalREvents.EvictionScanComplete, new EvictionScanComplete(
                         Success: true,
                         OperationId: operationId,
-                        // No stage key and no text: the only run outcome that sets Skipped is the
-                        // download refusal, and the schedule holds that run on a waiting card that
-                        // says why in the reader's language.
-                        StageKey: null,
+                        // The generic skip key and no text: the only run outcome that sets Skipped is
+                        // the download refusal, and the schedule holds that run on a waiting card that
+                        // says why in the reader's language, which the card keeps for this key.
+                        StageKey: "signalr.generic.skipped",
                         Processed: 0,
                         Evicted: 0,
                         UnEvicted: 0,
@@ -1741,6 +1744,10 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         try
         {
             OperationInfo? terminal = null;
+            // The detection's walk count, already summed across its datasources. The last one seen
+            // is kept, so the card holds still while the detection queries the database or starts
+            // the next datasource's walk.
+            Dictionary<string, object?>? walkCount = null;
             while (!finished.Task.IsCompleted)
             {
                 var detection = _operationTracker.GetOperation(detectionId.Value);
@@ -1751,11 +1758,24 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     break;
                 }
 
+                var detectionContext = detection.Metadata is GameDetectionMetrics detectionMetrics
+                    ? detectionMetrics.CurrentContext
+                    : null;
+                if (detectionContext != null && detectionContext.TryGetValue("filesScanned", out var filesScanned))
+                {
+                    walkCount = new Dictionary<string, object?>
+                    {
+                        ["filesScanned"] = filesScanned,
+                        ["gbScanned"] = detectionContext.GetValueOrDefault("gbScanned")
+                    };
+                }
+
                 await ReportScanProgressAsync(
                     operationId,
                     detection.PercentComplete,
-                    "signalr.evictionScan.detectingGames",
-                    new EvictionScanResult());
+                    walkCount == null ? "signalr.evictionScan.detectingGames" : "signalr.evictionScan.detectingGamesScanned",
+                    new EvictionScanResult(),
+                    walkCount);
 
                 await Task.WhenAny(finished.Task, Task.Delay(TimeSpan.FromMilliseconds(500), CancellationToken.None));
             }
@@ -1799,7 +1819,10 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     "signalr.evictionScan.detectingGames", new EvictionScanResult());
             }
 
-            _logger.LogInformation("[EvictionScan] Full detection ahead of the scan finished (operation: {DetectionId})", detectionId);
+            _logger.LogInformation(
+                "[EvictionScan] Full detection ahead of the scan {Outcome} (operation: {DetectionId})",
+                terminal?.Status == OperationStatus.Canceled ? "was canceled" : "finished",
+                detectionId);
         }
         finally
         {
@@ -1811,7 +1834,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         Guid operationId,
         double percentComplete,
         string stageKey,
-        EvictionScanResult scanResult)
+        EvictionScanResult scanResult,
+        Dictionary<string, object?>? extraContext = null)
     {
         var context = new Dictionary<string, object?>
         {
@@ -1819,6 +1843,10 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             ["totalEvicted"] = scanResult.Evicted,
             ["totalUnEvicted"] = scanResult.UnEvicted
         };
+        if (extraContext != null)
+        {
+            foreach (var (key, value) in extraContext) context[key] = value;
+        }
         if (_evictionScanTerminalStates.TryGetValue(operationId, out var terminalState))
         {
             if (terminalState.DetectionError != null) context["detectionError"] = terminalState.DetectionError;
@@ -2354,6 +2382,10 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     prefillAppsDeleted = 0;
 
                     await using var transaction = await context.Database.BeginTransactionAsync(stoppingToken);
+                    // The evicted-game and evicted-service recoveries hold this lock from their read of the evicted
+                    // Downloads to their save, so this transaction deletes after a row that read saved, or commits
+                    // before the read.
+                    await GameCacheDetectionDataService.DetectionRowWriteLock.WaitAsync(stoppingToken);
                     try
                     {
                         if (context.Database.IsNpgsql())
@@ -2428,12 +2460,25 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                             .Where(d => d.IsEvicted)
                             .ExecuteDeleteAsync(stoppingToken);
 
-                        await transaction.CommitAsync(stoppingToken);
+                        // Marked before the commit is sent: a force stop after this line lets the commit and the
+                        // tail finish, and one that came first canceled the token, so the check rolls back.
+                        if (redoSources is null)
+                        {
+                            _operationTracker.MarkWorkCommitted(operationId);
+                        }
+                        stoppingToken.ThrowIfCancellationRequested();
+
+                        // No token: a cancel while the commit's answer is out cannot tell whether the rows are gone.
+                        await transaction.CommitAsync(CancellationToken.None);
                     }
                     catch
                     {
-                        await transaction.RollbackAsync(stoppingToken);
+                        await transaction.RollbackAsync(CancellationToken.None);
                         throw;
+                    }
+                    finally
+                    {
+                        GameCacheDetectionDataService.DetectionRowWriteLock.Release();
                     }
                 });
             }
@@ -2584,11 +2629,19 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                             .Where(depot => evictedDepotIds.Contains(depot.Id))
                             .ExecuteDeleteAsync(stoppingToken);
 
-                        await transaction.CommitAsync(stoppingToken);
+                        // Marked before the commit is sent, as in the bulk branch above.
+                        if (redoSources is null)
+                        {
+                            _operationTracker.MarkWorkCommitted(operationId);
+                        }
+                        stoppingToken.ThrowIfCancellationRequested();
+
+                        // No token: a cancel while the commit's answer is out cannot tell whether the rows are gone.
+                        await transaction.CommitAsync(CancellationToken.None);
                     }
                     catch
                     {
-                        await transaction.RollbackAsync(stoppingToken);
+                        await transaction.RollbackAsync(CancellationToken.None);
                         throw;
                     }
                 });
@@ -2615,10 +2668,13 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             prefillDepotsDeleted, prefillAppsDeleted);
     }
 
-    /// <summary>Purges each datasource's logs in turn and returns the datasources it purged.</summary>
+    /// <summary>
+    /// Purges each datasource's logs in turn with that datasource's own targets (keyed by datasource
+    /// name) and returns the datasources it purged. A datasource with nothing to match is skipped.
+    /// </summary>
     private async Task<List<string>> RunEvictedLogPurgeAsync(
         Guid operationId,
-        LogPurgeTargets targets,
+        IReadOnlyDictionary<string, LogPurgeTargets> targets,
         IReadOnlyList<ResolvedDatasource> datasources,
         bool reportProgress,
         CancellationToken stoppingToken,
@@ -2633,7 +2689,10 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 options.ProgressStartPercent,
                 "purging_log_entries",
                 "signalr.evictionRemove.purgingLogs",
-                context: new Dictionary<string, object?> { ["count"] = targets.Urls.Count + targets.DepotIds.Count });
+                context: new Dictionary<string, object?>
+                {
+                    ["count"] = targets.Values.Max(entry => entry.Urls.Count + entry.DepotIds.Count)
+                });
         }
 
         var rustBinaryPath = _pathResolver.GetRustLogPurgePath();
@@ -2668,6 +2727,15 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             var dsSliceStart = options.ProgressStartPercent +
                 (options.ProgressSpanPercent * dsIndex / totalDatasources);
             var dsSliceSize = options.ProgressSpanPercent / totalDatasources;
+            dsIndex++;
+
+            // The purge binary publishes no identity result when it has nothing to match, so it is not
+            // started, and no rewrite is recorded for that datasource.
+            var datasourceTargets = targets[datasource.Name];
+            if (datasourceTargets.Urls.Count == 0 && datasourceTargets.DepotIds.Count == 0)
+            {
+                continue;
+            }
 
             // A cancel seen here or in the purge's checks stores no started flag, so the repair neither
             // resets the positions nor redoes the step.
@@ -2675,7 +2743,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             var report = await runner.RunAsync(
                 operationId,
                 datasource,
-                targets,
+                datasourceTargets,
                 keepUnreadLines: false,
                 reportProgress
                     ? progress => ReportRemovalProgressAsync(
@@ -2685,7 +2753,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         "signalr.evictionRemove.purgingLogs",
                         context: new Dictionary<string, object?>
                         {
-                            ["count"] = targets.Urls.Count + targets.DepotIds.Count,
+                            ["count"] = datasourceTargets.Urls.Count + datasourceTargets.DepotIds.Count,
                             ["datasource"] = datasource.Name
                         })
                     : null,
@@ -2702,8 +2770,6 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 report.LinesRemoved,
                 datasource.Name,
                 report.PermissionErrors);
-
-            dsIndex++;
         }
 
         // Lines a permission error kept stay in the log, and reading it again from the start can bring
@@ -2886,17 +2952,19 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 downloadsRemoved: downloadsDeleted,
                 logEntriesRemoved: logEntriesDeleted);
 
+            // The delete is committed, so the steps below take no token: a cancel now would report a
+            // removal whose rows are already gone as canceled and skip the scan demotion.
             // Refresh persisted disk-summary totals so dashboard reads reflect post-removal state.
-            await _gameCacheDetectionService.RefreshDiskSummaryAndInvalidateAsync(stoppingToken);
+            await _gameCacheDetectionService.RefreshDiskSummaryAndInvalidateAsync(CancellationToken.None);
             _logger.LogDebug("[EvictedRemoval] Detection cache refreshed after bulk removal");
 
             // The current corruption scans are snapshots of cache files and access-log evidence
             // this operation just changed, so they may no longer authorize removals. Demote them
             // to view-only history (retained snapshots stay for reference) only after every
             // removal and derived-summary step has succeeded, immediately before publishing the
-            // successful terminal state. The single atomic update means failure or cancellation
+            // successful terminal state. The single atomic update means a failure before it
             // retains the previously authoritative scan.
-            await DatabaseService.DemoteCachedCorruptionEvidenceAsync(context, stoppingToken);
+            await DatabaseService.DemoteCachedCorruptionEvidenceAsync(context, CancellationToken.None);
 
             await FinishEvictionRemovalRepairAsync(
                 opId,
@@ -2993,7 +3061,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     /// and reports how many were skipped. Pure: each caller supplies its own scoped
     /// evicted/cached lists and owns the logging of the returned skip count.
     /// </summary>
-    private static (List<long> Safe, int Skipped) NarrowDepotsToExclusivelyEvicted(
+    internal static (List<long> Safe, int Skipped) NarrowDepotsToExclusivelyEvicted(
         List<long> evictedDepotIds,
         List<long> cachedDepotIds)
     {
@@ -3012,7 +3080,9 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     /// using the `cache_purge_log_entries` Rust binary. Runs once per configured datasource.
     ///
     /// Called by <see cref="RunEvictionLogStepAsync"/> BEFORE the DB LogEntries/Downloads deletes
-    /// so a future `ResetLogPosition` + full log re-parse cannot resurrect the evicted games.
+    /// so a future `ResetLogPosition` + full log re-parse does not bring the evicted games back. A
+    /// line whose URL or depot a download kept in the same datasource also holds stays, so a re-parse
+    /// can still rebuild an evicted row from such a line.
     ///
     /// A failed Rust rewrite blocks the database deletion because a later full re-parse could
     /// recreate the removed rows.
@@ -3046,47 +3116,56 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 .Distinct()
                 .ToListAsync(stoppingToken);
 
-            // IMPORTANT (partial-eviction safety): the Rust log purger matches lines on URL OR
-            // depot_id. If a depot appears in BOTH an evicted and a still-cached Download (e.g. a
-            // game/service was downloaded twice and only the older copy was evicted), sending that
-            // depot_id would also strip the still-cached copy's access.log lines - data loss. This
-            // is the exact guard the per-entity sibling (PurgeLogEntriesForEntityAsync) already has;
-            // the bulk path was missing it. Filter depot_ids down to those that appear ONLY in
-            // evicted Downloads (across ALL entities, since this path purges every evicted row).
-            // Shared narrowing lives in NarrowDepotsToExclusivelyEvicted; we only fetch cached depot
-            // ids when there is something to narrow.
-            var cachedDepotIds = evictedDepotIds.Count == 0
-                ? new List<long>()
-                : await context.Downloads
-                    .Where(d => !d.IsEvicted && d.DepotId != null)
-                    .Select(d => d.DepotId!.Value)
+            // Each purge rewrites one datasource's logs, so each datasource gets its own targets, read
+            // against the downloads of that datasource only.
+            var targetsByDatasource = new Dictionary<string, LogPurgeTargets>(StringComparer.OrdinalIgnoreCase);
+            foreach (var datasource in datasources)
+            {
+                var datasourceName = datasource.Name.ToLowerInvariant();
+
+                // IMPORTANT (partial-eviction safety): the Rust log purger matches lines on URL OR
+                // depot_id. If a depot appears in BOTH an evicted and a still-cached Download of this
+                // datasource (e.g. a game/service was downloaded twice and only the older copy was
+                // evicted), sending that depot_id would also strip the still-cached copy's access.log
+                // lines - data loss. Filter depot_ids down to those no still-cached Download of this
+                // datasource carries. Shared narrowing lives in NarrowDepotsToExclusivelyEvicted; we
+                // only fetch cached depot ids when there is something to narrow.
+                var cachedDepotIds = evictedDepotIds.Count == 0
+                    ? new List<long>()
+                    : await context.Downloads
+                        .Where(d => !d.IsEvicted && d.DepotId != null && d.Datasource.ToLower() == datasourceName)
+                        .Select(d => d.DepotId!.Value)
+                        .Distinct()
+                        .ToListAsync(stoppingToken);
+
+                var (depotIds, skippedCount) = NarrowDepotsToExclusivelyEvicted(evictedDepotIds, cachedDepotIds);
+                if (skippedCount > 0)
+                {
+                    _logger.LogInformation(
+                        "[EvictedLogPurge] Excluded {Skipped} depot ID(s) from bulk log purge of datasource '{Datasource}' because they also appear in still-cached downloads (partial-eviction safety)",
+                        skippedCount,
+                        datasource.Name);
+                }
+
+                // URLs cover the lines the depot list cannot: downloads with no depot (every non-Steam
+                // service) and the partially evicted depots narrowed out above. A Steam line's depot is
+                // parsed from its own URL, so the lines of a download whose depot is in the list already
+                // match on the depot, and sending their URLs as well only multiplies the payload: one
+                // bulk removal shipped 3.7 M URLs beside 337 depots and the purge was killed for memory.
+                // A URL a still-cached download of the service in this datasource also requested keeps
+                // its lines.
+                var urls = await context.LogEntries
+                    .Where(le => le.DownloadId != null && evictedDownloadIds.Contains(le.DownloadId.Value))
+                    .Where(le => le.Download!.DepotId == null || !depotIds.Contains(le.Download.DepotId.Value))
+                    .WhereUrlNoOtherDownloadHolds(context.LogEntries, evictedDownloadIds, datasourceName)
+                    .Select(le => le.Url)
+                    .Where(u => u != null && u != string.Empty)
                     .Distinct()
                     .ToListAsync(stoppingToken);
-
-            var (safeDepotIds, skippedCount) = NarrowDepotsToExclusivelyEvicted(evictedDepotIds, cachedDepotIds);
-            if (skippedCount > 0)
-            {
-                _logger.LogInformation(
-                    "[EvictedLogPurge] Excluded {Skipped} depot ID(s) from bulk log purge because they also appear in still-cached downloads (partial-eviction safety)",
-                    skippedCount);
+                targetsByDatasource[datasource.Name] = new LogPurgeTargets(urls, depotIds, Service: null);
             }
 
-            var depotIds = safeDepotIds;
-
-            // URLs cover the lines the depot list cannot: downloads with no depot (every non-Steam
-            // service) and the partially evicted depots narrowed out above. A Steam line's depot is
-            // parsed from its own URL, so the lines of a download whose depot is in the list already
-            // match on the depot, and sending their URLs as well only multiplies the payload: one
-            // bulk removal shipped 3.7 M URLs beside 337 depots and the purge was killed for memory.
-            var urls = await context.LogEntries
-                .Where(le => le.DownloadId != null && evictedDownloadIds.Contains(le.DownloadId.Value))
-                .Where(le => le.Download!.DepotId == null || !depotIds.Contains(le.Download.DepotId.Value))
-                .Select(le => le.Url)
-                .Where(u => u != null && u != string.Empty)
-                .Distinct()
-                .ToListAsync(stoppingToken);
-
-            if (urls.Count == 0 && depotIds.Count == 0)
+            if (targetsByDatasource.Values.All(targets => targets.Urls.Count == 0 && targets.DepotIds.Count == 0))
             {
                 _logger.LogInformation(
                     "[EvictedLogPurge] {Count} evicted downloads have no URL/depot history - nothing to purge from logs",
@@ -3095,7 +3174,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             }
             return await RunEvictedLogPurgeAsync(
                 operationId,
-                new LogPurgeTargets(urls, depotIds, Service: null),
+                targetsByDatasource,
                 datasources,
                 reportProgress,
                 stoppingToken,
@@ -3581,6 +3660,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
             }
 
+            // The log step's delete is committed, so the steps below take no token: a cancel now would
+            // report a removal whose rows are already gone as canceled and skip the scan demotion.
             // Step 3: Defensive self-heal - if all evicted rows for this entity are now gone, clear
             // the aggregate IsEvicted flag so Dashboard stats update on the next GetCachedDetectionAsync.
             await ReportRemovalProgressAsync(
@@ -3609,17 +3690,17 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             bool anyRemaining = scope switch
             {
                 EvictionScope.Steam => await context.Downloads
-                    .AnyAsync(d => d.SteamAppId == long.Parse(key) && d.EpicAppId == null, stoppingToken),
+                    .AnyAsync(d => d.SteamAppId == long.Parse(key) && d.EpicAppId == null),
                 EvictionScope.Epic => await context.Downloads
-                    .AnyAsync(d => d.EpicAppId == key, stoppingToken),
+                    .AnyAsync(d => d.EpicAppId == key),
                 // The log step above refused a named selection without its key.
                 EvictionScope.Named => await context.Downloads
                     .WhereNamedGame(keyLower, selection.GameKey!)
-                    .AnyAsync(stoppingToken),
+                    .AnyAsync(),
                 EvictionScope.Service => await context.Downloads
                     .AnyAsync(d => d.SteamAppId == null
                                 && d.EpicAppId == null
-                                && d.Service == keyLower, stoppingToken),
+                                && d.Service == keyLower),
                 _ => false
             };
 
@@ -3646,64 +3727,84 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     EvictionScope.Steam => await context.CachedGameDetections
                         .AnyAsync(g => !g.IsEvicted
                                     && g.SteamAppId == long.Parse(key)
-                                    && g.EpicAppId == null, stoppingToken),
+                                    && g.EpicAppId == null),
 
                     EvictionScope.Epic => await context.CachedGameDetections
-                        .AnyAsync(g => !g.IsEvicted && g.EpicAppId == key, stoppingToken),
+                        .AnyAsync(g => !g.IsEvicted && g.EpicAppId == key),
 
                     EvictionScope.Named => await namedDetectionRows
-                        .AnyAsync(g => !g.IsEvicted, stoppingToken),
+                        .AnyAsync(g => !g.IsEvicted),
 
                     EvictionScope.Service => await context.CachedServiceDetections
-                        .AnyAsync(s => !s.IsEvicted && s.ServiceName == keyLower, stoppingToken),
+                        .AnyAsync(s => !s.IsEvicted && s.ServiceName == keyLower),
 
                     _ => false
                 };
 
-                detectionRowsChanged = scope switch
+                // The evicted-game and evicted-service recoveries hold this lock from their read of the history
+                // the log step deleted to their save, so the delete waits for a row that read is still to save.
+                await GameCacheDetectionDataService.DetectionRowWriteLock.WaitAsync();
+                try
                 {
-                    EvictionScope.Steam => await context.CachedGameDetections
-                        .Where(g => g.SteamAppId == long.Parse(key) && g.EpicAppId == null)
-                        .ExecuteDeleteAsync(stoppingToken),
+                    detectionRowsChanged = scope switch
+                    {
+                        EvictionScope.Steam => await context.CachedGameDetections
+                            .Where(g => g.SteamAppId == long.Parse(key) && g.EpicAppId == null)
+                            .ExecuteDeleteAsync(),
 
-                    EvictionScope.Epic => await context.CachedGameDetections
-                        .Where(g => g.EpicAppId == key)
-                        .ExecuteDeleteAsync(stoppingToken),
+                        EvictionScope.Epic => await context.CachedGameDetections
+                            .Where(g => g.EpicAppId == key)
+                            .ExecuteDeleteAsync(),
 
-                    EvictionScope.Named => await namedDetectionRows
-                        .ExecuteDeleteAsync(stoppingToken),
+                        EvictionScope.Named => await namedDetectionRows
+                            .ExecuteDeleteAsync(),
 
-                    EvictionScope.Service => await context.CachedServiceDetections
-                        .Where(s => s.ServiceName == keyLower)
-                        .ExecuteDeleteAsync(stoppingToken),
+                        EvictionScope.Service => await context.CachedServiceDetections
+                            .Where(s => s.ServiceName == keyLower)
+                            .ExecuteDeleteAsync(),
 
-                    _ => 0
-                };
+                        _ => 0
+                    };
+                }
+                finally
+                {
+                    GameCacheDetectionDataService.DetectionRowWriteLock.Release();
+                }
             }
             else
             {
-                detectionRowsChanged = scope switch
+                // Taken for the same reason as the delete above: a recovery save that read the history before the log
+                // step deleted it would otherwise land after this update and mark the entry evicted again.
+                await GameCacheDetectionDataService.DetectionRowWriteLock.WaitAsync();
+                try
                 {
-                    EvictionScope.Steam => await context.CachedGameDetections
-                        .Where(g => g.IsEvicted
-                                 && g.SteamAppId == long.Parse(key)
-                                 && g.EpicAppId == null)
-                        .ExecuteUpdateAsync(g => g.SetProperty(x => x.IsEvicted, false), stoppingToken),
+                    detectionRowsChanged = scope switch
+                    {
+                        EvictionScope.Steam => await context.CachedGameDetections
+                            .Where(g => g.IsEvicted
+                                     && g.SteamAppId == long.Parse(key)
+                                     && g.EpicAppId == null)
+                            .ExecuteUpdateAsync(g => g.SetProperty(x => x.IsEvicted, false)),
 
-                    EvictionScope.Epic => await context.CachedGameDetections
-                        .Where(g => g.IsEvicted && g.EpicAppId == key)
-                        .ExecuteUpdateAsync(g => g.SetProperty(x => x.IsEvicted, false), stoppingToken),
+                        EvictionScope.Epic => await context.CachedGameDetections
+                            .Where(g => g.IsEvicted && g.EpicAppId == key)
+                            .ExecuteUpdateAsync(g => g.SetProperty(x => x.IsEvicted, false)),
 
-                    EvictionScope.Named => await namedDetectionRows
-                        .Where(g => g.IsEvicted)
-                        .ExecuteUpdateAsync(g => g.SetProperty(x => x.IsEvicted, false), stoppingToken),
+                        EvictionScope.Named => await namedDetectionRows
+                            .Where(g => g.IsEvicted)
+                            .ExecuteUpdateAsync(g => g.SetProperty(x => x.IsEvicted, false)),
 
-                    EvictionScope.Service => await context.CachedServiceDetections
-                        .Where(s => s.IsEvicted && s.ServiceName == keyLower)
-                        .ExecuteUpdateAsync(s => s.SetProperty(x => x.IsEvicted, false), stoppingToken),
+                        EvictionScope.Service => await context.CachedServiceDetections
+                            .Where(s => s.IsEvicted && s.ServiceName == keyLower)
+                            .ExecuteUpdateAsync(s => s.SetProperty(x => x.IsEvicted, false)),
 
-                    _ => 0
-                };
+                        _ => 0
+                    };
+                }
+                finally
+                {
+                    GameCacheDetectionDataService.DetectionRowWriteLock.Release();
+                }
             }
 
             if (detectionRowsChanged > 0)
@@ -3721,7 +3822,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             int unevictedRows;
             if (scope == EvictionScope.Service)
             {
-            unevictedRows = await UnevictCachedServiceDetectionsAsync(context, _logger, _cacheDetections, stoppingToken);
+            unevictedRows = await UnevictCachedServiceDetectionsAsync(context, _logger, _cacheDetections, CancellationToken.None);
             }
             else
             {
@@ -3730,7 +3831,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     _logger,
                 _cacheDetections,
                     _evictedDetectionPreservationService,
-                    stoppingToken);
+                    CancellationToken.None);
             }
 
             var detectionService = _serviceProvider.GetService<GameCacheDetectionService>();
@@ -3755,7 +3856,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         downloadsRemoved: downloadsDeleted,
                         logEntriesRemoved: logEntriesDeleted);
 
-                    await detectionService.RefreshDiskSummaryAndInvalidateAsync(stoppingToken);
+                    await detectionService.RefreshDiskSummaryAndInvalidateAsync(CancellationToken.None);
                 }
                 else
                 {
@@ -3774,8 +3875,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             // The targeted cache/log mutation stales the current corruption scans, so demote them
             // to view-only history; retained snapshots survive as reference. This is deliberately
             // the last fallible step before success is published; the atomic update retains the
-            // prior current scans if it fails or is canceled.
-            await DatabaseService.DemoteCachedCorruptionEvidenceAsync(context, stoppingToken);
+            // prior current scans if it fails.
+            await DatabaseService.DemoteCachedCorruptionEvidenceAsync(context, CancellationToken.None);
 
             await FinishEvictionRemovalRepairAsync(
                 opId,
@@ -3843,8 +3944,9 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
     /// <summary>
     /// Entity-scoped variant of <see cref="PurgeLogEntriesAsync"/>. Rewrites nginx access.log
-    /// files to drop entries belonging only to the specified entity's evicted downloads.
-    /// A failed rewrite blocks the database deletion so a later full re-parse cannot restore rows.
+    /// files to drop the specified entity's evicted downloads' entries, except a line whose URL or
+    /// depot another download of the same datasource still holds (that one stays, so a re-parse can
+    /// rebuild a row from it). A failed rewrite blocks the database deletion.
     /// </summary>
     private async Task<List<string>> PurgeLogEntriesForEntityAsync(
         AppDbContext context,
@@ -3902,17 +4004,6 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 return [];
             }
 
-            // Collect distinct URLs from LogEntries belonging to these evicted downloads.
-            // URLs are the authoritative scope signal: every LogEntry row is tied to exactly
-            // one Download via FK, so URL-based matching cannot leak into still-cached
-            // downloads for the same entity.
-            var urls = await context.LogEntries
-                .Where(le => le.DownloadId != null && evictedDownloadIds.Contains(le.DownloadId.Value))
-                .Select(le => le.Url)
-                .Where(u => u != null && u != string.Empty)
-                .Distinct()
-                .ToListAsync(stoppingToken);
-
             // Collect candidate depot IDs from the evicted Downloads only.
             var evictedDepotIds = scope switch
             {
@@ -3951,67 +4042,87 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 _ => throw new ArgumentOutOfRangeException(nameof(scope))
             };
 
-            // IMPORTANT (partial-eviction safety): the Rust log purger matches lines on URL
-            // OR depot_id. If a depot appears in BOTH evicted and non-evicted Downloads for
-            // the same entity (e.g. a game was downloaded twice, only the older copy was
-            // evicted), sending that depot_id would cause the purger to also remove log
-            // lines belonging to the still-cached copy - data loss.
-            //
-            // Filter depot_ids down to those that ONLY appear in evicted Downloads for this
-            // entity. This preserves the benefit of depot matching (catching orphan log
-            // lines that have no LogEntry row) while preventing cross-state contamination.
-            // Shared narrowing lives in NarrowDepotsToExclusivelyEvicted; only fetch the scoped
-            // cached depot ids when there is something to narrow.
-            var cachedDepotIds = evictedDepotIds.Count == 0
-                ? new List<long>()
-                : scope switch
-                {
-                    EvictionScope.Steam => await context.Downloads
-                        .Where(d => !d.IsEvicted
-                                 && d.SteamAppId == long.Parse(key)
-                                 && d.EpicAppId == null
-                                 && d.DepotId != null)
-                        .Select(d => d.DepotId!.Value)
-                        .Distinct()
-                        .ToListAsync(stoppingToken),
-
-                    EvictionScope.Epic => await context.Downloads
-                        .Where(d => !d.IsEvicted && d.EpicAppId == key && d.DepotId != null)
-                        .Select(d => d.DepotId!.Value)
-                        .Distinct()
-                        .ToListAsync(stoppingToken),
-
-                    EvictionScope.Named => await context.Downloads
-                        .Where(d => !d.IsEvicted && d.DepotId != null)
-                        .WhereNamedGame(keyLower, namedGameKey!)
-                        .Select(d => d.DepotId!.Value)
-                        .Distinct()
-                        .ToListAsync(stoppingToken),
-
-                    EvictionScope.Service => await context.Downloads
-                        .Where(d => !d.IsEvicted
-                                 && d.SteamAppId == null
-                                 && d.EpicAppId == null
-                                 && d.Service == keyLower
-                                 && d.DepotId != null)
-                        .Select(d => d.DepotId!.Value)
-                        .Distinct()
-                        .ToListAsync(stoppingToken),
-
-                    _ => throw new ArgumentOutOfRangeException(nameof(scope))
-                };
-
-            var (safeDepotIds, skippedCount) = NarrowDepotsToExclusivelyEvicted(evictedDepotIds, cachedDepotIds);
-            if (skippedCount > 0)
+            // Each purge rewrites one datasource's logs, so each datasource gets its own targets, read
+            // against the downloads of that datasource only.
+            var targetsByDatasource = new Dictionary<string, LogPurgeTargets>(StringComparer.OrdinalIgnoreCase);
+            foreach (var datasource in datasources)
             {
-                _logger.LogInformation(
-                    "[EvictedLogPurge] Excluded {Skipped} depot ID(s) from log purge for {Scope} '{Key}' because they also appear in still-cached downloads (partial-eviction safety)",
-                    skippedCount, scope, key);
+                var datasourceName = datasource.Name.ToLowerInvariant();
+                var downloadsHere = context.Downloads.Where(d => d.Datasource.ToLower() == datasourceName);
+
+                // IMPORTANT (partial-eviction safety): the Rust log purger matches lines on URL
+                // OR depot_id. If a depot appears in BOTH evicted and non-evicted Downloads for
+                // the same entity in this datasource (e.g. a game was downloaded twice, only the
+                // older copy was evicted), sending that depot_id would cause the purger to also
+                // remove log lines belonging to the still-cached copy - data loss.
+                //
+                // Filter depot_ids down to those no non-evicted Download of this entity in this
+                // datasource carries. This preserves the benefit of depot matching (catching orphan
+                // log lines that have no LogEntry row) while preventing cross-state contamination.
+                // Shared narrowing lives in NarrowDepotsToExclusivelyEvicted; only fetch the scoped
+                // cached depot ids when there is something to narrow.
+                var cachedDepotIds = evictedDepotIds.Count == 0
+                    ? new List<long>()
+                    : scope switch
+                    {
+                        EvictionScope.Steam => await downloadsHere
+                            .Where(d => !d.IsEvicted
+                                     && d.SteamAppId == long.Parse(key)
+                                     && d.EpicAppId == null
+                                     && d.DepotId != null)
+                            .Select(d => d.DepotId!.Value)
+                            .Distinct()
+                            .ToListAsync(stoppingToken),
+
+                        EvictionScope.Epic => await downloadsHere
+                            .Where(d => !d.IsEvicted && d.EpicAppId == key && d.DepotId != null)
+                            .Select(d => d.DepotId!.Value)
+                            .Distinct()
+                            .ToListAsync(stoppingToken),
+
+                        EvictionScope.Named => await downloadsHere
+                            .Where(d => !d.IsEvicted && d.DepotId != null)
+                            .WhereNamedGame(keyLower, namedGameKey!)
+                            .Select(d => d.DepotId!.Value)
+                            .Distinct()
+                            .ToListAsync(stoppingToken),
+
+                        EvictionScope.Service => await downloadsHere
+                            .Where(d => !d.IsEvicted
+                                     && d.SteamAppId == null
+                                     && d.EpicAppId == null
+                                     && d.Service == keyLower
+                                     && d.DepotId != null)
+                            .Select(d => d.DepotId!.Value)
+                            .Distinct()
+                            .ToListAsync(stoppingToken),
+
+                        _ => throw new ArgumentOutOfRangeException(nameof(scope))
+                    };
+
+                var (depotIds, skippedCount) = NarrowDepotsToExclusivelyEvicted(evictedDepotIds, cachedDepotIds);
+                if (skippedCount > 0)
+                {
+                    _logger.LogInformation(
+                        "[EvictedLogPurge] Excluded {Skipped} depot ID(s) from log purge for {Scope} '{Key}' in datasource '{Datasource}' because they also appear in still-cached downloads (partial-eviction safety)",
+                        skippedCount, scope, key, datasource.Name);
+                }
+
+                // Collect distinct URLs from LogEntries belonging to these evicted downloads. The purge
+                // matches lines by URL alone, so a URL another download of the same service in this
+                // datasource also requested is left out, whether that download is still cached or an
+                // evicted one of another entity: its lines belong to that download too.
+                var urls = await context.LogEntries
+                    .Where(le => le.DownloadId != null && evictedDownloadIds.Contains(le.DownloadId.Value))
+                    .WhereUrlNoOtherDownloadHolds(context.LogEntries, evictedDownloadIds, datasourceName)
+                    .Select(le => le.Url)
+                    .Where(u => u != null && u != string.Empty)
+                    .Distinct()
+                    .ToListAsync(stoppingToken);
+                targetsByDatasource[datasource.Name] = new LogPurgeTargets(urls, depotIds, Service: null);
             }
 
-            var depotIds = safeDepotIds;
-
-            if (urls.Count == 0 && depotIds.Count == 0)
+            if (targetsByDatasource.Values.All(targets => targets.Urls.Count == 0 && targets.DepotIds.Count == 0))
             {
                 _logger.LogInformation(
                     "[EvictedLogPurge] {Count} evicted downloads for {Scope} '{Key}' have no URL/depot history - nothing to purge from logs",
@@ -4020,7 +4131,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             }
             return await RunEvictedLogPurgeAsync(
                 operationId,
-                new LogPurgeTargets(urls, depotIds, Service: null),
+                targetsByDatasource,
                 datasources,
                 reportProgress,
                 stoppingToken,

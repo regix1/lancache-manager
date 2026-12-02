@@ -94,6 +94,14 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
     return generation;
   }, []);
 
+  // Gives up a session's read slot without starting another read. The rate and clocks held for that
+  // read's answer go too, or the session's next read would lay them over a newer answer.
+  const dropRead = useCallback((sessionId: string): void => {
+    loadingIds.current.delete(sessionId);
+    pendingDefaultClocks.current.delete(sessionId);
+    pendingRefreshRates.current.delete(sessionId);
+  }, []);
+
   const loadSessionPreferences = useCallback(
     async (sessionId: string): Promise<void> => {
       // A load already on the wire is handed back, so a Retry that folds into it stays busy until
@@ -117,7 +125,7 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
       const generation = nextLoadGeneration(sessionId);
       const isCurrentSession = sessionId === getCurrentSessionId();
 
-      const read = (async (): Promise<void> => {
+      const runRead = async (): Promise<void> => {
         try {
           // Use cookie-based endpoint for current session, session-specific for others
           const url = isCurrentSession
@@ -143,10 +151,14 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
           const prefs = await response.json();
 
           if (loadGenerations.current.get(sessionId) !== generation) {
-            // A write landed while the request was on the wire, so it is newer than this answer.
-            loadedIds.current.add(sessionId);
-            pendingDefaultClocks.current.delete(sessionId);
-            pendingRefreshRates.current.delete(sessionId);
+            // A write landed while the request was on the wire, so it is newer than this answer. A
+            // reset that took this read's slot also wants the session read again, and the pending
+            // rate and clocks now belong to the read that replaced this one.
+            if (loadingIds.current.get(sessionId) === read) {
+              loadedIds.current.add(sessionId);
+              pendingDefaultClocks.current.delete(sessionId);
+              pendingRefreshRates.current.delete(sessionId);
+            }
             return;
           }
 
@@ -177,7 +189,13 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
             use24HourFormat,
             refreshRate: prefs.refreshRate ?? null,
             refreshRateLocked: prefs.refreshRateLocked ?? null,
-            allowedTimeFormats: prefs.allowedTimeFormats ?? null
+            allowedTimeFormats: prefs.allowedTimeFormats ?? null,
+            // Only a read carries the thread caps; the Users page draws a held guest from them.
+            steamMaxThreadCount: prefs.steamMaxThreadCount ?? null,
+            epicMaxThreadCount: prefs.epicMaxThreadCount ?? null,
+            xboxMaxThreadCount: prefs.xboxMaxThreadCount ?? null,
+            battleNetMaxThreadCount: prefs.battleNetMaxThreadCount ?? null,
+            riotMaxThreadCount: prefs.riotMaxThreadCount ?? null
           };
 
           const pendingClocks = pendingDefaultClocks.current.get(sessionId) ?? [];
@@ -216,13 +234,18 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
             setLoadErrors((current) => ({ ...current, [sessionId]: getErrorMessage(err) }));
           }
           // Mark as loaded to prevent infinite retries on network errors
-          loadedIds.current.add(sessionId);
-          pendingDefaultClocks.current.delete(sessionId);
-          pendingRefreshRates.current.delete(sessionId);
+          if (loadingIds.current.get(sessionId) === read) {
+            loadedIds.current.add(sessionId);
+            pendingDefaultClocks.current.delete(sessionId);
+            pendingRefreshRates.current.delete(sessionId);
+          }
         } finally {
-          loadingIds.current.delete(sessionId);
+          if (loadingIds.current.get(sessionId) === read) {
+            loadingIds.current.delete(sessionId);
+          }
         }
-      })();
+      };
+      const read = runRead();
       loadingIds.current.set(sessionId, read);
       return read;
     },
@@ -244,9 +267,8 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
     }
   }, [getCurrentSessionId, loadSessionPreferences, authLoading, hasSession]);
 
-  // Nothing replays a preference changed while the socket was down, so clear the two markers that
-  // make a load a no-op and ask again. Declared after the load effect: a session and a connection
-  // arriving in one commit then load once rather than twice.
+  // A Retry clears the two markers that make a load a no-op and asks again; a load already on the
+  // wire is handed back to it.
   const resyncPreferences = useCallback(() => {
     const sessionId = getCurrentSessionId();
     if (!sessionId) return;
@@ -256,7 +278,30 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
     return loadSessionPreferences(sessionId);
   }, [getCurrentSessionId, loadSessionPreferences]);
 
-  useReconnectRefetch(isConnected, resyncPreferences);
+  /**
+   * Reads a session again after a change that a load already on the wire may predate: that load's
+   * answer is dropped and the new read starts once it settles, so this request never gets the
+   * older answer.
+   */
+  const readAgain = useCallback(
+    (sessionId: string): Promise<void> => {
+      const running = loadingIds.current.get(sessionId);
+      nextLoadGeneration(sessionId);
+      const read = () => {
+        loadedIds.current.delete(sessionId);
+        failedIds.current.delete(sessionId);
+        return loadSessionPreferences(sessionId);
+      };
+      return running ? running.then(read) : read();
+    },
+    [nextLoadGeneration, loadSessionPreferences]
+  );
+
+  // Nothing replays a preference changed while the socket was down, so the session is read again.
+  useReconnectRefetch(isConnected, () => {
+    const sessionId = getCurrentSessionId();
+    if (sessionId) void readAgain(sessionId);
+  });
 
   // Reset when session is lost
   useEffect(() => {
@@ -286,6 +331,7 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
         ? preferPendingTimezone(incomingUseLocal, incomingUseUtc, incomingUse24Hour)
         : { useLocal: incomingUseLocal, useUtc: incomingUseUtc, use24Hour: incomingUse24Hour };
 
+      // The server takes the thread caps off every broadcast, so the row held from here carries none.
       const normalizedPrefs: UserPreferences = {
         selectedTheme: newPrefs.selectedTheme || null,
         sharpCorners: newPrefs.sharpCorners,
@@ -347,11 +393,15 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
       }
 
       setPreferences((prev) => ({ ...prev, [sessionId]: settledPrefs }));
-      if (!loadedIds.current.has(sessionId)) {
-        loadedIds.current.add(sessionId);
+      // Another session's row now lacks its thread caps, so the next ask for it reads it again, and
+      // a read already out gives up its slot so its answer cannot mark the session loaded.
+      if (isCurrentSession) loadedIds.current.add(sessionId);
+      else {
+        loadedIds.current.delete(sessionId);
+        dropRead(sessionId);
       }
     },
-    [getCurrentSessionId, nextLoadGeneration]
+    [getCurrentSessionId, nextLoadGeneration, dropRead]
   );
 
   // An admin's change of one session's rate carries only that rate, so it moves the held row's rate and
@@ -368,9 +418,32 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
     setPreferences(updated);
   }, []);
 
+  /**
+   * Takes the thread caps off every held row, after a change no read has shown. The Users page draws
+   * a held guest only while its row carries its caps, so that guest waits for its own read instead.
+   */
+  const forgetThreadCaps = useCallback((): void => {
+    setPreferences((prev: Record<string, UserPreferences>) => {
+      const updated: Record<string, UserPreferences> = {};
+      for (const [sessionId, held] of Object.entries(prev)) {
+        updated[sessionId] = {
+          ...held,
+          steamMaxThreadCount: undefined,
+          epicMaxThreadCount: undefined,
+          xboxMaxThreadCount: undefined,
+          battleNetMaxThreadCount: undefined,
+          riotMaxThreadCount: undefined
+        };
+      }
+      preferencesRef.current = updated;
+      return updated;
+    });
+  }, []);
+
   // When bulk preferences are reset, clear all cached prefs so badges refresh.
   // The backend may include sessionType ('guest' | 'authenticated') to scope the reset.
-  // If sessionType is 'guest' and this client is admin, ignore it (admin cache is unaffected).
+  // If sessionType is 'guest' and this client is admin, its own row is unaffected; the guest rows it
+  // holds are gone on the server.
   // If sessionType is 'authenticated' and this client is not admin, ignore it.
   // If sessionType is absent it is a global reset - always apply.
   const handleUserPreferencesReset = useCallback(
@@ -378,7 +451,21 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
       const sessionType = data?.sessionType;
 
       if (sessionType === 'guest' && isAdmin) {
-        // Guest-scoped reset - admin cache is unaffected, skip
+        // Every other session held is read again the next time it is asked for.
+        forgetThreadCaps();
+        const ownSession = getCurrentSessionId();
+        loadedIds.current.forEach((sessionId: string) => {
+          if (sessionId !== ownSession) {
+            nextLoadGeneration(sessionId);
+            loadedIds.current.delete(sessionId);
+          }
+        });
+        loadingIds.current.forEach((_promise: Promise<void>, sessionId: string) => {
+          if (sessionId !== ownSession) {
+            nextLoadGeneration(sessionId);
+            dropRead(sessionId);
+          }
+        });
         return;
       }
 
@@ -387,6 +474,12 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
         return;
       }
 
+      // The current session keeps its slot, so readAgain below waits for that read to settle
+      const currentSessionId = getCurrentSessionId();
+      loadingIds.current.forEach((_promise: Promise<void>, sessionId: string) => {
+        nextLoadGeneration(sessionId);
+        if (sessionId !== currentSessionId) dropRead(sessionId);
+      });
       setPreferences({});
       loadedIds.current.clear();
       failedIds.current.clear();
@@ -395,25 +488,35 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
       // Reload current session's preferences immediately
       const sessionId = getCurrentSessionId();
       if (sessionId) {
-        loadSessionPreferences(sessionId);
+        void readAgain(sessionId);
       }
     },
-    [isAdmin, getCurrentSessionId, loadSessionPreferences]
+    [isAdmin, getCurrentSessionId, nextLoadGeneration, readAgain, forgetThreadCaps, dropRead]
   );
 
   useEffect(() => {
     // A reset can fail after its delete was committed, and then UserPreferencesReset never goes out.
     // Whether the rows are gone is unknown, so every session read so far is read again and keeps
-    // what it shows until its answer lands.
+    // what it shows until its answer lands, all but the thread caps it may no longer have.
     const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
       if (!failedResetIncludes(event, SHOWN_TABLES)) return;
+      forgetThreadCaps();
       const sessionIds = new Set<string>(loadedIds.current);
+      loadingIds.current.forEach((_promise: Promise<void>, sessionId: string) => {
+        sessionIds.add(sessionId);
+      });
       const currentSession = getCurrentSessionId();
       if (currentSession) sessionIds.add(currentSession);
       sessionIds.forEach((sessionId: string) => {
-        loadedIds.current.delete(sessionId);
-        failedIds.current.delete(sessionId);
-        void loadSessionPreferences(sessionId);
+        if (loadingIds.current.has(sessionId)) {
+          nextLoadGeneration(sessionId);
+          loadingIds.current.delete(sessionId);
+          loadedIds.current.delete(sessionId);
+          failedIds.current.delete(sessionId);
+          void loadSessionPreferences(sessionId);
+        } else {
+          void readAgain(sessionId);
+        }
       });
     };
 
@@ -434,7 +537,10 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
     handleUserPreferencesReset,
     handleGuestRefreshRateUpdated,
     getCurrentSessionId,
-    loadSessionPreferences
+    nextLoadGeneration,
+    loadSessionPreferences,
+    readAgain,
+    forgetThreadCaps
   ]);
 
   const getSessionPreferences = useCallback(
@@ -561,7 +667,9 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
         return;
       }
 
-      if (!DEFAULT_GUEST_PREFERENCE_KEYS.has(data.key)) return;
+      // The nickname default is no session preference: useDefaultGuestPreferences reads it.
+      if (data.key === 'showClientNicknames' || !DEFAULT_GUEST_PREFERENCE_KEYS.has(data.key))
+        return;
       if (!shouldApplyGuestDefaultChange(data.key, currentPrefs, previous)) return;
 
       setOptimisticPreference(data.key, data.value);

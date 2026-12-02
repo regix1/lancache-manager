@@ -2,77 +2,104 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { openTab } from './tab-page.mjs';
-import { server, settle } from './transpile-module.mjs';
+import { rule } from './clients-page.mjs';
+import { answers, detail, openClients, pickRow } from './tab-page.mjs';
+import { server, settle, translator } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, goes
-// to Management > Clients, opens the Prefill traffic pane holding one prefill rule for any
-// address, and measures what the user sees. Runs only with PLAYWRIGHT_PATH set to a
-// playwright-core install whose Chromium is downloaded.
+// to Management > Clients and opens the Prefill traffic pane. Prefill traffic is one setting for
+// every address: Count (no rule stored), Stats only or Hidden (the one any-address prefill rule).
+// The tests read that one choice, save each of its three values through the pane's Save bar, keep
+// every all-traffic rule's services as stored, show a refused save inside the pane, and measure
+// what the user sees. Runs only with PLAYWRIGHT_PATH set to a playwright-core install whose
+// Chromium is downloaded.
 
 const dist = new URL('../dist/', import.meta.url);
 const english = JSON.parse(
   readFileSync(new URL('../src/i18n/locales/en.json', import.meta.url), 'utf8')
 );
 const clients = english.management.sections.clients;
+const translate = translator('en');
+const choices = [clients.modeCount, clients.modeExclude, clients.modeHide];
 
-const answers = {
-  '/api/system/config': {
-    cachePath: '/cache',
-    logsPath: '/logs',
-    dataPath: '/data',
-    cacheDeleteMode: 'preserve',
-    steamAuthMode: 'anonymous',
-    timeZone: 'UTC',
-    cacheWritable: true,
-    logsWritable: true,
-    dataSources: [
-      {
-        name: 'default',
-        cachePath: '/cache',
-        logsPath: '/logs',
-        cacheWritable: true,
-        logsWritable: true,
-        enabled: true
-      }
-    ]
-  },
-  '/api/auth/status': {
-    isAuthenticated: true,
-    sessionType: 'admin',
-    sessionId: 'session',
-    authenticationSetupRequired: false,
-    guestAccessEnabled: false,
-    guestDurationHours: 6,
-    authenticationEnabled: false
-  },
-  '/api/system/setup': {
-    isCompleted: true,
-    hasProcessedLogs: true,
-    needsPostgresCredentials: false,
-    accountExists: true,
-    mainAdminRecoveryAvailable: false,
-    currentSetupStep: null,
-    dataSourceChoice: null,
-    completedPlatforms: null,
-    mode: 'embedded',
-    postgresHost: null,
-    postgresPort: null,
-    postgresDatabase: null,
-    postgresUser: null
-  },
-  '/api/stats/exclusions': {
-    ips: [],
-    rules: [{ ip: '', mode: 'exclude', traffic: 'prefill', services: [] }],
-    unmeasuredPrefillPlatforms: [],
-    prefillRunAddresses: []
-  },
-  // The Clients card waits for the nickname list and the known addresses as well as the rules.
-  '/api/client-groups': [],
-  '/api/stats/clients': []
+const DESK_IP = '192.168.1.30';
+// A client's all-traffic rule limited to one service; no control edits it, so every save sends it
+// as it was read.
+const steamDeskRule = { ip: DESK_IP, mode: 'exclude', traffic: 'all', services: ['Steam'] };
+
+const exclusions = (rules, unmeasuredPrefillPlatforms = []) => ({
+  ips: [],
+  rules,
+  unmeasuredPrefillPlatforms
+});
+
+// The default answers already hold the one any-address prefill rule and uitest-desk at DESK_IP.
+const stub = answers();
+
+/** Management > Clients at 1280 wide, in English. */
+const CLIENTS_VIEW = {
+  width: 1280,
+  language: 'en',
+  stored: { 'management-active-section': 'clients' }
 };
 
-// Runs in the page. The container is the visible pane box; the row is the rule row inside it, and
+/**
+ * A route for `stored` that answers a rule list PUT the way the server does: it stores the list it
+ * was sent, so the read the page makes after a save returns it, answers with it, and pushes each
+ * sent list to `sent`. `answerPut(rules)` replaces that answer and stores nothing: it returns the
+ * `route.fulfill` options, or a promise of them to hold the save open.
+ */
+const savingRoute = (stored, sent, answerPut) => {
+  const live = { ...stored };
+  const serve = server(live);
+  return async (route) => {
+    const request = route.request();
+    if (request.method() === 'PUT' && new URL(request.url()).pathname === '/api/stats/exclusions') {
+      const { rules } = JSON.parse(request.postData());
+      sent.push(rules);
+      if (answerPut !== undefined) return route.fulfill(await answerPut(rules));
+      live['/api/stats/exclusions'] = exclusions(rules);
+      return route.fulfill({ json: exclusions(rules) });
+    }
+    return serve(route);
+  };
+};
+
+const openPane = async (browser, options = {}) => {
+  const opened = await openClients(browser, { ...CLIENTS_VIEW, route: server(stub), ...options });
+  await opened.page.getByText(clients.list.prefillTraffic, { exact: true }).first().click();
+  await opened.page.locator('.split-view-detail .clients-exclusion-row').first().waitFor();
+  await opened.page.evaluate(settle);
+  return opened;
+};
+
+/** The visible detail pane's choice: every radio group in its body and the radios of the first. */
+const paneChoice = (page) =>
+  page.evaluate(() => {
+    const visible = (element) => element.getClientRects().length > 0;
+    const pane = [...globalThis.document.querySelectorAll('.split-view-detail')].find(visible);
+    const groups = [...(pane?.querySelectorAll('.pane-body [role="radiogroup"]') ?? [])].filter(
+      visible
+    );
+    return {
+      groups: groups.length,
+      radios: [...(groups[0]?.querySelectorAll('[role="radio"]') ?? [])].map((radio) => ({
+        name: radio.textContent.trim(),
+        checked: radio.getAttribute('aria-checked') === 'true'
+      }))
+    };
+  });
+
+const checkedChoice = async (page) =>
+  (await paneChoice(page)).radios.find((radio) => radio.checked)?.name;
+
+const pickAndSave = async (page, choice) => {
+  await detail(page).getByRole('radio', { name: choice, exact: true }).click();
+  await detail(page).getByRole('button', { name: english.common.save, exact: true }).click();
+  await page.evaluate(settle);
+};
+
+// Runs in the page. The container is the visible pane box; the row is the setting inside it, and
 // its controls are every visible button, field and segmented control in the row.
 const measurePane = () => {
   const document = globalThis.document;
@@ -88,7 +115,7 @@ const measurePane = () => {
     found: true,
     width: globalThis.innerWidth,
     pane: box(pane),
-    segmented: [...row.querySelectorAll('[role="radiogroup"]')].filter(visible).length,
+    servicePickers: [...pane.querySelectorAll('.msd-trigger')].filter(visible).length,
     controls: [...row.querySelectorAll('button, input, select, [role="radiogroup"]')]
       .filter(visible)
       .map((element) => ({
@@ -102,23 +129,8 @@ const measurePane = () => {
   };
 };
 
-const openPane = async (browser, deviceScaleFactor) => {
-  const { context, page } = await openTab(browser, {
-    width: 1280,
-    deviceScaleFactor,
-    language: 'en',
-    stored: { 'management-active-section': 'clients' },
-    route: server(answers),
-    tab: 'management',
-    shown: '.clients-split'
-  });
-  await page.getByText(clients.list.prefillTraffic, { exact: true }).first().click();
-  await page.locator('.split-view-detail .clients-exclusion-row').first().waitFor();
-  return { context, page };
-};
-
 test(
-  'the prefill traffic pane keeps its any-address rule controls inside the pane',
+  'the Prefill traffic pane draws one Count / Stats only / Hidden choice inside the pane',
   { skip: !process.env.PLAYWRIGHT_PATH },
   async () => {
     assert.ok(existsSync(new URL('index.html', dist)), 'run npm run build before this test');
@@ -126,7 +138,7 @@ test(
     const browser = await chromium.launch({ headless: true });
     try {
       for (const deviceScaleFactor of [1, 1.1]) {
-        const { context, page } = await openPane(browser, deviceScaleFactor);
+        const { context, page } = await openPane(browser, { deviceScaleFactor });
         try {
           for (const viewport of [
             { width: 1280, height: 800 },
@@ -147,18 +159,33 @@ test(
             await page.evaluate(settle);
             const measured = await page.evaluate(measurePane);
             const where = `${viewport.width}x${viewport.height} at scale ${deviceScaleFactor}`;
-            assert.ok(measured.found, `the Prefill traffic pane and its rule show at ${where}`);
+            assert.ok(measured.found, `the Prefill traffic pane and its setting show at ${where}`);
             assert.equal(measured.width, viewport.width, `viewport width at ${where}`);
-            assert.ok(
-              measured.controls.length > 0,
-              `the prefill rule row has controls at ${where}`
+            const choice = await paneChoice(page);
+            assert.equal(choice.groups, 1, `the pane draws one choice at ${where}`);
+            assert.deepEqual(
+              choice.radios.map((radio) => radio.name),
+              choices,
+              `the choice reads Count, Stats only, Hidden at ${where}`
             );
-            // An any-address rule can only be a prefill rule, so the row holds its mode control
-            // and no traffic control.
             assert.equal(
-              measured.segmented,
-              1,
-              `the prefill rule row draws one segmented control at ${where}`
+              await checkedChoice(page),
+              clients.modeExclude,
+              `the stored Stats only rule reads as Stats only at ${where}`
+            );
+            // Above the Save bar the pane's one button is its help: no button adds a rule.
+            assert.deepEqual(
+              await detail(page)
+                .locator('.pane-body > section')
+                .getByRole('button')
+                .evaluateAll((found) => found.map((button) => button.getAttribute('aria-label'))),
+              [clients.prefill.helpLabel],
+              `the pane offers no second prefill rule at ${where}`
+            );
+            assert.equal(
+              measured.servicePickers,
+              0,
+              `the pane draws no services picker at ${where}`
             );
             for (const control of measured.controls) {
               assert.ok(
@@ -166,7 +193,7 @@ test(
                   control.right <= measured.pane.right + 0.5 &&
                   control.top >= measured.pane.top - 0.5 &&
                   control.bottom <= measured.pane.bottom + 0.5,
-                `at ${where} the prefill rule control "${control.name}" spans ` +
+                `at ${where} the prefill control "${control.name}" spans ` +
                   `x=${control.left}..${control.right}, y=${control.top}..${control.bottom} ` +
                   `but the pane spans x=${measured.pane.left}..${measured.pane.right}, ` +
                   `y=${measured.pane.top}..${measured.pane.bottom}`
@@ -177,6 +204,231 @@ test(
           await context.close();
         }
       }
+      // An install that stores no prefill rule counts prefill traffic.
+      const { context, page } = await openPane(browser, {
+        route: server({ ...stub, '/api/stats/exclusions': exclusions([]) })
+      });
+      try {
+        assert.equal(await checkedChoice(page), clients.modeCount, 'no stored rule reads as Count');
+      } finally {
+        await context.close();
+      }
+    } finally {
+      await browser.close();
+    }
+  }
+);
+
+test(
+  "each prefill choice saves through the pane's Save bar, and every all-traffic rule keeps its services",
+  { skip: !process.env.PLAYWRIGHT_PATH },
+  async () => {
+    assert.ok(existsSync(new URL('index.html', dist)), 'run npm run build before this test');
+    const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_PATH).href);
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const sent = [];
+      const { context, page } = await openPane(browser, {
+        route: savingRoute(
+          {
+            ...stub,
+            '/api/stats/exclusions': exclusions([rule('', 'exclude', 'prefill'), steamDeskRule])
+          },
+          sent
+        )
+      });
+      try {
+        const steps = [
+          { choice: clients.modeCount, prefill: [] },
+          { choice: clients.modeHide, prefill: [rule('', 'hide', 'prefill')] },
+          { choice: clients.modeExclude, prefill: [rule('', 'exclude', 'prefill')] }
+        ];
+        for (const [index, { choice, prefill }] of steps.entries()) {
+          await pickAndSave(page, choice);
+          assert.equal(sent.length, index + 1, `picking ${choice} and saving sent one list`);
+          const body = sent[index];
+          assert.deepEqual(
+            body.filter((entry) => entry.traffic === 'prefill'),
+            prefill,
+            `${choice} saves ${prefill.length === 0 ? 'no prefill rule' : 'the one prefill rule'}`
+          );
+          assert.deepEqual(
+            body.filter((entry) => entry.traffic === 'all'),
+            [steamDeskRule],
+            `saving ${choice} sent the client's all-traffic rule with its services as stored`
+          );
+          assert.equal(await checkedChoice(page), choice, `the saved ${choice} stays picked`);
+        }
+      } finally {
+        await context.close();
+      }
+
+      // A client pane writes its All traffic rows with the services they were read with.
+      const deskSent = [];
+      const desk = await openClients(browser, {
+        ...CLIENTS_VIEW,
+        route: savingRoute(
+          { ...stub, '/api/stats/exclusions': exclusions([steamDeskRule]) },
+          deskSent
+        )
+      });
+      try {
+        await pickRow(desk.page, translate, 'uitest-desk');
+        const stats = detail(desk.page)
+          .locator('section')
+          .filter({
+            has: desk.page.getByRole('heading', { name: clients.sections.stats, exact: true })
+          });
+        const ruled = stats
+          .getByRole('radiogroup')
+          .filter({
+            has: desk.page.getByRole('radio', {
+              name: clients.modeExclude,
+              exact: true,
+              checked: true
+            })
+          })
+          .first();
+        await ruled.getByRole('radio', { name: clients.modeHide, exact: true }).click();
+        await detail(desk.page)
+          .getByRole('button', { name: english.common.save, exact: true })
+          .click();
+        await desk.page.evaluate(settle);
+        assert.equal(deskSent.length, 1, "saving the client's change sent one list");
+        assert.deepEqual(
+          deskSent[0].filter((entry) => entry.ip === DESK_IP),
+          [{ ...steamDeskRule, mode: 'hide' }],
+          'the client rule saved its new mode with the services it was read with'
+        );
+      } finally {
+        await desk.context.close();
+      }
+    } finally {
+      await browser.close();
+    }
+  }
+);
+
+test(
+  'a save the server refuses shows its translated reason inside the pane and keeps the choice drawn',
+  { skip: !process.env.PLAYWRIGHT_PATH },
+  async () => {
+    assert.ok(existsSync(new URL('index.html', dist)), 'run npm run build before this test');
+    const stageKey = 'errors.stats.prefillRuleRefused';
+    const reason = english.errors.stats.prefillRuleRefused;
+    const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_PATH).href);
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const sent = [];
+      const { context, page } = await openPane(browser, {
+        route: savingRoute(stub, sent, () => ({
+          status: 400,
+          json: { error: 'refused', message: 'refused', stageKey }
+        }))
+      });
+      try {
+        await pickAndSave(page, clients.modeHide);
+        assert.equal(sent.length, 1, 'the save was sent');
+        const shown = await detail(page).getByText(reason, { exact: true }).count();
+        assert.equal(shown, 1, `the pane shows "${reason}"`);
+        const choice = await paneChoice(page);
+        assert.equal(choice.groups, 1, 'the choice stays drawn beside the refusal');
+        assert.equal(
+          await checkedChoice(page),
+          clients.modeHide,
+          'the refused pick stays picked for a Retry'
+        );
+      } finally {
+        await context.close();
+      }
+    } finally {
+      await browser.close();
+    }
+  }
+);
+
+test(
+  'while a prefill save runs its Save button keeps its box, and the choice shows a focus ring from the keyboard',
+  { skip: !process.env.PLAYWRIGHT_PATH },
+  async () => {
+    assert.ok(existsSync(new URL('index.html', dist)), 'run npm run build before this test');
+    const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_PATH).href);
+    const browser = await chromium.launch({ headless: true });
+    const saveBox = (page) =>
+      detail(page)
+        .locator('.save-bar button')
+        .evaluate((button) => {
+          const rect = button.getBoundingClientRect();
+          return {
+            width: rect.width,
+            height: rect.height,
+            busy: button.querySelector('svg') !== null
+          };
+        });
+    try {
+      for (const width of [1440, 390]) {
+        let release;
+        const held = new Promise((resolve) => {
+          release = resolve;
+        });
+        const { context, page } = await openPane(browser, {
+          width,
+          route: savingRoute(stub, [], async (rules) => {
+            await held;
+            return { json: exclusions(rules) };
+          })
+        });
+        try {
+          await page
+            .getByRole('button', { name: clients.prefill.helpLabel, exact: true })
+            .locator('visible=true')
+            .first()
+            .focus();
+          await page.keyboard.press('Tab');
+          const ring = await page.evaluate(() => {
+            const active = globalThis.document.activeElement;
+            const style = globalThis.getComputedStyle(active);
+            return {
+              inChoice:
+                active.getAttribute('role') === 'radio' &&
+                active.closest('.split-view-detail .clients-exclusion-row') !== null,
+              outline: style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0,
+              shadow: style.boxShadow !== 'none'
+            };
+          });
+          assert.ok(ring.inChoice, `at ${width} Tab after the help button reaches the choice`);
+          assert.ok(ring.outline || ring.shadow, `at ${width} the focused choice draws a ring`);
+
+          await detail(page).getByRole('radio', { name: clients.modeHide, exact: true }).click();
+          await page.evaluate(settle);
+          const rest = await saveBox(page);
+          await detail(page)
+            .getByRole('button', { name: english.common.save, exact: true })
+            .click();
+          await page.waitForFunction(
+            () =>
+              [...globalThis.document.querySelectorAll('.split-view-detail .save-bar button')].some(
+                (button) => button.getClientRects().length > 0 && button.querySelector('svg')
+              ),
+            null,
+            { timeout: 5000 }
+          );
+          const busy = await saveBox(page);
+          assert.ok(busy.busy, `at ${width} the Save button shows busy while the save runs`);
+          for (const side of ['width', 'height']) {
+            assert.ok(
+              Math.abs(busy[side] - rest[side]) <= 0.5,
+              `at ${width} the Save button's ${side} is ${rest[side]} at rest and ${busy[side]} ` +
+                'while busy'
+            );
+          }
+          release();
+          await page.evaluate(settle);
+        } finally {
+          release();
+          await context.close();
+        }
+      }
     } finally {
       await browser.close();
     }
@@ -184,8 +436,8 @@ test(
 );
 
 // Runs in the page. The pane's warnings whose text is `text`, with the box of each and of the
-// pane's Add prefill rule button, the field column the warnings share.
-const measureWarnings = ([text, addLabel]) => {
+// pane's choice, the field column the warnings share.
+const measureWarnings = (text) => {
   const document = globalThis.document;
   const visible = (element) => element.getClientRects().length > 0;
   const pane = [...document.querySelectorAll('.split-view-detail')].find(visible);
@@ -194,12 +446,10 @@ const measureWarnings = ([text, addLabel]) => {
     const rect = element.getBoundingClientRect();
     return { left: rect.left, right: rect.right };
   };
-  const add = [...pane.querySelectorAll('button')].find(
-    (button) => visible(button) && button.textContent.trim() === addLabel
-  );
+  const choice = [...pane.querySelectorAll('.pane-body [role="radiogroup"]')].find(visible);
   return {
     found: true,
-    field: add ? box(add) : null,
+    field: choice ? box(choice) : null,
     warnings: [...pane.querySelectorAll('.alert-warning')]
       .filter((alert) => visible(alert) && alert.textContent.trim() === text)
       .map(box)
@@ -221,29 +471,21 @@ test(
     assert.ok(existsSync(new URL('index.html', dist)), 'run npm run build before this test');
     const steamName = english.prefill.persistent.services.steam;
     const warningText = clients.prefill.lastRunUnmeasured.replace('{{service}}', steamName);
-    const prefillRule = { ip: '', mode: 'exclude', traffic: 'prefill', services: [] };
-    const exclusions = (rules, unmeasuredPrefillPlatforms) => ({
-      ips: [],
-      rules,
-      unmeasuredPrefillPlatforms,
-      prefillRunAddresses: []
-    });
-    const live = { ...answers, '/api/stats/exclusions': exclusions([prefillRule], []) };
+    const live = {
+      ...stub,
+      '/api/stats/exclusions': exclusions([rule('', 'exclude', 'prefill')], [])
+    };
     let reads = 0;
     const answer = server(live);
     const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_PATH).href);
     const browser = await chromium.launch({ headless: true });
     try {
-      const { context, page, hub } = await openTab(browser, {
-        width: 1280,
-        language: 'en',
-        stored: { 'management-active-section': 'clients' },
+      const { context, page, hub } = await openClients(browser, {
+        ...CLIENTS_VIEW,
         route: (route) => {
           if (new URL(route.request().url()).pathname === '/api/stats/exclusions') reads += 1;
           return answer(route);
-        },
-        tab: 'management',
-        shown: '.clients-split'
+        }
       });
       await hub.handshakesReach(1);
       await page.getByText(clients.list.prefillTraffic, { exact: true }).first().click();
@@ -251,7 +493,7 @@ test(
 
       const warnings = async () => {
         await page.evaluate(settle);
-        return page.evaluate(measureWarnings, [warningText, clients.addPrefillRule]);
+        return page.evaluate(measureWarnings, warningText);
       };
       // Waits past the reload debounce, then for the read the event started to be drawn.
       const deliver = async (target, argument) => {
@@ -269,7 +511,7 @@ test(
       assert.deepEqual(empty.warnings, [], 'an empty list names no service');
 
       // The ingest has read past the run's end; the next downloads refresh brings the warning.
-      live['/api/stats/exclusions'] = exclusions([prefillRule], ['Steam']);
+      live['/api/stats/exclusions'] = exclusions([rule('', 'exclude', 'prefill')], ['Steam']);
       assert.equal(
         await deliver('DownloadsRefresh', { reason: 'logs-processed' }),
         1,
@@ -277,7 +519,7 @@ test(
       );
       const shown = await warnings();
       assert.equal(shown.warnings.length, 1, `one warning reads "${warningText}"`);
-      assert.ok(shown.field, 'the Add prefill rule button marks the field column');
+      assert.ok(shown.field, 'the choice marks the field column');
       for (const edge of ['left', 'right']) {
         assert.ok(
           Math.abs(shown.warnings[0][edge] - shown.field[edge]) <= 1,
@@ -289,7 +531,7 @@ test(
       for (const target of HISTORY_EVENTS) {
         // A newer run of the service that recorded its address ends; its history event clears it.
         if (target === HISTORY_EVENTS.at(-1)) {
-          live['/api/stats/exclusions'] = exclusions([prefillRule], []);
+          live['/api/stats/exclusions'] = exclusions([rule('', 'exclude', 'prefill')], []);
         }
         assert.equal(
           await deliver(target, { sessionId: 'steam-session' }),
@@ -303,13 +545,13 @@ test(
         'the history event of a measured run clears the warning without a reload'
       );
 
-      // With no prefill rule saved the list names nothing, whatever the server lists.
+      // With no prefill rule saved (Count) the list names nothing, whatever the server lists.
       live['/api/stats/exclusions'] = exclusions([], ['Steam']);
       await deliver('DownloadsRefresh', { reason: 'logs-processed' });
       assert.deepEqual(
         (await warnings()).warnings,
         [],
-        'no warning shows while no prefill rule is saved'
+        'no warning shows while prefill traffic is counted'
       );
       await context.close();
     } finally {
@@ -323,7 +565,7 @@ test(
   { skip: !process.env.PLAYWRIGHT_PATH },
   async () => {
     assert.ok(existsSync(new URL('index.html', dist)), 'run npm run build before this test');
-    const [before, after] = clients.prefill.cannotRecognize.split('{{date}}');
+    const [before, after] = clients.prefill.unrecognized.beforeDate.split('{{date}}');
     assert.ok(after !== undefined, 'the sentence has a date to fill');
     const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_PATH).href);
     const browser = await chromium.launch({ headless: true });
@@ -336,36 +578,29 @@ test(
     const dates = [];
     try {
       for (const { lastRunBeforeAddressesUtc, year } of servers) {
-        const { context, page } = await openTab(browser, {
-          width: 1280,
-          language: 'en',
-          stored: { 'management-active-section': 'clients' },
+        const { context, page } = await openPane(browser, {
           route: server({
-            ...answers,
+            ...stub,
             '/api/stats/exclusions': {
-              ...answers['/api/stats/exclusions'],
+              ...stub['/api/stats/exclusions'],
               lastRunBeforeAddressesUtc
             }
-          }),
-          tab: 'management',
-          shown: '.clients-split'
+          })
         });
         try {
-          await page.getByText(clients.list.prefillTraffic, { exact: true }).first().click();
-          await page.locator('.split-view-detail .clients-exclusion-row').first().waitFor();
           await page
             .locator('.split-view-detail')
             .getByRole('button', { name: clients.prefill.helpLabel, exact: true })
             .click();
-          await page.locator('.help-popover-sections p').first().waitFor();
+          await page.locator('.help-popover-sections li').first().waitFor();
           await page.evaluate(settle);
-          const [sentence] = (await page.locator('.help-popover-sections p').allTextContents()).map(
-            (text) => text.trim()
-          );
+          const [sentence] = (
+            await page.locator('.help-popover-sections li').allTextContents()
+          ).map((text) => text.trim());
           if (lastRunBeforeAddressesUtc === undefined) {
             assert.equal(
               sentence,
-              clients.prefill.cannotRecognizeNoEarlierRuns,
+              clients.prefill.unrecognized.startFailed,
               'a server with no run from before addresses lists no earlier runs'
             );
             continue;

@@ -32,14 +32,19 @@ const SteamIntegrationCard: React.FC<SteamIntegrationCardProps> = ({
   onSuccess
 }) => {
   const { t } = useTranslation();
-  const { steamAuthMode, error: loadError, refreshSteamAuth } = useSteamAuth();
+  const {
+    steamAuthMode,
+    isLoading: steamAuthLoading,
+    error: loadError,
+    refreshSteamAuth
+  } = useSteamAuth();
   const { status, loading: webApiLoading, error: webApiError } = useSteamWebApiStatus();
   const [expanded, setExpanded] = useState(false);
   useAccordionGroupItem('integrations-steam', expanded, () => setExpanded((prev) => !prev));
 
   const isConnected = steamAuthMode === 'authenticated';
 
-  const steamChip = isConnected ? (
+  const steamChip = steamAuthLoading ? null : isConnected ? (
     <SectionHeaderChip variant="success">{t('management.steamAuth.connected')}</SectionHeaderChip>
   ) : (
     <SectionHeaderChip variant="neutral">{t('management.steamAuth.anonymous')}</SectionHeaderChip>

@@ -198,11 +198,15 @@ test('a superseded first read that fails leaves the list loading until the newer
   older.fail('server down');
   await page.settle();
   assert.equal(page.of(page.stubFor('ErrorBlock')).length, 0, 'the stale failure drew a box');
-  assert.equal(page.of(page.stubFor('LoadingState')).length, 1, 'the list is still loading');
+  assert.equal(page.of(page.stubFor('ListRowSkeleton')).length, 1, 'the list is still loading');
   assert.equal(page.of(page.components.ClientPane).length, 0, 'a pane drew before the rules');
   newer.succeed([]);
   await page.settle();
-  assert.equal(page.of(page.stubFor('LoadingState')).length, 0);
+  assert.equal(
+    page.of(page.stubFor('ListRowSkeleton')).length,
+    0,
+    'the list never stopped loading'
+  );
   assert.equal(page.of(page.components.ClientPane).length, 1);
 });
 
@@ -281,15 +285,7 @@ test('(3) a second pane saved while the first PUT is out waits for it and is bui
   assert.equal(page.server.puts.length, 1);
 
   await page.choose('management.sections.clients.list.prefillTraffic');
-  sole(
-    page
-      .of(page.stubFor('Button'), page.pane().id)
-      .filter(
-        (entry) => textOf(entry.props.children) === 'management.sections.clients.addPrefillRule'
-      ),
-    'add prefill rule button'
-  ).props.onClick();
-  await page.settle();
+  await page.pickPaneMode('exclude');
   await page.save();
   assert.equal(page.server.puts.length, 1, 'the second PUT went out before the first answered');
 
@@ -305,11 +301,11 @@ test('(3) a second pane saved while the first PUT is out waits for it and is bui
 });
 
 test('(4) a save of one client keeps every rule it did not touch, byte for byte', async () => {
+  // An all-traffic rule limited to services has no control that edits them, so it is sent as read.
   const kept = [
     rule('10.0.0.5', 'hide'),
-    rule('10.0.0.5', 'exclude', 'prefill', [STEAM]),
-    rule('', 'exclude', 'prefill', [STEAM]),
-    rule('', 'hide', 'prefill', [EPIC])
+    rule('10.0.0.5', 'exclude', 'all', [STEAM, EPIC]),
+    rule('', 'exclude', 'prefill', [])
   ];
   const page = mountClients({
     rules: kept,
@@ -385,38 +381,37 @@ test('(6) a new nickname whose rule fails keeps its pane and Retry, and Retry ne
   );
 });
 
-test('(7) each rule kind of a client is one row with one mode control, and a removed row stays until Save', async () => {
+test("(7) a client's Stats section is its All traffic row alone, and Prefill traffic stays one setting", async () => {
   const page = mountClients({
-    rules: [
-      rule('10.0.0.5', 'hide'),
-      rule('10.0.0.5', 'exclude', 'prefill', [STEAM]),
-      rule('10.0.0.9', 'exclude')
-    ],
+    rules: [rule('10.0.0.5', 'hide'), rule('', 'exclude', 'prefill'), rule('10.0.0.9', 'exclude')],
     groups: [group(1, 'Desk', ['10.0.0.5']), group(2, 'Pair', ['10.0.0.6', '10.0.0.7'])],
     knownIps: ['10.0.0.5', '10.0.0.6', '10.0.0.7', '10.0.0.9']
   });
   await page.settle();
   assert.deepEqual(
-    page.ruleRows().map((entry) => [entry.props.kind, entry.props.mode]),
-    [
-      [{ traffic: 'all', services: [] }, 'hide'],
-      [{ traffic: 'prefill', services: [STEAM] }, 'exclude']
-    ],
-    'each kind is one row showing its own stored mode'
+    page.ruleRows().map((entry) => [entry.props.title, entry.props.mode]),
+    [['management.sections.clients.trafficAll', 'hide']],
+    'the pane draws one All traffic row with its stored mode'
   );
-  assert.equal(page.trafficRow('all').props.onRemove, undefined, 'All traffic is cleared by Count');
+  assert.deepEqual(
+    page
+      .of(page.stubFor('Button'), page.pane().id)
+      .map((entry) => textOf(entry.props.children))
+      .filter((label) => /prefill/i.test(label)),
+    [],
+    'the pane offers no prefill rule of its own'
+  );
 
-  page.trafficRow('prefill').props.onRemove();
+  page.trafficRow().props.onPickRow('exclude');
   await page.settle();
-  page.trafficRow('all').props.onPickRow('exclude');
-  await page.settle();
-  assert.equal(page.ruleRows().length, 2, 'the removed row left before Save');
-  assert.match(page.trafficRow('prefill').props.line, /pane\.removedOnSave/);
-
   await page.save();
   assert.deepEqual(
     sorted(page.server.puts[0]),
-    sorted([rule('10.0.0.9', 'exclude'), rule('10.0.0.5', 'exclude')])
+    sorted([
+      rule('10.0.0.9', 'exclude'),
+      rule('', 'exclude', 'prefill'),
+      rule('10.0.0.5', 'exclude')
+    ])
   );
 });
 
@@ -428,9 +423,9 @@ test('(7) a client whose addresses disagree shows Mixed with each address under 
   });
   await page.settle();
   const addressModes = () =>
-    page.trafficRow('all').props.addresses.map((entry) => [entry.ip, entry.mode]);
+    page.trafficRow().props.addresses.map((entry) => [entry.ip, entry.mode]);
   assert.equal(page.modeControl().value, '', 'the control does not read as Mixed');
-  assert.match(page.trafficRow('all').props.line, /pane\.mixedRule/);
+  assert.match(page.trafficRow().props.line, /pane\.mixedRule/);
   assert.deepEqual(addressModes(), [
     ['10.0.0.6', 'hide'],
     ['10.0.0.7', 'exclude']
@@ -455,11 +450,7 @@ test('(7) a client whose addresses disagree shows Mixed with each address under 
 
 test('(7) a per-address pick sends only that address, and an untouched Save sends nothing', async () => {
   const page = mountClients({
-    rules: [
-      rule('10.0.0.6', 'hide'),
-      rule('10.0.0.7', 'exclude'),
-      rule('10.0.0.6', 'exclude', 'prefill', [STEAM])
-    ],
+    rules: [rule('10.0.0.6', 'hide'), rule('10.0.0.7', 'exclude'), rule('', 'exclude', 'prefill')],
     groups: [group(2, 'Pair', ['10.0.0.6', '10.0.0.7', '10.0.0.8'])],
     knownIps: ['10.0.0.6', '10.0.0.7', '10.0.0.8']
   });
@@ -468,31 +459,31 @@ test('(7) a per-address pick sends only that address, and an untouched Save send
   assert.deepEqual(page.server.puts, [], 'a Save with nothing touched sent a PUT');
   assert.equal(page.nicknames.writes.length, 0, 'a Save with nothing touched wrote the nickname');
 
-  const sixth = page.trafficRow('all').props.addresses.find((entry) => entry.ip === '10.0.0.6');
+  const sixth = page.trafficRow().props.addresses.find((entry) => entry.ip === '10.0.0.6');
   sixth.onPick('count');
   await page.settle();
   assert.equal(page.modeControl().value, '', 'the row stopped reading as Mixed');
   await page.save();
   assert.deepEqual(
     sorted(page.server.puts[0]),
-    sorted([rule('10.0.0.7', 'exclude'), rule('10.0.0.6', 'exclude', 'prefill', [STEAM])]),
+    sorted([rule('10.0.0.7', 'exclude'), rule('', 'exclude', 'prefill')]),
     'the pick changed more than its own address'
   );
 });
 
 test('(7) a row another session changed asks for a review, and the re-picked mode is the one rule saved', async () => {
   const page = mountClients({
-    rules: [rule('10.0.0.5', 'exclude', 'prefill', [STEAM]), rule('10.0.0.9', 'exclude')],
+    rules: [rule('10.0.0.5', 'exclude'), rule('10.0.0.9', 'exclude')],
     groups: [group(1, 'Desk', ['10.0.0.5'])],
     knownIps: ['10.0.0.5', '10.0.0.9']
   });
   await page.settle();
-  const row = () => page.trafficRow('prefill');
+  const row = () => page.trafficRow();
   row().props.onPickRow('hide');
   await page.settle();
 
   // Another session changes the same rule; the page reloads it.
-  page.server.rules = [rule('10.0.0.5', 'hide', 'prefill', [STEAM]), rule('10.0.0.9', 'exclude')];
+  page.server.rules = [rule('10.0.0.5', 'hide'), rule('10.0.0.9', 'exclude')];
   await page.deliver('DownloadsRefresh');
   assert.match(
     row().props.line,
@@ -512,33 +503,29 @@ test('(7) a row another session changed asks for a review, and the re-picked mod
   row().props.onPickRow('exclude');
   await page.settle();
   await page.save();
-  const steamRules = page.server.puts[0].filter(
-    (entry) => entry.ip === '10.0.0.5' && entry.traffic === 'prefill'
-  );
-  assert.deepEqual(steamRules, [rule('10.0.0.5', 'exclude', 'prefill', [STEAM])]);
+  const deskRules = page.server.puts[0].filter((entry) => entry.ip === '10.0.0.5');
+  assert.deepEqual(deskRules, [rule('10.0.0.5', 'exclude')]);
   assert.ok(page.server.puts[0].some((entry) => entry.ip === '10.0.0.9'));
 });
 
-test('(7) a row whose rule another session removed says so, and removing the row saves nothing for it', async () => {
+test('(7) a row whose rule another session removed says so, and picking Count saves nothing for it', async () => {
   const page = mountClients({
-    rules: [rule('10.0.0.5', 'exclude', 'prefill', [STEAM]), rule('10.0.0.9', 'exclude')],
+    rules: [rule('10.0.0.5', 'exclude'), rule('10.0.0.9', 'exclude')],
     groups: [group(1, 'Desk', ['10.0.0.5'])],
     knownIps: ['10.0.0.5', '10.0.0.9']
   });
   await page.settle();
-  const prefillRows = () =>
-    page.ruleRows().filter((entry) => entry.props.kind.traffic === 'prefill');
-  prefillRows()[0].props.onPickRow('hide');
+  page.trafficRow().props.onPickRow('hide');
   await page.settle();
 
   page.server.rules = [rule('10.0.0.9', 'exclude')];
   await page.deliver('DownloadsRefresh');
-  assert.match(sole(prefillRows(), 'prefill row').props.line, /pane\.ruleRemovedElsewhere/);
+  assert.match(page.trafficRow().props.line, /pane\.ruleRemovedElsewhere/);
   assert.equal(page.saveBar().dirty, false);
 
-  prefillRows()[0].props.onRemove();
+  page.trafficRow().props.onPickRow('count');
   await page.settle();
-  assert.equal(prefillRows().length, 0, 'the row of a rule nothing stores stayed');
+  assert.doesNotMatch(page.trafficRow().props.line, /Elsewhere/, 'Count did not answer the review');
   await page.save();
   assert.ok(
     page.server.puts.every((body) => body.every((entry) => entry.ip !== '10.0.0.5')),
@@ -546,36 +533,67 @@ test('(7) a row whose rule another session removed says so, and removing the row
   );
 });
 
-test('(8) the Prefill traffic pane matches its rows by traffic and services, so a changed mode is reviewed, not saved beside', async () => {
+/** The Prefill traffic pane's line under its choice. */
+const settingLine = (page) =>
+  textOf(
+    sole(
+      page
+        .of('div', page.pane().id)
+        .filter((entry) => entry.props.className === 'clients-exclusion-row'),
+      'prefill setting'
+    ).props.children[1]
+  );
+
+test('(8) the Prefill traffic choice is matched by its identity, so a mode another session saved is reviewed, not saved beside', async () => {
   const page = mountClients({
-    rules: [rule('', 'exclude', 'prefill', [STEAM]), rule('10.0.0.9', 'exclude')],
+    rules: [rule('', 'exclude', 'prefill'), rule('10.0.0.9', 'exclude')],
     knownIps: ['10.0.0.9']
   });
   await page.settle();
   await page.choose('management.sections.clients.list.prefillTraffic');
-  const row = () => sole(page.ruleRows(), 'prefill rule row');
-  row().props.onPickRow('count');
-  await page.settle();
+  assert.equal(page.modeControl().value, 'exclude', 'the stored rule reads as Stats only');
+  await page.pickPaneMode('count');
 
-  page.server.rules = [rule('', 'hide', 'prefill', [STEAM]), rule('10.0.0.9', 'exclude')];
+  page.server.rules = [rule('', 'hide', 'prefill'), rule('10.0.0.9', 'exclude')];
   await page.deliver('DownloadsRefresh');
   assert.match(
-    row().props.line,
+    settingLine(page),
     /pane\.ruleChangedElsewhere \{"mode":"management\.sections\.clients\.modeHide"\}/
   );
-  assert.equal(row().props.mode, 'count', 'the reload replaced the Count draft');
+  assert.equal(page.modeControl().value, 'count', 'the reload replaced the Count draft');
   assert.equal(page.saveBar().dirty, false);
   assert.match(page.failureText(), /pane\.reviewChangedRules/);
   await page.save();
   assert.deepEqual(page.server.puts, [], 'a Save before the review sent a PUT');
 
-  row().props.onPickRow('count');
-  await page.settle();
+  await page.pickPaneMode('count');
   await page.save();
   assert.deepEqual(page.server.puts, [[rule('10.0.0.9', 'exclude')]]);
 });
 
-test('(8) the picker lists only addresses the client can take, and a typed owned address is one line', async () => {
+test('(8) with no prefill rule stored the choice reads Count, and Stats only or Hidden saves the one any-address rule', async () => {
+  const page = mountClients({ rules: [rule('10.0.0.9', 'exclude')], knownIps: ['10.0.0.9'] });
+  await page.settle();
+  await page.choose('management.sections.clients.list.prefillTraffic');
+  assert.equal(page.modeControl().value, 'count');
+  assert.equal(page.saveBar().dirty, false, 'an untouched Count reads as a change');
+
+  await page.pickPaneMode('hide');
+  await page.save();
+  assert.deepEqual(
+    sorted(page.server.puts[0]),
+    sorted([rule('10.0.0.9', 'exclude'), rule('', 'hide', 'prefill')])
+  );
+  await page.pickPaneMode('exclude');
+  await page.save();
+  assert.deepEqual(
+    sorted(page.server.puts[1]),
+    sorted([rule('10.0.0.9', 'exclude'), rule('', 'exclude', 'prefill')]),
+    'a second pick replaced the rule instead of adding one beside it'
+  );
+});
+
+test('(8) the picker offers only addresses the client can take, and a typed owned address is a row naming its client', async () => {
   const page = mountClients({
     groups: [group(1, 'Gaming PC', ['10.0.0.5'])],
     knownIps: ['10.0.0.5', '10.0.0.6', '10.0.0.7']
@@ -588,7 +606,11 @@ test('(8) the picker lists only addresses the client can take, and a typed owned
     page.pickerOptions().map((entry) => entry.key),
     ['10.0.0.6', '10.0.0.7']
   );
-  assert.doesNotMatch(page.pickerText(), /Gaming PC/);
+  // The held address is listed after them as a line naming its client, never as a pickable row.
+  assert.match(
+    page.pickerText(),
+    /modals\.clientGroup\.messages\.alreadyNamed {"address":"10\.0\.0\.5","nickname":"Gaming PC"}/
+  );
   const addAll = sole(page.of(page.stubFor('Checkbox'), page.picker().id), 'add all box').props;
   assert.equal(addAll.label, 'modals.clientGroup.actions.addAllMatching {"count":2}');
   addAll.onChange();
@@ -608,6 +630,7 @@ test('(8) the picker lists only addresses the client can take, and a typed owned
     .split('\n')
     .filter((line) => line.includes('10.0.0.5'));
   assert.deepEqual(lines, [
+    '10.0.0.5',
     'modals.clientGroup.messages.alreadyNamed {"address":"10.0.0.5","nickname":"Gaming PC"}'
   ]);
   assert.doesNotMatch(page.pickerText(), /noAddressMatches/);
@@ -630,26 +653,31 @@ test('(8) when every other address is named the picker says so, not "no matches"
   assert.equal(page.of(page.stubFor('Button'), page.picker().id).length, 0, 'a Clear search shows');
 });
 
-test('(8) while nicknames load the card shows only its loading state, and a failure shows the box', async () => {
+test('(8) while nicknames load the card shows its loading state, a new entry waits for them, and a failure shows the box', async () => {
   const page = mountClients({
     groups: [group(1, 'Gaming PC', ['10.0.0.5'])],
     knownIps: ['10.0.0.5', '10.0.0.6', '10.0.0.7']
   });
   page.nicknames.loading = true;
   await page.settle();
-  assert.equal(page.of(page.stubFor('LoadingState')).length, 1);
-  assert.equal(page.of(page.components.AddressPicker).length, 0);
-  assert.equal(page.of(page.stubFor('ListRow')).length, 0);
   assert.equal(
-    page.of(page.stubFor('Button')).length,
-    0,
-    'the foot button shows before the nicknames'
+    page.of(page.stubFor('ListRowSkeleton')).length,
+    1,
+    'the list shows no loading rows'
   );
+  assert.equal(page.of(page.stubFor('PaneSkeleton')).length, 1, 'the pane shows no loading lines');
+  assert.equal(page.groupRows(1).length, 0, 'a client row shows before the nicknames');
+  // The foot button holds its place while the lists load. Its click picks the new-entry pane,
+  // which waits for the nicknames, so its picker never offers an address another client holds.
+  page.footButton().onClick();
+  await page.settle();
+  assert.equal(page.of(page.components.ClientPane).length, 0, 'a pane drew before the nicknames');
+  assert.equal(page.of(page.components.AddressPicker).length, 0);
 
   page.nicknames.loading = false;
   await page.settle();
-  page.footButton().onClick();
-  await page.settle();
+  assert.equal(page.of(page.stubFor('ListRowSkeleton')).length, 0);
+  assert.equal(page.of(page.stubFor('PaneSkeleton')).length, 0);
   await page.searchPicker('10.0.0.');
   assert.deepEqual(
     page.pickerOptions().map((entry) => entry.key),

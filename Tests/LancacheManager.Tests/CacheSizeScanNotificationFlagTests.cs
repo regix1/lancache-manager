@@ -155,7 +155,7 @@ public class CacheSizeScanNotificationFlagTests
     /// Drives one run of the real schedule through the base loop's run step, the way a tick or a
     /// Run Now does, with the registry listening for the run's end.
     /// </summary>
-    private sealed class ScanProbe : CacheSizeScanScheduledService
+    internal sealed class ScanProbe : CacheSizeScanScheduledService
     {
         protected override TimeSpan ErrorRetryDelay => TimeSpan.Zero;
 

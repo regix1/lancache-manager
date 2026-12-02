@@ -2,7 +2,6 @@ using LancacheManager.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
-using Npgsql;
 
 namespace LancacheManager.Tests;
 
@@ -23,7 +22,7 @@ public sealed class EventLinkTableDropTests
     public async Task Upgrade_DropsTheStoredEventLinksAndKeepsEventsAndDownloadsAsync()
     {
         await using var fixture = await TestDatabase.CreateAsync();
-        await using var context = ScratchDatabase(fixture);
+        await using var context = new AppDbContext(fixture.ScratchOptions());
         try
         {
             await context.GetService<IMigrator>().MigrateAsync(MigrationBeforeTheDrop);
@@ -56,7 +55,7 @@ public sealed class EventLinkTableDropTests
     public async Task Rollback_RecreatesTheLinkTableEmptyWithItsBigintColumnsAndIndexesAsync()
     {
         await using var fixture = await TestDatabase.CreateAsync();
-        await using var context = ScratchDatabase(fixture);
+        await using var context = new AppDbContext(fixture.ScratchOptions());
         try
         {
             await context.Database.MigrateAsync();
@@ -82,21 +81,5 @@ public sealed class EventLinkTableDropTests
         {
             await context.Database.EnsureDeletedAsync();
         }
-    }
-
-    // A scratch database, as the other migration tests use: CREATE DATABASE waits for a checkpoint.
-    private static AppDbContext ScratchDatabase(TestDatabase fixture)
-    {
-        using var existing = new AppDbContext(fixture.Options);
-        var connection = new NpgsqlConnectionStringBuilder(existing.Database.GetConnectionString())
-        {
-            Database = $"lancache_migration_tests_{Guid.NewGuid():N}",
-            SearchPath = "public",
-            Pooling = false,
-            CommandTimeout = 120
-        };
-        return new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
-            .UseNpgsql(connection.ConnectionString, options =>
-                options.EnableRetryOnFailure(3, TimeSpan.FromSeconds(5), null)).Options);
     }
 }

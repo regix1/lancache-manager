@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Zap, Clock, HardDrive, Users, TrendingUp } from 'lucide-react';
+import { Zap, Clock, TrendingUp } from 'lucide-react';
 import { useDownloads } from '@contexts/DashboardDataContext/hooks';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useSpeed } from '@contexts/SpeedContext/useSpeed';
@@ -117,18 +117,18 @@ const DownloadsHeader: React.FC<DownloadsHeaderProps> = ({ activeTab, onTabChang
             </div>
             <div className="stats-row">
               {activeGamesCount > 0 && (
-                <span className="stat-chip highlight">
-                  <HardDrive />
+                <span className="text-themed-muted">
                   {t('downloads.header.activeGames', { count: activeGamesCount })}
                 </span>
               )}
               {activeClientsCount > 0 && (
-                <span className="stat-chip">
-                  <Users />
+                <span className="text-themed-muted">
                   {t('downloads.header.activeClients', { count: activeClientsCount })}
                 </span>
               )}
-              {!isActive && <span className="stat-chip">{t('downloads.header.noActive')}</span>}
+              {!isActive && (
+                <span className="text-themed-muted">{t('downloads.header.noActive')}</span>
+              )}
             </div>
           </div>
         </div>
@@ -162,16 +162,11 @@ const DownloadsHeader: React.FC<DownloadsHeaderProps> = ({ activeTab, onTabChang
             ]}
           />
 
-          <div className="today-stats">
-            <div
-              className={`today-stat ${isActive && !isHistoricalView ? 'is-live' : ''} ${isHistoricalView ? 'disabled' : ''}`}
-            >
-              <HardDrive />
-              <span className="today-label">{t('downloads.header.todayLabel')}</span>
-              <span className="today-value">
+          <div className={`today-stats well-surface ${isHistoricalView ? 'disabled' : ''}`}>
+            <div className="stat-pair">
+              <span className="stat-pair__label">{t('downloads.header.todayLabel')}</span>
+              <span className="stat-pair__value">
                 {isHistoricalView ? t('downloads.header.disabled') : formatBytes(todayTotal)}
-              </span>
-              <span className="today-stat-help">
                 <HelpPopover position="left" width={320} aria-label={t('common.help')}>
                   <HelpSection title={t('downloads.header.help.totalBytes.title')} variant="subtle">
                     {t('downloads.header.help.totalBytes.description')}
@@ -180,17 +175,12 @@ const DownloadsHeader: React.FC<DownloadsHeaderProps> = ({ activeTab, onTabChang
               </span>
             </div>
 
-            <div
-              className={`today-stat ${isActive && !isHistoricalView ? 'is-live' : ''} ${isHistoricalView ? 'disabled' : ''}`}
-            >
-              <TrendingUp />
-              <span className="today-label">{t('downloads.header.hitRateLabel')}</span>
-              <span className="today-value">
+            <div className="stat-pair">
+              <span className="stat-pair__label">{t('downloads.header.hitRateLabel')}</span>
+              <span className="stat-pair__value">
                 {isHistoricalView
                   ? t('downloads.header.disabled')
                   : formatPercent(overallHitPercent)}
-              </span>
-              <span className="today-stat-help">
                 <HelpPopover position="left" width={320} aria-label={t('common.help')}>
                   <HelpSection title={t('downloads.header.help.hitRate.title')} variant="subtle">
                     {t('downloads.header.help.hitRate.description')}

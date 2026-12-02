@@ -55,11 +55,20 @@ async fn a_canceled_service_removal_counts_its_last_tick_out_of_the_files_it_wal
         .connect_with(options.options([("search_path", schema.as_str())]))
         .await
         .expect("connect to test schema");
-    sqlx::query(r#"CREATE TABLE "LogEntries" ("Service" TEXT, "Url" TEXT, "BytesServed" BIGINT)"#)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(r#"INSERT INTO "LogEntries" VALUES ($1, $2, 5)"#)
+    sqlx::query(
+        r#"CREATE TABLE "LogEntries" (
+            "Id" BIGINT PRIMARY KEY,
+            "Service" TEXT,
+            "Url" TEXT,
+            "BytesServed" BIGINT,
+            "DownloadId" BIGINT,
+            "Datasource" TEXT
+        )"#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(r#"INSERT INTO "LogEntries" VALUES (1, $1, $2, 5, 1, 'default')"#)
         .bind(SERVICE)
         .bind(URL)
         .execute(&pool)
@@ -78,6 +87,8 @@ async fn a_canceled_service_removal_counts_its_last_tick_out_of_the_files_it_wal
         .arg(&progress_path)
         .arg("--slice-size")
         .arg("1048576")
+        .arg("--datasource")
+        .arg("default")
         .arg("--skip-db-delete")
         .env(
             "DATABASE_URL",

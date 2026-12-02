@@ -68,7 +68,7 @@ const formattersUrl = moduleUrl(`
   export const formatCount = (count) => String(count);
 `);
 
-const displayNameUrl = moduleUrl(`export const getServiceDisplayName = (service) => service;`);
+const displayNameUrl = moduleUrl(`export const formatServiceLabel = (service) => service;`);
 
 const gameDetectionUrl = moduleUrl(`export const detectionGameKey = () => null;`);
 
@@ -299,7 +299,7 @@ test('every count state sits in the box that reserves the counted figures room, 
   }));
   assert.match(
     render({ opened: true, files: 6, bytes: 6, services: six, failed: false }),
-    /<div class="unmapped-removal-count"><p[^>]*>[^<]*<\/p><div class="unmapped-removal-count__list"><ul class="divided-list">/
+    /<div class="unmapped-removal-count"><p[^>]*>[^<]*<\/p><div class="unmapped-removal-count__list"><ul>/
   );
   const modal = await readFile(
     new URL('../src/components/modals/cache/UnmappedRemovalModal.tsx', import.meta.url),

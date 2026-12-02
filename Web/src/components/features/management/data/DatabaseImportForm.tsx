@@ -355,11 +355,9 @@ export function DatabaseImportForm({
             variant="default"
             onClick={handleValidate}
             loading={validating}
-            disabled={validating || !hasValidInput || importing}
+            disabled={!hasValidInput || importing}
           >
-            {validating
-              ? t('initialization.importHistorical.validating')
-              : t('initialization.importHistorical.validate')}
+            {t('initialization.importHistorical.validate')}
           </Button>
 
           <Button
@@ -367,14 +365,12 @@ export function DatabaseImportForm({
             color="run"
             onClick={handleImport}
             loading={importing}
-            disabled={!validationResult?.valid || importing || validating}
+            disabled={!validationResult?.valid || validating}
           >
-            {importing
-              ? t('initialization.importHistorical.importing')
-              : t('management.dataImporter.buttons.importRecords', {
-                  count: validationResult?.recordCount ?? 0,
-                  formattedCount: formatCount(validationResult?.recordCount ?? 0)
-                })}
+            {t('management.dataImporter.buttons.importRecords', {
+              count: validationResult?.recordCount ?? 0,
+              formattedCount: formatCount(validationResult?.recordCount ?? 0)
+            })}
           </Button>
 
           {showSkipButton && onSkip && (

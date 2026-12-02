@@ -24,7 +24,7 @@ namespace LancacheManager.Tests;
 /// sends the browser back to the app with the sign-in-unavailable code instead, the redirect it
 /// already uses when no session could be made.
 /// </summary>
-// The first sign-in retires the shared session, which is process-wide (SessionService.cs:44).
+// The first sign-in retires the shared session, which is process-wide (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class ExternalSignInDatabaseOutageTests : IDisposable
 {
@@ -50,45 +50,26 @@ public sealed class ExternalSignInDatabaseOutageTests : IDisposable
         // The login service is set up and its first sign-in, the owner's, completes while the database works.
         access.Apply(SetupRequest(kind, clientId: $"{kind}-client"), null);
         var pending = Assert.IsType<OidcSettings>(access.GetLoginSettings(loginId, setup: true));
-        var working = new ExternalSignInService(
-            access,
-            database.Factory,
-            new SessionService(database.Factory, apiKeyService: null!, NullLogger<SessionService>.Instance, state, notifications, configuration),
-            notifications,
-            NullLogger<ExternalSignInService>.Instance);
+        var working = ExternalSignInLateCleanupFailurePageTests.SignIns(access, database.Factory, state, notifications);
         var setup = await CallbackAsync(kind, access, working, Transaction(loginId, pending.Revision, setup: true), app, cookie: null);
         Assert.Contains("loginTest=success", setup.Response.Headers.Location.ToString(), StringComparison.Ordinal);
         var active = Assert.IsType<OidcSettings>(access.GetLoginSettings(loginId, setup: false));
 
         // The owner signs in again later, and the provider's callback lands while the database is down. The
-        // connection retries as the shipped one does (Program.cs:519-525), so the failure is the one it throws.
+        // connection retries as the shipped one does (EnableRetryOnFailure in Program.cs's AddPooledDbContextFactory), so the failure is the one it throws.
         var down = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
             .UseNpgsql(
                 "Host=127.0.0.1;Port=1;Database=down;Username=u;Password=p;Timeout=2",
                 npgsql => npgsql.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorCodesToAdd: null))
             .Options);
-        var outage = new ExternalSignInService(
+        var outage = ExternalSignInLateCleanupFailurePageTests.SignIns(access, down, state, notifications);
+        var (callback, thrown) = await CallbackCatchingAsync(
+            kind,
             access,
-            down,
-            new SessionService(down, apiKeyService: null!, NullLogger<SessionService>.Instance, state, notifications, configuration),
-            notifications,
-            NullLogger<ExternalSignInService>.Instance);
-        HttpContext? callback = null;
-        Exception? thrown = null;
-        try
-        {
-            callback = await CallbackAsync(
-                kind,
-                access,
-                outage,
-                Transaction(loginId, active.Revision, setup: false),
-                app,
-                browserHoldsACookie ? "LancacheManager.Session=a-cookie-the-browser-still-holds" : null);
-        }
-        catch (Exception ex)
-        {
-            thrown = ex;
-        }
+            outage,
+            Transaction(loginId, active.Revision, setup: false),
+            app,
+            browserHoldsACookie ? "LancacheManager.Session=a-cookie-the-browser-still-holds" : null);
 
         Assert.True(
             thrown is null,
@@ -131,7 +112,8 @@ public sealed class ExternalSignInDatabaseOutageTests : IDisposable
         IServiceProvider app,
         string? cookie,
         OptionsCache<OAuthOptions>? oauth = null,
-        OptionsCache<OpenIdConnectOptions>? oidc = null)
+        OptionsCache<OpenIdConnectOptions>? oidc = null,
+        string subject = Subject)
     {
         var callback = new DefaultHttpContext { RequestServices = app };
         callback.Request.Scheme = Uri.UriSchemeHttp;
@@ -144,17 +126,17 @@ public sealed class ExternalSignInDatabaseOutageTests : IDisposable
         {
             var schemeName = setup ? AccessService.GitHubSetupScheme : AccessService.GetScheme(LoginKind.GitHub, setup: false);
             var scheme = new AuthenticationScheme(schemeName, schemeName, typeof(OAuthHandler<OAuthOptions>));
-            var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, Subject)], scheme.Name));
+            var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, subject)], scheme.Name));
             await new GitHubEvents(access, signIns, oauth ?? new OptionsCache<OAuthOptions>(), TimeProvider.System, NullLogger<GitHubEvents>.Instance)
                 .TicketReceived(new TicketReceivedContext(callback, scheme, new OAuthOptions(), new AuthenticationTicket(principal, properties, scheme.Name)));
         }
         else
         {
             properties.Items["oidc_issuer"] = OidcIssuer;
-            properties.Items["oidc_subject"] = Subject;
+            properties.Items["oidc_subject"] = subject;
             var schemeName = AccessService.GetScheme(LoginKind.CustomOidc, setup);
             var scheme = new AuthenticationScheme(schemeName, schemeName, typeof(OpenIdConnectHandler));
-            var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", Subject)], scheme.Name));
+            var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", subject)], scheme.Name));
             await new OidcEvents(access, signIns, oidc ?? new OptionsCache<OpenIdConnectOptions>(), TimeProvider.System, NullLogger<OidcEvents>.Instance)
                 .TicketReceived(new TicketReceivedContext(callback, scheme, new OpenIdConnectOptions(), new AuthenticationTicket(principal, properties, scheme.Name)));
         }
@@ -166,11 +148,11 @@ public sealed class ExternalSignInDatabaseOutageTests : IDisposable
     internal static async Task<(HttpContext? Callback, Exception? Thrown)> CallbackCatchingAsync(LoginKind kind,
         AccessService access, ExternalSignInService signIns, AuthenticationProperties properties,
         IServiceProvider app, string? cookie, OptionsCache<OAuthOptions>? oauth = null,
-        OptionsCache<OpenIdConnectOptions>? oidc = null)
+        OptionsCache<OpenIdConnectOptions>? oidc = null, string subject = Subject)
     {
         try
         {
-            return (await CallbackAsync(kind, access, signIns, properties, app, cookie, oauth, oidc), null);
+            return (await CallbackAsync(kind, access, signIns, properties, app, cookie, oauth, oidc, subject), null);
         }
         catch (Exception ex)
         {

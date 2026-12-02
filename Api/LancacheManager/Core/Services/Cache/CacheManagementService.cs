@@ -1325,8 +1325,20 @@ public partial class CacheManagementService
     }
 
     /// <summary>
-    /// Keeps the saved scan after a removal that deleted some cache files and marks it outdated,
-    /// so the Cache Size card shows the last figure as outdated until the next scan.
+    /// Every run that deletes cache files changes the cache generation and marks the Cache Size figure outdated
+    /// before its first delete: the Steam prefill daemon then stops trusting the records it kept against the old
+    /// generation, and every open page reads the mark on the event sent after it.
+    /// </summary>
+    internal async Task MarkRemovalStartAsync()
+    {
+        await _stateService.BumpCacheGenerationAsync();
+        await MarkCachedScanOutdatedAsync();
+        await _notifications.NotifyAllAsync(SignalREvents.CacheSizeOutdated, new { });
+    }
+
+    /// <summary>
+    /// Keeps the saved scan and marks it outdated, so the Cache Size card shows the last figure as outdated until the
+    /// next scan saves a new one. A clear or removal marks it when it starts and again when it ends.
     /// </summary>
     public async Task MarkCachedScanOutdatedAsync()
     {
@@ -1352,14 +1364,21 @@ public partial class CacheManagementService
     }
 
     /// <summary>
-    /// Applies a removal or clear repair to the saved scan: a finished Clear all leaves no file the
-    /// scan counted, so the scan is deleted; a removal that deleted cache files, or whose cache step
-    /// started and never reported what it deleted, keeps the scan marked outdated; any other leaves it as it was.
+    /// Applies a clear or removal repair to the saved scan, and changes the cache generation again for the files the
+    /// run deleted after its start. A finished Clear all leaves no file the scan counted, so the scan is deleted; any
+    /// other clear or removal leaves it marked outdated, as its start marked it, whatever its count says. A job that
+    /// deletes no cache file changes neither.
     /// </summary>
     public async Task UpdateCachedScanAfterRepairAsync(OperationRepair repair)
     {
-        // A scan saved after the run ended counted what the run left, and the run's end already applied this
-        // rule to the scan of its time. No scan registers while the run or its repair holds the cache.
+        if (!OperationStateService.RemovesCacheFiles(repair.Type))
+        {
+            return;
+        }
+
+        await _stateService.BumpCacheGenerationAsync();
+        // A scan saved after the run ended counted what the run left. A scan can register once a run released its
+        // hold on the cache and before this end is applied (an unmapped removal's tail did), so that scan is kept.
         await LoadCachedScanAsync();
         if (_cachedCacheScan?.ScannedAtUtc >= repair.RunEndedAt)
         {
@@ -1373,17 +1392,7 @@ public partial class CacheManagementService
             return;
         }
 
-        // A cache step stopped, failed or cut off by a restart saved no count, and the startup full
-        // repair stands in for such a step; either may have deleted files.
-        if (repair.CacheClearing?.FilesDeleted > 0
-            || repair.Removal?.FilesDeleted > 0
-            || repair.Outcome != OperationStatus.Completed
-                && repair.Sources.Any(source => source.NativeLaunchAuthorized
-                    && !source.NativeCompletionAccepted
-                    && !source.NativeCompletionReported))
-        {
-            await MarkCachedScanOutdatedAsync();
-        }
+        await MarkCachedScanOutdatedAsync();
     }
 
     /// <summary>

@@ -106,7 +106,7 @@ public class PersistentSingletonGateTests
     public void DecideExistingContainerAction_NewestAlreadyAdopted_StillReturnsOtherMatchesAsExtras()
     {
         // Regression: previously returned NoExtras here, silently leaving leaked sibling containers
-        // running forever once the newest match was adopted (C2 finding).
+        // running forever once the newest match was adopted.
         var adoptedRunning = MakeContainer("adopted-running", "running", NowUtc.AddHours(-1));
         var extraRunning = MakeContainer("extra-running", "running", NowUtc.AddHours(-2));
         var extraStopped = MakeContainer("extra-stopped", "exited", NowUtc.AddHours(-3));
@@ -153,7 +153,7 @@ public class PersistentSingletonGateTests
     public void DecideExistingContainerAction_ReturnsRetryLater_WhenAMatchIsRestarting()
     {
         // A crash-looping container may recover on its own under Docker's restart policy; it must not
-        // be force-removed as if it were simply stopped (Cursor finding #4).
+        // be force-removed as if it were simply stopped.
         var restarting = MakeContainer("restarting-1", "restarting", NowUtc);
 
         var decision = PersistentSingletonGates.DecideExistingContainerAction(

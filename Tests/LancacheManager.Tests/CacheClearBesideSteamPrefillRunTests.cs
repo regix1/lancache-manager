@@ -66,6 +66,7 @@ public sealed class CacheClearBesideSteamPrefillRunTests
                     var promoted = await WaitToLeaveWaitingAsync(harness, waitingId);
                     if (promoted?.Status == OperationStatus.Waiting)
                         wrong.Add($"{order}: the clear that waited for the Steam prefill run was still waiting after the run ended");
+                    await RemovalBesideSteamPrefillRunTests.WaitForTerminalAsync(harness, waitingId);
                     break;
                 }
                 default:
@@ -134,6 +135,8 @@ public sealed class CacheClearBesideSteamPrefillRunTests
         Assert.True(promoted is not null && promoted.Status != OperationStatus.Waiting,
             "the datasource clear that waited for the Steam prefill run did not start after the run ended "
             + $"(operation {Ending(promoted)})");
+        // The clear writes under the harness's folder until it ends, so the test waits for that before the folder goes.
+        await RemovalBesideSteamPrefillRunTests.WaitForTerminalAsync(harness, waitingId);
     }
 
     /// <summary>

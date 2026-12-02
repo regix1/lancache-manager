@@ -153,23 +153,6 @@ export const DownloadAssociationsProvider: React.FC<DownloadAssociationsProvider
       handleDownloadsRefresh();
     };
 
-    // Clear all event associations when events table is cleared
-    const handleEventsCleared = () => {
-      setAssociations((prev) => {
-        const updated: AssociationsCache = {};
-        for (const [downloadId, assoc] of Object.entries(prev)) {
-          updated[Number(downloadId)] = {
-            ...assoc,
-            events: [] // Clear all events
-          };
-        }
-        return updated;
-      });
-      // The reset sends this after it commits; dropping in-flight answers keeps a reply read before the
-      // delete from bringing the labels back.
-      associationsRequestRef.current += 1;
-    };
-
     // A reset can fail after its delete was committed, and then EventsCleared never goes out, so the
     // labels are read again.
     const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
@@ -181,7 +164,10 @@ export const DownloadAssociationsProvider: React.FC<DownloadAssociationsProvider
     on('EventUpdated', handleDownloadsRefresh);
     on('EventDeleted', handleEventDeleted);
     on('DownloadsRefresh', handleDownloadsRefresh);
-    on('EventsCleared', handleEventsCleared);
+    // The reset sends this after it commits, so the labels are read again rather than emptied: an
+    // event created while the reset was still deleting other tables is kept by the server. The read
+    // also drops answers already in flight, which were read before the delete.
+    on('EventsCleared', handleDownloadsRefresh);
     on('DatabaseResetProgress', handleDatabaseResetProgress);
 
     return () => {
@@ -189,7 +175,7 @@ export const DownloadAssociationsProvider: React.FC<DownloadAssociationsProvider
       off('EventUpdated', handleDownloadsRefresh);
       off('EventDeleted', handleEventDeleted);
       off('DownloadsRefresh', handleDownloadsRefresh);
-      off('EventsCleared', handleEventsCleared);
+      off('EventsCleared', handleDownloadsRefresh);
       off('DatabaseResetProgress', handleDatabaseResetProgress);
       // Clear any pending debounce timeout
       if (refreshDebounceRef.current) {

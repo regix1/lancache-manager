@@ -83,6 +83,7 @@ public sealed class GuestDefaultsOtherServicesPushTests : IDisposable
         Assert.True(_stateService.GetRiotGuestPrefillEnabledByDefault());
         Assert.Equal(1, _stateService.GetRiotGuestPrefillDurationHours());
 
+        // The save starts its pushes before it answers, so the list is complete here.
         var stale = new List<string>();
         foreach (var (eventName, panel, enabled, hours, threadField, threads) in new[]
                  {
@@ -142,6 +143,7 @@ public sealed class GuestDefaultsOtherServicesPushTests : IDisposable
         Assert.Equal(8, Assert.IsType<EpicGuestPrefillConfigResponse>(Assert.IsType<OkObjectResult>(controller.GetBattleNetPrefillConfig().Result).Value).MaxThreadCount);
         Assert.Equal(3, Assert.IsType<EpicGuestPrefillConfigResponse>(Assert.IsType<OkObjectResult>(controller.GetRiotPrefillConfig().Result).Value).MaxThreadCount);
 
+        // Each save starts its pushes before it answers, so the list is complete here.
         var battleNetEvent = JsonSerializer.SerializeToElement(
             notifier.Events.Last(push => push.EventName == SignalREvents.BattleNetGuestPrefillConfigChanged).Payload, JsonSerializerOptions.Web);
         var riotEvent = JsonSerializer.SerializeToElement(

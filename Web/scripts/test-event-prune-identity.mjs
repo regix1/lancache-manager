@@ -5,7 +5,7 @@ import { bindLifted, compileToUrl, liftHookCallback, moduleUrl } from './transpi
 /**
  * `pruneMissingEventIds` has to hand back the SAME array it was given when it removes nothing.
  *
- * The dashboard's prune effect (`EventContext.tsx:230`) watches `selectedEventIds` as well as
+ * The dashboard's prune effect (the `pruneMissingEventIds` effect in `EventContext.tsx`) watches `selectedEventIds` as well as
  * `events`, and decides whether to write by comparing references. A prune that built a fresh array
  * every time would pass that comparison on every pass: write, re-render, effect fires, write again,
  * forever. `EventCompareChart.tsx` leans on the same return, so the contract is not local to one

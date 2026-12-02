@@ -172,7 +172,7 @@ public class AccountsController : ControllerBase
         catch (DbUpdateException ex)
         {
             // IX_UserAccounts_Username is the only constraint this insert can break, nothing here
-            // setting IsMainAdmin (AppDbContext.cs:214-226). Re-reading is what separates a name that
+            // setting IsMainAdmin (IX_UserAccounts_IsMainAdmin in AppDbContext.OnModelCreating). Re-reading is what separates a name that
             // is taken from a write that failed for some other reason, which has to stay a 500.
             if (!await context.UserAccounts.AnyAsync(a => a.Username == credentials.Username))
             {

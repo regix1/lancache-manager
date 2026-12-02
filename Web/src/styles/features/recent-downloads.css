@@ -3,60 +3,76 @@
  * contrast: theme tokens only (no raw colors) · reduced-motion: animations collapse
  * ==============================================
  * DASHBOARD RECENT DOWNLOADS PANEL
- * Divided-list language (one bordered surface + hairline dividers) shared with
- * the Logs & Cache mgmt-list and the Service Analytics legend well - never
- * per-item rounded chip boxes.
+ * Rows sit in the Dashboard's inner well with a hairline between them and a soft
+ * fill on hover; the header controls and the Show all link stay on the card.
  * ============================================== */
 
 .recent-downloads-panel {
   container-type: inline-size;
 }
 
-/* ----- Header: title + view switch + filters ----- */
+/* ----- Header: title + view switch + settings menu ----- */
 
-/* Two lines at every width: the title owns the first, every control shares the second. The filters
-   are a wrapped line of this same strip rather than a separate block, so the row gap between the
-   two lines is one value instead of two stacked margins that have to agree. */
+/* Two lines at every width: the title owns the first; the view switch and the settings menu share
+   the second. */
 .rdl-header {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   column-gap: var(--control-gap-compact);
   row-gap: 0.75rem;
-  margin-bottom: 1rem;
+  margin-bottom: 1.5rem;
 }
 
 .rdl-header h3 {
   min-width: 0;
 }
 
-/* The title never shares its line with the switch - the switch belongs with the detail toggle and
-   the pickers below it. This is also the one dashboard title with no help trigger beside it, so it
-   carries the row height the other four get from theirs and its text lands on their baseline. */
-.rdl-header .dash-panel-title {
+/* The title line holds the title and never shares its line with the switch - the switch belongs
+   with the settings menu on the line below. This is also the one dashboard title with no help
+   trigger beside it, so it carries the row height the other four get from theirs and its text
+   lands on their baseline. */
+.rdl-title-row {
   flex: 1 0 100%;
   display: flex;
   align-items: center;
+  gap: 0.5rem;
   min-height: 1.5rem;
 }
 
-/* Content-sized, like every other segmented control on the dashboard: the pair sits next to the
-   title and the detail toggle keeps the row's right edge. */
+/* The footer hit rate still showing the figure the last answer carried while a new one is on its
+   way. Muted, so a number that no longer describes the current selection cannot read as its
+   answer. */
+.recent-downloads-panel .dash-readout-value.is-stale {
+  color: var(--theme-text-muted);
+}
+
+/* The whole second line. The segmented pair stays content-sized, like every other segmented control
+   on the dashboard, and the settings slot keeps the line's right edge. */
 .rdl-view-switch {
   display: flex;
   align-items: center;
   gap: var(--control-gap-compact);
+  flex: 1 0 100%;
+  min-width: 0;
+}
+
+/* Holds the settings button's width on Active too, where no menu is drawn, so the switch keeps one
+   size on both views: the 40px trigger, and the 44px phone square (buttons.css). */
+.rdl-settings-slot {
+  display: flex;
   flex: 0 0 auto;
+  min-width: 2.5rem;
+  margin-left: auto;
 }
 
 /* Phone only: "Recent" and "Active" are short enough that a content-sized pair reads as two small
    chips against the panel's width once the card has the screen to itself. Here it takes whatever
-   the detail toggle does not use and splits it evenly between the two segments. The slot class is
+   the settings slot does not use and splits it evenly between the two segments. The slot class is
    in the list because a tooltip-wrapped segment, not the button, is the container's flex child. */
 @media (max-width: 639.98px) {
-  .rdl-view-switch {
-    flex: 1 1 auto;
-    min-width: 0;
+  .rdl-settings-slot {
+    min-width: 44px;
   }
 
   .rdl-view-switch > .segmented-control-container {
@@ -70,102 +86,96 @@
   }
 }
 
-/* The detail toggle leads the filter row. Its siblings there are `flex: 1` with a 120px floor so
-   the dropdowns share the width evenly; an icon button must opt out of both or it stretches to a
-   quarter of the row. The class sits on the Tooltip wrapper because that, not the button, is the
-   flex child of the row.
-   The slot cannot equalize the height either. `.btn-icon-square` gives the button an explicit
-   2.5rem in both axes and an explicit height ignores a stretch, so the phone touch minimum that
-   dropdowns.css gives the triggers is set on the class itself in buttons.css. */
-.rdl-filters > .rdl-detail-toggle-slot {
-  display: flex;
-  flex: 0 0 auto;
-  min-width: 0;
-}
-
-/* Labeled readout strip: shared .dash-readout classes (dashboard.css) */
-
-.rdl-live-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--theme-success);
-  box-shadow: 0 0 6px var(--theme-success);
-  flex-shrink: 0;
-  animation: opacityPulse 1.6s ease-in-out infinite;
-}
-
-/* ----- Filters ----- */
-
-/* Sits on the control line beside the view switch rather than claiming a line of its own - the
-   switch, the detail toggle and the pickers read as one cluster. Pushed to the right edge with an
-   auto margin: the switch is a fixed-width pair of words, so without it the detail toggle backed
-   straight up against "Active" with the rest of the row empty after it. */
-.rdl-filters {
-  display: flex;
-  gap: var(--control-gap-compact);
-  flex-wrap: wrap;
+/* A filter chip gives way before the row overflows: its label truncates, and its own tooltip
+   still names the whole filter. */
+.rdl-view-switch > .ip-chip,
+.rdl-filter-chips > .ip-chip {
   flex: 0 1 auto;
   min-width: 0;
-  margin-left: auto;
 }
 
-.rdl-filters > * {
-  flex: 1;
-  min-width: 120px;
+/* On a phone the chips sit on the card between the switch row and the well. Two chips are wider
+   than a phone card, so the second wraps under the first rather than cutting both labels. They
+   pull up to half the header's gap, and the well keeps the 24px a scrolling list sits under its
+   controls. */
+.rdl-filter-chips {
+  min-width: 0;
+  margin: -0.75rem 0 1.5rem;
 }
 
-/* Phone width: the toggle plus two pickers on one line leaves each picker about 150px, and
-   "Service: All services" needs closer to 180px, so both labels truncate mid-word. The client
-   picker takes a line of its own and the service picker keeps the rest of the toggle's line, which
-   is the same treatment the chart panel beside this one gives its picker at this width. */
-@container (max-width: 399.98px) {
-  .rdl-filters > .rdl-client-filter {
-    flex: 1 0 100%;
+/* Stacked under the chart, the card takes the height it has beside it on a wide screen, on both
+   views, so switching Recent and Active does not move the page below it. The list fills what
+   the header and footer leave and scrolls inside; CustomScrollbar writes an inline max-height on
+   its frame and viewport, so both need the release, as on the wide layout. The card has no set
+   height here, only a min and max, so a percent height would grow with the rows: the frame and
+   viewport are flex columns instead, and the list fills the viewport so an empty state centers. */
+@media (max-width: 1023.98px) {
+  .recent-downloads-panel {
+    min-height: var(--dashboard-analytics-panel-max-height);
+    max-height: var(--dashboard-analytics-panel-max-height);
+  }
+
+  .recent-downloads-panel .rdl-well,
+  .recent-downloads-panel .rdl-scroll {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    max-height: none !important;
+  }
+
+  .recent-downloads-panel .rdl-scroll > div:first-child {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none !important;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .recent-downloads-panel .rdl-list {
+    flex: 1 0 auto;
   }
 }
 
-@container (min-width: 400px) {
-  .rdl-filters > * {
-    flex: 0 1 auto;
-    min-width: 140px;
-  }
-
-  /* Fixed rather than content-sized, matching the Games picker on the chart panel beside this one,
-     so a trigger that resized with its label cannot shift its neighbors every time the selection
-     changes. 12rem fits the longest label with its prefix. */
-  .rdl-filters > .rdl-filter-select {
-    width: 12rem;
-    flex: 0 0 auto;
+/* Beside the chart, the card takes the row's height and the scroll box fills what the controls and
+   footer leave (service-analytics.css). The well around the scroll box is the card's flex child, so
+   it takes that room and hands it on; without it the well stays its content's height and an empty
+   state sits in a short box over an empty card. */
+@media (min-width: 1024px) {
+  .dashboard-analytics-row .recent-downloads-panel .rdl-well {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
   }
 }
 
-/* ----- The list well: one bordered surface, hairline dividers ----- */
+/* ----- The list: rows in the Dashboard's inner well, a hairline between each (.divided-list) ----- */
 
-/* .rdl-well surface (bg/border/radius/overflow) comes from .well-surface; this
-   rule only keeps the well's spacing. */
-
-/* Only gap the well from a following footer — when the footer is hidden (empty
-   panel) the well is the last child and fills to the card bottom, matching the
-   Service Analytics .dash-well:not(:last-child) pattern so the two panels align. */
-.rdl-well:not(:last-child) {
-  margin-bottom: 1rem;
+.rdl-list {
+  display: flex;
+  flex-direction: column;
 }
 
-/* This well is padding-free so its rows can run edge to edge against the dividers. The chart panel
-   beside it insets its empty state by its own well padding, so the empty state carries the matching
-   inset here instead, and the two placeholders end up the same size. */
+/* The chart panel beside this one insets its empty state by its own padding, so the empty state
+   carries the matching inset here, and the two placeholders end up the same size. */
 .rdl-list > .empty-state {
   margin: 0.75rem;
 }
 
+/* The two figure columns' widths, set once so the second line's slots sit under the first line's
+   cells: the hit column is the 4rem bar, the bar's 0.5rem gap and the widest percent ("100.0% hit"
+   at 12px); the figure column fits the widest figure the formatters draw at 13px and the widest
+   size on disk at 12px ("1023.99 GB on disk"). */
 .rdl-row {
+  --rdl-hit-col: 8.25rem;
+  --rdl-figure-col: 6.75rem;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.85rem;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.25rem;
   min-height: 3.25rem;
-  padding: 0.6rem 1rem 0.6rem 0.85rem;
+  padding: 0.75rem;
 }
 
 /* No entry fade here on purpose. Moving a row to a new position is a remove and an insert as far
@@ -178,8 +188,10 @@
   transition: background-color 0.15s ease;
 }
 
+/* A quiet step from the well in every built-in theme, as the hovered rows of the other in-well
+   lists (.mgmt-row--interactive, .event-list-row). */
 .rdl-row-clickable:hover {
-  background-color: var(--theme-bg-hover);
+  background-color: var(--theme-bg-secondary-on-tertiary);
 }
 
 /* Matches .focus-ring--inset (inset ring + border-focus); kept local because the
@@ -193,32 +205,51 @@
   background-color: var(--theme-bg-secondary-on-tertiary);
 }
 
-/* Live rows carry a left accent keyline instead of a tinted card */
-.rdl-row-active {
-  box-shadow: inset 3px 0 0 var(--theme-success);
-}
-
-.rdl-row-main {
+/* One line: icon, name, then the hit and figure columns. Both columns hold one width on every row,
+   so their right edges line up down the list. */
+.rdl-row-line,
+.rdl-row-detail,
+.rdl-row-summary {
   display: flex;
-  align-items: center;
-  gap: 0.65rem;
-  flex: 1;
+  gap: 0.75rem;
   min-width: 0;
 }
 
-.rdl-row-info {
-  flex: 1;
-  min-width: 0;
+.rdl-row-line {
+  align-items: center;
+}
+
+/* When the left run wraps, the column facts stay on its first line instead of floating between
+   its lines. */
+.rdl-row-detail,
+.rdl-row-summary {
+  align-items: flex-start;
+}
+
+/* Every service icon draws in one 20x20 box, so every name starts on one left edge: a wide mark
+   such as Blizzard's wordmark scales down inside the box instead of widening it. The box keeps its
+   size when a long name fills the row; the name truncates instead. Full color, not the icon's
+   usual 80%: at 20px a dimmed mark drops under 3:1 against the card. */
+.rdl-row-line > svg {
+  flex-shrink: 0;
+  width: 1.25rem;
+  height: 1.25rem;
+  opacity: 1;
+}
+
+/* The hit tooltip's sentences wrap inside a phone card instead of running one line wider than it. */
+.rdl-hit-tooltip {
+  display: block;
+  max-width: 16rem;
 }
 
 .rdl-row-name {
   display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  font-size: var(--font-size-md);
-  font-weight: 600;
-  color: var(--theme-text-primary);
+  flex: 1 1 auto;
   min-width: 0;
+  font-size: var(--font-size-base);
+  font-weight: 500;
+  color: var(--theme-text-primary);
 }
 
 .rdl-name-text {
@@ -227,66 +258,250 @@
   text-overflow: ellipsis;
 }
 
-.rdl-row-meta {
+/* The hit bar's track keeps one length on every row, so the bars read as one scale down the list,
+   and its percent holds the width of the widest one ("100.0% hit"). */
+.rdl-row-hit {
+  display: flex;
+  flex: 0 0 auto;
+  align-self: stretch;
+  font-size: var(--font-size-sm);
+  color: var(--theme-text-secondary);
+}
+
+/* The hit tooltip's trigger fills the cell's height, so a tap anywhere in the cell is its own. */
+.rdl-hit-trigger {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
-  margin-top: 0.25rem;
-  font-size: var(--font-size-xs);
-  color: var(--theme-text-muted);
+}
+
+/* The bar draws above the trigger's 44px pointer overlay, so a tap on the bar lands on the bar. */
+.rdl-hit-trigger > * {
+  position: relative;
+}
+
+/* The shared track is the well's own fill, so in the well it takes the hairline color: the empty
+   part of the bar still shows where 100% ends. */
+.rdl-row-hit .hit-bar {
+  flex: 0 0 4rem;
+  background: var(--theme-border-secondary);
+}
+
+/* The percent is a secondary figure here, quieter than the name; the shared bar draws it in the
+   primary color, which the Downloads page keeps. The cell's width is the hit column's. */
+.rdl-row-hit .hit-bar + span {
+  min-width: calc(var(--rdl-hit-col) - 4.5rem);
+  text-align: right;
+  color: var(--theme-text-secondary);
+  font-variant-numeric: tabular-nums lining-nums;
+  white-space: nowrap;
+}
+
+.rdl-row-figure {
+  flex: 0 0 auto;
+  min-width: var(--rdl-figure-col);
+  text-align: right;
+  font-size: var(--font-size-base);
+  color: var(--theme-text-secondary);
+  font-variant-numeric: tabular-nums lining-nums;
+  white-space: nowrap;
+}
+
+/* The second line sits under the name (past the 20px icon and its gap): the badges, then the
+   counts as one group, on the left, wrapping only between those two groups; then the date or a
+   live download's client under the hit column and the size on disk or live window under the
+   figure. */
+.rdl-row-detail,
+.rdl-row-summary {
+  padding-left: 2rem;
+  font-size: var(--font-size-sm);
+  line-height: 1.25rem;
+  color: var(--theme-text-secondary);
+}
+
+/* The left run and its two groups wrap the same way: between pieces, never inside one. */
+.rdl-row-detail-who,
+.rdl-row-badges,
+.rdl-row-counts {
+  display: flex;
   flex-wrap: wrap;
-}
-
-.rdl-meta-sep {
-  color: var(--theme-border-secondary);
-}
-
-/* ----- Right readout per row ----- */
-
-.rdl-row-stats {
-  display: flex;
   align-items: center;
-  gap: 0.75rem;
-  flex-shrink: 0;
-}
-
-.rdl-row-figures {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 0.2rem;
+  gap: 0.25rem 0.75rem;
   min-width: 0;
 }
 
-.rdl-row-size {
-  font-size: var(--font-size-md);
-  font-weight: 600;
-  color: var(--theme-text-primary);
-  font-variant-numeric: tabular-nums lining-nums;
+.rdl-row-detail-who {
+  flex: 1 1 auto;
   white-space: nowrap;
 }
 
-.rdl-row-subline {
+.rdl-row-counts {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.rdl-row-detail-when {
   display: flex;
-  align-items: baseline;
-  gap: 0.3rem;
+  flex: 0 0 auto;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums lining-nums;
 }
 
-.rdl-row-sub {
-  font-size: var(--font-size-xs);
-  color: var(--theme-text-muted);
+/* As wide as the date it holds; its right edge still meets the percent's, because the slot beside
+   it holds the figure column's width. */
+.rdl-row-under-hit {
+  text-align: right;
+}
+
+.rdl-row-under-figure {
+  min-width: var(--rdl-figure-col);
+  text-align: right;
+}
+
+/* The hit percent's place on a narrow card, where the bar above drops it: the figure column of
+   the second line. */
+.rdl-row-hit-narrow {
+  display: none;
+  justify-content: flex-end;
   font-variant-numeric: tabular-nums lining-nums;
   white-space: nowrap;
 }
 
-.rdl-row-speed {
-  font-size: var(--font-size-md);
-  font-weight: 700;
-  color: var(--theme-success);
-  white-space: nowrap;
+/* Under 540 px the two column facts beside the badge and counts would leave that run under 150 px,
+   so the date and size on disk move to a third line of their own: the date on the left, the size
+   still under the figure, and when both do not fit, the size under the date. */
+@container (max-width: 539.98px) {
+  .rdl-row-detail,
+  .rdl-row-summary {
+    flex-wrap: wrap;
+    row-gap: 0.25rem;
+  }
+
+  /* Takes the room beside the narrow percent and wraps inside itself, so a long run never pushes
+     the percent off its line. */
+  .rdl-row-detail-who {
+    flex: 1 1 0;
+  }
+
+  .rdl-row-detail-when {
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    row-gap: 0.25rem;
+  }
+
+  .rdl-row-under-hit {
+    min-width: 0;
+    text-align: left;
+  }
+
+  .rdl-row-under-figure {
+    margin-left: auto;
+  }
 }
 
-/* Pulsing live indicator on active rows */
+/* On a narrow card the first line keeps a short bar without its percent, and the gaps tighten, so
+   the name keeps room to read. The percent takes the second line's figure column. */
+@container (max-width: 419.98px) {
+  /* Fits the widest figure the formatters draw at 13px ("1023.9 Mb/s"). */
+  /* The side padding drops to the compact gap (still the inner gap, and 8 px beside the scroll
+     rail), which lets a date and its size on disk share the last line on a phone. */
+  .rdl-row {
+    --rdl-figure-col: 4.75rem;
+    padding-left: var(--control-gap-compact);
+    padding-right: var(--control-gap-compact);
+  }
+
+  .rdl-row-line,
+  .rdl-row-detail,
+  .rdl-row-summary {
+    gap: var(--control-gap-compact);
+  }
+
+  .rdl-row-hit .hit-bar {
+    flex-basis: 2.5rem;
+  }
+
+  .rdl-row-hit .hit-bar + span {
+    display: none;
+  }
+
+  .rdl-row-detail,
+  .rdl-row-summary {
+    padding-left: calc(1.25rem + var(--control-gap-compact));
+  }
+
+  .rdl-row-detail-who,
+  .rdl-row-badges,
+  .rdl-row-counts {
+    column-gap: var(--control-gap-compact);
+  }
+
+  /* Its right edge is the row's, as the figure's is. As wide as its own text beside a badge run
+     (an Active row's badge, request count and bytes then share one line); in a line plan below it
+     holds the widest percent's width, so the counts beside it keep one width row to row. */
+  .rdl-row-hit-narrow {
+    display: flex;
+    align-self: flex-start;
+  }
+
+  /* A fixed line for each fact, so every row of one kind keeps one shape. A recorded row: the
+     badges alone, then the counts with the percent under the size, then the date with the size on
+     disk. A live row: the badges with the percent, then its client with the last window. The
+     wrappers step aside so their pieces take their own places. */
+  .rdl-lines-dated,
+  .rdl-lines-window {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: var(--control-gap-compact);
+    row-gap: 0.25rem;
+  }
+
+  .rdl-lines-dated {
+    grid-template-areas:
+      'badges badges'
+      'counts hit'
+      'when when';
+  }
+
+  /* A third track, so the window under the speed does not widen the percent's track and squeeze
+     the badges above the client. */
+  .rdl-lines-window {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      'badges badges hit'
+      'counts when when';
+  }
+
+  .rdl-lines-dated .rdl-row-detail-who,
+  .rdl-lines-window .rdl-row-detail-who {
+    display: contents;
+  }
+
+  .rdl-lines-dated .rdl-row-badges,
+  .rdl-lines-window .rdl-row-badges {
+    grid-area: badges;
+  }
+
+  .rdl-lines-dated .rdl-row-counts,
+  .rdl-lines-window .rdl-row-counts {
+    grid-area: counts;
+  }
+
+  .rdl-lines-dated .rdl-row-hit-narrow,
+  .rdl-lines-window .rdl-row-hit-narrow {
+    grid-area: hit;
+    min-width: calc(var(--rdl-hit-col) - 4.5rem);
+  }
+
+  .rdl-lines-dated .rdl-row-detail-when,
+  .rdl-lines-window .rdl-row-detail-when {
+    grid-area: when;
+    column-gap: var(--control-gap-compact);
+  }
+}
+
+/* The round placeholder where the service icon sits while the Active list loads */
 .rdl-active-indicator {
   position: relative;
   width: 22px;
@@ -297,55 +512,8 @@
   flex-shrink: 0;
 }
 
-.rdl-pulse-ring {
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  border: 2px solid var(--theme-success);
-  animation: rdl-pulse-expand 1.5s ease-out infinite;
-}
-
-@keyframes rdl-pulse-expand {
-  0% {
-    transform: scale(0.7);
-    opacity: 1;
-  }
-  100% {
-    transform: scale(1.3);
-    opacity: 0;
-  }
-}
-
-.rdl-pulse-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--theme-success);
-  box-shadow: 0 0 8px var(--theme-success);
-}
-
-/* ----- In-progress preview rows (live traffic without a recorded row yet) -----
-   Reuse the active pulse row layout; the badge and the window-bytes figure are
-   what distinguish a preview from a recorded row. Fixed line-height figures so
-   per-tick speed updates cannot shift the layout. */
-
-.rdl-window-bytes {
-  font-size: var(--font-size-xs);
-  color: var(--theme-text-muted);
-  white-space: nowrap;
-}
-
-/* ----- Hit-rate readout bands: quiet colored text, not a pill per row ----- */
-
-.rdl-hit {
-  font-size: var(--font-size-xs);
-  font-weight: 600;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-/* Cache hit rate bands, shared by every view that colors a percentage: this list, the clients
-   table, the top clients table and the retro row. One rate is one color wherever it appears, so
+/* Cache hit rate bands, shared by every view that colors a percentage: the clients table, the top
+   clients table and the retro row. One rate is one color wherever it appears, so
    a number can be compared across two screens without re-reading its scale. Green degrades
    through amber and orange to red; kept as tinted text, never a per-row pill, so lists stay
    calm. Paired with `efficiencyTier` in `utils/efficiencyTier.ts`.
@@ -367,29 +535,4 @@
 
 .hit-tier-critical.hit-tier-critical {
   color: var(--theme-error-text);
-}
-
-/* Narrow containers: the stats no longer fit beside the name without crushing
-   it, so wrap them onto their own full-width row under the text column. */
-@container (max-width: 419px) {
-  .rdl-row {
-    flex-wrap: wrap;
-    row-gap: 0.5rem;
-  }
-
-  .rdl-row-stats {
-    width: 100%;
-    justify-content: space-between;
-  }
-
-  .rdl-row-figures {
-    align-items: flex-start;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rdl-live-dot,
-  .rdl-pulse-ring {
-    animation: none;
-  }
 }

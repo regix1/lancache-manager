@@ -12,7 +12,7 @@ namespace LancacheManager.Tests;
 /// the cookie signs it in as that session, and the move happens on a later request once the write
 /// goes through again.
 /// </summary>
-// The shared session is process-wide (SessionService.cs:45).
+// The shared session is process-wide (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class AccountSessionBackfillWriteRefusedTests
 {

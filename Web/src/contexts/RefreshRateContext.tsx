@@ -13,6 +13,7 @@ import type {
   DefaultGuestRefreshRateChangedEvent,
   GuestRefreshRateLockChangedEvent,
   SystemRefreshRateChangedEvent,
+  UserPreferencesUpdatedEvent,
   ShowToastEvent
 } from '@contexts/SignalRContext/types';
 import { RefreshRateContext } from './RefreshRateContext.types';
@@ -50,9 +51,43 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
   const pickRef = useRef(0);
   const revertedPickRef = useRef(0);
   // The pick whose save last wrote savedRateRef, so an older pick that answers later cannot replace a
-  // newer saved pick; and how many of this window's saves are still on the wire.
+  // newer saved pick; and this window's saves still on the wire, each with the id the server copies
+  // into the push it sends for that save.
   const savedPickRef = useRef(0);
-  const savesInFlightRef = useRef(0);
+  const savingPicksRef = useRef<{ pick: number; rate: RefreshRate; saveId: string }[]>([]);
+  const sentPicksRef = useRef<{ pick: number; rate: RefreshRate; saveId: string }[]>([]);
+  // One key per window, so a push names this window's own save and never another window's.
+  const [windowKey] = useState(() => Math.random().toString(36).slice(2));
+  // The save id of the UserPreferencesUpdated push that brought this session's row, read beside that
+  // row by the session effect below; a re-read row carries no save id, so reload clears it first.
+  const rowSaveIdRef = useRef<string | null>(null);
+  // Set when another writer announces a rate other than the saved one after the newest pick went out.
+  // That rate was written after the pick, so the pick's answer does not replace it, and the window
+  // draws it once the last save answers. This window's own push for a pick still on the wire clears
+  // it: the server sent everything that landed before that push ahead of the pick.
+  const rateArrivedDuringSaveRef = useRef(false);
+  // Returns true for this window's own pick that is older than the pick it saved since, whose rate is
+  // not what the server holds.
+  const keepServerRate = useCallback((rate: RefreshRate, saveId: string | null): boolean => {
+    const ownPick =
+      saveId !== null
+        ? sentPicksRef.current.find((saving) => saving.saveId === saveId && saving.rate === rate)
+        : undefined;
+    if (ownPick) {
+      // Each pick's push comes once, so its entry goes with it; until then a late push of an older
+      // pick still reads as this window's own, also after a newer pick went out.
+      sentPicksRef.current = sentPicksRef.current.filter((sent) => sent !== ownPick);
+      rateArrivedDuringSaveRef.current = false;
+      if (ownPick.pick > savedPickRef.current) savedRateRef.current = rate;
+      return ownPick.pick < savedPickRef.current;
+    }
+    const newestSaving = savingPicksRef.current[savingPicksRef.current.length - 1];
+    if (newestSaving && (rate !== savedRateRef.current || rate !== newestSaving.rate)) {
+      rateArrivedDuringSaveRef.current = true;
+    }
+    savedRateRef.current = rate;
+    return false;
+  }, []);
 
   const { on, off, isConnected } = useSignalR();
   const { authMode, sessionId, sessionType } = useAuth();
@@ -61,6 +96,13 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
     error: preferencesError,
     resyncPreferences
   } = useSessionPreferences();
+  // The row this window holds, and the row it held when its own pick last saved. That row is older
+  // than the pick, so until a newer row arrives (the pick's own push, or an admin's change) the
+  // session effect does not redraw from it.
+  const heldRowRef = useRef(currentPreferences);
+  heldRowRef.current = currentPreferences;
+  const lastRowRef = useRef<typeof currentPreferences>(null);
+  const rowBeforeSaveRef = useRef<typeof currentPreferences>(null);
   // A guest and a user-role account follow their own session's row, so a failed read of it is theirs.
   const ownRateSession =
     authMode === 'guest' || (authMode === 'authenticated' && sessionType === 'user');
@@ -71,6 +113,9 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
   // generation it took still matches, so an answer superseded while in flight (by a newer read,
   // a broadcast or a pick) loses instead of winning.
   const generationRef = useRef(0);
+  // Counts install-wide rate pushes. A read of that rate that was out when one landed may have been
+  // answered before the push's write, so it leaves the rate alone.
+  const systemPushesRef = useRef(0);
   useEffect(() => {
     authModeRef.current = authMode;
     generationRef.current += 1;
@@ -128,6 +173,7 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
     if (authMode !== 'guest' && !userRole) return;
 
     if (!currentPreferences) {
+      lastRowRef.current = null;
       // Not read yet. The window stays locked meanwhile, so its selector never offers a change the
       // server would refuse, also in the frame after a Retry that read the row. A failed read is drawn
       // as the selector's failure with a Retry instead.
@@ -136,19 +182,35 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
       return;
     }
 
+    const isNewRow = currentPreferences !== lastRowRef.current;
+    lastRowRef.current = currentPreferences;
     const perSessionRate = currentPreferences.refreshRate;
     const perSessionLocked = currentPreferences.refreshRateLocked;
     const fallbackRate = userRole ? systemRate : defaultGuestRate;
     // The row this window's own earlier pick announced is older than a pick still saving, so while a
     // save is on the wire the row only moves the rate a failure goes back to.
-    const redraw = savesInFlightRef.current === 0;
+    const redraw = savingPicksRef.current.length === 0;
 
-    if (perSessionRate && perSessionRate in REFRESH_RATES) {
-      savedRateRef.current = perSessionRate as RefreshRate;
-      if (redraw) setRefreshRateState(perSessionRate as RefreshRate);
-    } else if (fallbackRate && fallbackRate in REFRESH_RATES) {
-      savedRateRef.current = fallbackRate as RefreshRate;
-      if (redraw) setRefreshRateState(fallbackRate as RefreshRate);
+    // A row older than this window's saved pick still sets the lock below, never the rate.
+    if (currentPreferences !== rowBeforeSaveRef.current) {
+      rowBeforeSaveRef.current = null;
+      if (perSessionRate && perSessionRate in REFRESH_RATES) {
+        let olderOwnPick = false;
+        if (isNewRow) {
+          const saveId = rowSaveIdRef.current;
+          rowSaveIdRef.current = null;
+          olderOwnPick = keepServerRate(perSessionRate as RefreshRate, saveId);
+        }
+        // The late push of an older own pick is a row from before the saved pick.
+        if (olderOwnPick) rowBeforeSaveRef.current = currentPreferences;
+        else if (redraw) setRefreshRateState(perSessionRate as RefreshRate);
+      } else if (fallbackRate && fallbackRate in REFRESH_RATES) {
+        // A pick that saves becomes the session's own rate, which wins over any fallback, so a
+        // fallback that moves during a save never outranks that pick; it is only what a failed pick
+        // goes back to.
+        savedRateRef.current = fallbackRate as RefreshRate;
+        if (redraw) setRefreshRateState(fallbackRate as RefreshRate);
+      }
     }
 
     // Per-session override takes precedence: false means unlocked, true means locked
@@ -166,13 +228,15 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
     preferencesError,
     defaultGuestRate,
     globalLocked,
-    systemRate
+    systemRate,
+    keepServerRate
   ]);
 
   // An admin follows the install-wide rate, and never inherits guest lock/default behavior. A user-role
   // account reads it too, as the rate it follows while its session has none of its own.
   const fetchSystemRate = useCallback(async () => {
     const requestGeneration = ++generationRef.current;
+    const pushesAtRequest = systemPushesRef.current;
     try {
       const response = await fetch('/api/system/refresh-rate', {
         credentials: 'include'
@@ -180,12 +244,20 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
       await assertOk(response);
       const body = await response.json();
       if (generationRef.current === requestGeneration) {
-        if (body.refreshRate && body.refreshRate in REFRESH_RATES) {
+        if (
+          systemPushesRef.current === pushesAtRequest &&
+          body.refreshRate &&
+          body.refreshRate in REFRESH_RATES
+        ) {
           setSystemRate(body.refreshRate as RefreshRate);
-          // A user-role account's rate is settled by the session effect above.
+          // A user-role account's rate is settled by the session effect above. A read can answer from
+          // before this window's save was written, so while a save is out it only moves the rate a
+          // failure goes back to; the save's answer and its push settle what is drawn.
           if (sessionTypeRef.current !== 'user') {
             savedRateRef.current = body.refreshRate as RefreshRate;
-            setRefreshRateState(body.refreshRate as RefreshRate);
+            if (savingPicksRef.current.length === 0) {
+              setRefreshRateState(body.refreshRate as RefreshRate);
+            }
           }
         }
         setError(null);
@@ -223,9 +295,11 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
         authModeRef.current === 'guest' ||
         (authModeRef.current === 'authenticated' && sessionTypeRef.current === 'user');
       if (!ownRate || data.sessionId !== sessionIdRef.current) return;
+      // An admin's change: the row the preferences provider writes from it names no save of this window.
+      rowSaveIdRef.current = null;
       if (data.refreshRate && data.refreshRate in REFRESH_RATES) {
         generationRef.current += 1;
-        savedRateRef.current = data.refreshRate as RefreshRate;
+        keepServerRate(data.refreshRate as RefreshRate, null);
         setRefreshRateState(data.refreshRate as RefreshRate);
         return;
       }
@@ -233,21 +307,33 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
       const fallbackRate = sessionTypeRef.current === 'user' ? systemRate : defaultGuestRate;
       if (fallbackRate && fallbackRate in REFRESH_RATES) {
         generationRef.current += 1;
-        savedRateRef.current = fallbackRate as RefreshRate;
+        keepServerRate(fallbackRate as RefreshRate, null);
         setRefreshRateState(fallbackRate as RefreshRate);
       }
+    };
+
+    // The row this push carries reaches the session effect through the preferences provider, which
+    // keeps no save id, so the id is held here beside it.
+    const handleUserPreferencesUpdated = (event: UserPreferencesUpdatedEvent) => {
+      if (event.sessionId !== sessionIdRef.current) return;
+      rowSaveIdRef.current = event.saveId ?? null;
     };
 
     // An admin changed the install-wide rate, which an admin window follows and a user-role account
     // follows while its session has no rate of its own. The generation is left alone: an admin's first
     // read sets isLoaded only while its generation still matches.
     const handleSystemRefreshRateChanged = (event: SystemRefreshRateChangedEvent) => {
+      systemPushesRef.current += 1;
+      if (authModeRef.current !== 'authenticated' || sessionTypeRef.current === 'user') {
+        setSystemRate(event.refreshRate as RefreshRate);
+        return;
+      }
+      // The rate a failed own save goes back to. While this window's own save is on the wire, the
+      // last save's answer draws it. An older own pick's late push is not the install-wide rate.
+      if (keepServerRate(event.refreshRate as RefreshRate, event.saveId)) return;
       setSystemRate(event.refreshRate as RefreshRate);
-      if (authModeRef.current !== 'authenticated' || sessionTypeRef.current === 'user') return;
-      // The rate a failed own save goes back to. While this window's own save is on the wire, that
-      // save's answer settles what is drawn.
-      savedRateRef.current = event.refreshRate as RefreshRate;
-      if (savesInFlightRef.current === 0) setRefreshRateState(event.refreshRate as RefreshRate);
+      if (savingPicksRef.current.length === 0)
+        setRefreshRateState(event.refreshRate as RefreshRate);
     };
 
     // Handle default guest rate change (affects guests using default)
@@ -275,21 +361,20 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
       }
     };
 
-    // UserPreferencesUpdated is now handled by SessionPreferencesContext
-    // The main effect will react to currentPreferences changes automatically
-
     on('GuestRefreshRateUpdated', handleGuestRefreshRateUpdated);
+    on('UserPreferencesUpdated', handleUserPreferencesUpdated);
     on('DefaultGuestRefreshRateChanged', handleDefaultGuestRefreshRateChanged);
     on('GuestRefreshRateLockChanged', handleGuestRefreshRateLockChanged);
     on('SystemRefreshRateChanged', handleSystemRefreshRateChanged);
 
     return () => {
       off('GuestRefreshRateUpdated', handleGuestRefreshRateUpdated);
+      off('UserPreferencesUpdated', handleUserPreferencesUpdated);
       off('DefaultGuestRefreshRateChanged', handleDefaultGuestRefreshRateChanged);
       off('GuestRefreshRateLockChanged', handleGuestRefreshRateLockChanged);
       off('SystemRefreshRateChanged', handleSystemRefreshRateChanged);
     };
-  }, [on, off, systemRate, defaultGuestRate]);
+  }, [on, off, systemRate, defaultGuestRate, keepServerRate]);
 
   // An unlock broadcast while the socket was down is gone for good, and it leaves the control
   // disabled with nothing on screen to say so. One callback: the fetches never both apply. The
@@ -301,7 +386,10 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
     } else if (authModeRef.current === 'authenticated') {
       void fetchSystemRate();
     }
-    if (ownRateSession) void resyncPreferences();
+    if (ownRateSession) {
+      rowSaveIdRef.current = null;
+      void resyncPreferences();
+    }
   };
   useReconnectRefetch(isConnected, reload);
 
@@ -316,15 +404,22 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
       // Optimistically update state
       generationRef.current += 1;
       const pick = ++pickRef.current;
-      savesInFlightRef.current += 1;
+      const saveId = `${windowKey}-${pick}`;
+      const entry = { pick, rate, saveId };
+      savingPicksRef.current.push(entry);
+      sentPicksRef.current.push(entry);
+      // Whatever another writer announced before this pick went out was written before it.
+      rateArrivedDuringSaveRef.current = false;
       setRefreshRateState(rate);
 
       // Save to API - a guest or a user-role account saves its own session's rate, an admin the
-      // install-wide rate
+      // install-wide rate. The server copies the save id into the push it sends for this save.
       const ownRate = authMode === 'guest' || sessionTypeRef.current === 'user';
       try {
-        const endpoint = ownRate ? '/api/user-preferences/refreshRate' : '/api/system/refresh-rate';
-        const body = ownRate ? rate : { refreshRate: rate };
+        const endpoint = ownRate
+          ? `/api/user-preferences/refreshRate?saveId=${encodeURIComponent(saveId)}`
+          : '/api/system/refresh-rate';
+        const body = ownRate ? rate : { refreshRate: rate, saveId };
 
         const response = await fetch(
           endpoint,
@@ -335,9 +430,12 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
         // An older pick that answers after a newer one saved is not what the server holds.
         if (pick > savedPickRef.current) {
           savedPickRef.current = pick;
-          savedRateRef.current = rate;
-          // An admin's saved pick is the install-wide rate the Users page draws as a default.
-          if (!ownRate) setSystemRate(rate);
+          if (!rateArrivedDuringSaveRef.current) {
+            savedRateRef.current = rate;
+            // An admin's saved pick is the install-wide rate the Users page draws as a default.
+            if (!ownRate) setSystemRate(rate);
+            else rowBeforeSaveRef.current = heldRowRef.current;
+          }
           // A newer pick that failed already put the older saved rate back; this one is now saved.
           if (revertedPickRef.current === pickRef.current) setRefreshRateState(rate);
         }
@@ -355,10 +453,14 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
         console.error('Failed to save refresh rate:', error);
         notifyRefreshRateSaveFailed(error);
       } finally {
-        savesInFlightRef.current -= 1;
+        savingPicksRef.current = savingPicksRef.current.filter((saving) => saving.pick !== pick);
+        if (savingPicksRef.current.length === 0 && rateArrivedDuringSaveRef.current) {
+          rateArrivedDuringSaveRef.current = false;
+          setRefreshRateState(savedRateRef.current);
+        }
       }
     },
-    [isControlledByAdmin, authMode]
+    [isControlledByAdmin, authMode, windowKey]
   );
 
   const getRefreshInterval = useCallback(() => {

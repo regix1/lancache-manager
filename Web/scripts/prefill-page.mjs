@@ -8,7 +8,7 @@ import { compileTree, moduleUrl } from './transpile-module.mjs';
  * test drops, restores and closes), or a test's own `{ build: () => hub }`. The session store is
  * backed by a map. The Activity Log stands in for `PrefillContext`: `addLog` appends a line and
  * saves the log under `prefill_activity_log`, and `clearAllPrefillStorage` removes the stored keys
- * and empties the log (`PrefillContext.tsx:148-155`).
+ * and empties the log (`clearAllPrefillStorage` in `PrefillContext.tsx`).
  */
 
 const PREFILL_HOOK = '../src/components/features/prefill/hooks/usePrefillSignalR.ts';
@@ -87,7 +87,7 @@ export const hubServer = ({ listed = [], subscribe = () => Promise.resolve() } =
         if (method === 'OpenSessionAsync')
           return Promise.resolve({ session: server.created, stageKey: null, context: null });
         // A subscribe that works sends the caller `SessionSubscribed` with the session before it
-        // answers (`PrefillDaemonHubBase.cs:215`).
+        // answers (`PrefillDaemonHubBase.SubscribeToSessionAsync`).
         if (method === 'SubscribeToSessionAsync') {
           server.subscribed.push(values[0]);
           return subscribe(server.subscribed.length).then(() =>

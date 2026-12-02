@@ -64,13 +64,6 @@ public interface IDaemonClient : IDisposable
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Request a non-interactive auto-login (ECDH) challenge from the daemon.
-    /// </summary>
-    Task<CredentialChallenge?> GetAutoLoginChallengeAsync(
-        string sessionId,
-        CancellationToken cancellationToken = default);
-
-    /// <summary>
     /// Perform a non-interactive auto-login by encrypting a {username, refreshToken}
     /// payload and sending it to the daemon. Returns true on success.
     /// </summary>
@@ -242,11 +235,6 @@ public interface IDaemonClient : IDisposable
     /// Clear the temporary cache.
     /// </summary>
     Task<ClearCacheResult> ClearCacheAsync(CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Get cache info.
-    /// </summary>
-    Task<ClearCacheResult> GetCacheInfoAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Get selected apps status with download sizes. The cached apps and depots are the lists a run gets, so the

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -164,14 +165,9 @@ public class UserPreferencesService
                     existingPreferences.UseUtcTimezone = preferencesDto.UseUtcTimezone;
                     existingPreferences.Use24HourFormat = preferencesDto.Use24HourFormat;
                     existingPreferences.ShowDatasourceLabels = preferencesDto.ShowDatasourceLabels;
-                    // A guest's rate stays as stored while it is locked, decided on this tracked row so a lock
-                    // the administrator just saved is the one that counts.
-                    if (!preserveAdminFields || !(existingPreferences.RefreshRateLocked ?? guestRefreshRateLocked))
-                    {
-                        existingPreferences.RefreshRate = RefreshRateExtensions.TryParseWire(preferencesDto.RefreshRate);
-                    }
                     if (!preserveAdminFields)
                     {
+                        existingPreferences.RefreshRate = RefreshRateExtensions.TryParseWire(preferencesDto.RefreshRate);
                         existingPreferences.RefreshRateLocked = preferencesDto.RefreshRateLocked;
                         existingPreferences.AllowedTimeFormats = SerializeAllowedTimeFormats(preferencesDto.AllowedTimeFormats);
                         existingPreferences.SteamMaxThreadCount = preferencesDto.SteamMaxThreadCount;
@@ -217,6 +213,11 @@ public class UserPreferencesService
                 }
 
                 await context.SaveChangesAsync();
+                if (existingPreferences != null && preserveAdminFields)
+                {
+                    await WriteUnlockedRefreshRateAsync(
+                        context, sessionId, RefreshRateExtensions.TryParseWire(preferencesDto.RefreshRate), guestRefreshRateLocked);
+                }
                 _logger.LogInformation("Saved preferences for session: {SessionId}", sessionId);
                 return await ReadStoredPreferencesAsync(context, sessionId);
             }
@@ -301,10 +302,18 @@ public class UserPreferencesService
 
     /// <summary>
     /// Update a specific preference field and return the updated full preferences
-    /// This prevents race conditions by reading from the same transaction
+    /// This prevents race conditions by reading from the same transaction. With
+    /// <paramref name="preserveAdminFields"/> (a caller that is not an admin) the rate stays while it is locked, as
+    /// <see cref="SavePreferencesAsync"/> decides it.
     /// </summary>
-    public Task<UserPreferencesDto?> UpdatePreferenceAsync(Guid sessionId, PreferenceKey preferenceKey, JsonElement value)
-        => ApplyPreferenceWritesAsync(sessionId, new[] { new PreferenceWrite(preferenceKey, value) });
+    public Task<UserPreferencesDto?> UpdatePreferenceAsync(
+        Guid sessionId,
+        PreferenceKey preferenceKey,
+        JsonElement value,
+        bool preserveAdminFields = false,
+        bool guestRefreshRateLocked = false)
+        => ApplyPreferenceWritesAsync(
+            sessionId, new[] { new PreferenceWrite(preferenceKey, value) }, preserveAdminFields, guestRefreshRateLocked);
 
     /// <summary>
     /// Writes the three clock columns together and returns the updated full preferences. Between them they
@@ -331,7 +340,14 @@ public class UserPreferencesService
     /// attempts lost the row race. The controller turns null into a 500, so this failure does
     /// reach the reader.
     /// </returns>
-    private async Task<UserPreferencesDto?> ApplyPreferenceWritesAsync(Guid sessionId, IReadOnlyList<PreferenceWrite> writes)
+    /// <exception cref="ForbiddenException">
+    /// A rate write of a caller that is not an admin found the rate locked when it landed.
+    /// </exception>
+    private async Task<UserPreferencesDto?> ApplyPreferenceWritesAsync(
+        Guid sessionId,
+        IReadOnlyList<PreferenceWrite> writes,
+        bool preserveAdminFields = false,
+        bool guestRefreshRateLocked = false)
     {
         // A session carries no preferences row until its first write, and several keys can go out at once.
         // Each one finds no row, each one inserts, and the unique index on SessionId lets exactly one of
@@ -368,9 +384,14 @@ public class UserPreferencesService
                     insertedNewRow = true;
                 }
 
+                JsonElement? lockableRate = null;
                 foreach (var write in writes)
                 {
-                    if (!ApplyPreference(preferences, write.Key, write.Value))
+                    if (preserveAdminFields && write.Key == PreferenceKey.RefreshRate)
+                    {
+                        lockableRate = write.Value;
+                    }
+                    else if (!ApplyPreference(preferences, write.Key, write.Value))
                     {
                         return null;
                     }
@@ -378,6 +399,14 @@ public class UserPreferencesService
 
                 preferences.UpdatedAtUtc = DateTime.UtcNow;
                 await context.SaveChangesAsync();
+                // The row exists after the save above, so a rate write that changes nothing lost to a lock the
+                // administrator committed after the caller's lock check.
+                if (lockableRate is JsonElement rate
+                    && await WriteUnlockedRefreshRateAsync(
+                        context, sessionId, RefreshRateExtensions.TryParseWire(GetValueAsString(rate)), guestRefreshRateLocked) == 0)
+                {
+                    throw new ForbiddenException("Refresh rate changes are locked by the administrator");
+                }
 
                 return await ReadStoredPreferencesAsync(context, sessionId);
             }
@@ -389,7 +418,7 @@ public class UserPreferencesService
                     sessionId,
                     DescribeKeys(writes));
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not ForbiddenException)
             {
                 _logger.LogError(ex, "Error updating preference {Keys} for session: {SessionId}", DescribeKeys(writes), sessionId);
                 return null;
@@ -705,6 +734,18 @@ public class UserPreferencesService
 
         return stored != null ? ToDto(stored) : null;
     }
+
+    /// <summary>
+    /// Writes the rate of a caller that is not an admin in one conditional update, decided by the row as it is when
+    /// the update lands: a lock an administrator commits after this caller read the row still keeps the
+    /// administrator's rate. The unset lock means <paramref name="guestRefreshRateLocked"/>, as
+    /// <see cref="IsRefreshRateLocked"/> reads it.
+    /// </summary>
+    private static Task<int> WriteUnlockedRefreshRateAsync(
+        AppDbContext context, Guid sessionId, RefreshRate? rate, bool guestRefreshRateLocked)
+        => context.UserPreferences
+            .Where(p => p.SessionId == sessionId && !(p.RefreshRateLocked ?? guestRefreshRateLocked))
+            .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.RefreshRate, rate));
 
     /// <summary>
     /// Maps a UserPreferences entity to a UserPreferencesDto

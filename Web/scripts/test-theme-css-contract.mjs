@@ -111,7 +111,7 @@ test('neutral buttons rest on a fill that stands off the light surfaces', async 
   const hoverKey = neutralFillKey(
     css,
     tokenKeys,
-    '.btn-field-surface:not(.is-open):not(:disabled):hover'
+    ".btn-field-surface:not(.is-open):not(:disabled):not([aria-disabled='true']):hover"
   );
 
   const themes = (

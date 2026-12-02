@@ -75,6 +75,45 @@ public sealed class BattleNetMappingLifecycleTests
                     or SignalREvents.BattleNetMappingComplete));
     }
 
+    /// <summary>
+    /// A cache-domains setup can name the Blizzard service `battlenet`; its unnamed downloads are
+    /// named the same way as a `blizzard` service's.
+    /// </summary>
+    [Fact]
+    public async Task ResolveDownloads_NamesADownloadOfABattlenetNamedServiceAsync()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"battle-net-named-service-{Guid.NewGuid():N}")
+            .Options;
+        await using (var seed = new AppDbContext(options))
+        {
+            seed.Downloads.Add(new Download
+            {
+                Service = "battlenet",
+                ClientIp = "127.0.0.1",
+                LastUrl = "/tpr/wow/data/aa/bb/hash",
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var notifications = new RecordingNotifications();
+        var service = new BattleNetMappingService(
+            new TestDbContextFactory(options),
+            notifications,
+            new UnifiedOperationTracker(
+                new ProcessManager(NullLogger<ProcessManager>.Instance),
+                NullLogger<UnifiedOperationTracker>.Instance),
+            NullLogger<BattleNetMappingService>.Instance);
+
+        var resolved = await service.ResolveDownloadsAsync(
+            new RunNotice(NotificationMode.Hidden, RunTrigger.Scheduled));
+
+        Assert.Equal(1, resolved);
+        await notifications.Terminal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await using var check = new AppDbContext(options);
+        Assert.Equal("World of Warcraft", (await check.Downloads.SingleAsync()).GameName);
+    }
+
     [Fact]
     public async Task ResolveDownloads_UnmatchedCandidatesCreateNoOperationAsync()
     {

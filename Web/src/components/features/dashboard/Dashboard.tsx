@@ -33,8 +33,8 @@ import { useTimeFilter } from '@contexts/useTimeFilter';
 import { useEvents } from '@contexts/useEvents';
 import { useSpeed } from '@contexts/SpeedContext/useSpeed';
 import { useMockMode } from '@contexts/useMockMode';
-import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useConnectionLost } from '@hooks/useConnectionLost';
+import { useEvictionMode } from '@hooks/useEvictionMode';
 import { useDraggableCards } from '@hooks/useDraggableCards';
 import { useExitPresence, DROPDOWN_EXIT_MS } from '@hooks/useExitPresence';
 import { formatBytes, formatCount, formatPercent } from '@utils/formatters';
@@ -44,13 +44,9 @@ import { APP_EVENTS, STORAGE_KEYS } from '@utils/constants';
 import { requestScanJump, type ScanJumpTarget } from '@utils/scanJump';
 import { type StatCardData } from '../../../types';
 import { storage } from '@utils/storage';
-import ApiService from '@services/api.service';
-import {
-  EVICTION_SETTINGS_CHANGED_EVENT,
-  type EvictionSettingsChangedDetail
-} from '@/components/features/management/sections/managementStorageKeys';
 import StatCard from '@components/common/StatCard';
 import { Button } from '@components/ui/Button';
+import { CustomScrollbar } from '@components/ui/CustomScrollbar';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
 import { Tooltip } from '@components/ui/Tooltip';
 import { SegmentedControl } from '@components/ui/SegmentedControl';
@@ -218,7 +214,6 @@ const Dashboard: React.FC = () => {
   const { selectedEvent: _selectedEvent } = useEvents();
   const { speedSnapshot, activeDownloadCount } = useSpeed();
   const { mockMode } = useMockMode();
-  const { isConnected, on, off } = useSignalR();
   // While the connection banner is up it is the one message, so a card still marked failed (a range
   // the outage never let load) shows a blank subtitle, the way the widgets stay blank. A batch whose
   // every section failed (the request itself failed) gets one box at the top of the page instead,
@@ -227,45 +222,11 @@ const Dashboard: React.FC = () => {
   const failedToLoadSubtitle = connectionLost || batchFailed ? undefined : t('common.failedToLoad');
 
   // Eviction mode - determines whether evicted games are included in "Games on Disk". Null until a
-  // read answers, so a failed read shows no "evicted included" badge.
-  const [evictedDataMode, setEvictedDataMode] = useState<string | null>(null);
-  // Re-read after a reconnect, so a read that failed during an outage does not leave the badge
-  // missing.
-  useEffect(() => {
-    // Mock mode has no stored setting behind it. The mode read before the toggle was switched on
-    // is a real server's, so it goes back to 'show' rather than narrowing the generated games list.
-    if (mockMode) {
-      setEvictedDataMode('show');
-      return;
-    }
-
-    const controller = new AbortController();
-    ApiService.getEvictionSettings(controller.signal)
-      .then((response: { evictedDataMode: string }) => {
-        setEvictedDataMode(response.evictedDataMode);
-      })
-      .catch(() => {
-        /* ignore abort / network errors */
-      });
-    return () => controller.abort();
-  }, [mockMode, isConnected]);
-
-  // Listen for eviction-settings saves, this tab's and every other browser's, so the dashboard
-  // reflects the new mode without waiting for a remount.
-  useEffect(() => {
-    const applyMode = (detail: EvictionSettingsChangedDetail): void => {
-      setEvictedDataMode(detail.evictedDataMode);
-    };
-    const handler = (event: Event): void => {
-      applyMode((event as CustomEvent<EvictionSettingsChangedDetail>).detail);
-    };
-    window.addEventListener(EVICTION_SETTINGS_CHANGED_EVENT, handler);
-    on('EvictionSettingsChanged', applyMode);
-    return () => {
-      window.removeEventListener(EVICTION_SETTINGS_CHANGED_EVENT, handler);
-      off('EvictionSettingsChanged', applyMode);
-    };
-  }, [on, off]);
+  // read, a save here or another browser's save answers, so a failed read shows no "evicted
+  // included" badge. Mock mode has no stored setting behind it, so it goes back to 'show' rather
+  // than narrowing the generated games list by a real server's mode.
+  const { mode: evictionMode } = useEvictionMode();
+  const evictedDataMode = mockMode ? 'show' : evictionMode;
 
   // Derive evicted count directly from gameDetectionData (is_evicted === true OR partial eviction via evicted_downloads_count > 0)
   const evictedGamesCount = useMemo(
@@ -883,7 +844,7 @@ const Dashboard: React.FC = () => {
   );
 
   return (
-    <div className={`space-y-4 animate-fadeIn ${isEditMode ? 'edit-mode-active' : ''}`}>
+    <div className={`space-y-4 ${isEditMode ? 'edit-mode-active' : ''}`}>
       {/* Dashboard Header */}
       <div className="flex flex-col sm:flex-row sm:justify-end sm:items-center gap-4">
         <div className="flex flex-row items-center gap-2">
@@ -957,7 +918,7 @@ const Dashboard: React.FC = () => {
                 >
                   {/* Search - only show if more than 3 hidden cards */}
                   {hiddenCardsCount > 3 && (
-                    <div className="p-3 border-b border-themed-primary">
+                    <div className="p-3">
                       <div className="relative">
                         <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-themed-muted" />
                         <input
@@ -975,7 +936,7 @@ const Dashboard: React.FC = () => {
                   )}
 
                   {/* Show All Button */}
-                  <div className="p-2 border-b border-themed-primary">
+                  <div className="p-2">
                     <Button
                       type="button"
                       variant="transparent"
@@ -999,7 +960,7 @@ const Dashboard: React.FC = () => {
                   </div>
 
                   {/* Hidden Cards List */}
-                  <div className="max-h-64 overflow-y-auto p-2">
+                  <CustomScrollbar maxHeight="16rem" paddingMode="compact" contentClassName="py-2">
                     {filteredHiddenCards.length > 0 ? (
                       filteredHiddenCards.map((card: StatCardData) => {
                         const Icon = card.icon;
@@ -1038,7 +999,7 @@ const Dashboard: React.FC = () => {
                         {t('dashboard.noCardsMatch', { query: searchQuery })}
                       </div>
                     )}
-                  </div>
+                  </CustomScrollbar>
                 </div>
               )}
             </div>

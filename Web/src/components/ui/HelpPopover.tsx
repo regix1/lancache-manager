@@ -203,7 +203,7 @@ export const HelpPopover: React.FC<HelpPopoverProps> = ({
         disabled={disabled}
         aria-label={ariaLabel}
         onClick={() => !disabled && setIsOpen((open) => !open)}
-        className={`help-popover-trigger p-1 rounded-md transition-colors ${
+        className={`help-popover-trigger pointer-target-44 p-1 rounded-md transition-colors ${
           disabled
             ? 'text-themed-muted bg-transparent opacity-50 cursor-not-allowed'
             : isOpen
@@ -313,7 +313,7 @@ interface HelpDefinitionItem {
   description: string;
 }
 
-/** Definition list replacing the divide-y pattern */
+/** Definition list: each term and its description, groups separated by space */
 export const HelpDefinition: React.FC<{
   items: HelpDefinitionItem[];
 }> = ({ items }) => (

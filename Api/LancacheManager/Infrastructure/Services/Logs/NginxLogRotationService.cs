@@ -160,7 +160,7 @@ public class NginxLogRotationService
     {
         try
         {
-            var paths = GetAffectedLogPaths(datasource);
+            var paths = await LogMount.AskAsync(() => GetAffectedLogPaths(datasource), datasource.LogPath, CancellationToken.None);
             if (paths.Count > 0)
             {
                 var writers = (await ResolveWritersAsync(paths, CancellationToken.None))
@@ -186,7 +186,8 @@ public class NginxLogRotationService
                 }
             }
         }
-        catch (Exception error) when (error is not OperationCanceledException)
+        // A log mount that does not answer ends the request with its own reason, after one wait.
+        catch (Exception error) when (error is not OperationCanceledException and not ServiceUnavailableException)
         {
             _logger.LogDebug(error, "Datasource nginx writer advisory could not be resolved");
         }
@@ -201,7 +202,8 @@ public class NginxLogRotationService
                 NginxWriterProbe.CanCheckOnAction);
         }
 
-        var checkOnAction = NginxWriterProbe.CanCheckOnAction && Directory.Exists(datasource.LogPath);
+        var checkOnAction = NginxWriterProbe.CanCheckOnAction
+            && await LogMount.AskAsync(() => Directory.Exists(datasource.LogPath), datasource.LogPath, CancellationToken.None);
         return new NginxReopenAvailability(
             false,
             checkOnAction ? NginxReopenHint.None : detection.DetectedHint ?? NginxReopenHint.MountDockerSocket,
@@ -414,14 +416,20 @@ public class NginxLogRotationService
         cancellationToken.ThrowIfCancellationRequested();
         var canonicalNames = datasources.Select(datasource => datasource.Name).Distinct(
             StringComparer.OrdinalIgnoreCase).ToList();
-        var existingPaths = affectedPaths
-            .Where(File.Exists)
-            .Select(Path.GetFullPath)
-            .Distinct(OperatingSystem.IsWindows()
-                ? StringComparer.OrdinalIgnoreCase
-                : StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal)
-            .ToList();
+        // Every caller prepares one datasource. Its log folder is the one the bounded reads below name, so a
+        // stalled mount ends the step with the mount's reason instead of holding the log lock.
+        var logDirectory = datasources[0].LogPath;
+        var existingPaths = await LogMount.AskAsync(
+            () => affectedPaths
+                .Where(File.Exists)
+                .Select(Path.GetFullPath)
+                .Distinct(OperatingSystem.IsWindows()
+                    ? StringComparer.OrdinalIgnoreCase
+                    : StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal)
+                .ToList(),
+            logDirectory,
+            cancellationToken);
         if (existingPaths.Count == 0 && !expectsPublication)
         {
             return new NginxReopenCheck(
@@ -456,11 +464,40 @@ public class NginxLogRotationService
         var uncoveredPaths = existingPaths
             .Where(path => writersByPath[path].Count == 0)
             .ToList();
-        if (uncoveredPaths.Count > 0 &&
-            !NginxWriterProbe.TryAcquire(uncoveredPaths, out proofs, out var proofError))
+        if (uncoveredPaths.Count > 0)
         {
-            throw new InvalidOperationException(
-                $"Could not prove that the selected logs have no active writer: {proofError}");
+            // The proof opens the logs on the mount. When the wait gives up, the open keeps running, and the
+            // proof it takes after that is released here, since no step will hold it.
+            var acquiring = Task.Run(() => (
+                Acquired: NginxWriterProbe.TryAcquire(uncoveredPaths, out var held, out var heldError),
+                Proofs: held,
+                Error: heldError));
+            (bool Acquired, IReadOnlyList<NginxHeldProof> Proofs, string? Error) acquisition;
+            try
+            {
+                acquisition = await LogMount.AwaitAsync(() => acquiring, logDirectory, cancellationToken);
+            }
+            catch (Exception gaveUp) when (gaveUp is ServiceUnavailableException or OperationCanceledException)
+            {
+                _ = acquiring.ContinueWith(
+                    late =>
+                    {
+                        foreach (var proof in late.Result.Proofs)
+                        {
+                            proof.Dispose();
+                        }
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnRanToCompletion,
+                    TaskScheduler.Default);
+                throw;
+            }
+            if (!acquisition.Acquired)
+            {
+                throw new InvalidOperationException(
+                    $"Could not prove that the selected logs have no active writer: {acquisition.Error}");
+            }
+            proofs = acquisition.Proofs;
         }
 
         string? checkPath = null;
@@ -474,12 +511,15 @@ public class NginxLogRotationService
                 proof => proof.Path,
                 proof => proof.Identity,
                 pathComparer);
-            var identities = existingPaths.ToDictionary(
-                path => path,
-                path => proofIdentities.TryGetValue(path, out var identity)
-                    ? identity
-                    : NginxWriterProbe.ReadIdentity(path),
-                pathComparer);
+            var identities = await LogMount.AskAsync(
+                () => existingPaths.ToDictionary(
+                    path => path,
+                    path => proofIdentities.TryGetValue(path, out var identity)
+                        ? identity
+                        : NginxWriterProbe.ReadIdentity(path),
+                    pathComparer),
+                logDirectory,
+                cancellationToken);
             var operationsDirectory = _pathResolver.GetOperationsDirectory();
             Directory.CreateDirectory(operationsDirectory);
             var token = Guid.NewGuid().ToString("N");
@@ -699,7 +739,9 @@ public class NginxLogRotationService
             {
                 throw new InvalidDataException($"The unchanged log identity did not match '{path}'");
             }
-            if (record.Deleted && File.Exists(path))
+            // The one read on the log mount here, made after the child published and while the log lock is held:
+            // a mount that does not answer fails the check instead of holding the lock.
+            if (record.Deleted && await LogMount.AskAsync(() => File.Exists(path), Path.GetDirectoryName(path)!, cancellationToken))
             {
                 throw new InvalidDataException($"The deleted log still exists at '{path}'");
             }
@@ -1114,7 +1156,10 @@ public class NginxLogRotationService
             candidates.Add(direct);
         }
 
-        var expected = NginxWriterProbe.ReadIdentity(affectedPaths);
+        var expected = await LogMount.AskAsync(
+            () => NginxWriterProbe.ReadIdentity(affectedPaths),
+            Path.GetDirectoryName(affectedPaths)!,
+            cancellationToken);
         foreach (var candidate in candidates.Distinct(StringComparer.Ordinal))
         {
             var process = CreateDockerStartInfo(string.Empty);
@@ -1264,7 +1309,10 @@ public class NginxLogRotationService
             foreach (var path in affectedPaths)
             {
                 process.ArgumentList.Add(path);
-                var identity = NginxWriterProbe.ReadIdentity(path);
+                var identity = await LogMount.AskAsync(
+                    () => NginxWriterProbe.ReadIdentity(path),
+                    Path.GetDirectoryName(path)!,
+                    cancellationToken);
                 process.ArgumentList.Add(identity.First.ToString());
                 process.ArgumentList.Add(identity.Second.ToString());
             }

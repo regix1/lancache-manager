@@ -22,7 +22,7 @@ import {
  * the request to the wizard through a prop.
  */
 
-/** The same crawl after its failed `DepotMappingComplete` (`PicsProgressContext.tsx:176-196`). */
+/** The same crawl after its failed `DepotMappingComplete` (`handleDepotMappingComplete` in `PicsProgressContext.tsx`). */
 const failed = {
   ...running,
   isProcessing: false,

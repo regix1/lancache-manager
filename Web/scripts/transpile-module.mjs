@@ -755,23 +755,26 @@ export const server = (answers) => async (route) => {
 const record = '\u001e';
 
 /**
- * The download hub of the live connection, faked over Playwright's WebSocket routing for a page on
- * `builtAppOrigin`. It answers the negotiate request and the handshake, answers the page's hub
- * calls (its group joins) as done, counts the handshakes, sends events, and drops a socket. Set up
- * after `page.route('**\/*', server(answers))`, so its routes are the ones the hub requests take.
+ * The download hub of the live connection (or the hub `hub` names), faked over Playwright's
+ * WebSocket routing for a page on `builtAppOrigin`. It answers the negotiate request and the
+ * handshake, answers the page's hub calls (its group joins) as done, with the result `results`
+ * holds for their target, counts the handshakes, sends events, and drops a socket. Set up after
+ * `page.route('**\/*', server(answers))`, so its routes are the ones the hub requests take.
  *
  * @param {import('playwright-core').Page} page The page whose hub is faked.
+ * @param {string} [hub] The hub path under `/hubs/`.
+ * @param {Record<string, unknown>} [results] What an invocation answers, by its target.
  * @returns {Promise<{
  *   handshakesReach: (count: number) => Promise<void>,
  *   send: (target: string, argument: unknown) => void,
  *   drop: () => void
  * }>} Waits for the page's handshake count, sends an event on the newest socket, and closes it.
  */
-export const fakeHub = async (page) => {
+export const fakeHub = async (page, hub = 'downloads', results = {}) => {
   const sockets = [];
   let handshakes = 0;
   const waiters = [];
-  await page.route(`${builtAppOrigin}/hubs/downloads/negotiate**`, (route) =>
+  await page.route(`${builtAppOrigin}/hubs/${hub}/negotiate**`, (route) =>
     route.fulfill({
       json: {
         connectionId: `connection-${sockets.length + 1}`,
@@ -781,7 +784,7 @@ export const fakeHub = async (page) => {
       }
     })
   );
-  await page.routeWebSocket(/\/hubs\/downloads/, (socket) => {
+  await page.routeWebSocket(new RegExp(`/hubs/${hub}`), (socket) => {
     sockets.push(socket);
     socket.onMessage((message) => {
       if (typeof message !== 'string') return;
@@ -792,7 +795,10 @@ export const fakeHub = async (page) => {
           handshakes += 1;
           for (const waiter of waiters.splice(0)) waiter();
         } else if (sent.type === 1 && sent.invocationId) {
-          socket.send(`${JSON.stringify({ type: 3, invocationId: sent.invocationId })}${record}`);
+          const result = results[sent.target];
+          socket.send(
+            `${JSON.stringify({ type: 3, invocationId: sent.invocationId, result })}${record}`
+          );
         }
       }
     });
@@ -838,5 +844,42 @@ export const settle = async () => {
     const now = shape();
     still = now === last ? still + 1 : 0;
     last = now;
+  }
+};
+
+const RuntimeDateTimeFormat = Intl.DateTimeFormat;
+const RuntimeRelativeTimeFormat = Intl.RelativeTimeFormat;
+const runtimeToLocaleString = Date.prototype.toLocaleString;
+
+/**
+ * `read(module)` on the shipped file at `path`, loaded for app language `app` on a `browser`
+ * locale, with Intl and `toLocaleString` falling back to that locale while it runs.
+ */
+export const onBrowser = async ({ app, browser, path }, read) => {
+  class BrowserDateTimeFormat extends RuntimeDateTimeFormat {
+    constructor(locale, options) {
+      super(locale ?? browser, options);
+    }
+  }
+  class BrowserRelativeTimeFormat extends RuntimeRelativeTimeFormat {
+    constructor(locale, options) {
+      super(locale ?? browser, options);
+    }
+  }
+  globalThis.Intl.DateTimeFormat = BrowserDateTimeFormat;
+  globalThis.Intl.RelativeTimeFormat = BrowserRelativeTimeFormat;
+  Date.prototype.toLocaleString = function (locale, options) {
+    return runtimeToLocaleString.call(this, locale ?? browser, options);
+  };
+  try {
+    // One module per browser: the module reads the browser's language once, when it loads.
+    const i18nUrl = moduleUrl(
+      `export default { language: ${JSON.stringify(app)}, t: (key) => key }; // ${browser}`
+    );
+    return read(await import(await compileTree(path, { '@/i18n': i18nUrl })));
+  } finally {
+    globalThis.Intl.DateTimeFormat = RuntimeDateTimeFormat;
+    globalThis.Intl.RelativeTimeFormat = RuntimeRelativeTimeFormat;
+    Date.prototype.toLocaleString = runtimeToLocaleString;
   }
 };

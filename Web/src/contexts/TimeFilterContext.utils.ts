@@ -37,7 +37,7 @@ function getTimeRangeHours(range: TimeRange): number {
  * Computes startTime/endTime (Unix seconds) for a given time range.
  *
  * A custom range closes on the reader's clock, read from the global preference: TimeFilterProvider
- * wraps TimezoneProvider (AppProviders.tsx:61,79), so the flags cannot be read as a hook here.
+ * wraps TimezoneProvider (in AppProviders), so the flags cannot be read as a hook here.
  *
  * @param range - The time range to compute params for
  * @param now - Current timestamp in milliseconds (e.g. Date.now() or rangeAnchorTime)

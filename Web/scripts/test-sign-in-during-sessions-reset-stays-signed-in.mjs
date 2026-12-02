@@ -14,7 +14,7 @@ import { turn } from './component-hooks.mjs';
  *
  * The window runs the shipped auth provider (`auth-provider-window.mjs`) on an install with sign-in
  * on. The sign-in ends in the provider's own status read (`login` and `startGuestSession` both call
- * `fetchAuth`, `AuthContext.tsx:154-171`), which `refreshAuth` starts here, and the server answers
+ * `fetchAuth` in `AuthContext.tsx`), which `refreshAuth` starts here, and the server answers
  * every status read with the new session, which it still holds. The steps run in every order the
  * sign-in and the reset's event can take. One more order covers a second tab of the same browser:
  * it still shows the deleted session when the tab that signed in tells it to read its status, and

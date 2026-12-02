@@ -69,6 +69,12 @@ interface SessionsResponse {
   historySessions: Session[];
 }
 
+interface RestartedRead {
+  sessions: ((rows: Session[]) => Session[])[];
+  history: ((rows: Session[]) => Session[])[];
+  readAgain: boolean;
+}
+
 interface UserSessionsState {
   /** Active sessions, every server page. */
   sessions: Session[];
@@ -109,7 +115,8 @@ export const useUserSessions = (): UserSessionsState => {
     hasInitiallyLoaded: loaded,
     setLoading,
     markLoaded,
-    markFailed
+    markFailed,
+    clearLoaded
   } = useManagerLoading(true);
   // Periodic tick so getSessionStatus() recomputes as lastSeenAt ages.
   // Without this, the status "sticks" between render-triggering events and
@@ -117,6 +124,11 @@ export const useUserSessions = (): UserSessionsState => {
   const [, setStatusTick] = useState<number>(0);
   const sessionIdentityRef = useRef(sessionIdentity);
   const loadRequestRef = useRef(0);
+  // True while the newest list read is out. In-place pushes restart an older read at most once,
+  // lay their row edits onto that replacement read's answer, and cap overlapping reload notices to
+  // one follow-up read.
+  const loadInFlightRef = useRef(false);
+  const restartedReadRef = useRef<RestartedRead | null>(null);
   const sessionsRef = useRef(sessions);
   const historySessionsRef = useRef<Session[]>([]);
 
@@ -135,22 +147,29 @@ export const useUserSessions = (): UserSessionsState => {
 
     sessionIdentityRef.current = sessionIdentity;
     loadRequestRef.current += 1;
+    restartedReadRef.current = null;
     sessionsRef.current = [];
     historySessionsRef.current = [];
     setSessions([]);
     setHistorySessions([]);
     setLoadError(null);
+    // The new identity's list has not been read, so its readers show loading rather than counts
+    // and a default pick taken from the empty rows.
+    clearLoaded();
     setLoading(true);
-  }, [sessionIdentity, setLoading]);
+  }, [sessionIdentity, setLoading, clearLoaded]);
 
   const loadSessions = useCallback(
     async (showLoading = false) => {
+      restartedReadRef.current = null;
       const requestedIdentity = sessionIdentity;
       const request = ++loadRequestRef.current;
 
       // Real people are signed in behind this list. Mock mode shows no sessions rather than
       // putting their addresses and sign-in times on a screen meant to hold generated data.
       if (mockMode) {
+        restartedReadRef.current = null;
+        loadInFlightRef.current = false;
         sessionsRef.current = [];
         historySessionsRef.current = [];
         setSessions([]);
@@ -159,6 +178,7 @@ export const useUserSessions = (): UserSessionsState => {
         markLoaded();
         return;
       }
+      loadInFlightRef.current = true;
       try {
         if (
           showLoading &&
@@ -186,7 +206,7 @@ export const useUserSessions = (): UserSessionsState => {
             rest.flatMap((r: SessionsResponse) => r.sessions ?? [])
           );
         }
-        const loadedHistory = first.historySessions ?? [];
+        let loadedHistory = first.historySessions ?? [];
         if (
           request !== loadRequestRef.current ||
           requestedIdentity !== sessionIdentityRef.current
@@ -194,12 +214,30 @@ export const useUserSessions = (): UserSessionsState => {
           return;
         }
 
+        loadInFlightRef.current = false;
+        const takeRestarted = (): RestartedRead | null => {
+          const current = restartedReadRef.current;
+          restartedReadRef.current = null;
+          return current;
+        };
+        const restarted = takeRestarted();
+        loadedSessions = (restarted?.sessions ?? []).reduce(
+          (rows: Session[], write: (rows: Session[]) => Session[]) => write(rows),
+          loadedSessions
+        );
+        loadedHistory = (restarted?.history ?? []).reduce(
+          (rows: Session[], write: (rows: Session[]) => Session[]) => write(rows),
+          loadedHistory
+        );
         sessionsRef.current = loadedSessions;
         historySessionsRef.current = loadedHistory;
         setSessions(loadedSessions);
         setHistorySessions(loadedHistory);
         setLoadError(null);
         markLoaded();
+        if (restarted?.readAgain) {
+          void loadSessions(false);
+        }
       } catch (err: unknown) {
         if (
           request !== loadRequestRef.current ||
@@ -208,6 +246,8 @@ export const useUserSessions = (): UserSessionsState => {
           return;
         }
 
+        loadInFlightRef.current = false;
+        restartedReadRef.current = null;
         setLoadError(getErrorMessage(err));
         // A failed first load stays un-loaded, so the next attempt may show the skeleton again
         // and the remembered pick waits instead of being judged against an empty list.
@@ -217,32 +257,72 @@ export const useUserSessions = (): UserSessionsState => {
     [mockMode, sessionIdentity, setLoading, markLoaded, markFailed]
   );
 
-  const handleSessionsStale = useCallback(() => {
+  const restartRead = useCallback(() => {
     void loadSessions(false);
+    restartedReadRef.current = { sessions: [], history: [], readAgain: false };
   }, [loadSessions]);
 
-  const handleSessionDeleted = useCallback((event: { sessionId: string; sessionType: string }) => {
-    setSessions((previous: Session[]) => {
-      const remaining = previous.filter((session: Session) => session.id !== event.sessionId);
-      sessionsRef.current = remaining;
-      return remaining;
-    });
-    setHistorySessions((previous: Session[]) => {
-      const remaining = previous.filter((session: Session) => session.id !== event.sessionId);
-      historySessionsRef.current = remaining;
-      return remaining;
-    });
-  }, []);
+  const handleSessionsStale = useCallback(() => {
+    if (loadInFlightRef.current && restartedReadRef.current !== null) {
+      restartedReadRef.current.readAgain = true;
+      return;
+    }
+    if (loadInFlightRef.current) {
+      restartRead();
+      return;
+    }
+    void loadSessions(false);
+  }, [loadSessions, restartRead]);
+
+  // Run first by each push below that changes rows in place, before it writes.
+  const keepWithRead = useCallback(
+    (
+      sessionsWrite: (rows: Session[]) => Session[],
+      historyWrite?: (rows: Session[]) => Session[]
+    ) => {
+      if (!loadInFlightRef.current) return;
+      if (restartedReadRef.current === null) {
+        restartRead();
+      }
+      const restarted = restartedReadRef.current;
+      if (restarted === null) return;
+      restarted.sessions.push(sessionsWrite);
+      if (historyWrite) restarted.history.push(historyWrite);
+    },
+    [restartRead]
+  );
+
+  const handleSessionDeleted = useCallback(
+    (event: { sessionId: string; sessionType: string }) => {
+      const sessionsWrite = (rows: Session[]) =>
+        rows.filter((session: Session) => session.id !== event.sessionId);
+      const historyWrite = (rows: Session[]) =>
+        rows.filter((session: Session) => session.id !== event.sessionId);
+      keepWithRead(sessionsWrite, historyWrite);
+      setSessions((previous: Session[]) => {
+        const remaining = sessionsWrite(previous);
+        sessionsRef.current = remaining;
+        return remaining;
+      });
+      setHistorySessions((previous: Session[]) => {
+        const remaining = historyWrite(previous);
+        historySessionsRef.current = remaining;
+        return remaining;
+      });
+    },
+    [keepWithRead]
+  );
 
   const handleSessionLastSeenUpdated = useCallback(
     (event: { sessionId: string; lastSeenAt: string }) => {
-      setSessions((prev: Session[]) =>
+      const sessionsWrite = (prev: Session[]) =>
         prev.map((session: Session) =>
           session.id === event.sessionId ? { ...session, lastSeenAt: event.lastSeenAt } : session
-        )
-      );
+        );
+      keepWithRead(sessionsWrite);
+      setSessions(sessionsWrite);
     },
-    []
+    [keepWithRead]
   );
 
   const handlePrefillPermissionChanged = useCallback(
@@ -255,7 +335,7 @@ export const useUserSessions = (): UserSessionsState => {
       // An absent or unrecognized service id resolves to Steam, matching the events sent
       // before the permission was split into one field per service.
       const service = prefillServiceConfig(event.service ?? '');
-      setSessions((prev: Session[]) =>
+      const sessionsWrite = (prev: Session[]) =>
         prev.map((s: Session) =>
           s.id !== event.sessionId
             ? s
@@ -264,10 +344,11 @@ export const useUserSessions = (): UserSessionsState => {
                 [service.sessionEnabledField]: event.enabled,
                 [service.sessionExpiresAtField]: event.prefillExpiresAt || null
               }
-        )
-      );
+        );
+      keepWithRead(sessionsWrite);
+      setSessions(sessionsWrite);
     },
-    []
+    [keepWithRead]
   );
 
   // SignalR subscriptions + initial load

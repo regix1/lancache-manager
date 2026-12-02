@@ -83,7 +83,7 @@ const guestAccessScreen = () => {
             React.createElement('button', null, retryLabel)
           ),
         GuestConfiguration: () => React.createElement('form', null, 'guest settings'),
-        LoadingState: () => React.createElement('div', null, 'loading skeleton'),
+        PaneSkeleton: () => React.createElement('div', null, 'loading skeleton'),
         handleUpdateDuration: () => undefined,
         updatingDuration: false,
         updatingGuestLock: false,

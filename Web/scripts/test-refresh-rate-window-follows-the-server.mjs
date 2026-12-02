@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, inert } from './component-tree.mjs';
+import { ACCOUNT, ADMIN, GUEST, RATES, mountWindow } from './refresh-rate-window.mjs';
 import { ordersOf } from './transpile-module.mjs';
 
 /**
@@ -15,17 +15,6 @@ import { ordersOf } from './transpile-module.mjs';
  * at once from its stored rates, and every save waits until the test answers it.
  */
 
-const RATES = {
-  LIVE: 1000,
-  ULTRA: 2000,
-  REALTIME: 5000,
-  STANDARD: 10000,
-  RELAXED: 30000,
-  SLOW: 60000
-};
-const ADMIN = { authMode: 'authenticated', sessionId: 'admin-1', sessionType: 'admin' };
-const GUEST = { authMode: 'guest', sessionId: 'guest-1', sessionType: 'guest' };
-const ACCOUNT = { authMode: 'authenticated', sessionId: 'account-1', sessionType: 'user' };
 const OWN_ROW = { refreshRate: null, refreshRateLocked: null };
 
 const shippedFetch = globalThis.fetch;
@@ -34,95 +23,6 @@ test.afterEach(() => {
   globalThis.fetch = shippedFetch;
   globalThis.window = shippedWindow;
 });
-
-/** A hub that keeps every handler by event name, so a test can send any event to all of them. */
-const eventHub = () => {
-  const handlers = new Map();
-  return {
-    on: (name, handler) => {
-      if (!handlers.has(name)) handlers.set(name, new Set());
-      handlers.get(name).add(handler);
-    },
-    off: (name, handler) => handlers.get(name)?.delete(handler),
-    deliver: (name, event) => {
-      for (const handler of handlers.get(name) ?? []) handler(event);
-    },
-    names: () => [...handlers.keys()].filter((name) => handlers.get(name).size > 0),
-    isConnected: true
-  };
-};
-
-/**
- * The shipped provider in one window. `server` holds the install-wide rate and the guest default the
- * reads answer with; `own` is what the window's preferences provider hands it (its own row, the
- * error of that row's read, and the re-read). Saves wait in `saves` until `answer`.
- */
-const mountWindow = async ({ auth, own, server }) => {
-  const { hooks, draw } = hookStore();
-  const hub = eventHub();
-  const saves = [];
-  globalThis.window = { dispatchEvent: () => true };
-  globalThis.fetch = (url, options) => {
-    const method = options?.method ?? 'GET';
-    if (method === 'GET' && url === '/api/system/refresh-rate')
-      return Promise.resolve(Response.json({ refreshRate: server.systemRate }));
-    if (method === 'GET' && url === '/api/system/default-guest-refresh-rate')
-      return Promise.resolve(Response.json({ locked: false, refreshRate: server.guestDefault }));
-    return new Promise((resolve) =>
-      saves.push({ url, method, body: JSON.parse(options?.body ?? 'null'), resolve })
-    );
-  };
-  const ContextValue = inert('ContextValue');
-  const { Root: RefreshRates } = await featureTree(
-    'src/contexts/RefreshRateContext.tsx',
-    'RefreshRateProvider',
-    {
-      React: { ...React, ...hooks },
-      ...hooks,
-      i18n: { t: (key) => key },
-      APP_EVENTS: { SHOW_TOAST: 'show-toast' },
-      REFRESH_RATES: RATES,
-      ApiService: {
-        getJsonFetchOptions: (body, init) => ({ ...init, body: JSON.stringify(body) })
-      },
-      assertOk: async (response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      },
-      getErrorMessage: (error) => error.message,
-      useSignalR: () => hub,
-      useReconnectRefetch: () => undefined,
-      useAuth: () => auth,
-      useSessionPreferences: () => ({
-        currentPreferences: own.row,
-        error: own.error ?? null,
-        resyncPreferences: own.resync ?? (() => undefined)
-      }),
-      RefreshRateContext: { Provider: ContextValue }
-    }
-  );
-  const value = () => draw(() => RefreshRates({ children: null }))?.props.value;
-  const settle = async () => {
-    for (let step = 0; step < 6; step += 1) {
-      value();
-      await turn();
-    }
-    return value();
-  };
-  const shown = async () => {
-    const current = await settle();
-    return { shown: current?.refreshRate, pollEveryMs: current?.getRefreshInterval() };
-  };
-  const answer = async (save, status) => {
-    save.resolve(
-      new Response(JSON.stringify({}), {
-        status,
-        headers: { 'Content-Type': 'application/json' }
-      })
-    );
-    await settle();
-  };
-  return { value, settle, shown, answer, saves, hub };
-};
 
 test('"Use default" on a session moves that session\'s own window to its fallback rate', async () => {
   for (const [role, auth, fallback] of [
@@ -367,5 +267,96 @@ test("a window's own announcement of its first pick never redraws that pick whil
     wrong,
     [],
     `the newest pick is SLOW, yet the window went back to the older LIVE pick: ${wrong.join('; ')}`
+  );
+});
+
+test('a rate the server announces while a guest window saves its own pick is what the window ends on', async () => {
+  const wrong = [];
+  for (const [announced, status] of [
+    ['the admin locks the row at SLOW', 200],
+    ['the admin locks the row at SLOW', 403],
+    ['the admin sets SLOW for this session', 200]
+  ]) {
+    const own = { row: { refreshRate: 'RELAXED', refreshRateLocked: false } };
+    const client = await mountWindow({
+      auth: GUEST,
+      own,
+      server: { systemRate: 'STANDARD', guestDefault: 'STANDARD' }
+    });
+    await client.settle();
+    void client.value().setRefreshRate('LIVE');
+    const [save] = client.saves.splice(0);
+    if (announced === 'the admin locks the row at SLOW') {
+      // The server's UserPreferencesUpdated for this session, stored by the preferences provider.
+      own.row = { refreshRate: 'SLOW', refreshRateLocked: true };
+    } else {
+      client.hub.deliver('GuestRefreshRateUpdated', {
+        sessionId: GUEST.sessionId,
+        refreshRate: 'SLOW'
+      });
+    }
+    await client.settle();
+    await client.answer(save, status);
+    const ended = await client.shown();
+    if (ended.shown !== 'SLOW' || ended.pollEveryMs !== RATES.SLOW)
+      wrong.push(`${announced}, save answered ${status}: shows ${ended.shown}`);
+
+    if (announced === 'the admin sets SLOW for this session') {
+      // A later pick that fails goes back to the rate the server holds.
+      void client.value().setRefreshRate('ULTRA');
+      await client.answer(client.saves.shift(), 500);
+      const reverted = await client.shown();
+      if (reverted.shown !== 'SLOW')
+        wrong.push(`${announced}, then a failed ULTRA pick: shows ${reverted.shown}`);
+    }
+  }
+
+  assert.deepEqual(
+    wrong,
+    [],
+    `the server holds SLOW, yet the guest window kept its own LIVE pick: ${wrong.join('; ')}`
+  );
+});
+
+test("an admin window whose save answers after another admin's change ends on that change", async () => {
+  const server = { systemRate: 'STANDARD', guestDefault: 'STANDARD' };
+  const client = await mountWindow({ auth: ADMIN, own: { row: null }, server });
+  await client.settle();
+
+  void client.value().setRefreshRate('LIVE');
+  const [save] = client.saves.splice(0);
+  // Another admin window saves SLOW after this window's LIVE save landed, before its answer.
+  server.systemRate = 'SLOW';
+  client.hub.deliver('SystemRefreshRateChanged', { refreshRate: server.systemRate });
+  await client.answer(save, 200);
+
+  const ended = await client.settle();
+  assert.deepEqual(
+    { shown: ended.refreshRate, systemRate: ended.systemRate },
+    { shown: 'SLOW', systemRate: 'SLOW' },
+    'the server holds the SLOW another admin saved, yet the window kept its own LIVE pick'
+  );
+});
+
+test('a broadcast that carries no new rate during a save leaves the saved pick on screen', async () => {
+  const own = { row: { refreshRate: 'RELAXED', refreshRateLocked: false } };
+  const client = await mountWindow({
+    auth: GUEST,
+    own,
+    server: { systemRate: 'STANDARD', guestDefault: 'STANDARD' }
+  });
+  await client.settle();
+  void client.value().setRefreshRate('LIVE');
+  const [save] = client.saves.splice(0);
+  // The guest default moves while the save is out; the window's own row still says RELAXED, and the
+  // save's answer comes before the row that announces LIVE.
+  client.hub.deliver('DefaultGuestRefreshRateChanged', { refreshRate: 'ULTRA' });
+  await client.settle();
+  await client.answer(save, 200);
+
+  assert.deepEqual(
+    await client.shown(),
+    { shown: 'LIVE', pollEveryMs: RATES.LIVE },
+    'the server saved LIVE, yet a guest-default broadcast during the save put the window back on RELAXED'
   );
 });

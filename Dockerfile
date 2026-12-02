@@ -70,6 +70,8 @@ COPY Web/package*.json ./
 RUN npm ci --quiet
 
 # Copy source and build
+ARG VERSION
+ENV VITE_APP_VERSION=${VERSION}
 COPY Web/ ./
 RUN npm run build
 

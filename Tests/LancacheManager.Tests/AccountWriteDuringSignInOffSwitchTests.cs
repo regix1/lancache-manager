@@ -21,7 +21,7 @@ namespace LancacheManager.Tests;
 /// and while an administrator's Create account hashes the new password. Each must leave no account and no
 /// live account session once sign-in is off.
 /// </summary>
-// Ending every session touches the process-wide shared session (SessionService.cs:45).
+// Ending every session touches the process-wide shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class AccountWriteDuringSignInOffSwitchTests
 {

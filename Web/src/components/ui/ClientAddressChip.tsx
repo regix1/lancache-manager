@@ -14,6 +14,7 @@ interface ClientAddressChipProps {
   state: IpChipState;
   onRemove?: () => void;
   removeLabel?: string;
+  staysOnRemove?: boolean;
   disabled?: boolean;
   note?: string;
 }
@@ -29,6 +30,7 @@ export const ClientAddressChip: React.FC<ClientAddressChipProps> = ({
   state,
   onRemove,
   removeLabel,
+  staysOnRemove,
   disabled,
   note
 }) => (
@@ -37,6 +39,7 @@ export const ClientAddressChip: React.FC<ClientAddressChipProps> = ({
     state={state}
     onRemove={onRemove}
     removeLabel={removeLabel}
+    staysOnRemove={staysOnRemove}
     disabled={disabled}
     mono={false}
     tooltip={ip}

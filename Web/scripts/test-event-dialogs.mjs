@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import ts from 'typescript';
+import { hookStore } from './component-hooks.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import {
   bindLifted,
@@ -58,59 +59,11 @@ const component = (relativePath, name, bindings) => {
 };
 
 function hooks() {
-  const slots = [];
-  let cursor = 0;
-  let effects = [];
-  const changed = (previous, next) =>
-    !previous ||
-    !next ||
-    previous.length !== next.length ||
-    next.some((value, index) => value !== previous[index]);
-  const runtime = {
-    useState(initial) {
-      const index = cursor++;
-      if (!slots[index])
-        slots[index] = { value: typeof initial === 'function' ? initial() : initial };
-      return [
-        slots[index].value,
-        (value) => {
-          slots[index].value = typeof value === 'function' ? value(slots[index].value) : value;
-        }
-      ];
-    },
-    useRef(initial) {
-      const index = cursor++;
-      if (!slots[index]) slots[index] = { current: initial };
-      return slots[index];
-    },
-    useMemo(make, dependencies) {
-      const index = cursor++;
-      if (changed(slots[index]?.dependencies, dependencies))
-        slots[index] = { value: make(), dependencies };
-      return slots[index].value;
-    },
-    useCallback(callback, dependencies) {
-      return runtime.useMemo(() => callback, dependencies);
-    },
-    useEffect(callback, dependencies) {
-      const index = cursor++;
-      if (changed(slots[index]?.dependencies, dependencies)) {
-        effects.push(() => {
-          slots[index]?.cleanup?.();
-          slots[index] = { dependencies, cleanup: callback() };
-        });
-      }
-    },
-    render(render, props) {
-      cursor = 0;
-      const tree = render(props);
-      const pending = effects;
-      effects = [];
-      pending.forEach((effect) => effect());
-      return tree;
-    }
+  const { hooks: storeHooks, draw } = hookStore();
+  return {
+    ...storeHooks,
+    render: (renderFn, props) => draw(() => renderFn(props))
   };
-  return runtime;
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));

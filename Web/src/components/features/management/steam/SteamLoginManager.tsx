@@ -180,7 +180,9 @@ const SteamLoginManager: React.FC<SteamLoginManagerProps> = ({ mockMode, onError
             <div className="mgmt-row__body">
               <p className="mgmt-row__title">
                 {isAuthenticated
-                  ? authenticatedUsername || t('management.steamAuth.steamUser')
+                  ? authenticatedUsername === ''
+                    ? t('management.steamAuth.steamUser')
+                    : authenticatedUsername
                   : t('management.steamAuth.status.anonymous')}
               </p>
               <p className="mgmt-row__meta">

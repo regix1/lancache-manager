@@ -78,9 +78,7 @@
   }
 }
 
-/* Section transition animation */
 .management-section {
-  animation: sectionFadeIn 0.25s ease-out;
   overflow-x: clip;
 }
 
@@ -92,40 +90,23 @@
   }
 }
 
-@keyframes sectionFadeIn {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 /* Subsection headers with accent bar */
 .management-section h3 {
   letter-spacing: 0.05em;
 }
 
-/* Card hover effects within management sections. Higher specificity than the base .themed-card
+/* Card transitions within management sections. Higher specificity than the base .themed-card
    rule (and than Tailwind's own `transition` utility some cards also carry), so this list has to
-   carry every property those cards animate, not just the hover lift's own transform/box-shadow -
-   otherwise it silently strips border-color/background-color/color transitions from any card that
-   relies on the wider Tailwind utility for a state change (e.g. ThemeCard's active/preview border). */
+   carry every property those cards animate - otherwise it silently strips
+   border-color/background-color/color transitions from any card that relies on the wider Tailwind
+   utility for a state change (e.g. ThemeCard's active/preview border). A card opens nothing on
+   click, so it does not move on hover. */
 .management-section .themed-card {
   transition:
-    transform 0.15s ease-out,
     box-shadow 0.15s ease-out,
     border-color 0.15s ease-out,
     background-color 0.15s ease-out,
     color 0.15s ease-out;
-}
-
-/* A card that holds a Save bar does not lift: the bar is sticky, and lifting the card while it is
-   hovered would carry the bar 1px with it. */
-.management-section .themed-card:not(:has(.save-bar)):hover {
-  transform: translateY(-1px);
 }
 
 /* Grid layouts for integrations */
@@ -166,18 +147,15 @@
   color: var(--theme-text-secondary);
 }
 
-/* Divided subsection inside a merged integration card (e.g. Web API inside the Steam card) */
+/* Subsection inside a merged integration card (e.g. Web API inside the Steam card). The section
+   gap and its own heading set it apart, never a line (visual rule 31). */
 .integration-subsection {
-  margin-top: 1rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--theme-border-primary);
+  margin-top: 2rem;
 }
 
-/* Library section embedded in the merged Epic Games card */
+/* Library section embedded in the merged Epic Games card, set apart like .integration-subsection */
 .epic-library-section {
-  margin-top: 1rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--theme-border-primary);
+  margin-top: 2rem;
   display: flex;
   flex-direction: column;
   gap: 1rem;

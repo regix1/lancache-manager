@@ -5,6 +5,7 @@ using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Middleware;
 using Microsoft.AspNetCore.Authorization;
@@ -46,8 +47,9 @@ public class SystemController : ControllerBase
     // the one it replaced rather than one field's new value.
     private const string DefaultGuestClockKey = "clock";
 
-    // Held across the store and its push, so pushes leave in the order the values were stored; otherwise
-    // two saves together can leave every screen on the value the server no longer holds.
+    // Held across the store and the start of its push, so pushes start in the order the values were stored;
+    // otherwise two saves together can leave every screen on the value the server no longer holds. The save
+    // never waits for the push to end.
     private static readonly SemaphoreSlim _defaultGuestPreferencesWriteLock = new(1, 1);
 
     public SystemController(
@@ -91,7 +93,7 @@ public class SystemController : ControllerBase
     [AllowAnonymous]
     [HttpGet("config")]
     [ProducesResponseType(typeof(SystemConfigResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<SystemConfigResponse>> GetConfigAsync()
+    public async Task<ActionResult<SystemConfigResponse>> GetConfigAsync(CancellationToken cancellationToken = default)
     {
         // Where the cache, the logs and the data directory live is told to an account holder and to
         // nobody else; a guest holds a session but no account. The app loads this response before any
@@ -120,8 +122,13 @@ public class SystemController : ControllerBase
             _stateService.GetDatasourceCacheSizeOverrides(), StringComparer.OrdinalIgnoreCase);
         var datasourceDtos = await Task.WhenAll(datasources.Select(async ds =>
         {
-            var capabilities = _capabilityService.GetCapabilities(ds);
-            var nginxReopen = await _nginxLogRotationService.GetNginxReopenAvailabilityAsync(ds);
+            // The capabilities come from the sources on the log mount, which a stalled mount never lists. The
+            // reopen advice lists the same folder, so the two listings run side by side and a slow mount is
+            // waited on once, not once per listing.
+            var capabilitiesRead = LogMount.AskAsync(() => _capabilityService.GetCapabilities(ds), ds.LogPath, cancellationToken);
+            var nginxReopenRead = _nginxLogRotationService.GetNginxReopenAvailabilityAsync(ds);
+            var capabilities = await capabilitiesRead;
+            var nginxReopen = await nginxReopenRead;
             var cacheSize = cacheSizeResolutions.GetValueOrDefault(ds.Name)
                 ?? (cacheSizeOverrides.TryGetValue(ds.Name, out var storedOverride) && storedOverride > 0
                     ? new DatasourceCacheSizeResolution(ds.Name, storedOverride, storedOverride, CacheSizeSource.Manual)
@@ -153,6 +160,11 @@ public class SystemController : ControllerBase
             };
         }));
 
+        // With no datasource resolved, the logs flag is read from the log mount itself.
+        var logsWritable = isAccountHolder
+            && (defaultDatasource?.LogsWritable
+                ?? await LogMount.AskAsync(_pathResolver.IsLogsWritable, _pathResolver.GetLogsDirectory(), cancellationToken));
+
         return Ok(new SystemConfigResponse
         {
             // Use first datasource paths for backward compatibility, or fall back to PathResolver
@@ -164,7 +176,7 @@ public class SystemController : ControllerBase
             TimeZone = ServerTimeZone.IanaId(_configuration),
             // Use cached permission flags maintained by DirectoryPermissionMonitor.
             CacheWritable = isAccountHolder && (defaultDatasource?.CacheWritable ?? _pathResolver.IsCacheWritable()),
-            LogsWritable = isAccountHolder && (defaultDatasource?.LogsWritable ?? _pathResolver.IsLogsWritable()),
+            LogsWritable = logsWritable,
             // Include all datasources with their layout + capability evidence.
             DataSources = datasourceDtos.ToList()
         });
@@ -176,16 +188,33 @@ public class SystemController : ControllerBase
     [Authorize]
     [HttpGet("permissions")]
     [ProducesResponseType(typeof(SystemPermissionsResponse), StatusCodes.Status200OK)]
-    public ActionResult<SystemPermissionsResponse> GetPermissions()
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
+    public async Task<ActionResult<SystemPermissionsResponse>> GetPermissions(CancellationToken cancellationToken = default)
     {
         var defaultDatasource = _datasourceService.GetDefaultDatasource();
         var cachePath = defaultDatasource?.CachePath ?? _pathResolver.GetCacheDirectory();
         var logPath = defaultDatasource?.LogPath ?? _pathResolver.GetLogsDirectory();
 
         var cacheExists = Directory.Exists(cachePath);
-        var logsExists = Directory.Exists(logPath);
         var cacheWritable = cacheExists && (defaultDatasource?.CacheWritable ?? _pathResolver.IsCacheWritable());
-        var logsWritable = logsExists && (defaultDatasource?.LogsWritable ?? _pathResolver.IsLogsWritable());
+        bool logsExists;
+        bool logsWritable;
+        try
+        {
+            // One read for both flags, so a slow mount is waited on once.
+            (logsExists, logsWritable) = await LogMount.AskAsync(() =>
+            {
+                var exists = Directory.Exists(logPath);
+                return (exists, exists && (defaultDatasource?.LogsWritable ?? _pathResolver.IsLogsWritable()));
+            }, logPath, cancellationToken);
+        }
+        catch (ServiceUnavailableException)
+        {
+            // A log mount that does not answer reads as a missing log folder, as the log page reads do; the
+            // Docker flag every guest page reads from this route still answers.
+            logsExists = false;
+            logsWritable = false;
+        }
         var dockerSocketAvailable = _pathResolver.IsDockerSocketAvailable();
         // Every guest page reads this route for the Docker flag; the folders and their writability are
         // told to an account holder only, as GetConfigAsync does.
@@ -585,7 +614,8 @@ public class SystemController : ControllerBase
     /// </summary>
     /// <remarks>
     /// PATCH is the proper method here for configuration updates. Request body:
-    /// { "refreshRate": "LIVE" | "ULTRA" | "REALTIME" | "STANDARD" | "RELAXED" | "SLOW" }.
+    /// { "refreshRate": "LIVE" | "ULTRA" | "REALTIME" | "STANDARD" | "RELAXED" | "SLOW", "saveId": "..." },
+    /// where the optional saveId is copied into the push.
     /// </remarks>
     [Authorize(Policy = "AccountHolder")]
     [HttpPatch("refresh-rate")]
@@ -603,15 +633,24 @@ public class SystemController : ControllerBase
             return BadRequest(ApiResponse.Error("Invalid refresh rate. Must be LIVE, ULTRA, REALTIME, STANDARD, RELAXED, or SLOW"));
         }
 
-        _stateService.SetRefreshRate(request.RefreshRate);
-        _logger.LogInformation("Refresh rate set to: {Rate}", request.RefreshRate.ToUpperInvariant());
-
-        // A user-role account follows the install-wide rate while its session has none of its own, and
-        // the Users page draws it as that account's default.
-        await _notifications.NotifyAllAsync(SignalREvents.SystemRefreshRateChanged, new
+        await _defaultGuestPreferencesWriteLock.WaitAsync();
+        try
         {
-            refreshRate = request.RefreshRate.ToUpperInvariant()
-        });
+            _stateService.SetRefreshRate(request.RefreshRate);
+            _logger.LogInformation("Refresh rate set to: {Rate}", request.RefreshRate.ToUpperInvariant());
+
+            // A user-role account follows the install-wide rate while its session has none of its own, and
+            // the Users page draws it as that account's default.
+            PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.SystemRefreshRateChanged, new
+            {
+                refreshRate = request.RefreshRate.ToUpperInvariant(),
+                saveId = request.SaveId
+            }));
+        }
+        finally
+        {
+            _defaultGuestPreferencesWriteLock.Release();
+        }
 
         return Ok(new RefreshRateResponse
         {
@@ -669,10 +708,10 @@ public class SystemController : ControllerBase
             _logger.LogInformation("Default guest refresh rate set to: {Rate}", normalizedRate);
 
             // Broadcast to all clients so guest users pick up the new default
-            await _notifications.NotifyAllAsync(SignalREvents.DefaultGuestRefreshRateChanged, new
+            PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.DefaultGuestRefreshRateChanged, new
             {
                 refreshRate = normalizedRate
-            });
+            }));
         }
         finally
         {
@@ -708,10 +747,10 @@ public class SystemController : ControllerBase
             _stateService.SetGuestRefreshRateLocked(request.Locked);
             _logger.LogInformation("Guest refresh rate lock set to: {Locked}", request.Locked);
 
-            await _notifications.NotifyAllAsync(SignalREvents.GuestRefreshRateLockChanged, new
+            PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.GuestRefreshRateLockChanged, new
             {
                 locked = request.Locked
-            });
+            }));
         }
         finally
         {
@@ -738,6 +777,7 @@ public class SystemController : ControllerBase
             SharpCorners = state.DefaultGuestSharpCorners,
             DisableTooltips = state.DefaultGuestDisableTooltips,
             ShowDatasourceLabels = state.DefaultGuestShowDatasourceLabels,
+            ShowClientNicknames = state.DefaultGuestShowClientNicknames,
             AllowedTimeFormats = state.AllowedTimeFormats
         });
     }
@@ -776,10 +816,10 @@ public class SystemController : ControllerBase
             _logger.LogInformation("Allowed time formats set to: {Formats}", string.Join(", ", request.Formats));
 
             // Broadcast to all clients
-            await _notifications.NotifyAllAsync(SignalREvents.AllowedTimeFormatsChanged, new
+            PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.AllowedTimeFormatsChanged, new
             {
                 formats = request.Formats
-            });
+            }));
         }
         finally
         {
@@ -833,12 +873,12 @@ public class SystemController : ControllerBase
                 clock.UseUtcTimezone, clock.UseLocalTimezone, clock.Use24HourFormat);
 
             // Broadcast to all clients so other admins and guest users can update
-            await _notifications.NotifyAllAsync(SignalREvents.DefaultGuestPreferencesChanged, new
+            PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.DefaultGuestPreferencesChanged, new
             {
                 key = DefaultGuestClockKey,
                 clock,
                 previousClock
-            });
+            }));
         }
         finally
         {
@@ -858,12 +898,15 @@ public class SystemController : ControllerBase
     [Authorize(Policy = "AccountHolder")]
     [HttpPatch("default-guest-preferences/{key}")]
     [ProducesResponseType(typeof(DefaultGuestPreferenceResponse), StatusCodes.Status200OK)]
-    public async Task<IActionResult> SetDefaultGuestPreferenceAsync(string key, [FromBody] SetBoolPreferenceRequest request)
+    public async Task<IActionResult> SetDefaultGuestPreferenceAsync(
+        string key,
+        [FromBody] SetBoolPreferenceRequest request,
+        [FromServices] IDashboardBatchService dashboardBatchService)
     {
         // The three clock fields are deliberately absent: between them they hold one choice, and this
         // route can only ever carry one of them, so accepting them here is what let a half-applied clock
         // become visible and durable. They go through the clock route above.
-        var validKeys = new[] { "sharpCorners", "disableTooltips", "showDatasourceLabels" };
+        var validKeys = new[] { "sharpCorners", "disableTooltips", "showDatasourceLabels", "showClientNicknames" };
         if (!validKeys.Contains(key))
         {
             return BadRequest(ApiResponse.Error($"Invalid preference key: {key}"));
@@ -872,6 +915,7 @@ public class SystemController : ControllerBase
         await _defaultGuestPreferencesWriteLock.WaitAsync();
         try
         {
+            var nicknamesChanged = false;
             _stateService.UpdateState(state =>
             {
                 switch (key)
@@ -885,17 +929,27 @@ public class SystemController : ControllerBase
                     case "showDatasourceLabels":
                         state.DefaultGuestShowDatasourceLabels = request.Value;
                         break;
+                    case "showClientNicknames":
+                        nicknamesChanged = state.DefaultGuestShowClientNicknames != request.Value;
+                        state.DefaultGuestShowClientNicknames = request.Value;
+                        break;
                 }
             });
+
+            // The cached Dashboard batches carry the client names guests see, so they are rebuilt with the new switch.
+            if (nicknamesChanged)
+            {
+                dashboardBatchService.InvalidateLiveCache();
+            }
 
             _logger.LogInformation("Default guest preference {Key} set to: {Value}", key, request.Value);
 
             // Broadcast to all clients so other admins and guest users can update
-            await _notifications.NotifyAllAsync(SignalREvents.DefaultGuestPreferencesChanged, new
+            PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.DefaultGuestPreferencesChanged, new
             {
                 key,
                 value = request.Value
-            });
+            }));
         }
         finally
         {
@@ -939,7 +993,8 @@ public class SystemController : ControllerBase
             OperatingSystems = _stateService.GetDefaultPrefillOperatingSystems(),
             MaxConcurrency = maxConcurrency,
             MaxThreadLimit = maxThreadLimit,
-            AutoMaxConcurrency = requestLimit
+            AutoMaxConcurrency = requestLimit,
+            Mode = _stateService.GetDefaultPrefillMode()
         });
     }
 
@@ -954,32 +1009,52 @@ public class SystemController : ControllerBase
     [ProducesResponseType(typeof(PrefillDefaultsResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<PrefillDefaultsResponse>> SetPrefillDefaultsAsync([FromBody] SetPrefillDefaultsRequest request)
     {
-        if (request.OperatingSystems != null)
-        {
-            _stateService.SetDefaultPrefillOperatingSystems(request.OperatingSystems);
-        }
-        if (request.MaxConcurrency != null)
-        {
-            _stateService.SetDefaultPrefillMaxConcurrency(request.MaxConcurrency);
-        }
+        // Checked before any write, so a refused request changes nothing.
+        PrefillDownloadMode.RefuseUnknown(request.Mode);
 
-        var steamMaxThreadLimit = GetSession() is { } session
-            ? GuestThreadLimit.Resolve(PrefillPlatform.Steam, session, _userPreferencesService, _stateService)
-            : null;
-
-        await _notifications.NotifyAllAsync(SignalREvents.PrefillDefaultsChanged, new
+        int? steamMaxThreadLimit;
+        await _defaultGuestPreferencesWriteLock.WaitAsync();
+        try
         {
-            operatingSystems = _stateService.GetDefaultPrefillOperatingSystems(),
-            maxConcurrency = _stateService.GetDefaultPrefillMaxConcurrency(),
-            maxThreadLimit = steamMaxThreadLimit
-        });
+            if (request.OperatingSystems != null)
+            {
+                _stateService.SetDefaultPrefillOperatingSystems(request.OperatingSystems);
+            }
+            if (request.MaxConcurrency != null)
+            {
+                _stateService.SetDefaultPrefillMaxConcurrency(request.MaxConcurrency);
+            }
+            if (request.Mode != null)
+            {
+                _stateService.SetDefaultPrefillMode(request.Mode);
+            }
+
+            steamMaxThreadLimit = GetSession() is { } session
+                ? GuestThreadLimit.Resolve(PrefillPlatform.Steam, session, _userPreferencesService, _stateService)
+                : null;
+
+            // Read under the lock: the push leaves later, when another save may already have stored newer defaults.
+            var stored = new
+            {
+                operatingSystems = _stateService.GetDefaultPrefillOperatingSystems(),
+                maxConcurrency = _stateService.GetDefaultPrefillMaxConcurrency(),
+                maxThreadLimit = steamMaxThreadLimit,
+                mode = _stateService.GetDefaultPrefillMode()
+            };
+            PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.PrefillDefaultsChanged, stored));
+        }
+        finally
+        {
+            _defaultGuestPreferencesWriteLock.Release();
+        }
 
         return Ok(new PrefillDefaultsResponse
         {
             OperatingSystems = _stateService.GetDefaultPrefillOperatingSystems(),
             MaxConcurrency = _stateService.GetDefaultPrefillMaxConcurrency(),
             MaxThreadLimit = steamMaxThreadLimit,
-            AutoMaxConcurrency = steamMaxThreadLimit ?? DaemonStatus.RequestCeiling
+            AutoMaxConcurrency = steamMaxThreadLimit ?? DaemonStatus.RequestCeiling,
+            Mode = _stateService.GetDefaultPrefillMode()
         });
     }
 

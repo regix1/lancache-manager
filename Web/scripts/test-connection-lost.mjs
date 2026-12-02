@@ -6,7 +6,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import tailwindcss from 'tailwindcss';
 import typescript from 'typescript';
-import { quietConsole } from './component-hooks.mjs';
+import { hookStore, quietConsole } from './component-hooks.mjs';
+import { errorBlockOn } from './component-tree.mjs';
 import {
   bindLifted,
   compileToUrl,
@@ -121,18 +122,13 @@ test('the connection counts as lost only for a session whose live connection is 
 
 test('a section failure box stays quiet while the connection is lost', async () => {
   const useConnectionLost = await loadConnectionLost();
-  const ErrorBlock = bindLifted(
-    componentArrow('src/components/ui/ErrorBlock.tsx', 'ErrorBlock'),
-    {
-      useConnectionLost,
-      Alert,
-      Button,
-      h,
-      useRef: (initial) => ({ current: initial }),
-      useState: (initial) => [initial, () => undefined]
-    },
-    jsx
-  );
+  const { hooks, draw } = hookStore({ effects: false });
+  const ErrorBlock = errorBlockOn(hooks, {
+    useConnectionLost,
+    useReconnectRefetch: () => undefined,
+    Alert,
+    Button
+  });
 
   let retries = 0;
   const onRetry = () => {
@@ -148,7 +144,7 @@ test('a section failure box stays quiet while the connection is lost', async () 
 
   for (const row of lostCases) {
     setConnection(row);
-    const tree = ErrorBlock(props);
+    const tree = draw(() => ErrorBlock(props));
     if (row.lost) {
       assert.equal(tree, null, JSON.stringify(row));
       continue;
@@ -177,19 +173,16 @@ test('Retry renders inside the red box, not below it', async () => {
     retries += 1;
   };
 
-  const ErrorBlock = bindLifted(
-    componentArrow('src/components/ui/ErrorBlock.tsx', 'ErrorBlock'),
-    {
-      useConnectionLost,
-      Alert,
-      Button,
-      h,
-      useRef: (initial) => ({ current: initial }),
-      useState: (initial) => [initial, () => undefined]
-    },
-    jsx
+  const { hooks, draw } = hookStore({ effects: false });
+  const ErrorBlock = errorBlockOn(hooks, {
+    useConnectionLost,
+    useReconnectRefetch: () => undefined,
+    Alert,
+    Button
+  });
+  const box = draw(() =>
+    ErrorBlock({ title: 'Failed', message: 'Reason', retryLabel: 'Retry', onRetry })
   );
-  const box = ErrorBlock({ title: 'Failed', message: 'Reason', retryLabel: 'Retry', onRetry });
   assert.equal(box.type, Alert, 'the block is the alert itself, with nothing below it');
   assert.equal(box.props.className, 'w-full', 'no layout class from the caller adds none');
 
@@ -309,17 +302,14 @@ test('an open section whose only content is a hidden failure box draws no empty 
     ({ children }) =>
       React.createElement(tag, null, children);
 
-  const ErrorBlock = bindLifted(
-    componentArrow('src/components/ui/ErrorBlock.tsx', 'ErrorBlock'),
+  const ErrorBlock = errorBlockOn(
+    { useRef: React.useRef, useState: React.useState },
     {
-      React,
       useConnectionLost,
+      useReconnectRefetch: () => undefined,
       Alert: plain('section'),
-      Button: plain('button'),
-      useRef: React.useRef,
-      useState: React.useState
-    },
-    reactJsx
+      Button: plain('button')
+    }
   );
   const CollapsibleRegion = bindLifted(
     componentArrow('src/components/ui/CollapsibleRegion.tsx', 'CollapsibleRegion'),
