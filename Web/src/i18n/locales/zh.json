@@ -4989,6 +4989,7 @@
       "canceledCount_one": "{{count}} 项已取消",
       "canceledCount_other": "{{count}} 项已取消",
       "resultsLabel": "结果",
+      "statusLabel": "状态",
       "overlap": "已跳过其他运行正在下载的项目。",
       "historyIncomplete": "部分项目历史无法恢复。此处显示可用的统计数据。",
       "details": "运行详情",

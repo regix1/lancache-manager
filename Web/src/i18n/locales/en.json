@@ -4993,6 +4993,7 @@
       "canceledCount_one": "{{count}} canceled",
       "canceledCount_other": "{{count}} canceled",
       "resultsLabel": "Results",
+      "statusLabel": "Status",
       "overlap": "Items already being downloaded by another run were skipped.",
       "historyIncomplete": "Some item history could not be recovered. The available totals are shown.",
       "details": "Run details",

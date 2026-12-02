@@ -172,25 +172,6 @@ export function PrefillProgressCard({
             <div className="prefill-run-heading">
               <div className="prefill-run-title">
                 <h4 className="font-medium text-themed-primary break-words">{name}</h4>
-                <span role="status">
-                  <Badge
-                    variant={
-                      active
-                        ? run.recovering
-                          ? 'warning'
-                          : 'info'
-                        : snapshot.state === 'completed'
-                          ? 'success'
-                          : snapshot.state === 'failed'
-                            ? 'error'
-                            : snapshot.state === 'skipped'
-                              ? 'warning'
-                              : 'neutral'
-                    }
-                  >
-                    {label}
-                  </Badge>
-                </span>
               </div>
               {active && run.recovering && onEnd ? (
                 <Button
@@ -240,6 +221,27 @@ export function PrefillProgressCard({
               (run.scheduleName || !gameName) && (
                 <p className="text-sm text-themed-primary break-words">{currentAppLabel}</p>
               )}
+            {/* The status sits under the title, beside the progress it describes. */}
+            <div className="prefill-run-status" role="status">
+              <span>{t('prefill.runs.statusLabel')}</span>
+              <Badge
+                variant={
+                  active
+                    ? run.recovering
+                      ? 'warning'
+                      : 'info'
+                    : snapshot.state === 'completed'
+                      ? 'success'
+                      : snapshot.state === 'failed'
+                        ? 'error'
+                        : snapshot.state === 'skipped'
+                          ? 'warning'
+                          : 'neutral'
+                }
+              >
+                {label}
+              </Badge>
+            </div>
             {active && !run.recovering && progress.state === 'downloading' && (
               <>
                 <ProgressBar

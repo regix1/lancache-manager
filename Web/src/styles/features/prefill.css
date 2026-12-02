@@ -310,6 +310,7 @@
   }
 
   .prefill-run-title,
+  .prefill-run-status,
   .prefill-run-selection,
   .prefill-run-outcomes {
     display: flex;
@@ -325,6 +326,11 @@
 
   .prefill-run-title h4 {
     font-weight: 600;
+  }
+
+  .prefill-run-status {
+    color: var(--theme-text-muted);
+    font-size: var(--font-size-sm);
   }
 
   .prefill-run-outcomes {
