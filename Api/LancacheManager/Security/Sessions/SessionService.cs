@@ -1,4 +1,5 @@
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
@@ -59,8 +60,16 @@ public class SessionService
     // first attempt after it rather than by a timer, so the service comes back on its own once the
     // database does.
     private static readonly TimeSpan _sharedSessionRetryDelay = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan _tokenRenewalPeriod = TimeSpan.FromHours(1);
+    private static readonly TimeSpan _previousTokenCap = TimeSpan.FromDays(30);
+    private static readonly TimeSpan _previousTokenOverlap = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan _unknownTokenWarningHoldOff = TimeSpan.FromSeconds(5);
     private static DateTime _authDisabledRetryAfterUtc = DateTime.MinValue;
     private static DateTime _apiKeySessionRetryAfterUtc = DateTime.MinValue;
+    // Keyed by logger so production shares one singleton DI entry while isolated test loggers stay independent.
+    private static readonly ConditionalWeakTable<ILogger<SessionService>, StrongBox<DateTime>> _unknownTokenWarningAfterUtc = new();
+    // Scoped to one HTTP request so routes that validate the cookie again after the handler write one Warning.
+    private string? _lastRefusedTokenHash;
 
     public SessionService(
         IDbContextFactory<AppDbContext> dbContextFactory,
@@ -153,7 +162,8 @@ public class SessionService
             ExpiresAtUtc = _adminNeverExpiresUtc,
             LastSeenAtUtc = DateTime.UtcNow,
             IsRevoked = false,
-            SignInMethod = method
+            SignInMethod = method,
+            TokenRenewalDueAtUtc = DateTime.UtcNow + _tokenRenewalPeriod
         };
 
         using var context = _dbContextFactory.CreateDbContext();
@@ -391,7 +401,8 @@ public class SessionService
     /// <summary>
     /// Keeps the cached shared auth-disabled token equal to the one now stored. Callers holding no cookie
     /// are handed this cached token, so leaving the rotated-away token here means they authenticate only
-    /// until the previous token's 30-second grace runs out and are rejected from then on.
+    /// until 30 seconds after the browser that received the new token first presents it and are rejected
+    /// from then on.
     /// </summary>
     private static async Task ReplaceAuthDisabledAdminTokenAsync(Guid sessionId, string rawToken)
     {
@@ -447,15 +458,18 @@ public class SessionService
             return null;
         }
 
+        var tokenRenewalDueAtUtc = DateTime.UtcNow + _tokenRenewalPeriod;
         persistedSession.SessionTokenHash = tokenHash;
         persistedSession.PreviousSessionTokenHash = null;
         persistedSession.PreviousTokenValidUntilUtc = null;
+        persistedSession.TokenRenewalDueAtUtc = tokenRenewalDueAtUtc;
         persistedSession.LastSeenAtUtc = DateTime.UtcNow;
         await context.SaveChangesAsync();
 
         session.SessionTokenHash = tokenHash;
         session.PreviousSessionTokenHash = null;
         session.PreviousTokenValidUntilUtc = null;
+        session.TokenRenewalDueAtUtc = tokenRenewalDueAtUtc;
 
         await ReportSessionPresenceAsync(sessionId, true);
         return (rawToken, session);
@@ -484,16 +498,23 @@ public class SessionService
     }
 
     /// <summary>
-    /// Returns the stored session only while it is still usable as a credential, else null. Both shared
-    /// sessions are held by id across requests, and a revoked or expired row must not be handed back out:
-    /// rotating the API key revokes every session, and an admin can revoke a shared one by hand.
+    /// Returns the stored session only while it is still usable as a credential and its account still
+    /// permits it, else null. Both shared sessions are held by id across requests, and hub calls also
+    /// check live sessions by id without re-reading a handshake cookie: a revoked, expired, or
+    /// account-disabled row must not be handed back out.
     /// </summary>
-    private async Task<UserSession?> GetLiveSessionAsync(Guid sessionId)
+    public async Task<UserSession?> GetLiveSessionAsync(Guid sessionId)
     {
-        var session = await GetSessionByIdAsync(sessionId);
-        return session == null || session.IsRevoked || session.ExpiresAtUtc <= DateTime.UtcNow
-            ? null
-            : session;
+        using var context = _dbContextFactory.CreateDbContext();
+        var session = await context.UserSessions
+            .AsNoTracking()
+            .FirstOrDefaultAsync(row => row.Id == sessionId);
+        if (session == null || session.IsRevoked || session.ExpiresAtUtc <= DateTime.UtcNow)
+        {
+            return null;
+        }
+
+        return await AccountAllowsSessionAsync(context, session) ? session : null;
     }
 
     /// <summary>
@@ -594,7 +615,8 @@ public class SessionService
             CreatedAtUtc = DateTime.UtcNow,
             ExpiresAtUtc = DateTime.UtcNow.AddHours(durationHours),
             LastSeenAtUtc = DateTime.UtcNow,
-            IsRevoked = false
+            IsRevoked = false,
+            TokenRenewalDueAtUtc = DateTime.UtcNow + _tokenRenewalPeriod
         };
 
         using var context = _dbContextFactory.CreateDbContext();
@@ -647,44 +669,84 @@ public class SessionService
         using var context = _dbContextFactory.CreateDbContext();
         var session = await context.UserSessions
             .AsNoTracking()
-            .FirstOrDefaultAsync(s => s.SessionTokenHash == tokenHash ||
-                (s.PreviousSessionTokenHash == tokenHash && s.PreviousTokenValidUntilUtc > now));
+            .FirstOrDefaultAsync(s => s.SessionTokenHash == tokenHash || s.PreviousSessionTokenHash == tokenHash);
 
         if (session == null)
+        {
+            if (IsAuthenticationEnabled() && _lastRefusedTokenHash != tokenHash)
+            {
+                _lastRefusedTokenHash = tokenHash;
+                var gate = _unknownTokenWarningAfterUtc.GetOrCreateValue(_logger);
+                if (now >= gate.Value)
+                {
+                    gate.Value = now + _unknownTokenWarningHoldOff;
+                    _logger.LogWarning("Refused session: the browser presented an unknown token");
+                }
+                else
+                {
+                    _logger.LogDebug("Refused session: the browser presented an unknown token");
+                }
+            }
             return null;
+        }
 
         if (session.IsRevoked)
+        {
+            if (IsAuthenticationEnabled() && _lastRefusedTokenHash != tokenHash)
+            {
+                _lastRefusedTokenHash = tokenHash;
+                _logger.LogWarning(
+                    "Refused session {SessionId}: the session has been revoked",
+                    session.Id);
+            }
             return null;
+        }
 
         if (session.ExpiresAtUtc <= now)
+        {
+            if (IsAuthenticationEnabled() && _lastRefusedTokenHash != tokenHash)
+            {
+                _lastRefusedTokenHash = tokenHash;
+                _logger.LogWarning(
+                    "Refused session {SessionId}: the session has expired",
+                    session.Id);
+            }
+            return null;
+        }
+
+        if (session.SessionTokenHash != tokenHash && !(session.PreviousTokenValidUntilUtc > now))
+        {
+            if (IsAuthenticationEnabled() && _lastRefusedTokenHash != tokenHash)
+            {
+                _lastRefusedTokenHash = tokenHash;
+                _logger.LogWarning(
+                    "Refused session {SessionId}: the browser presented a replaced token that has stopped working",
+                    session.Id);
+            }
+            return null;
+        }
+
+        if (!await AccountAllowsSessionAsync(context, session))
             return null;
 
-        // Revoking an account's sessions is a separate write from deleting or disabling the account row,
-        // so a fault between them leaves a live session pointing at an account that is gone or switched
-        // off. Rejecting it here logs that session out instead of leaving it running with the role the
-        // account had. The two cases return the same thing but say different things in the log, because
-        // an operator chasing a locked-out person needs to know whether the row is missing or the flag
-        // is set. The lookup only runs for a session that has an account: a guest, an API-key and an
-        // auth-disabled session all leave AccountId null and reach none of it.
-        if (session.AccountId is { } accountId)
+        // The browser holds the current token now, so the previous one only has to outlive requests it sent
+        // before it stored the new cookie. Cut its cap once; after that the cap is never later than the
+        // overlap, so later requests write nothing.
+        var overlapEndsAtUtc = now + _previousTokenOverlap;
+        if (session.SessionTokenHash == tokenHash && session.PreviousTokenValidUntilUtc > overlapEndsAtUtc)
         {
-            var isDisabled = await context.UserAccounts
-                .Where(a => a.Id == accountId)
-                .Select(a => (bool?)a.IsDisabled)
-                .FirstOrDefaultAsync();
-
-            if (isDisabled is null)
+            try
             {
-                _logger.LogWarning(
-                    "Rejected session {SessionId}: account {AccountId} no longer exists", session.Id, accountId);
-                return null;
+                await using var cutContext = _dbContextFactory.CreateDbContext();
+                await cutContext.UserSessions
+                    .Where(s => s.Id == session.Id
+                        && s.SessionTokenHash == tokenHash
+                        && s.PreviousTokenValidUntilUtc > overlapEndsAtUtc)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(s => s.PreviousTokenValidUntilUtc, overlapEndsAtUtc));
             }
-
-            if (isDisabled.Value)
+            catch (Exception ex)
             {
-                _logger.LogWarning(
-                    "Rejected session {SessionId}: account {AccountId} is disabled", session.Id, accountId);
-                return null;
+                _logger.LogWarning(ex, "Could not shorten the replaced token of session {SessionId}; it keeps its cap and the next request tries again", session.Id);
             }
         }
 
@@ -717,6 +779,42 @@ public class SessionService
         return session;
     }
 
+    private async Task<bool> AccountAllowsSessionAsync(AppDbContext context, UserSession session)
+    {
+        // Revoking an account's sessions is a separate write from deleting or disabling the account row,
+        // so a fault between them leaves a live session pointing at an account that is gone or switched
+        // off. Rejecting it here logs that session out instead of leaving it running with the role the
+        // account had. The two cases return the same thing but say different things in the log, because
+        // an operator chasing a locked-out person needs to know whether the row is missing or the flag
+        // is set. The lookup only runs for a session that has an account: a guest, an API-key and an
+        // auth-disabled session all leave AccountId null and reach none of it.
+        if (session.AccountId is not { } accountId)
+        {
+            return true;
+        }
+
+        var isDisabled = await context.UserAccounts
+            .Where(a => a.Id == accountId)
+            .Select(a => (bool?)a.IsDisabled)
+            .FirstOrDefaultAsync();
+
+        if (isDisabled is null)
+        {
+            _logger.LogWarning(
+                "Rejected session {SessionId}: account {AccountId} no longer exists", session.Id, accountId);
+            return false;
+        }
+
+        if (isDisabled.Value)
+        {
+            _logger.LogWarning(
+                "Rejected session {SessionId}: account {AccountId} is disabled", session.Id, accountId);
+            return false;
+        }
+
+        return true;
+    }
+
     public async Task<bool> RevokeSessionAsync(Guid sessionId, bool signedOut = false)
     {
         using var context = _dbContextFactory.CreateDbContext();
@@ -732,7 +830,7 @@ public class SessionService
             session.RevokedAtUtc = DateTime.UtcNow;
             session.SignedOut = signedOut;
             await context.SaveChangesAsync();
-            _logger.LogInformation("Revoked session {SessionId}", sessionId);
+            _logger.LogWarning("Revoked session {SessionId} (signed out: {SignedOut})", sessionId, signedOut);
         }
 
         _connectionTrackingService?.DisconnectSession(sessionId);
@@ -763,7 +861,7 @@ public class SessionService
             try { stopped = await cleanup; }
             finally { PrefillDaemonServiceBase.GuestGate.ExitStop(guestSessionId); }
         }
-        _logger.LogInformation("Revoked guest session {SessionId} replaced by a new sign-in in this browser", guestSessionId);
+        _logger.LogWarning("Revoked guest session {SessionId} replaced by a new sign-in in this browser", guestSessionId);
         // The sign-in goes ahead; a failed cleanup stays pending for "Clear all guests" to retry.
         if (!stopped.Success)
             _logger.LogWarning("Guest {SessionId} was replaced by a new sign-in in this browser, but prefill cleanup is incomplete: {FailedSessions} sessions and {PendingStarts} starts remain",
@@ -786,11 +884,14 @@ public class SessionService
 
         // An open Users page reloads its list on this event, as it does when the session signs out.
         if (await RevokeSessionAsync(replaced.Id))
+        {
+            _logger.LogWarning("Ended session {SessionId}: replaced by a new sign-in in this browser", replaced.Id);
             await _signalR.NotifyAllAsync(SignalREvents.UserSessionRevoked, new
             {
                 sessionId = replaced.Id.ToString(),
                 sessionType = replaced.SessionType
             });
+        }
 
         // After the revoke, so a prefill start still finishing for this session finds it revoked and ends itself.
         var stopped = await PrefillDaemonServiceBase.TerminateGuestSessionsAsync(PrefillDaemonServiceBase.ResolveAllDaemons(requestServices),
@@ -835,11 +936,14 @@ public class SessionService
 
         // An open Users page reloads its list on this event, as it does when the session signs out.
         if (await RevokeSessionAsync(held.Id))
+        {
+            _logger.LogWarning("Ended session {SessionId}: replaced by the shared session's cookie", held.Id);
             await _signalR.NotifyAllAsync(SignalREvents.UserSessionRevoked, new
             {
                 sessionId = held.Id.ToString(),
                 sessionType = held.SessionType
             });
+        }
 
         _ = Task.Run(async () =>
         {
@@ -892,7 +996,10 @@ public class SessionService
 
         var revoked = await EndSessionsAsync(sessionIds, requestServices, "Account sessions revoked");
 
-        _logger.LogInformation("Revoked {Count} sessions for account {AccountId}", revoked, accountId);
+        if (revoked > 0)
+        {
+            _logger.LogWarning("Revoked {Count} sessions for account {AccountId}", revoked, accountId);
+        }
         return revoked;
     }
 
@@ -928,7 +1035,7 @@ public class SessionService
         var ended = await EndSessionsAsync(refused, requestServices, "Sign-in mode changed");
         if (ended > 0)
         {
-            _logger.LogInformation("Ended {Count} sessions the new sign-in mode refuses", ended);
+            _logger.LogWarning("Ended {Count} sessions the new sign-in mode refuses", ended);
         }
         return ended;
     }
@@ -973,7 +1080,7 @@ public class SessionService
         context.UserSessions.Remove(session);
         await context.SaveChangesAsync();
 
-        _logger.LogInformation("Permanently deleted session {SessionId}", sessionId);
+        _logger.LogWarning("Permanently deleted session {SessionId}", sessionId);
         _connectionTrackingService?.DisconnectSession(sessionId);
         await ReportSessionPresenceAsync(sessionId, false);
         return true;
@@ -1231,9 +1338,11 @@ public class SessionService
     }
 
     /// <summary>
-    /// Rotates the session token, returning the new raw token.
-    /// The previous token remains valid for 30 seconds (grace period for concurrent requests/tabs).
-    /// Rate-limited: skips rotation if already rotated within the last 30 seconds, returning null.
+    /// Renews the session token once <see cref="UserSession.TokenRenewalDueAtUtc"/> has passed, writes the new
+    /// one as the cookie and returns it, or returns null when nothing was renewed. A reply the browser never
+    /// receives costs nothing: the token it still holds stays valid as the previous token until 30 seconds
+    /// after the browser first presents the new one (ValidateSessionAsync cuts the cap then) or its cap runs
+    /// out, and the next renewal starts again from the token the browser presents.
     /// </summary>
     public async Task<string?> RotateSessionTokenAsync(UserSession session, HttpContext httpContext)
     {
@@ -1245,26 +1354,44 @@ public class SessionService
         if (persistedSession == null || persistedSession.IsRevoked || persistedSession.ExpiresAtUtc <= now)
             return null;
 
-        // Rate-limit: skip if we already rotated recently (previous token still in grace period)
-        if (persistedSession.PreviousTokenValidUntilUtc > now)
+        if (persistedSession.TokenRenewalDueAtUtc > now)
             return null;
 
-        var previousTokenHash = persistedSession.SessionTokenHash;
-        var previousTokenValidUntilUtc = now.AddSeconds(30);
+        var observedTokenHash = persistedSession.SessionTokenHash;
+        var observedPreviousHash = persistedSession.PreviousSessionTokenHash;
+        var observedPreviousValidUntilUtc = persistedSession.PreviousTokenValidUntilUtc;
+
+        // A request carrying the previous token means the reply that carried the current one has not reached
+        // this browser. Presenting the current token cuts the previous token's cap to the overlap, so a cap
+        // still later than that means nobody holds the current token yet: keep the previous token and its
+        // original cap, and replace only the undelivered current token. A cap already cut means the current
+        // token is in use and this request left the browser before it was stored; renewing from it would
+        // replace the token the browser now holds.
+        var presentedToken = TokenFromCookie(httpContext);
+        var presentedPrevious = observedPreviousHash != null
+            && !string.IsNullOrEmpty(presentedToken)
+            && HashToken(presentedToken) == observedPreviousHash;
+        if (presentedPrevious && !(observedPreviousValidUntilUtc > now + _previousTokenOverlap))
+            return null;
+
+        var previousTokenHash = presentedPrevious ? observedPreviousHash : observedTokenHash;
+        var previousTokenValidUntilUtc = presentedPrevious ? observedPreviousValidUntilUtc : now + _previousTokenCap;
+        var tokenRenewalDueAtUtc = now + _tokenRenewalPeriod;
         var (newRawToken, newTokenHash) = GenerateSessionToken();
 
-        // Atomically rotate only while the row is still live, holds the observed token hash, and
-        // is outside any active grace period. Concurrent tab rotations that lose the race update
-        // zero rows and return null so they never overwrite the winning token or emit a stale cookie.
+        // Renew only while the row is live, still holds exactly what was read and is still due. Tabs racing
+        // each other, or a cap cut landing between the read and this write, update zero rows and get no
+        // cookie, so they never overwrite the winning token.
         var updatedRows = await context.UserSessions
-            .Where(s => s.Id == session.Id
-                && !s.IsRevoked
-                && s.ExpiresAtUtc > now
-                && s.SessionTokenHash == previousTokenHash
-                && (s.PreviousTokenValidUntilUtc == null || s.PreviousTokenValidUntilUtc <= now))
+            .Where(s => s.Id == session.Id && !s.IsRevoked && s.ExpiresAtUtc > now
+                && s.SessionTokenHash == observedTokenHash
+                && s.PreviousSessionTokenHash == observedPreviousHash
+                && s.PreviousTokenValidUntilUtc == observedPreviousValidUntilUtc
+                && (s.TokenRenewalDueAtUtc == null || s.TokenRenewalDueAtUtc <= now))
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(s => s.PreviousSessionTokenHash, previousTokenHash)
                 .SetProperty(s => s.PreviousTokenValidUntilUtc, previousTokenValidUntilUtc)
+                .SetProperty(s => s.TokenRenewalDueAtUtc, tokenRenewalDueAtUtc)
                 .SetProperty(s => s.SessionTokenHash, newTokenHash));
 
         if (updatedRows == 0)
@@ -1272,13 +1399,49 @@ public class SessionService
 
         session.PreviousSessionTokenHash = previousTokenHash;
         session.PreviousTokenValidUntilUtc = previousTokenValidUntilUtc;
+        session.TokenRenewalDueAtUtc = tokenRenewalDueAtUtc;
         session.SessionTokenHash = newTokenHash;
 
-        // Update the cookie with the new token
         SetSessionCookie(httpContext, newRawToken, persistedSession.ExpiresAtUtc);
-
         await ReplaceAuthDisabledAdminTokenAsync(session.Id, newRawToken);
+        return newRawToken;
+    }
 
+    /// <summary>
+    /// Gives the session a new token at once, whatever the renewal timer says, and ends every earlier token
+    /// in the same write. For a privilege change, where the token the request arrived with was obtained
+    /// under the old password and must stop working now. Returns the new token, or null when the row is gone
+    /// or ended.
+    /// </summary>
+    public async Task<string?> ReissueSessionTokenAsync(UserSession session, HttpContext httpContext)
+    {
+        var now = DateTime.UtcNow;
+        var tokenRenewalDueAtUtc = now + _tokenRenewalPeriod;
+        var (newRawToken, newTokenHash) = GenerateSessionToken();
+
+        using var context = _dbContextFactory.CreateDbContext();
+        var updatedRows = await context.UserSessions
+            .Where(s => s.Id == session.Id && !s.IsRevoked && s.ExpiresAtUtc > now)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(s => s.PreviousSessionTokenHash, (string?)null)
+                .SetProperty(s => s.PreviousTokenValidUntilUtc, (DateTime?)null)
+                .SetProperty(s => s.TokenRenewalDueAtUtc, tokenRenewalDueAtUtc)
+                .SetProperty(s => s.SessionTokenHash, newTokenHash));
+
+        if (updatedRows == 0)
+            return null;
+
+        session.PreviousSessionTokenHash = null;
+        session.PreviousTokenValidUntilUtc = null;
+        session.TokenRenewalDueAtUtc = tokenRenewalDueAtUtc;
+        session.SessionTokenHash = newTokenHash;
+
+        SetSessionCookie(httpContext, newRawToken, session.ExpiresAtUtc);
+
+        // Hub calls check the session by id, so a connection opened with a token that just stopped working
+        // would keep acting for whoever held that token. Drop the connections without ending the session:
+        // a page holding the new cookie opens new ones when its close timer runs.
+        _connectionTrackingService?.AbortConnections(session.Id);
         return newRawToken;
     }
 

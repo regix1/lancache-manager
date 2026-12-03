@@ -5,6 +5,19 @@ namespace LancacheManager.Tests;
 
 internal sealed record LogEntry(LogLevel Level, string Message, Exception? Exception);
 
+internal static class LogAssertions
+{
+    internal static void AssertNoTokenLeak(
+        IEnumerable<LogEntry> entries, string rawToken, string tokenHash)
+    {
+        foreach (var entry in entries)
+        {
+            Assert.DoesNotContain(rawToken, entry.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain(tokenHash, entry.Message, StringComparison.Ordinal);
+        }
+    }
+}
+
 internal sealed class CapturingLogger<T> : ILogger<T>
 {
     private readonly object _sync = new();

@@ -1328,6 +1328,34 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.Equal(1, gateway.ContainerCount);
     }
 
+    [Fact]
+    public async Task HubCreate_AfterTheTokenIsRenewed_StillCreatesTheSession()
+    {
+        var (_, contexts) = NewDatabase();
+        var history = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
+        var deps = MakeDeps(contexts, history, Config(PersistenceMode.FullPersistence, true));
+        var gateway = new RecordingContainerGateway();
+        const string rawToken = "guest-renewed-handshake-token";
+        var owner = await SeedGuestAsync(contexts, guest =>
+        {
+            guest.SessionTokenHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes("guest-renewed-current-token")));
+            guest.PreviousSessionTokenHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken)));
+            guest.PreviousTokenValidUntilUtc = DateTime.UtcNow.AddSeconds(-1);
+        });
+        using var daemon = new TestSteamDaemon(deps, gateway, () => new FakeReconnectDaemonClient());
+        var auth = new SessionService(contexts, null!, NullLogger<SessionService>.Instance, null!, deps.Notifications, deps.Configuration);
+        var request = new DefaultHttpContext();
+        request.Request.Headers.Cookie = $"LancacheManager.Session={rawToken}";
+        var hub = new SteamDaemonHub(daemon, auth, NullLogger<SteamDaemonHub>.Instance)
+        {
+            Context = new GuestHubContext(request, owner)
+        };
+
+        var created = CreatedSessionId(await CreateAsPageAsync(hub));
+        Assert.False(string.IsNullOrEmpty(created));
+        Assert.Equal(1, gateway.ContainerCount);
+    }
+
     // A guest whose sessions on two services both failed to end can start again only after both retries
     // finished, because each failed removal keeps the guest's cleanup open until its own retry ends it.
     [Fact]

@@ -192,8 +192,8 @@ public class AuthController : ControllerBase
         // Backward-compat: prefillEnabled is true if any service is active
         var prefillEnabled = steamPrefillEnabled || epicPrefillEnabled || battlenetPrefillEnabled || riotPrefillEnabled || xboxPrefillEnabled;
 
-        // Token rotation: the browser leaves here holding a fresh cookie, so a token that leaked from an
-        // earlier response is short-lived rather than good for the life of the session.
+        // Token renewal: once per renewal period the browser leaves here holding a fresh cookie, so a token
+        // that leaked from an earlier response stops working shortly after the browser uses the new one.
         // Not for a caller carrying the key: SessionAuthenticationHandler resolves a session for it only
         // while authentication is enabled, the header is present and the path is /scalar or the OpenAPI
         // document (SessionAuthenticationHandler.cs:70-74), that is one session every key caller shares
@@ -552,18 +552,11 @@ public class AuthController : ControllerBase
         await _sessionService.RevokeAccountSessionsAsync(accountId, HttpContext.RequestServices, session.Id);
         await _signalR.NotifyAllAsync(SignalREvents.AccountsChanged);
 
-        // The session survives the change and gets a new token, rather than being revoked: signing the
-        // person out of the screen they just used is not what changing a password is for. What must not
-        // survive is the token they arrived with, which was obtained under the old password.
-        //
-        // Rotation on its own does neither reliably. It declines while a previous rotation is inside
-        // its 30-second grace period - and /api/auth/status rotates on a schedule, so that window is
-        // open often - which would leave the token untouched. And it then puts the arriving token into
-        // that same grace window, which keeps a stolen copy working for another 30 seconds. Closing the
-        // window on both sides of the call is what makes the turnover certain and immediate.
-        await EndPreviousTokenGraceAsync(context, session.Id);
-        var rotated = await _sessionService.RotateSessionTokenAsync(session, HttpContext);
-        await EndPreviousTokenGraceAsync(context, session.Id);
+        // The session survives the change and gets a new token, rather than being revoked: changing a
+        // password should not sign the caller out. The token the caller arrived with was obtained under
+        // the old password, so it ends in the same write, whatever the renewal timer says, and the live
+        // connections opened with it are dropped.
+        var rotated = await _sessionService.ReissueSessionTokenAsync(session, HttpContext);
 
         if (rotated == null)
         {
@@ -1719,20 +1712,6 @@ public class AuthController : ControllerBase
         }
 
         await context.SaveChangesAsync();
-    }
-
-    /// <summary>
-    /// Ends the grace period a token rotation leaves behind, so the previous token stops working now
-    /// rather than in thirty seconds. Only the password change needs this: everywhere else the grace
-    /// period is what keeps a caller's in-flight requests and open tabs alive.
-    /// </summary>
-    private static async Task EndPreviousTokenGraceAsync(AppDbContext context, Guid sessionId)
-    {
-        await context.UserSessions
-            .Where(s => s.Id == sessionId)
-            .ExecuteUpdateAsync(s => s
-                .SetProperty(x => x.PreviousSessionTokenHash, (string?)null)
-                .SetProperty(x => x.PreviousTokenValidUntilUtc, (DateTime?)null));
     }
 
     private void EmitDefaultPrefillGrants(

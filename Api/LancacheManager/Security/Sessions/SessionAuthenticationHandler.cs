@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using System.Text.Encodings.Web;
+using LancacheManager.Core.Services;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
@@ -30,6 +31,9 @@ public class SessionAuthenticationHandler : AuthenticationHandler<Authentication
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         var sessionService = Context.RequestServices.GetRequiredService<SessionService>();
+        // Capture before ValidateSessionAsync so any AbortConnections that runs after a token reissue
+        // stamps a higher sequence than every connection validated with the old token.
+        var authSequence = Context.RequestServices.GetService<ConnectionTrackingService>()?.CurrentAbortSequence();
         var authenticationEnabled = sessionService.IsAuthenticationEnabled();
 
         // 1. Extract session token from cookie
@@ -98,6 +102,9 @@ public class SessionAuthenticationHandler : AuthenticationHandler<Authentication
                 && session is { SessionType: SessionType.Admin, AccountId: null }
                 && Context.RequestServices.GetRequiredService<AccessService>().RejectAccountlessAdminSession())
             {
+                Logger.LogWarning(
+                    "Refused session {SessionId}: accountless admin sessions are not allowed after sign-in setup",
+                    session.Id);
                 session = null;
             }
         }
@@ -175,6 +182,10 @@ public class SessionAuthenticationHandler : AuthenticationHandler<Authentication
 
         // 3. Store session in HttpContext.Items for backward compatibility
         Context.Items["Session"] = session;
+        if (authSequence is { } sequence)
+        {
+            Context.Items[ConnectionTrackingService.AuthSequenceItemKey] = sequence;
+        }
 
         // 4. Fire-and-forget last seen update - skip only when the browser explicitly reports no
         // genuine recent interaction (X-User-Active: false), so a tab sitting open and VISIBLE but

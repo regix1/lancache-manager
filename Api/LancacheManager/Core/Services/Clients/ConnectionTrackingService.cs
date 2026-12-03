@@ -8,30 +8,73 @@ namespace LancacheManager.Core.Services;
 /// </summary>
 public class ConnectionTrackingService
 {
+    public const string AuthSequenceItemKey = "SessionAuthSequence";
+
+    // Bounds the gap between capturing the abort sequence before ValidateSessionAsync
+    // (SessionAuthenticationHandler) and hub registration: SignalR's 30 s HandshakeTimeout
+    // plus the account lookup and up to two retried database writes under EnableRetryOnFailure
+    // (SessionService.ValidateSessionAsync).
+    private static readonly TimeSpan _abortMarkRetention = TimeSpan.FromMinutes(10);
+
     private readonly object _sync = new();
     private readonly Dictionary<Guid, Dictionary<string, Action>> _sessionToConnection = [];
     private readonly Dictionary<string, Guid> _connectionToSession = [];
     private readonly HashSet<Guid> _disconnectedSessions = [];
+    private readonly Dictionary<Guid, (long Sequence, DateTimeOffset ExpiresAtUtc)> _sessionAbortedAt = [];
+    private long _abortSequence;
     private readonly ILogger<ConnectionTrackingService> _logger;
+    private readonly TimeProvider _clock;
 
-    public ConnectionTrackingService(ILogger<ConnectionTrackingService> logger)
+    public ConnectionTrackingService(ILogger<ConnectionTrackingService> logger, TimeProvider? clock = null)
     {
         _logger = logger;
+        _clock = clock ?? TimeProvider.System;
+    }
+
+    /// <summary>
+    /// Returns the current abort sequence number. Callers authenticating a connection capture this
+    /// before validating the session token so a later <see cref="AbortConnections"/> can reject
+    /// handshakes that authenticated before the token reissue.
+    /// </summary>
+    public long CurrentAbortSequence()
+    {
+        lock (_sync)
+        {
+            return _abortSequence;
+        }
+    }
+
+    /// <summary>
+    /// Reads the authentication abort sequence previously stored on an HTTP or hub context dictionary.
+    /// </summary>
+    public static long? GetAuthSequence(IDictionary<object, object?>? items)
+    {
+        return items is not null
+            && items.TryGetValue(AuthSequenceItemKey, out var value)
+            && value is long sequence
+                ? sequence
+                : null;
     }
 
     /// <summary>
     /// Register a SignalR connection for a session. A shared unauthenticated session can belong to
-    /// several browsers, so every connection is retained until it disconnects.
+    /// several browsers, so every connection is retained until it disconnects. Returns false when
+    /// the connection was refused and aborted (for example because the session ended or its
+    /// connections were aborted after <paramref name="authenticatedAt"/>).
     /// </summary>
-    public void RegisterConnection(Guid sessionId, string connectionId, Action? abort = null)
+    public bool RegisterConnection(
+        Guid sessionId,
+        string connectionId,
+        Action? abort = null,
+        long? authenticatedAt = null)
     {
         if (sessionId == Guid.Empty || string.IsNullOrEmpty(connectionId))
-            return;
+            return false;
 
         var abortConnection = false;
         lock (_sync)
         {
-            if (_disconnectedSessions.Contains(sessionId))
+            if (IsDisconnectedLocked(sessionId, authenticatedAt))
             {
                 abortConnection = true;
             }
@@ -61,11 +104,12 @@ public class ConnectionTrackingService
         if (abortConnection)
         {
             Abort(connectionId, abort);
-            return;
+            return false;
         }
 
         _logger.LogDebug("Registered SignalR connection {ConnectionId} for session {SessionId}",
             connectionId, sessionId);
+        return true;
     }
 
     /// <summary>
@@ -101,15 +145,40 @@ public class ConnectionTrackingService
     }
 
     /// <summary>
-    /// Abort every live connection authenticated by one session. Entries are removed first so a
-    /// disconnect callback racing this method cannot remove a later registration.
+    /// Abort every live connection authenticated by one session and record the session as ended, so its
+    /// later connections and calls are refused. Entries are removed first so a disconnect callback racing
+    /// this method cannot remove a later registration.
     /// </summary>
     public int DisconnectSession(Guid sessionId)
+    {
+        lock (_sync)
+        {
+            _disconnectedSessions.Add(sessionId);
+            _sessionAbortedAt.Remove(sessionId);
+        }
+
+        return AbortConnections(sessionId);
+    }
+
+    /// <summary>
+    /// Abort every live connection authenticated by one session without ending the session: a later
+    /// connection authenticated after this call is still accepted, while any connection authenticated
+    /// before this call (such as a WebSocket whose SignalR handshake was withheld) is refused on
+    /// registration. Entries are removed first so a disconnect callback racing this method cannot
+    /// remove a later registration.
+    /// </summary>
+    public int AbortConnections(Guid sessionId)
     {
         List<KeyValuePair<string, Action>> connections;
         lock (_sync)
         {
-            _disconnectedSessions.Add(sessionId);
+            var now = _clock.GetUtcNow();
+            PruneExpiredAbortMarksLocked(now);
+            if (!_disconnectedSessions.Contains(sessionId))
+            {
+                _sessionAbortedAt[sessionId] = (++_abortSequence, now + _abortMarkRetention);
+            }
+
             if (!_sessionToConnection.Remove(sessionId, out var registered))
             {
                 return 0;
@@ -134,11 +203,60 @@ public class ConnectionTrackingService
         return connections.Count;
     }
 
-    public bool IsDisconnected(Guid sessionId)
+    public bool IsDisconnected(Guid sessionId, long? authenticatedAt = null)
     {
         lock (_sync)
         {
-            return _disconnectedSessions.Contains(sessionId);
+            return IsDisconnectedLocked(sessionId, authenticatedAt);
+        }
+    }
+
+    private bool IsDisconnectedLocked(Guid sessionId, long? authenticatedAt)
+    {
+        if (_disconnectedSessions.Contains(sessionId))
+        {
+            return true;
+        }
+
+        if (!_sessionAbortedAt.TryGetValue(sessionId, out var abortMark))
+        {
+            return false;
+        }
+
+        if (abortMark.ExpiresAtUtc <= _clock.GetUtcNow())
+        {
+            _sessionAbortedAt.Remove(sessionId);
+            return false;
+        }
+
+        return authenticatedAt is { } sequence && sequence < abortMark.Sequence;
+    }
+
+    private void PruneExpiredAbortMarksLocked(DateTimeOffset now)
+    {
+        if (_sessionAbortedAt.Count == 0)
+        {
+            return;
+        }
+
+        List<Guid>? expired = null;
+        foreach (var entry in _sessionAbortedAt)
+        {
+            if (entry.Value.ExpiresAtUtc <= now)
+            {
+                expired ??= [];
+                expired.Add(entry.Key);
+            }
+        }
+
+        if (expired is null)
+        {
+            return;
+        }
+
+        foreach (var sessionId in expired)
+        {
+            _sessionAbortedAt.Remove(sessionId);
         }
     }
 

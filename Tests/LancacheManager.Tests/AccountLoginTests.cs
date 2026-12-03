@@ -673,7 +673,7 @@ public sealed class AccountLoginTests : IDisposable
 
     /// <summary>
     /// Changing the password replaces the session's token, and the one the caller arrived with stops
-    /// working immediately rather than after the rotation grace period. A token obtained under the old
+    /// working immediately instead of staying valid as a previous token. A token obtained under the old
     /// password does not outlive it.
     /// </summary>
     [Fact]
@@ -683,6 +683,33 @@ public sealed class AccountLoginTests : IDisposable
         await NewAccountAsync(database, "operator");
         var sign = NewSignIn(database);
         var signedIn = await SignInAsync(sign, "operator");
+
+        var result = await sign.Controller.ChangePasswordAsync(
+            new ChangePasswordRequest { CurrentPassword = Password, NewPassword = OtherPassword });
+
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(result));
+        Assert.Null(await sign.Sessions.ValidateSessionAsync(signedIn.RawToken));
+
+        var replacement = SessionTokenFromCookies(sign.Request);
+        Assert.NotNull(replacement);
+        Assert.NotEqual(signedIn.RawToken, replacement);
+        Assert.NotNull(await sign.Sessions.ValidateSessionAsync(replacement!));
+    }
+
+    [Fact]
+    public async Task ChangingThePasswordReplacesTheTokenEvenWhenRenewalIsNotDue()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        await NewAccountAsync(database, "operator");
+        var sign = NewSignIn(database);
+        var signedIn = await SignInAsync(sign, "operator");
+
+        await using (var context = database.Factory.CreateDbContext())
+        {
+            var row = await context.UserSessions.SingleAsync(s => s.Id == signedIn.Session.Id);
+            row.TokenRenewalDueAtUtc = DateTime.UtcNow.AddHours(1);
+            await context.SaveChangesAsync();
+        }
 
         var result = await sign.Controller.ChangePasswordAsync(
             new ChangePasswordRequest { CurrentPassword = Password, NewPassword = OtherPassword });

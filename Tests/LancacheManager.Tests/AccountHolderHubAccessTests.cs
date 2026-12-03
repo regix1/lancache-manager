@@ -1,10 +1,13 @@
 using System.Reflection;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.Http;
@@ -35,8 +38,6 @@ public sealed class AccountHolderHubAccessTests
     [InlineData("deleted", false)]
     [InlineData("expired", false)]
     [InlineData("grant", false)]
-    [InlineData("owner", false)]
-    [InlineData("cookie", false)]
     [InlineData("revoked", true)]
     public async Task GuestAuthorizationAsync(string change, bool previousPage)
     {
@@ -53,14 +54,6 @@ public sealed class AccountHolderHubAccessTests
             await sessions.RevokeSessionAsync(owner);
         else if (change == "deleted")
             await sessions.DeleteSessionAsync(owner);
-        else if (change == "owner")
-        {
-            var replacement = await SessionCookieAsync(host, scope, SessionType.Guest,
-                session => session.SteamPrefillExpiresAtUtc = DateTime.UtcNow.AddHours(1));
-            request.Request.Headers.Cookie = replacement.Request.Headers.Cookie;
-        }
-        else if (change == "cookie")
-            request.Request.Headers.Cookie = "";
         else
         {
             await using var database = await host.Application.Services.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
@@ -152,6 +145,90 @@ public sealed class AccountHolderHubAccessTests
         }
     }
 
+    [Fact]
+    public void AbortMarksDropWhenSessionEndsOrRetentionExpires()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
+        var services = new ServiceCollection();
+        services.AddSingleton<ILogger<ConnectionTrackingService>>(NullLogger<ConnectionTrackingService>.Instance);
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton<ConnectionTrackingService>();
+        using var container = services.BuildServiceProvider();
+        var connections = container.GetRequiredService<ConnectionTrackingService>();
+
+        // Disconnecting a session permanently ends it without adding an abort mark.
+        var endedSession = Guid.NewGuid();
+        connections.DisconnectSession(endedSession);
+        Assert.Equal(0, SessionAbortedAtCount(connections));
+        Assert.True(connections.IsDisconnected(endedSession));
+        Assert.False(connections.RegisterConnection(endedSession, "late-after-disconnect"));
+
+        // Ending a session that already had a password-change abort mark drops that mark at once.
+        var reissuedThenEnded = Guid.NewGuid();
+        var seqBeforeEnd = connections.CurrentAbortSequence();
+        connections.AbortConnections(reissuedThenEnded);
+        Assert.Equal(1, SessionAbortedAtCount(connections));
+        Assert.True(connections.IsDisconnected(reissuedThenEnded, seqBeforeEnd));
+
+        connections.DisconnectSession(reissuedThenEnded);
+        Assert.Equal(0, SessionAbortedAtCount(connections));
+        Assert.True(connections.IsDisconnected(reissuedThenEnded));
+        Assert.False(connections.RegisterConnection(reissuedThenEnded, "late-after-reissue-end", authenticatedAt: seqBeforeEnd));
+
+        // Active sessions keep their abort mark across the validation and handshake window, then drop it once expired.
+        var sessionA = Guid.NewGuid();
+        var sessionB = Guid.NewGuid();
+        var sessionC = Guid.NewGuid();
+        var seqBeforeA = connections.CurrentAbortSequence();
+        connections.AbortConnections(sessionA);
+        var seqAfterA = connections.CurrentAbortSequence();
+        var seqBeforeB = connections.CurrentAbortSequence();
+        connections.AbortConnections(sessionB);
+        var seqBeforeC = connections.CurrentAbortSequence();
+        connections.AbortConnections(sessionC);
+        Assert.Equal(3, SessionAbortedAtCount(connections));
+
+        // Inside the 10-minute window (past the 30-second handshake timeout), stale handshakes are still refused
+        // and fresh post-reissue handshakes are accepted.
+        clock.Advance(TimeSpan.FromMinutes(9));
+        Assert.True(connections.IsDisconnected(sessionA, seqBeforeA));
+        Assert.False(connections.RegisterConnection(sessionA, "stale-handshake", authenticatedAt: seqBeforeA));
+        Assert.True(connections.RegisterConnection(sessionA, "fresh-handshake", authenticatedAt: seqAfterA));
+        Assert.Equal(3, SessionAbortedAtCount(connections));
+
+        // Past the 10-minute retention window:
+        // 1. IsDisconnected drops sessionA's expired entry.
+        clock.Advance(TimeSpan.FromMinutes(2));
+        Assert.False(connections.IsDisconnected(sessionA, seqBeforeA));
+        Assert.Equal(2, SessionAbortedAtCount(connections));
+
+        // 2. RegisterConnection drops sessionB's expired entry through IsDisconnectedLocked.
+        Assert.True(connections.RegisterConnection(sessionB, "after-expiry", authenticatedAt: seqBeforeB));
+        Assert.Equal(1, SessionAbortedAtCount(connections));
+
+        // 3. A later AbortConnections for another session sweeps sessionC's expired entry while recording only the new one.
+        var sessionD = Guid.NewGuid();
+        connections.AbortConnections(sessionD);
+        Assert.Equal(1, SessionAbortedAtCount(connections));
+        Assert.False(connections.IsDisconnected(sessionC, seqBeforeC));
+
+        // 4. A later DisconnectSession sweeps sessionD's expired entry without inserting one for the ended session.
+        clock.Advance(TimeSpan.FromMinutes(11));
+        connections.DisconnectSession(Guid.NewGuid());
+        Assert.Equal(0, SessionAbortedAtCount(connections));
+    }
+
+    private static int SessionAbortedAtCount(ConnectionTrackingService connections)
+    {
+        var field = typeof(ConnectionTrackingService).GetField(
+            "_sessionAbortedAt",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(field);
+        var map = field!.GetValue(connections) as System.Collections.IDictionary;
+        Assert.NotNull(map);
+        return map!.Count;
+    }
+
     /// <summary>
     /// A user joins the same download-hub group as an admin, and a guest still joins the guest group.
     /// </summary>
@@ -177,6 +254,62 @@ public sealed class AccountHolderHubAccessTests
         Assert.Equal(
             new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.GuestGroup },
             (await ConnectToDownloadHubAsync(host, scope, guest)).Groups.Joined);
+    }
+
+    [Fact]
+    public async Task AnAccountHolderJoinsTheAdminGroupAfterItsTokenIsRenewed()
+    {
+        using var host = new EndpointAuthorizationHost();
+        using var isolationClient = host.Application.CreateClient();
+        await host.AssertIsolationAsync(isolationClient);
+
+        using var scope = host.Application.Services.CreateScope();
+
+        var request = await SessionCookieAsync(host, scope, SessionType.Admin);
+        var id = request.GetUserSession()!.Id;
+        var connection = await ConnectToDownloadHubAsync(host, scope, request);
+
+        await using (var database = await host.Application.Services.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
+        {
+            var row = await database.UserSessions.SingleAsync(session => session.Id == id);
+            row.SessionTokenHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(Guid.NewGuid().ToString("N"))));
+            row.PreviousSessionTokenHash = null;
+            await database.SaveChangesAsync();
+        }
+
+        connection.Groups.Joined.Clear();
+        await connection.Hub.JoinAuthenticatedGroupAsync();
+        Assert.Contains(DownloadHub.AdminGroup, connection.Groups.Joined);
+
+        await scope.ServiceProvider.GetRequiredService<SessionService>().RevokeSessionAsync(id);
+        connection.Groups.Joined.Clear();
+        await connection.Hub.JoinAuthenticatedGroupAsync();
+        Assert.Empty(connection.Groups.Joined);
+    }
+
+    [Fact]
+    public async Task AnAccountHolderWhoseAccountIsDisabled_CannotJoinTheAdminGroup()
+    {
+        using var host = new EndpointAuthorizationHost();
+        using var isolationClient = host.Application.CreateClient();
+        await host.AssertIsolationAsync(isolationClient);
+
+        using var scope = host.Application.Services.CreateScope();
+
+        var request = await SessionCookieAsync(host, scope, SessionType.Admin);
+        var accountId = request.GetUserSession()!.AccountId;
+        var connection = await ConnectToDownloadHubAsync(host, scope, request);
+
+        await using (var database = await host.Application.Services.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
+        {
+            var account = await database.UserAccounts.SingleAsync(a => a.Id == accountId);
+            account.IsDisabled = true;
+            await database.SaveChangesAsync();
+        }
+
+        connection.Groups.Joined.Clear();
+        await connection.Hub.JoinAuthenticatedGroupAsync();
+        Assert.Empty(connection.Groups.Joined);
     }
 
     /// <summary>
@@ -551,6 +684,7 @@ public sealed class AccountHolderHubAccessTests
             Clients = DispatchProxy.Create<IHubCallerClients, CallerRecordingClients>()
         };
 
+        connection.Hub = hub;
         connection.Clients = (CallerRecordingClients)hub.Clients;
         await hub.OnConnectedAsync();
         return connection;
@@ -625,6 +759,8 @@ public sealed class AccountHolderHubAccessTests
         var request = new DefaultHttpContext();
         sessionService.SetSessionCookie(request, created.RawToken, DateTime.UtcNow.AddDays(1));
         request.Request.Headers.Cookie = request.Response.Headers.SetCookie.ToString().Split(';')[0];
+        // Publish the validated session on HttpContext.Items as the request authentication handler does for hub handshakes.
+        request.Items["Session"] = await sessionService.ValidateSessionAsync(created.RawToken);
         return request;
     }
 
@@ -634,6 +770,7 @@ public sealed class AccountHolderHubAccessTests
 
         public RecordingHubContext Context { get; }
         public RecordingGroups Groups { get; } = new();
+        public DownloadHub Hub { get; set; } = null!;
         public CallerRecordingClients Clients { get; set; } = null!;
     }
 

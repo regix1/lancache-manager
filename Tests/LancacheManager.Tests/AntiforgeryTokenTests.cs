@@ -1,8 +1,10 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
 using LancacheManager.Security;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace LancacheManager.Tests;
@@ -12,8 +14,8 @@ namespace LancacheManager.Tests;
 /// could only have got by reading a cookie from this origin.
 ///
 /// The session cookie is SameSite=Lax, and Lax still sends a cookie less than about two minutes old on a
-/// cross-site POST. Every status call rotates the session token and writes the cookie again, which
-/// resets its age, so on a session somebody is actually using that window never closes on its own. The
+/// cross-site POST. When a status call renews a due session token it writes the cookie again, which
+/// resets its age, so on a session somebody is using that window reopens on its own. The
 /// token is what closes it: a page served by another origin cannot read this origin's cookies, so it
 /// cannot produce the header, so its forged request is refused.
 /// </summary>
@@ -96,10 +98,10 @@ public sealed class AntiforgeryTokenTests
     }
 
     /// <summary>
-    /// The rotation this whole phase exists for. Reading the status hands the caller a new session cookie,
-    /// which resets the age SameSite=Lax measures, so the cookie is as fresh as it can be and the browser
-    /// would send it cross-site. It still buys nothing: the very next request that changes something is
-    /// refused for want of the token.
+    /// The renewal this whole phase exists for. Reading the status on a due session renews it and re-writes
+    /// the session cookie, which resets the age SameSite=Lax measures, so the cookie is as fresh as it can be
+    /// and the browser would send it cross-site. It still buys nothing: the very next request that changes
+    /// something is refused for want of the token.
     /// </summary>
     [Fact]
     public async Task ARotatedSessionCookieStillDoesNotBuyARequestWithoutTheToken()
@@ -111,10 +113,9 @@ public sealed class AntiforgeryTokenTests
         var signedIn = await SignedInClientAsync(host);
         using var client = signedIn.Client;
 
-        // Reading the status rotates the session token and writes the cookie again. That re-issue is
-        // what resets the cookie's age, and a cookie less than about two minutes old is one Lax still
-        // sends on a cross-site POST, so on a session anybody is using the age never grows past the
-        // carve-out and the cookie by itself can never be what refuses a forged request.
+        // Reading the status on a due session renews the session token and re-writes the cookie. That re-issue
+        // resets the cookie's age, and a cookie less than about two minutes old is one Lax still sends on a
+        // cross-site POST, so the cookie by itself can never be what refuses a forged request.
         using var status = await client.GetAsync("/api/auth/status");
         Assert.Equal(HttpStatusCode.OK, status.StatusCode);
         Assert.NotEqual(signedIn.SessionCookie, SessionCookieFrom(status));
@@ -336,8 +337,8 @@ public sealed class AntiforgeryTokenTests
         using var isolationClient = host.Application.CreateClient();
         await host.AssertIsolationAsync(isolationClient);
 
-        // The status call has to be the one that rotates, because that is the response carrying both
-        // cookies at once, and the server skips a rotation for thirty seconds after the previous one.
+        // The status call has to be the one that renews, because that is the response carrying both
+        // cookies at once, and a fresh session is not due until its renewal period passes.
         var signedIn = await SignedInClientAsync(host);
         using var client = signedIn.Client;
 
@@ -358,10 +359,8 @@ public sealed class AntiforgeryTokenTests
 
     /// <summary>
     /// A client signed in the way the page signs in, handed back with the session cookie the sign-in
-    /// gave it and without the status call that would normally follow. The shared admin-client helper
-    /// makes that call itself, and the server skips a rotation for thirty seconds after the previous
-    /// one (SessionService.RotateSessionTokenAsync), so a test that has to watch a rotation happen has
-    /// to be the one that spends it.
+    /// gave it and without the status call that would normally follow. It also marks the stored session
+    /// due for renewal so the status call each caller makes is the one that renews and re-writes the cookie.
     /// </summary>
     private static async Task<(HttpClient Client, string SessionCookie)> SignedInClientAsync(
         EndpointAuthorizationHost host)
@@ -378,6 +377,12 @@ public sealed class AntiforgeryTokenTests
                 "/api/auth/login",
                 new LoginRequest { ApiKey = apiKey, Username = username, Password = password });
             Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+
+            await using var dbContext = await host.Application.Services
+                .GetRequiredService<IDbContextFactory<AppDbContext>>()
+                .CreateDbContextAsync();
+            await dbContext.UserSessions.ExecuteUpdateAsync(
+                setters => setters.SetProperty(s => s.TokenRenewalDueAtUtc, (DateTime?)null));
 
             return (client, SessionCookieFrom(login));
         }

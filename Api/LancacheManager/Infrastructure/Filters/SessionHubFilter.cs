@@ -31,7 +31,8 @@ public sealed class SessionHubFilter : IHubFilter
         HubLifetimeContext context,
         Func<HubLifetimeContext, Task> next)
     {
-        var session = context.Context.GetHttpContext()?.Items["Session"] as UserSession;
+        var httpContext = context.Context.GetHttpContext();
+        var session = httpContext?.Items["Session"] as UserSession;
         if (session is null)
         {
             await next(context);
@@ -45,9 +46,17 @@ public sealed class SessionHubFilter : IHubFilter
             return;
         }
 
+        var authenticatedAt = ConnectionTrackingService.GetAuthSequence(httpContext?.Items);
         context.Context.Items[SessionKey] = session;
-        _connections.RegisterConnection(session.Id, context.Context.ConnectionId, context.Context.Abort);
-        if (context.Context.ConnectionAborted.IsCancellationRequested)
+        if (authenticatedAt is { } sequence)
+        {
+            context.Context.Items[ConnectionTrackingService.AuthSequenceItemKey] = sequence;
+        }
+
+        // Branch on the synchronous return rather than ConnectionAborted.IsCancellationRequested:
+        // HubConnectionContext.Abort queues cancellation on the thread pool, so the token can still
+        // read false right after a refused registration.
+        if (!_connections.RegisterConnection(session.Id, context.Context.ConnectionId, context.Context.Abort, authenticatedAt))
         {
             return;
         }
@@ -74,7 +83,9 @@ public sealed class SessionHubFilter : IHubFilter
     {
         if (invocationContext.Context.Items.TryGetValue(SessionKey, out var value)
             && value is UserSession session
-            && (_connections.IsDisconnected(session.Id)
+            && (_connections.IsDisconnected(
+                    session.Id,
+                    ConnectionTrackingService.GetAuthSequence(invocationContext.Context.Items))
                 || session is { SessionType: SessionType.Admin, AccountId: null }
                     && !_sessions.CanManage(session)))
         {

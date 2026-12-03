@@ -1574,6 +1574,9 @@ namespace LancacheManager.Infrastructure.Data.Migrations
                     b.Property<string>("Timezone")
                         .HasColumnType("text");
 
+                    b.Property<DateTime?>("TokenRenewalDueAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("UserAgent")
                         .IsRequired()
                         .HasColumnType("text");

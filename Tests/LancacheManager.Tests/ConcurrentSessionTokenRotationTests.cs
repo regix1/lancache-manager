@@ -55,6 +55,7 @@ public sealed class ConcurrentSessionTokenRotationTests : IDisposable
             _apiKeyService.GetApiKey(), new DefaultHttpContext());
         Assert.NotNull(created);
         var session = created!.Value.Session;
+        await SessionAuthenticationHandlerTests.MakeRenewalDueAsync(database, session.Id);
 
         const int concurrentTabs = 8;
         var startGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -82,6 +83,9 @@ public sealed class ConcurrentSessionTokenRotationTests : IDisposable
                 validated is not null,
                 $"Concurrent rotation issued {issuedTokens.Count} tokens ({issuedTokens.Distinct(StringComparer.Ordinal).Count()} distinct), and an issued token was immediately invalidated by a sibling rotation.");
         }
+
+        Assert.Single(issuedTokens);
+        Assert.NotNull(await service.ValidateSessionAsync(created.Value.RawToken));
     }
 
     public void Dispose()

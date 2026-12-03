@@ -67,9 +67,13 @@ public class UserSession
     public DateTime? RiotPrefillExpiresAtUtc { get; set; }
     public DateTime? XboxPrefillExpiresAtUtc { get; set; }
 
-    // Token rotation - previous token remains valid during grace period
+    // Token rotation. The previous token stays valid until 30 seconds after the browser first presents the
+    // current one, or until PreviousTokenValidUntilUtc if that comes first.
     public string? PreviousSessionTokenHash { get; set; }
     public DateTime? PreviousTokenValidUntilUtc { get; set; }
+    // When a status call next renews the current token. Set whenever a token is issued; null only on rows
+    // created before this column existed, and means due now.
+    public DateTime? TokenRenewalDueAtUtc { get; set; }
 
     // Navigation property
     public UserPreferences? Preferences { get; set; }

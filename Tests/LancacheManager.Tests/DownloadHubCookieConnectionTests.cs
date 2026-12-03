@@ -71,9 +71,7 @@ public sealed class DownloadHubCookieConnectionTests
             new LoginRequest { ApiKey = apiKey, Username = ownerName, Password = ownerPassword }))
         {
             Assert.Equal(HttpStatusCode.OK, login.StatusCode);
-            accountCookie = login.Headers.GetValues("Set-Cookie")
-                .Select(value => value.Split(';')[0])
-                .Last(value => value.StartsWith("LancacheManager.Session=", StringComparison.Ordinal));
+            accountCookie = EndpointAuthorizationHost.ExtractSessionCookie(login);
         }
         await EndpointAuthorizationHost.PrimeAntiforgeryAsync(ownerClient);
         var sharedCookie = await SharedCookieAsync(host);

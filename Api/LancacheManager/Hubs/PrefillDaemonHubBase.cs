@@ -47,18 +47,9 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
 
     public override async Task OnConnectedAsync()
     {
-        var httpContext = Context.GetHttpContext();
-        var rawToken = httpContext != null ? Security.SessionService.TokenFromCookie(httpContext) : null;
-
-        if (string.IsNullOrEmpty(rawToken))
-        {
-            _logger.LogWarning("{Hub} hub connection attempt without session from {ConnectionId}",
-                HubDisplayName, Context.ConnectionId);
-            Context.Abort();
-            return;
-        }
-
-        var session = await _sessionService.ValidateSessionAsync(rawToken);
+        // The request handler already resolved this handshake's session. With authentication off that may be
+        // the shared session it handed a browser whose cookie was replaced, so the cookie is not read again here.
+        var session = Context.GetHttpContext()?.GetUserSession();
         var isAccountHolder = session is not null && _sessionService.CanManage(session);
         var hasPrefillAccess = session != null && GetPrefillExpiry(session) != null && GetPrefillExpiry(session) > DateTime.UtcNow;
         if (session == null || (!isAccountHolder && !hasPrefillAccess))
@@ -168,9 +159,8 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
         var ipAddress = httpContext?.Connection.RemoteIpAddress?.ToString();
         var userAgent = httpContext?.Request.Headers["User-Agent"].FirstOrDefault();
 
-        var rawToken = httpContext != null ? Security.SessionService.TokenFromCookie(httpContext) : null;
-        var userSession = string.IsNullOrEmpty(rawToken) ? null : await _sessionService.ValidateSessionAsync(rawToken);
-        if (userSession == null || userSession.Id != authSessionId
+        var userSession = await _sessionService.GetLiveSessionAsync(authSessionId);
+        if (userSession == null
             || (!_sessionService.CanManage(userSession) && !(GetPrefillExpiry(userSession) > DateTime.UtcNow)))
             throw new ForbiddenException("Session access is no longer valid.") { StageKey = "errors.prefill.accessEnded" };
         var sessionType = userSession.SessionType;
@@ -179,9 +169,8 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
             HubDisplayName, authSessionId, sessionType);
         var session = await _daemonService.CreateSessionAsync(authSessionId, ipAddress, userAgent, sessionType);
 
-        var current = await _sessionService.GetSessionByIdAsync(authSessionId);
-        if (current == null || current.IsRevoked || current.ExpiresAtUtc <= DateTime.UtcNow
-            || current.SessionType != sessionType
+        var current = await _sessionService.GetLiveSessionAsync(authSessionId);
+        if (current == null || current.SessionType != sessionType
             || (!_sessionService.CanManage(current) && !(GetPrefillExpiry(current) > DateTime.UtcNow))
             || !ReferenceEquals(_daemonService.GetSession(session.Id), session))
         {

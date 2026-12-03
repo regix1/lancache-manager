@@ -684,9 +684,9 @@ builder.Services.AddAuthorization(options =>
 });
 
 // Antiforgery. The session cookie is SameSite=Lax (SessionService.SetSessionCookie), and Lax still sends a
-// cookie less than about two minutes old on a cross-site POST. Every GET /api/auth/status rotates the
-// session token and writes the cookie again (AuthController.GetStatusAsync), which resets that age, so on a
-// session somebody is actually using the window never closes on its own. What closes it is a value
+// cookie less than about two minutes old on a cross-site POST. A GET /api/auth/status renews the session
+// token at most once an hour and writes the cookie again (SessionService.RotateSessionTokenAsync), which
+// resets that age, so on a session somebody is actually using the window keeps reopening. What closes it is a value
 // the page has to read from one cookie and send back in a header, because a page served by another
 // origin can do neither.
 builder.Services.AddAntiforgery(options =>

@@ -1735,6 +1735,13 @@ internal sealed class EndpointAuthorizationHost : IDisposable
         return Uri.UnescapeDataString(cookie!.Substring(prefix.Length).Split(';')[0]);
     }
 
+    public static string ExtractSessionCookie(HttpResponseMessage response)
+    {
+        return response.Headers.GetValues("Set-Cookie")
+            .Select(value => value.Split(';')[0])
+            .Last(value => value.StartsWith("LancacheManager.Session=", StringComparison.Ordinal));
+    }
+
     /// <summary>
     /// A fresh account to sign in as, hashed by the application's own hasher so the sign-in accepts
     /// it. The first call seeds the collection database's one primary owner; later calls create

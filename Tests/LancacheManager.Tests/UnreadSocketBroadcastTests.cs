@@ -123,7 +123,7 @@ public sealed class UnreadSocketBroadcastTests(ITestOutputHelper output)
         {
             setup.Services.AddSingleton<HubLifetimeManager<DownloadHub>, DownloadHubLifetimeManager>();
         }
-        // The hub's [Authorize] passes; the hub itself still checks the session cookie.
+        // The hub's [Authorize] passes; the hub itself still refuses a connection whose cookie names no live session.
         setup.Services.AddAuthentication(SignedIn.Name).AddScheme<AuthenticationSchemeOptions, SignedIn>(SignedIn.Name, null);
         setup.Services.AddAuthorization();
         setup.Services.AddSingleton(new ConnectionTrackingService(NullLogger<ConnectionTrackingService>.Instance));
@@ -225,15 +225,23 @@ public sealed class UnreadSocketBroadcastTests(ITestOutputHelper output)
     private static object Update(int sequence, string marker) =>
         new { sequence, marker, games = new string('g', UpdateBytes - 64) };
 
-    /// <summary>Signs every request in, so the hub's [Authorize] attribute passes.</summary>
+    /// <summary>
+    /// Signs every request in, so the hub's [Authorize] attribute passes, and publishes the cookie's session on
+    /// the request as the app's own handler does, because the hub takes its session from there.
+    /// </summary>
     private sealed class SignedIn(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
         : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
     {
         public const string Name = "SignedIn";
 
-        protected override Task<AuthenticateResult> HandleAuthenticateAsync() =>
-            Task.FromResult(AuthenticateResult.Success(
-                new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(Name)), Name)));
+        protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            // Every socket in this file connects with the session cookie (RawHubSocket.ConnectAsync).
+            var sessions = Context.RequestServices.GetRequiredService<SessionService>();
+            Context.Items["Session"] = await sessions.ValidateSessionAsync(SessionService.TokenFromCookie(Context)!);
+            return AuthenticateResult.Success(
+                new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(Name)), Name));
+        }
     }
 
     /// <summary>

@@ -16,10 +16,8 @@ namespace LancacheManager.Tests;
 
 /// <summary>
 /// Covers the shared admin session used while authentication is disabled: the one every cookie-less caller
-/// is handed, including the hubs, which read a raw token off the request and validate it themselves rather
-/// than going through the request handler. Two things can go wrong with it. Its token can be rotated out
-/// from under the cache that hands it out, and it can be asked for over and over while the database is
-/// unreachable.
+/// is handed. Two things can go wrong with it. Its token can be rotated out from under the cache that hands
+/// it out, and it can be asked for over and over while the database is unreachable.
 /// </summary>
 // Shares the process-wide auth-disabled session (SessionService._authDisabledAdminSession) with DisabledAuthenticationAccessTests,
 // which is already in this collection, so it runs where that class cannot run beside it.
@@ -36,14 +34,15 @@ public sealed class SessionAuthenticationHandlerTests : IDisposable
         var first = await service.GetOrCreateAuthDisabledAdminSessionAsync(new DefaultHttpContext());
         Assert.NotNull(first);
 
-        // What GET /api/auth/status does to every session it resolves, the shared one included.
-        var rotated = await service.RotateSessionTokenAsync(first!.Value.Session, new DefaultHttpContext());
+        // What GET /api/auth/status does to every session it resolves, the shared one included, once renewal is due.
+        await MakeRenewalDueAsync(database, first!.Value.Session.Id);
+        var rotated = await service.RotateSessionTokenAsync(first.Value.Session, new DefaultHttpContext());
         Assert.False(string.IsNullOrEmpty(rotated));
 
         await ExpirePreviousTokenGraceAsync(database, first.Value.Session.Id);
 
         // The token the previous holder was given is genuinely dead now, so the assertion below can only
-        // pass because the cache was updated rather than because the 30-second grace is still running.
+        // pass because the cache was updated rather than because the previous token's cap has not passed.
         Assert.Null(await service.ValidateSessionAsync(first.Value.RawToken));
 
         var reissued = await service.GetOrCreateAuthDisabledAdminSessionAsync(new DefaultHttpContext());
@@ -53,8 +52,7 @@ public sealed class SessionAuthenticationHandlerTests : IDisposable
     }
 
     /// <summary>
-    /// The hubs do not go through the request handler. All six read the cookie and call
-    /// ValidateSessionAsync themselves, and that is the call this rotation used to break.
+    /// A cookie holding the shared session's renewed token validates on its own.
     /// </summary>
     [Fact]
     public async Task RotatedSharedSession_AuthenticatesAHubReadingTheCookie()
@@ -65,7 +63,8 @@ public sealed class SessionAuthenticationHandlerTests : IDisposable
 
         var first = await service.GetOrCreateAuthDisabledAdminSessionAsync(new DefaultHttpContext());
         Assert.NotNull(first);
-        await service.RotateSessionTokenAsync(first!.Value.Session, new DefaultHttpContext());
+        await MakeRenewalDueAsync(database, first!.Value.Session.Id);
+        await service.RotateSessionTokenAsync(first.Value.Session, new DefaultHttpContext());
         await ExpirePreviousTokenGraceAsync(database, first.Value.Session.Id);
 
         var current = await service.GetOrCreateAuthDisabledAdminSessionAsync(new DefaultHttpContext());
@@ -96,7 +95,8 @@ public sealed class SessionAuthenticationHandlerTests : IDisposable
 
         var first = await service.GetOrCreateAuthDisabledAdminSessionAsync(new DefaultHttpContext());
         Assert.NotNull(first);
-        await service.RotateSessionTokenAsync(first!.Value.Session, new DefaultHttpContext());
+        await MakeRenewalDueAsync(database, first!.Value.Session.Id);
+        await service.RotateSessionTokenAsync(first.Value.Session, new DefaultHttpContext());
         await ExpirePreviousTokenGraceAsync(database, first.Value.Session.Id);
 
         var (handler, context) = await CreateHandlerAsync(service, cookieHeader: null);
@@ -236,6 +236,84 @@ public sealed class SessionAuthenticationHandlerTests : IDisposable
         Assert.Null(await service.ValidateSessionAsync("a-token-nobody-issued"));
     }
 
+    /// <summary>
+    /// Once sign-in setup is complete in an account mode, an accountless admin session is refused by
+    /// the authentication handler. That refusal must write one Warning naming the session id (with no
+    /// token text), and a later ValidateSessionAsync call in the same request must not duplicate it.
+    /// </summary>
+    [Fact]
+    public async Task AccountlessAdminSessionAfterSetup_LogsOneWarningWithSessionId()
+    {
+        ResetSharedAuthDisabledSession();
+        await using var database = await TestDatabase.CreateAsync();
+        var root = Path.Combine(Path.GetTempPath(), $"lcm-accountless-log-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var configuration = StateTestMethods.Configuration(root, authenticationEnabled: true);
+            var state = StateTestMethods.CreateStateService(root);
+            state.UpdateAccess(access =>
+            {
+                access.Mode = AccountMode.Password;
+                access.SetupVersion = AccessSettings.RequiredSetupVersion;
+            });
+            var apiKeys = new ApiKeyService(NullLogger<ApiKeyService>.Instance, configuration, pathResolver: null!);
+            var serviceLogger = new CapturingLogger<SessionService>();
+            var handlerLogger = new CapturingLogger<SessionAuthenticationHandler>();
+            var sessionService = new SessionService(
+                database.Factory, apiKeys, serviceLogger, state, signalR: null!, configuration);
+            var accessService = new AccessService(state, configuration, database.Factory);
+
+            var created = await sessionService.CreateAdminSessionAsync(
+                apiKeys.GetApiKey(), new DefaultHttpContext());
+            Assert.NotNull(created);
+            var (rawToken, session) = created!.Value;
+            Assert.Null(session.AccountId);
+
+            var services = new ServiceCollection();
+            services.AddOptions();
+            services.AddSingleton(sessionService);
+            services.AddSingleton(accessService);
+            await using var requestServices = services.BuildServiceProvider();
+
+            var context = new DefaultHttpContext { RequestServices = requestServices };
+            context.Request.Headers.Cookie = $"LancacheManager.Session={rawToken}";
+
+            var handler = new SessionAuthenticationHandler(
+                requestServices.GetRequiredService<IOptionsMonitor<AuthenticationSchemeOptions>>(),
+                new SharedSessionEndFailureLogTests.HandlerLogs(handlerLogger),
+                UrlEncoder.Default);
+            await handler.InitializeAsync(
+                new AuthenticationScheme(
+                    SessionAuthenticationHandler.SchemeName, null, typeof(SessionAuthenticationHandler)),
+                context);
+
+            var result = await handler.AuthenticateAsync();
+
+            Assert.False(result.Succeeded);
+            Assert.NotNull(result.Failure);
+
+            // Controllers on sign-in/sign-out routes call ValidateSessionAsync again in the same request.
+            Assert.NotNull(await sessionService.ValidateSessionAsync(rawToken));
+
+            var warnings = handlerLogger.Entries
+                .Concat(serviceLogger.Entries)
+                .Where(entry => entry.Level == LogLevel.Warning)
+                .ToArray();
+            var warning = Assert.Single(warnings);
+            Assert.Contains(session.Id.ToString(), warning.Message, StringComparison.Ordinal);
+            LogAssertions.AssertNoTokenLeak(
+                handlerLogger.Entries.Concat(serviceLogger.Entries), rawToken, session.SessionTokenHash);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
     // A real StateService, in a directory of its own per service: the shared session's id is recorded
     // there so a restart can adopt the same session, and every test here starts from an empty one.
     private static SessionService NewSessionService(
@@ -259,6 +337,14 @@ public sealed class SessionAuthenticationHandlerTests : IDisposable
         await using var context = database.Factory.CreateDbContext();
         var session = await context.UserSessions.FirstAsync(s => s.Id == sessionId);
         session.PreviousTokenValidUntilUtc = DateTime.UtcNow.AddSeconds(-1);
+        await context.SaveChangesAsync();
+    }
+
+    internal static async Task MakeRenewalDueAsync(TestDatabase database, Guid sessionId)
+    {
+        await using var context = database.Factory.CreateDbContext();
+        var session = await context.UserSessions.FirstAsync(s => s.Id == sessionId);
+        session.TokenRenewalDueAtUtc = null;
         await context.SaveChangesAsync();
     }
 

@@ -1,6 +1,10 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using LancacheManager.Controllers;
+using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Infrastructure.Services;
@@ -12,16 +16,18 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// Covers who GET /api/auth/status hands a session cookie to. It rotates the token of the session it
-/// resolves and writes the new one back as a cookie, which is what keeps a browser's cookie fresh. An
-/// X-Api-Key caller resolves the one session every key caller shares (SessionService._apiKeySession) and holds no
-/// token to it, so the same rotation would hand it a cookie for a session it shares with the others and
-/// invalidate the cookie an earlier key caller was given.
+/// Covers who GET /api/auth/status hands a session cookie to. Once a session's renewal is due (at most
+/// once an hour), it renews the token of the session it resolves and writes the new one back as a cookie,
+/// which is what keeps a browser's cookie fresh. An X-Api-Key caller resolves the one session every key
+/// caller shares (SessionService._apiKeySession) and holds no token to it, so the same renewal would hand
+/// it a cookie for a session it shares with the others and invalidate the cookie an earlier key caller was
+/// given.
 /// </summary>
 // Resolving the two shared sessions writes process-wide static fields while each test here reads a
 // database of its own, so this runs in the collection that already serializes the classes touching them.
@@ -88,6 +94,7 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
         var context = RequestFor(session);
         context.Request.Headers["X-Api-Key"] = _apiKeyService.GetApiKey();
 
+        await MoveClockAsync(database, session!.Id, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
         await StatusAsync(service, database, context);
 
         Assert.Null(IssuedSessionCookie(context));
@@ -164,6 +171,7 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
         var context = RequestFor(created!.Value.Session);
         context.Request.Headers.Cookie = $"{CookieName}={created.Value.RawToken}";
         Assert.True(await service.RevokeSessionAsync(created.Value.Session.Id));
+        await MoveClockAsync(database, created.Value.Session.Id, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
 
         await StatusAsync(service, database, context);
 
@@ -190,6 +198,7 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
         context.Request.Headers.Cookie = $"{CookieName}={created.Value.RawToken}";
         context.Request.Headers["X-Api-Key"] = _apiKeyService.GetApiKey();
 
+        await MoveClockAsync(database, created!.Value.Session.Id, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
         await StatusAsync(service, database, context);
 
         Assert.Null(IssuedSessionCookie(context));
@@ -199,8 +208,8 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
     /// <summary>
     /// With authentication disabled the shared admin session's cookie is the credential every browser
     /// runs on: the hubs and the preferences routes read it, and the request handler sets it on every
-    /// response (the SetSessionCookie call in SessionAuthenticationHandler.HandleAuthenticateAsync). A request arriving before the browser has the
-    /// cookie still has to be handed one, so this path keeps rotating and keeps writing the cookie.
+    /// response (the SetSessionCookie call in SessionAuthenticationHandler.HandleAuthenticateAsync). Status
+    /// renews that token once renewal is due and writes the new cookie back.
     /// </summary>
     [Fact]
     public async Task AuthDisabledCaller_IsHandedACookieWithoutSendingOne()
@@ -210,7 +219,8 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
         var shared = await service.GetOrCreateAuthDisabledAdminSessionAsync(new DefaultHttpContext());
         Assert.NotNull(shared);
 
-        var context = RequestFor(shared!.Value.Session);
+        await MoveClockAsync(database, shared!.Value.Session.Id, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
+        var context = RequestFor(shared.Value.Session);
         await StatusAsync(service, database, context);
 
         var issued = IssuedSessionCookie(context);
@@ -232,7 +242,8 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
             _apiKeyService.GetApiKey(), new DefaultHttpContext());
         Assert.NotNull(created);
 
-        var context = RequestFor(created!.Value.Session);
+        await MoveClockAsync(database, created!.Value.Session.Id, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
+        var context = RequestFor(created.Value.Session);
         context.Request.Headers.Cookie = $"{CookieName}={created.Value.RawToken}";
 
         var status = await StatusAsync(service, database, context);
@@ -244,9 +255,582 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
         Assert.DoesNotContain(created.Value.RawToken, body, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task AStatusReplyTheBrowserNeverReceives_LeavesItSignedIn()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var service = NewSessionService(database.Factory, authenticationEnabled: true);
+        var created = await service.CreateAdminSessionAsync(
+            _apiKeyService.GetApiKey(), new DefaultHttpContext());
+        Assert.NotNull(created);
+        var tokenA = created!.Value.RawToken;
+        var sessionId = created.Value.Session.Id;
+
+        await MoveClockAsync(database, sessionId, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
+
+        var sessionBefore = await service.ValidateSessionAsync(tokenA);
+        Assert.NotNull(sessionBefore);
+        var firstContext = RequestFor(sessionBefore!);
+        firstContext.Request.Headers.Cookie = $"{CookieName}={tokenA}";
+        await StatusAsync(service, database, firstContext);
+        Assert.NotNull(IssuedSessionCookie(firstContext));
+
+        // Drop the issued cookie as if the status reply never reached the browser.
+        await MoveClockAsync(database, sessionId, TimeSpan.FromSeconds(31));
+
+        var sessionAfter = await service.ValidateSessionAsync(tokenA);
+        Assert.NotNull(sessionAfter);
+
+        var followUpContext = RequestFor(sessionAfter!);
+        followUpContext.Request.Headers.Cookie = $"{CookieName}={tokenA}";
+        var followUpStatus = await StatusAsync(service, database, followUpContext);
+        Assert.True(followUpStatus.IsAuthenticated);
+    }
+
+    [Fact]
+    public async Task TheReplacedToken_KeepsWorkingBrieflyAfterTheNewOneIsFirstUsed()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var service = NewSessionService(database.Factory, authenticationEnabled: true);
+        var created = await service.CreateAdminSessionAsync(
+            _apiKeyService.GetApiKey(), new DefaultHttpContext());
+        Assert.NotNull(created);
+        var tokenA = created!.Value.RawToken;
+        var sessionId = created.Value.Session.Id;
+
+        await MoveClockAsync(database, sessionId, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
+
+        var sessionBefore = await service.ValidateSessionAsync(tokenA);
+        Assert.NotNull(sessionBefore);
+        var firstContext = RequestFor(sessionBefore!);
+        firstContext.Request.Headers.Cookie = $"{CookieName}={tokenA}";
+        await StatusAsync(service, database, firstContext);
+        var tokenB = IssuedSessionCookie(firstContext);
+        Assert.NotNull(tokenB);
+
+        // Make renewal due before the browser first uses the new cookie, so the overlap status call below
+        // reaches the cut-cap check instead of returning early on the renewal timer.
+        await MoveClockAsync(database, sessionId, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
+        var hashOfB = await StoredTokenHashAsync(database, sessionId);
+
+        Assert.NotNull(await service.ValidateSessionAsync(tokenB!));
+
+        var sessionA = await service.ValidateSessionAsync(tokenA);
+        Assert.NotNull(sessionA);
+
+        var overlapContext = RequestFor(sessionA!);
+        overlapContext.Request.Headers.Cookie = $"{CookieName}={tokenA}";
+        var overlapStatus = await StatusAsync(service, database, overlapContext);
+        Assert.True(overlapStatus.IsAuthenticated);
+        Assert.Null(IssuedSessionCookie(overlapContext));
+        Assert.Equal(hashOfB, await StoredTokenHashAsync(database, sessionId));
+
+        await MoveClockAsync(database, sessionId, TimeSpan.FromSeconds(31));
+
+        Assert.Null(await service.ValidateSessionAsync(tokenA));
+        Assert.NotNull(await service.ValidateSessionAsync(tokenB!));
+    }
+
+    [Fact]
+    public async Task AStatusCallBeforeRenewalIsDue_IssuesNoCookie()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var service = NewSessionService(database.Factory, authenticationEnabled: true);
+        var created = await service.CreateAdminSessionAsync(
+            _apiKeyService.GetApiKey(), new DefaultHttpContext());
+        Assert.NotNull(created);
+        var tokenA = created!.Value.RawToken;
+        var sessionId = created.Value.Session.Id;
+
+        var sessionA = await service.ValidateSessionAsync(tokenA);
+        Assert.NotNull(sessionA);
+        var earlyContext = RequestFor(sessionA!);
+        earlyContext.Request.Headers.Cookie = $"{CookieName}={tokenA}";
+        await StatusAsync(service, database, earlyContext);
+        Assert.Null(IssuedSessionCookie(earlyContext));
+
+        await MoveClockAsync(database, sessionId, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
+
+        var dueContext = RequestFor(sessionA!);
+        dueContext.Request.Headers.Cookie = $"{CookieName}={tokenA}";
+        await StatusAsync(service, database, dueContext);
+        var tokenB = IssuedSessionCookie(dueContext);
+        Assert.NotNull(tokenB);
+
+        var sessionB = await service.ValidateSessionAsync(tokenB!);
+        Assert.NotNull(sessionB);
+        var hashOfB = await StoredTokenHashAsync(database, sessionId);
+
+        await MoveClockAsync(database, sessionId, TimeSpan.FromSeconds(31));
+
+        var afterContext = RequestFor(sessionB!);
+        afterContext.Request.Headers.Cookie = $"{CookieName}={tokenB}";
+        await StatusAsync(service, database, afterContext);
+        Assert.Null(IssuedSessionCookie(afterContext));
+        Assert.Equal(hashOfB, await StoredTokenHashAsync(database, sessionId));
+    }
+
+    [Fact]
+    public async Task ALostReplyIsRetriedAtTheNextRenewal()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var service = NewSessionService(database.Factory, authenticationEnabled: true);
+        var created = await service.CreateAdminSessionAsync(
+            _apiKeyService.GetApiKey(), new DefaultHttpContext());
+        Assert.NotNull(created);
+        var tokenA = created!.Value.RawToken;
+        var sessionId = created.Value.Session.Id;
+
+        await MoveClockAsync(database, sessionId, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
+
+        var sessionBefore = await service.ValidateSessionAsync(tokenA);
+        Assert.NotNull(sessionBefore);
+        var firstContext = RequestFor(sessionBefore!);
+        firstContext.Request.Headers.Cookie = $"{CookieName}={tokenA}";
+        await StatusAsync(service, database, firstContext);
+        var tokenB = IssuedSessionCookie(firstContext);
+        Assert.NotNull(tokenB);
+
+        // Drop tokenB and move past the next renewal period.
+        await MoveClockAsync(database, sessionId, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
+
+        var sessionRetry = await service.ValidateSessionAsync(tokenA);
+        Assert.NotNull(sessionRetry);
+        var retryContext = RequestFor(sessionRetry!);
+        retryContext.Request.Headers.Cookie = $"{CookieName}={tokenA}";
+        await StatusAsync(service, database, retryContext);
+        var tokenC = IssuedSessionCookie(retryContext);
+        Assert.NotNull(tokenC);
+        Assert.NotEqual(tokenA, tokenC);
+        Assert.NotEqual(tokenB, tokenC);
+
+        // Assert A before C so C's validation is its first use and cuts A's cap to the overlap.
+        Assert.NotNull(await service.ValidateSessionAsync(tokenA));
+        Assert.NotNull(await service.ValidateSessionAsync(tokenC!));
+
+        await MoveClockAsync(database, sessionId, TimeSpan.FromSeconds(31));
+
+        Assert.Null(await service.ValidateSessionAsync(tokenA));
+        Assert.NotNull(await service.ValidateSessionAsync(tokenC!));
+    }
+
+    [Fact]
+    public async Task ThePreviousToken_StopsAtItsCap()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var service = NewSessionService(database.Factory, authenticationEnabled: true);
+        var created = await service.CreateAdminSessionAsync(
+            _apiKeyService.GetApiKey(), new DefaultHttpContext());
+        Assert.NotNull(created);
+        var tokenA = created!.Value.RawToken;
+        var sessionId = created.Value.Session.Id;
+
+        await MoveClockAsync(database, sessionId, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
+
+        var sessionBefore = await service.ValidateSessionAsync(tokenA);
+        Assert.NotNull(sessionBefore);
+        var firstContext = RequestFor(sessionBefore!);
+        firstContext.Request.Headers.Cookie = $"{CookieName}={tokenA}";
+        await StatusAsync(service, database, firstContext);
+        var tokenB = IssuedSessionCookie(firstContext);
+        Assert.NotNull(tokenB);
+
+        await MoveClockAsync(database, sessionId, TimeSpan.FromDays(30) + TimeSpan.FromSeconds(1));
+
+        Assert.Null(await service.ValidateSessionAsync(tokenA));
+        Assert.NotNull(await service.ValidateSessionAsync(tokenB!));
+    }
+
+    [Fact]
+    public async Task RenewingAgain_DoesNotExtendThePreviousTokensCap()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var service = NewSessionService(database.Factory, authenticationEnabled: true);
+        var created = await service.CreateAdminSessionAsync(
+            _apiKeyService.GetApiKey(), new DefaultHttpContext());
+        Assert.NotNull(created);
+        var tokenA = created!.Value.RawToken;
+        var sessionId = created.Value.Session.Id;
+
+        await MoveClockAsync(database, sessionId, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
+
+        var firstSession = await service.ValidateSessionAsync(tokenA);
+        Assert.NotNull(firstSession);
+        var firstContext = RequestFor(firstSession!);
+        firstContext.Request.Headers.Cookie = $"{CookieName}={tokenA}";
+        await StatusAsync(service, database, firstContext);
+        Assert.NotNull(IssuedSessionCookie(firstContext));
+
+        await MoveClockAsync(database, sessionId, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
+
+        var secondSession = await service.ValidateSessionAsync(tokenA);
+        Assert.NotNull(secondSession);
+        var secondContext = RequestFor(secondSession!);
+        secondContext.Request.Headers.Cookie = $"{CookieName}={tokenA}";
+        await StatusAsync(service, database, secondContext);
+        Assert.NotNull(IssuedSessionCookie(secondContext));
+
+        await MoveClockAsync(database, sessionId, TimeSpan.FromDays(30) - TimeSpan.FromHours(1));
+
+        Assert.Null(await service.ValidateSessionAsync(tokenA));
+    }
+
+    [Fact]
+    public async Task AReplacedTokenPresentedAfterItsCap_IsLoggedWithTheSessionId()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var logger = new CapturingLogger<SessionService>();
+        var service = new SessionService(
+            database.Factory,
+            _apiKeyService,
+            logger,
+            _stateService,
+            signalR: null!,
+            StateTestMethods.Configuration(_root, authenticationEnabled: true));
+        var created = await service.CreateAdminSessionAsync(
+            _apiKeyService.GetApiKey(), new DefaultHttpContext());
+        Assert.NotNull(created);
+        var tokenA = created!.Value.RawToken;
+        var sessionId = created.Value.Session.Id;
+
+        await MoveClockAsync(database, sessionId, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
+
+        var sessionBefore = await service.ValidateSessionAsync(tokenA);
+        Assert.NotNull(sessionBefore);
+        var firstContext = RequestFor(sessionBefore!);
+        firstContext.Request.Headers.Cookie = $"{CookieName}={tokenA}";
+        await StatusAsync(service, database, firstContext);
+        var tokenB = IssuedSessionCookie(firstContext);
+        Assert.NotNull(tokenB);
+
+        await MoveClockAsync(database, sessionId, TimeSpan.FromDays(30) + TimeSpan.FromSeconds(1));
+
+        Assert.Null(await service.ValidateSessionAsync(tokenA));
+        Assert.NotNull(await service.ValidateSessionAsync(tokenB!));
+
+        var warning = Assert.Single(logger.Entries, entry => entry.Level == LogLevel.Warning);
+        Assert.Contains(sessionId.ToString(), warning.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(tokenA, warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ASignOut_IsLoggedAtWarning()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var logger = new CapturingLogger<SessionService>();
+        var service = new SessionService(
+            database.Factory,
+            _apiKeyService,
+            logger,
+            _stateService,
+            signalR: null!,
+            StateTestMethods.Configuration(_root, authenticationEnabled: true));
+        var created = await service.CreateAdminSessionAsync(
+            _apiKeyService.GetApiKey(), new DefaultHttpContext());
+        Assert.NotNull(created);
+        var sessionId = created!.Value.Session.Id;
+
+        Assert.True(await service.RevokeSessionAsync(sessionId, signedOut: true));
+
+        var warning = Assert.Single(logger.Entries, entry => entry.Level == LogLevel.Warning);
+        Assert.Contains(sessionId.ToString(), warning.Message, StringComparison.Ordinal);
+        Assert.Contains("True", warning.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Sign-in, guest-start, sign-out and account setup validate the cookie a second time after the
+    /// authentication handler already ran on the same scoped service instance. Each refused request
+    /// must still produce a single Warning line.
+    /// </summary>
+    [Fact]
+    public async Task RepeatedValidationOfTheSameRefusedTokenInOneRequest_LogsOneWarning()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var logger = new CapturingLogger<SessionService>();
+        var service = new SessionService(
+            database.Factory,
+            _apiKeyService,
+            logger,
+            _stateService,
+            signalR: null!,
+            StateTestMethods.Configuration(_root, authenticationEnabled: true));
+
+        var revokedCreated = await service.CreateAdminSessionAsync(
+            _apiKeyService.GetApiKey(), new DefaultHttpContext());
+        Assert.NotNull(revokedCreated);
+        var (revokedToken, revokedSession) = revokedCreated!.Value;
+        Assert.True(await service.RevokeSessionAsync(revokedSession.Id));
+        var beforeRevoked = logger.Entries.Count;
+
+        Assert.Null(await service.ValidateSessionAsync(revokedToken));
+        Assert.Null(await service.ValidateSessionAsync(revokedToken));
+
+        var revokedWarning = Assert.Single(
+            logger.Entries.Skip(beforeRevoked),
+            entry => entry.Level == LogLevel.Warning);
+        Assert.Contains(revokedSession.Id.ToString(), revokedWarning.Message, StringComparison.Ordinal);
+        LogAssertions.AssertNoTokenLeak(
+            logger.Entries.Skip(beforeRevoked), revokedToken, revokedSession.SessionTokenHash);
+
+        var expiredCreated = await service.CreateGuestSessionAsync(new DefaultHttpContext());
+        Assert.NotNull(expiredCreated);
+        var (expiredToken, expiredSession) = expiredCreated!.Value;
+        await using (var context = database.Factory.CreateDbContext())
+        {
+            var row = await context.UserSessions.FirstAsync(s => s.Id == expiredSession.Id);
+            row.ExpiresAtUtc = DateTime.UtcNow.AddMinutes(-5);
+            await context.SaveChangesAsync();
+        }
+        var beforeExpired = logger.Entries.Count;
+
+        Assert.Null(await service.ValidateSessionAsync(expiredToken));
+        Assert.Null(await service.ValidateSessionAsync(expiredToken));
+
+        var expiredWarning = Assert.Single(
+            logger.Entries.Skip(beforeExpired),
+            entry => entry.Level == LogLevel.Warning);
+        Assert.Contains(expiredSession.Id.ToString(), expiredWarning.Message, StringComparison.Ordinal);
+        LogAssertions.AssertNoTokenLeak(
+            logger.Entries.Skip(beforeExpired), expiredToken, expiredSession.SessionTokenHash);
+
+        var replacedCreated = await service.CreateAdminSessionAsync(
+            _apiKeyService.GetApiKey(), new DefaultHttpContext());
+        Assert.NotNull(replacedCreated);
+        var (replacedToken, replacedSession) = replacedCreated!.Value;
+        await MoveClockAsync(database, replacedSession.Id, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
+        var sessionBeforeRotate = await service.ValidateSessionAsync(replacedToken);
+        Assert.NotNull(sessionBeforeRotate);
+        var rotateContext = RequestFor(sessionBeforeRotate!);
+        rotateContext.Request.Headers.Cookie = $"{CookieName}={replacedToken}";
+        await StatusAsync(service, database, rotateContext);
+        await MoveClockAsync(database, replacedSession.Id, TimeSpan.FromDays(30) + TimeSpan.FromSeconds(1));
+        var beforeReplaced = logger.Entries.Count;
+
+        Assert.Null(await service.ValidateSessionAsync(replacedToken));
+        Assert.Null(await service.ValidateSessionAsync(replacedToken));
+
+        var replacedWarning = Assert.Single(
+            logger.Entries.Skip(beforeReplaced),
+            entry => entry.Level == LogLevel.Warning);
+        Assert.Contains(replacedSession.Id.ToString(), replacedWarning.Message, StringComparison.Ordinal);
+        LogAssertions.AssertNoTokenLeak(
+            logger.Entries.Skip(beforeReplaced), replacedToken, replacedSession.SessionTokenHash);
+
+        var unknownToken = $"unknown-same-request-{Guid.NewGuid():N}";
+        var unknownHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(unknownToken)));
+        var beforeUnknown = logger.Entries.Count;
+
+        Assert.Null(await service.ValidateSessionAsync(unknownToken));
+        Assert.Null(await service.ValidateSessionAsync(unknownToken));
+
+        Assert.Single(
+            logger.Entries.Skip(beforeUnknown),
+            entry => entry.Level == LogLevel.Warning);
+        LogAssertions.AssertNoTokenLeak(logger.Entries.Skip(beforeUnknown), unknownToken, unknownHash);
+    }
+
+    /// <summary>
+    /// Unknown session cookies can repeat across requests from a stale client or from scanners.
+    /// The first refusal writes one Warning with no token text, repeats inside the 5-second hold-off
+    /// drop to Debug, and the next refusal after the hold-off writes a Warning again.
+    /// </summary>
+    [Fact]
+    public async Task RepeatedUnknownTokensAcrossRequests_AreHeldOffForFiveSecondsAndResumeAfter()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var logger = new CapturingLogger<SessionService>();
+        var configuration = StateTestMethods.Configuration(_root, authenticationEnabled: true);
+        var firstToken = $"unknown-flood-first-{Guid.NewGuid():N}";
+        var firstHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(firstToken)));
+
+        for (var i = 0; i < 25; i++)
+        {
+            var perRequestService = new SessionService(
+                database.Factory,
+                _apiKeyService,
+                logger,
+                _stateService,
+                signalR: null!,
+                configuration);
+            var candidate = i < 15 ? firstToken : $"unknown-scanner-{i}-{Guid.NewGuid():N}";
+            Assert.Null(await perRequestService.ValidateSessionAsync(candidate));
+        }
+
+        Assert.Single(logger.Entries, entry => entry.Level == LogLevel.Warning);
+        Assert.Equal(24, logger.Entries.Count(entry => entry.Level == LogLevel.Debug));
+        LogAssertions.AssertNoTokenLeak(logger.Entries, firstToken, firstHash);
+
+        // Advance past the hold-off without sleeping to confirm it is not a permanent latch.
+        var table = Assert.IsType<ConditionalWeakTable<ILogger<SessionService>, StrongBox<DateTime>>>(
+            SessionServiceField("_unknownTokenWarningAfterUtc").GetValue(null));
+        Assert.True(table.TryGetValue(logger, out var gate));
+        gate!.Value = DateTime.MinValue;
+
+        var afterHoldOffService = new SessionService(
+            database.Factory,
+            _apiKeyService,
+            logger,
+            _stateService,
+            signalR: null!,
+            configuration);
+        Assert.Null(await afterHoldOffService.ValidateSessionAsync(firstToken));
+
+        Assert.Equal(2, logger.Entries.Count(entry => entry.Level == LogLevel.Warning));
+    }
+
+    /// <summary>
+    /// With authentication disabled, a refused cookie is immediately replaced with the shared session
+    /// cookie and nobody is signed out, so refused tokens must log no Warning and must not arm the
+    /// unknown-token hold-off.
+    /// </summary>
+    [Fact]
+    public async Task RefusedSessionTokensWithAuthDisabled_LogNoWarning()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var logger = new CapturingLogger<SessionService>();
+        var authOffService = new SessionService(
+            database.Factory,
+            _apiKeyService,
+            logger,
+            _stateService,
+            signalR: null!,
+            StateTestMethods.Configuration(_root, authenticationEnabled: false));
+
+        var revokedCreated = await authOffService.CreateAdminSessionAsync(
+            _apiKeyService.GetApiKey(), new DefaultHttpContext());
+        Assert.NotNull(revokedCreated);
+        var (revokedToken, revokedSession) = revokedCreated!.Value;
+        Assert.True(await authOffService.RevokeSessionAsync(revokedSession.Id));
+
+        var expiredCreated = await authOffService.CreateGuestSessionAsync(new DefaultHttpContext());
+        Assert.NotNull(expiredCreated);
+        var (expiredToken, expiredSession) = expiredCreated!.Value;
+        await using (var context = database.Factory.CreateDbContext())
+        {
+            var row = await context.UserSessions.FirstAsync(s => s.Id == expiredSession.Id);
+            row.ExpiresAtUtc = DateTime.UtcNow.AddMinutes(-5);
+            await context.SaveChangesAsync();
+        }
+
+        var beforeValidation = logger.Entries.Count;
+        Assert.Null(await authOffService.ValidateSessionAsync($"unknown-auth-off-{Guid.NewGuid():N}"));
+        Assert.Null(await authOffService.ValidateSessionAsync(revokedToken));
+        Assert.Null(await authOffService.ValidateSessionAsync(expiredToken));
+
+        Assert.DoesNotContain(
+            logger.Entries.Skip(beforeValidation),
+            entry => entry.Level == LogLevel.Warning);
+
+        // Confirm the auth-disabled unknown-token check did not arm the hold-off for auth-enabled traffic.
+        var authOnService = new SessionService(
+            database.Factory,
+            _apiKeyService,
+            logger,
+            _stateService,
+            signalR: null!,
+            StateTestMethods.Configuration(_root, authenticationEnabled: true));
+        Assert.Null(await authOnService.ValidateSessionAsync($"unknown-auth-on-{Guid.NewGuid():N}"));
+
+        Assert.Single(logger.Entries.Skip(beforeValidation), entry => entry.Level == LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task ARenewalFromTheNewToken_KeepsItWorkingWhenItsFirstUseWasNotRecorded()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var service = NewSessionService(database.Factory, authenticationEnabled: true);
+        var created = await service.CreateAdminSessionAsync(
+            _apiKeyService.GetApiKey(), new DefaultHttpContext());
+        Assert.NotNull(created);
+        var tokenA = created!.Value.RawToken;
+        var sessionId = created.Value.Session.Id;
+
+        await MoveClockAsync(database, sessionId, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
+
+        var sessionBefore = await service.ValidateSessionAsync(tokenA);
+        Assert.NotNull(sessionBefore);
+        var firstContext = RequestFor(sessionBefore!);
+        firstContext.Request.Headers.Cookie = $"{CookieName}={tokenA}";
+        await StatusAsync(service, database, firstContext);
+        var tokenB = IssuedSessionCookie(firstContext);
+        Assert.NotNull(tokenB);
+
+        // Skip validating tokenB to stand in for a cap cut write that failed, then renew with cookie B.
+        await MoveClockAsync(database, sessionId, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
+
+        UserSession row;
+        await using (var context = database.Factory.CreateDbContext())
+        {
+            row = await context.UserSessions.AsNoTracking().FirstAsync(s => s.Id == sessionId);
+        }
+
+        var renewContext = RequestFor(row);
+        renewContext.Request.Headers.Cookie = $"{CookieName}={tokenB}";
+        var tokenC = await service.RotateSessionTokenAsync(row, renewContext);
+
+        Assert.NotNull(tokenC);
+        Assert.NotEqual(tokenB, tokenC);
+        Assert.NotNull(await service.ValidateSessionAsync(tokenB!));
+        Assert.Null(await service.ValidateSessionAsync(tokenA));
+    }
+
+    [Fact]
+    public async Task AReissuedToken_DropsTheSessionsOpenHubConnectionsButNotTheSession()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var tracking = new ConnectionTrackingService(NullLogger<ConnectionTrackingService>.Instance);
+        var service = new SessionService(
+            database.Factory,
+            _apiKeyService,
+            NullLogger<SessionService>.Instance,
+            _stateService,
+            signalR: null!,
+            StateTestMethods.Configuration(_root, authenticationEnabled: true),
+            connectionTrackingService: tracking);
+        var created = await service.CreateAdminSessionAsync(
+            _apiKeyService.GetApiKey(), new DefaultHttpContext());
+        Assert.NotNull(created);
+        var tokenA = created!.Value.RawToken;
+        var session = created.Value.Session;
+
+        var beforeAborted = false;
+        tracking.RegisterConnection(session.Id, "before", () => beforeAborted = true);
+
+        var reissued = await service.ReissueSessionTokenAsync(session, RequestFor(session));
+
+        Assert.NotNull(reissued);
+        Assert.NotEqual(tokenA, reissued);
+        Assert.True(beforeAborted);
+        Assert.False(tracking.IsDisconnected(session.Id));
+
+        var afterAborted = false;
+        tracking.RegisterConnection(session.Id, "after", () => afterAborted = true);
+        Assert.False(afterAborted);
+
+        Assert.Null(await service.ValidateSessionAsync(tokenA));
+        Assert.NotNull(await service.ValidateSessionAsync(reissued!));
+    }
+
+    private static async Task MoveClockAsync(TestDatabase database, Guid sessionId, TimeSpan elapsed)
+    {
+        await using var context = database.Factory.CreateDbContext();
+        var session = await context.UserSessions.FirstAsync(s => s.Id == sessionId);
+        if (session.PreviousTokenValidUntilUtc.HasValue)
+        {
+            session.PreviousTokenValidUntilUtc = session.PreviousTokenValidUntilUtc.Value - elapsed;
+        }
+        if (session.TokenRenewalDueAtUtc.HasValue)
+        {
+            session.TokenRenewalDueAtUtc = session.TokenRenewalDueAtUtc.Value - elapsed;
+        }
+
+        await context.SaveChangesAsync();
+    }
+
     private async Task AssertCookieCallerIsRotatedAsync(
         SessionService service, TestDatabase database, string rawToken, UserSession session)
     {
+        await MoveClockAsync(database, session.Id, TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
         var context = RequestFor(session);
         context.Request.Headers.Cookie = $"{CookieName}={rawToken}";
 

@@ -111,7 +111,7 @@ public sealed class SharedSessionEndFailureLogTests
         ?? throw new InvalidOperationException($"SessionService no longer has a static {name}.");
 
     // The handler's base class asks its factory for the logger it reports through.
-    private sealed class HandlerLogs(ILogger logger) : ILoggerFactory
+    internal sealed class HandlerLogs(ILogger logger) : ILoggerFactory
     {
         public ILogger CreateLogger(string categoryName) => logger;
 
