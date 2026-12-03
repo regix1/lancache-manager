@@ -605,6 +605,7 @@ function ServicePrefillPanel({
         !controller.signal.aborted &&
         gamesKeyRef.current === key;
       setIsLoadingGames(true);
+      let fetchedGames: OwnedGame[] | null = null;
       try {
         const gamesCache = gamesCacheRef.current;
         const isCacheFresh =
@@ -638,8 +639,8 @@ function ServicePrefillPanel({
           ...game,
           appId: String(game.appId)
         }));
+        fetchedGames = normalizedGames;
         if (!isCurrent()) return;
-        setOwnedGames(normalizedGames);
         if (serviceId !== 'battlenet' && serviceId !== 'riot') {
           // Battle.net/Riot have a fixed public catalog - "owned games" framing is inaccurate
           addLog('info', t('prefill.log.foundGames', { count: normalizedGames.length }));
@@ -716,6 +717,8 @@ function ServicePrefillPanel({
         setUnknownAppIds(unknownIds);
         setCacheApps(nextCacheApps);
         setCacheMessage(nextCacheMessage);
+        // The list and its cached status land in one render, so no game is drawn without its status.
+        setOwnedGames(normalizedGames);
         if (cacheStatusResolved) setGameLoadError(null);
         // A settled empty library is a valid snapshot. Unknown cache rows keep the snapshot
         // refreshable so the next open checks them again instead of waiting for cache expiry.
@@ -735,6 +738,7 @@ function ServicePrefillPanel({
         }
       } catch (error: unknown) {
         if (!isCurrent()) return;
+        if (fetchedGames) setOwnedGames(fetchedGames);
         gamesCacheRef.current = null;
         const affectedAppIds = cachedAppIdsRef.current;
         setOutdatedAppIds([]);
@@ -743,7 +747,7 @@ function ServicePrefillPanel({
           markCacheAppsUnknown(
             affectedAppIds,
             cacheAppsRef.current,
-            ownedGames,
+            fetchedGames ?? ownedGames,
             'StatusUnavailable'
           )
         );
@@ -809,6 +813,9 @@ function ServicePrefillPanel({
     if (!signalR.isLoggedIn) {
       gamesRequestRef.current?.abort();
       setIsLoadingGames(false);
+      if (ownedGames.length === 0) {
+        setShowGameSelection(false);
+      }
       setOutdatedAppIds([]);
       setUnknownAppIds(cachedAppIdsRef.current);
       setCacheApps(

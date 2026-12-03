@@ -332,7 +332,7 @@ test('only the Selected pane header carries a count', () => {
   assert.deepEqual(badgeContents, ['{selectedInLibrary.length}']);
 });
 
-test('phone layout puts selected first and cached last without changing desktop source order', () => {
+test('phone layout puts games first, selected second, and cached last without changing desktop source order', () => {
   const paneClasses = collectNodes(
     modalFile,
     (node) =>
@@ -363,7 +363,7 @@ test('phone layout puts selected first and cached last without changing desktop 
   ]);
   assert.match(
     modalCss,
-    /@media \(max-width: 639\.98px\)[\s\S]*?\.game-selection-modal__pane--selected\s*{\s*order: 1;[\s\S]*?\.game-selection-modal__pane--games\s*{\s*order: 2;[\s\S]*?\.game-selection-modal__pane--cached\s*{\s*order: 3;/
+    /@media \(max-width: 639\.98px\)[\s\S]*?\.game-selection-modal__pane--games\s*{\s*order: 1;[\s\S]*?\.game-selection-modal__pane--selected\s*{\s*order: 2;[\s\S]*?\.game-selection-modal__pane--cached\s*{\s*order: 3;/
   );
 });
 

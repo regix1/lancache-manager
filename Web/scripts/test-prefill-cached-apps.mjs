@@ -531,6 +531,168 @@ test('ordinary picker accepts only the current request cache result', async () =
   assert.deepEqual(picker.unknown(), []);
 });
 
+test('the ordinary picker shows no game before its cached status, for every prefill service', async () => {
+  for (const service of ['steam', 'epic', 'battlenet', 'riot', 'xbox']) {
+    const picker = panel();
+    const events = [];
+    let ownedSet = null;
+    let resolveCachedApps;
+    let resolveStatus;
+    const setBadges = picker.bindings.setCachedAppIds;
+    picker.bindings.serviceId = service;
+    picker.bindings.serviceBasePath = `${service}-prefill`;
+    picker.bindings.gamesKeyRef.current = `${service}:session-a`;
+    picker.bindings.setOwnedGames = (games) => {
+      events.push('games');
+      ownedSet = games;
+    };
+    picker.bindings.setCachedAppIds = (update) => {
+      events.push('status');
+      setBadges(update);
+    };
+    picker.bindings.setGameLoadError = () => undefined;
+    picker.bindings.ApiService = {
+      getPrefillCachedApps: () =>
+        new Promise((resolve) => {
+          resolveCachedApps = resolve;
+        }),
+      getPrefillCacheStatus: () =>
+        new Promise((resolve) => {
+          resolveStatus = resolve;
+        })
+    };
+    const load = bindLifted(
+      liftHookCallback(panelPath, 'useCallback', 'const gamesCache ='),
+      picker.bindings
+    );
+
+    const pending = load();
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(events, [], `${service}: games set before cached-ids answered`);
+
+    resolveCachedApps([{ appId: 'A' }, { appId: 'B' }]);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(events, [], `${service}: games set before daemon status answered`);
+
+    resolveStatus({
+      upToDateAppIds: ['A'],
+      outdatedAppIds: [],
+      unknownAppIds: ['B']
+    });
+    await pending;
+    assert.deepEqual(events, ['status', 'games'], `${service}: expected status then games`);
+    assert.deepEqual(
+      ownedSet.map((game) => game.appId),
+      ['A', 'B', 'C']
+    );
+  }
+});
+
+test('a reload keeps the rows on screen until the new list and status arrive together', async () => {
+  const picker = panel();
+  const events = [];
+  let ownedSet = null;
+  let resolveCachedApps;
+  let resolveStatus;
+  const setBadges = picker.bindings.setCachedAppIds;
+  picker.bindings.serviceId = 'epic';
+  picker.bindings.serviceBasePath = 'epic-prefill';
+  picker.bindings.gamesKeyRef.current = 'epic:session-a';
+  picker.bindings.setOwnedGames = (games) => {
+    events.push('games');
+    ownedSet = games;
+  };
+  picker.bindings.setCachedAppIds = (update) => {
+    events.push('status');
+    setBadges(update);
+  };
+  picker.bindings.setGameLoadError = () => undefined;
+  picker.bindings.ApiService = {
+    getPrefillCachedApps: () =>
+      new Promise((resolve) => {
+        resolveCachedApps = resolve;
+      }),
+    getPrefillCacheStatus: () =>
+      new Promise((resolve) => {
+        resolveStatus = resolve;
+      })
+  };
+  const load = bindLifted(
+    liftHookCallback(panelPath, 'useCallback', 'const gamesCache ='),
+    picker.bindings
+  );
+
+  const initial = load();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  resolveCachedApps([{ appId: 'A' }, { appId: 'B' }]);
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  resolveStatus({
+    upToDateAppIds: ['A'],
+    outdatedAppIds: [],
+    unknownAppIds: ['B']
+  });
+  await initial;
+
+  events.length = 0;
+  const reload = load(true);
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, [], 'reload wrote before cached-ids answered');
+
+  resolveCachedApps([{ appId: 'A' }, { appId: 'B' }]);
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, [], 'reload wrote before daemon status answered');
+
+  resolveStatus({
+    upToDateAppIds: ['A'],
+    outdatedAppIds: [],
+    unknownAppIds: ['B']
+  });
+  await reload;
+  assert.deepEqual(events, ['status', 'games']);
+  assert.deepEqual(
+    ownedSet.map((game) => game.appId),
+    ['A', 'B', 'C']
+  );
+});
+
+test('a failed cached-ids request still shows the library with its error', async () => {
+  const picker = panel();
+  let ownedSet = null;
+  let loadError = null;
+  picker.bindings.serviceId = 'epic';
+  picker.bindings.serviceBasePath = 'epic-prefill';
+  picker.bindings.gamesKeyRef.current = 'epic:session-a';
+  picker.bindings.setOwnedGames = (games) => {
+    ownedSet = games;
+  };
+  picker.bindings.setGameLoadError = (value) => {
+    loadError = value;
+  };
+  picker.bindings.ApiService = {
+    getPrefillCachedApps: async () => {
+      throw new Error('cached ids down');
+    },
+    getPrefillCacheStatus: async () => assert.fail('status should not run after cached-ids error')
+  };
+  const load = bindLifted(
+    liftHookCallback(panelPath, 'useCallback', 'const gamesCache ='),
+    picker.bindings
+  );
+
+  await load();
+  assert.deepEqual(
+    ownedSet.map((game) => game.appId),
+    ['A', 'B', 'C']
+  );
+  assert.equal(loadError, 'cached ids down');
+});
+
 test('ordinary picker reload bursts run one active pass and one catch-up pass', async () => {
   let release;
   let passes = 0;

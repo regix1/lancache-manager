@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, inert, withStubs } from './component-tree.mjs';
-import { compileTree, make } from './transpile-module.mjs';
+import { builtStyles, compileToUrl, compileTree, make, translator } from './transpile-module.mjs';
 
 /**
  * The shipped Prefill page (`ServicePrefillPanel`) drawn on a hook store, with its child components
@@ -97,6 +98,163 @@ const {
   getPrefillRunReasonKey,
   isPrefillRunActive
 } = await import(await compileTree('../src/components/features/prefill/hooks/prefillTypes.ts'));
+const { CACHE_REASON_KEYS } = await import(
+  await compileToUrl('../src/components/features/prefill/cacheStatus.ts')
+);
+const { resolveCacheStatus } = await import(
+  await compileToUrl('../src/components/features/prefill/cachedApps.ts')
+);
+
+const MODAL_CLASSES = {
+  backdrop: 'modal-backdrop fixed inset-0 overflow-hidden py-2 sm:py-4',
+  centering: 'min-h-full flex items-center justify-center px-4',
+  card: 'themed-card border themed-border-radius',
+  size: 'max-w-6xl',
+  panelRest: 'w-full max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col',
+  header:
+    'modal-header flex items-center justify-between p-4 sm:p-6 border-b border-themed-secondary flex-shrink-0',
+  title: 'modal-title text-base sm:text-lg font-semibold text-themed-primary',
+  close: 'modal-close p-0 hover:bg-themed-hover themed-border-radius-sm smooth-transition',
+  body: 'modal-body p-4 sm:p-6 flex-1 min-h-0 flex flex-col overflow-hidden'
+};
+
+/**
+ * Renders the shipped `GameSelectionModal` inside the `Modal` layout classes with the built CSS,
+ * ready for `page.setContent(...)` in a browser layout test.
+ */
+export const gameSelectionModalHtml = (props) => {
+  const modalSource = readFileSync(
+    new URL('../src/components/ui/Modal.tsx', import.meta.url),
+    'utf8'
+  );
+  for (const [part, classString] of Object.entries(MODAL_CLASSES)) {
+    assert.ok(
+      modalSource.includes(classString),
+      `Modal.tsx no longer contains the ${part} class string: ${classString}`
+    );
+  }
+
+  const en = translator('en');
+  const svgIcon = ({ className }) =>
+    React.createElement('svg', { className, width: 16, height: 16, 'aria-hidden': true });
+  const LoadingSpinner = make('src/components/common/LoadingSpinner.tsx', 'LoadingSpinner', {
+    React,
+    Loader2: svgIcon
+  });
+  const Button = make('src/components/ui/Button.tsx', 'Button', {
+    React,
+    LoadingSpinner,
+    useOptionalDirectoryPermissionsContext: () => null
+  });
+  const CustomScrollbar = make('src/components/ui/CustomScrollbar.tsx', 'CustomScrollbar', {
+    React,
+    useRef: React.useRef,
+    useState: React.useState,
+    useEffect: React.useEffect,
+    useLayoutEffect: React.useLayoutEffect
+  });
+  const EmptyState = make('src/components/ui/ManagerCard.tsx', 'EmptyState', { React });
+  const Modal = ({ opened, title, children }) =>
+    opened
+      ? React.createElement(
+          'div',
+          { className: MODAL_CLASSES.backdrop },
+          React.createElement(
+            'div',
+            { className: MODAL_CLASSES.centering },
+            React.createElement(
+              'div',
+              {
+                role: 'dialog',
+                'aria-modal': 'true',
+                className: `${MODAL_CLASSES.card} ${MODAL_CLASSES.size} ${MODAL_CLASSES.panelRest}`
+              },
+              title
+                ? React.createElement(
+                    'div',
+                    { className: MODAL_CLASSES.header },
+                    React.createElement('div', { className: MODAL_CLASSES.title }, title),
+                    React.createElement(
+                      'button',
+                      {
+                        type: 'button',
+                        'aria-label': en('common.close'),
+                        className: MODAL_CLASSES.close
+                      },
+                      React.createElement(svgIcon, { className: 'w-5 h-5 text-themed-muted' })
+                    )
+                  )
+                : null,
+              React.createElement('div', { className: MODAL_CLASSES.body }, children)
+            )
+          )
+        )
+      : null;
+
+  const GameSelectionModal = make(
+    'src/components/features/prefill/GameSelectionModal.tsx',
+    'GameSelectionModal',
+    {
+      React,
+      useState: React.useState,
+      useMemo: React.useMemo,
+      useCallback: React.useCallback,
+      useEffect: React.useEffect,
+      useRef: React.useRef,
+      useTranslation: () => ({ t: en }),
+      Modal,
+      Button,
+      Tooltip: ({ children }) => children,
+      Badge: ({ className, children }) => React.createElement('span', { className }, children),
+      Alert: ({ className, children }) => React.createElement('div', { className }, children),
+      ErrorBlock: ({ className, title, message }) =>
+        React.createElement('div', { className }, title, message),
+      CollapsibleRegion: ({ open, children }) =>
+        open ? React.createElement('div', null, children) : null,
+      CustomScrollbar,
+      SearchInput: ({ placeholder, value }) =>
+        React.createElement(
+          'div',
+          { className: 'relative' },
+          React.createElement('input', {
+            type: 'text',
+            placeholder,
+            value,
+            readOnly: true,
+            className: 'themed-input w-full pl-10 control-h-md py-2 pr-11 text-sm'
+          })
+        ),
+      Check: svgIcon,
+      Gamepad2: svgIcon,
+      Database: svgIcon,
+      LoadingSpinner,
+      ConfirmationModal: () => null,
+      EmptyState,
+      useErrorHandler: () => ({ notifyError: () => undefined }),
+      noAutofill: {},
+      formatBytes,
+      CACHE_REASON_KEYS,
+      resolveCacheStatus
+    }
+  );
+
+  const markup = renderToStaticMarkup(
+    React.createElement(GameSelectionModal, {
+      opened: true,
+      onClose: () => undefined,
+      onSave: async () => undefined,
+      onRescan: async () => undefined,
+      serviceId: 'epic',
+      games: [],
+      selectedAppIds: [],
+      cachedAppIds: [],
+      isLoading: false,
+      ...props
+    })
+  );
+
+  return `<!doctype html><html><head><style>${builtStyles()}</style></head><body>${markup}</body></html>`;
+};
 
 const icon = () => null;
 
@@ -178,7 +336,9 @@ export const mountPanel = async ({
   stored = {},
   signalR: signalRFields = {},
   serviceId = 'steam',
-  supportedOperatingSystems = ['windows', 'linux', 'macos']
+  supportedOperatingSystems = ['windows', 'linux', 'macos'],
+  api = {},
+  fetch: fetchOverride
 } = {}) => {
   const { hooks, draw, unmount } = hookStore();
   const server = {
@@ -246,7 +406,8 @@ export const mountPanel = async ({
       getJsonFetchOptions: (body) => {
         server.requests.push({ body, stored: structuredClone(server.stored) });
         return {};
-      }
+      },
+      ...api
     },
     { get: (target, method) => (method in target ? target[method] : never) }
   );
@@ -321,6 +482,15 @@ export const mountPanel = async ({
     onPendingServiceHandled: () => undefined,
     onServiceStart: () => undefined
   };
+  const previousFetch = globalThis.fetch;
+  if (fetchOverride) globalThis.fetch = fetchOverride;
+  const cleanup = () => {
+    try {
+      unmount();
+    } finally {
+      if (fetchOverride) globalThis.fetch = previousFetch;
+    }
+  };
   let drawn = [];
   const render = () => {
     drawn = elementsIn(draw(() => drawTree(Root(props))));
@@ -337,15 +507,21 @@ export const mountPanel = async ({
     assert.equal(found.length, 1, `expected one ${component}, found ${found.length}`);
     return found[0].props;
   };
-  render();
-  await settle();
+  try {
+    render();
+    await settle();
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
   return {
     server,
+    signalR,
     logs,
     settle,
     propsOf,
     drawn: () => drawn,
-    unmount,
+    unmount: cleanup,
     broadcast: async (event) => {
       await broadcasts.get(event)?.();
       await settle();

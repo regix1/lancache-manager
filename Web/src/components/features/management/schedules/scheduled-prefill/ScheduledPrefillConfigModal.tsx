@@ -465,6 +465,13 @@ export function ScheduledPrefillConfigModal({
       gameRequestRef.current?.controller.abort();
       gameRequestRef.current = null;
       setLoadingGameSelectionService(null);
+      if (gameSelection.games.length === 0) {
+        gameSelectionRef.current = null;
+        setGameSelection(null);
+        setGameLoaded(false);
+        gameAuthRef.current = null;
+        return;
+      }
       setGameSelection((current) =>
         current?.serviceKey === gameSelection.serviceKey &&
         current.sessionId === gameSelection.sessionId
