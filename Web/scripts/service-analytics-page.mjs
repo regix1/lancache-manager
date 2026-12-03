@@ -26,19 +26,45 @@ export const showView = async (page, key) => {
 };
 
 /**
- * Runs in the page: each legend row's name as a reader sees it, whether it is cut, its dot fill,
- * and its figures as a reader sees them with whether they are cut or pushed out of the row.
+ * Runs in the page: each legend row's name as a reader sees it, whether it is cut or broken
+ * mid-word, its dot fill, and its figures as a reader sees them with whether they are cut or
+ * pushed out of the row.
  */
 export const legendRows = ({ body }) => {
-  const region = [...globalThis.document.querySelectorAll(body)].find(
+  const doc = globalThis.document;
+  const region = [...doc.querySelectorAll(body)].find(
     (element) => element.getBoundingClientRect().height > 0
   );
   // The fill the theme gives the games past the colored ones.
-  const probe = globalThis.document.createElement('div');
+  const probe = doc.createElement('div');
   probe.style.background = 'var(--theme-game-other)';
   region.append(probe);
   const otherFill = globalThis.getComputedStyle(probe).backgroundColor;
   probe.remove();
+  const hasBrokenWord = (element) => {
+    const walker = doc.createTreeWalker(element, globalThis.NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const value = node.textContent;
+      if (!value || value.trim() === '') continue;
+      let offset = 0;
+      for (const part of value.split(/(\s+|-)/)) {
+        if (part.trim() !== '' && part !== '-') {
+          const range = doc.createRange();
+          range.setStart(node, offset);
+          range.setEnd(node, offset + part.length);
+          const rects = [...range.getClientRects()].filter(
+            (rect) => rect.width > 0 && rect.height > 0
+          );
+          if (rects.length > 1) {
+            const tops = rects.map((rect) => rect.top);
+            if (Math.max(...tops) - Math.min(...tops) > 2) return true;
+          }
+        }
+        offset += part.length;
+      }
+    }
+    return false;
+  };
   return {
     otherFill,
     rows: [...(region?.querySelectorAll('.legend-item') ?? [])].map((row) => {
@@ -47,7 +73,7 @@ export const legendRows = ({ body }) => {
       const figuresBox = figures.getBoundingClientRect();
       return {
         name: name.innerText.trim(),
-        cut: name.scrollWidth > name.clientWidth + 1,
+        cut: name.scrollWidth > name.clientWidth + 1 || hasBrokenWord(name),
         fill: globalThis.getComputedStyle(row.querySelector('.legend-dot')).backgroundColor,
         figures: figures.innerText.replace(/\s+/g, ' ').trim(),
         figuresCut:

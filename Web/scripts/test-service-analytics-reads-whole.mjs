@@ -14,6 +14,8 @@ import { withBrowser } from './transpile-module.mjs';
 const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
 
 const WIDTHS = [1440, 390];
+const GAMES_WIDTHS = [1440, 1280, 1180, 390];
+const DESKTOP_GAMES_WIDTHS = new Set([1440, 1280, 1180]);
 const TAB_KEYS = ['service', 'hitRatio', 'bandwidth', 'misses', 'games'];
 // What draws the view picker: the tab strip, or on a phone its dropdown.
 const VIEW_PICKER = '.segmented-control-button, .service-analytics-view-select';
@@ -124,7 +126,7 @@ test(
 );
 
 test(
-  'the Games view colors the five largest games, folds the rest into one Other row, and cuts no name at 1440 px',
+  'the Games view colors the five largest games, folds the rest into one Other row, and cuts or breaks no name at 1180, 1280 and 1440 px',
   runsIfPlaywright,
   () =>
     withBrowser(async (browser) => {
@@ -132,7 +134,7 @@ test(
       const { context, page } = await openDashboard(browser);
       try {
         await showView(page, 'games');
-        for (const width of WIDTHS) {
+        for (const width of GAMES_WIDTHS) {
           await resize(page, width);
           const { rows, otherFill } = await page.evaluate(legendRows, { body: BODY });
           assert.ok(
@@ -150,9 +152,9 @@ test(
               `${width} px: the last legend row is ${last.fill}, not the Other fill ${otherFill}`
             );
           }
-          if (width === 1440) {
+          if (DESKTOP_GAMES_WIDTHS.has(width)) {
             for (const { name } of rows.slice(0, COLORED_GAMES).filter(({ cut }) => cut)) {
-              wrong.push(`${width} px: the game name "${name}" is cut`);
+              wrong.push(`${width} px: the game name "${name}" is cut or broken mid-word`);
             }
           }
         }

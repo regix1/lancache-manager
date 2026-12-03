@@ -55,6 +55,9 @@
    panels release their caps and size naturally instead of crushing content. */
 @media (min-width: 1180px) {
   .dashboard-analytics-row {
+    /* Fits five full rows in Recent Downloads alongside header, footer, and Show all link. */
+    --dashboard-analytics-panel-max-height: 40.75rem;
+    --service-analytics-body-max-height: 28.75rem;
     max-height: var(--dashboard-analytics-panel-max-height);
   }
 
@@ -298,6 +301,41 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+}
+
+/* Side-by-side desktop cards grow the donut column so the taller row leaves no large empty band
+   above or below the ring while two-line legend rows keep names whole. Nested under the 480px
+   container guard so narrower stacked cards (1240-1279px) stay stacked. */
+@media (min-width: 1180px) {
+  @container (min-width: 480.02px) {
+    .service-analytics-chart-row {
+      gap: 0.75rem;
+    }
+
+    .analytics-chart-container {
+      flex: 2.2 1 0;
+    }
+
+    .analytics-list-container {
+      flex: 1 1 0;
+    }
+  }
+}
+
+@media (min-width: 1280px) {
+  @container (min-width: 480.02px) {
+    .service-analytics-chart-row {
+      gap: 1rem;
+    }
+
+    .analytics-chart-container {
+      flex: 1.4 1 0;
+    }
+
+    .analytics-list-container {
+      flex: 1 1 0;
+    }
+  }
 }
 
 /* Its type and hairline come from the Top Clients table header rule (dashboard.css). */
@@ -567,6 +605,39 @@
   white-space: nowrap;
   min-width: 3.4rem;
   text-align: right;
+}
+
+/* On desktop side-by-side layouts the name spans line one and its bytes and percent sit below it,
+   so neither competes for width in the narrower list beside the larger donut. Scoped under
+   .legend-row so Compare's .analytics-compare-label stays single-line, and compact enough that
+   all seven service rows fit without scrolling. */
+@media (min-width: 1180px) {
+  @container (min-width: 480.02px) {
+    .legend-item {
+      gap: 0.125rem;
+      padding: 0.3125rem 0.75rem;
+    }
+
+    .legend-row {
+      flex-wrap: wrap;
+      row-gap: 0;
+      column-gap: 0.5rem;
+    }
+
+    .legend-row .legend-label {
+      flex: 1 0 100%;
+    }
+
+    .legend-row .legend-figures {
+      width: 100%;
+      justify-content: space-between;
+      gap: 0.25rem;
+    }
+
+    .legend-row .legend-value {
+      min-width: auto;
+    }
+  }
 }
 
 @container (max-width: 480px) {

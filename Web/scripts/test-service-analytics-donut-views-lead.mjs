@@ -7,9 +7,9 @@ import { resize, showing, showTab } from './tab-page.mjs';
 import { withBrowser } from './transpile-module.mjs';
 
 // The Service Analytics card's donut views, in the built app (run `npm run build` first) filled by
-// the app's own Demo Mode. At 1440, 1100 and 390 px the donut's square chart box and a legend
-// beside it sit at the top of the view's body, 16 px under the tab row, with the spare height left
-// at the bottom, and every view keeps one body height.
+// the app's own Demo Mode. At 1440, 1280, 1180, 1100 and 390 px the donut's square chart box and a
+// legend beside it sit at the top of the view's body, 16 px under the tab row, with the spare
+// height left at the bottom, and every view keeps one body height.
 // On the Games view the gray "Other" slice is the quietest shape in the ring: it stays gray, sits
 // closer to the card than any of the five colored slices, and still parts from the card at least
 // as much as the card's own border does and at least 3:1. Runs only with PLAYWRIGHT_PATH set to a
@@ -23,7 +23,7 @@ const TABS = ['service', 'hitRatio', 'bandwidth', 'misses', 'games'];
 // rounding a measure may carry.
 const UNDER_TABS_PX = 16;
 const SAME_PX = 1;
-const LAYOUT_WIDTHS = [1440, 1100, 390];
+const LAYOUT_WIDTHS = [1440, 1280, 1180, 1100, 390];
 // The five colored game slices and the folded catch-all, by the legend's color class keys.
 const GAME_CLASSES = [1, 2, 3, 4, 5].map((index) => `legend-color-game-${index}`);
 const OTHER_CLASS = 'legend-color-game-other';

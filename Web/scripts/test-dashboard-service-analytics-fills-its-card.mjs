@@ -5,15 +5,15 @@ import { resize } from './tab-page.mjs';
 import { withBrowser } from './transpile-module.mjs';
 
 // The Service Analytics card on the Dashboard of the built app (run `npm run build` first), filled
-// by the app's own Demo Mode, at 1440, 1024 and 390 px on every view: the chart and its content
-// fill the card between its title and its range footer with no large empty area; the donut is drawn
-// larger than the card drew it on 2026-12-01 at 1440 and 1024 px and no smaller at 390 px; and the
-// Compare bars span the inner box that holds them.
+// by the app's own Demo Mode, at 1440, 1366, 1280, 1180, 1024 and 390 px on every view: the chart
+// and its content fill the card between its title and its range footer with no large empty area;
+// the donut is drawn larger than the card drew it on 2026-12-01 at 1440 and 1024 px and no smaller
+// at 390 px; and the Compare bars span the inner box that holds them.
 // Runs only with PLAYWRIGHT_PATH set to a playwright-core install whose Chromium is downloaded.
 
 const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
 
-const WIDTHS = [1440, 1024, 390];
+const WIDTHS = [1440, 1366, 1280, 1180, 1024, 390];
 const PHONE = 390;
 const VIEWS = ['service', 'hitRatio', 'bandwidth', 'misses', 'games'];
 // The largest empty rectangle in the card body may cover at most this share of it.
@@ -156,7 +156,7 @@ const chartSize = (chart) =>
       ];
 
 test(
-  'the Service Analytics card fills its body with a larger chart and no large empty area on every view at 1440, 1024 and 390 px',
+  'the Service Analytics card fills its body with a larger chart and no large empty area on every view at 1440, 1366, 1280, 1180, 1024 and 390 px',
   runsIfPlaywright,
   () =>
     withBrowser(async (browser) => {
@@ -181,7 +181,7 @@ test(
               );
             }
             const [chartWidth, chartHeight] = chartSize(measured.chart);
-            const [beforeWidth, beforeHeight] = DONUT_BEFORE[width];
+            const before = DONUT_BEFORE[width];
             const drawnAs = `${Math.round(chartWidth)}x${Math.round(chartHeight)} px`;
             if (view === COMPARE) {
               if (measured.wellWidth === null) {
@@ -191,16 +191,19 @@ test(
                   `${view}, ${width} px: the bars span ${Math.round(chartWidth)} px, under ${BARS_SPAN_SHARE * 100}% of the ${Math.round(measured.wellWidth)} px inside their inner box`
                 );
               }
-            } else if (width === PHONE) {
-              if (chartWidth < beforeWidth - SAME_PX || chartHeight < beforeHeight - SAME_PX) {
+            } else if (before !== undefined) {
+              const [beforeWidth, beforeHeight] = before;
+              if (width === PHONE) {
+                if (chartWidth < beforeWidth - SAME_PX || chartHeight < beforeHeight - SAME_PX) {
+                  wrong.push(
+                    `${view}, ${width} px: the chart is ${drawnAs}, smaller than the ${beforeWidth}x${beforeHeight} px it was`
+                  );
+                }
+              } else if (chartWidth * chartHeight <= beforeWidth * beforeHeight * GROWTH) {
                 wrong.push(
-                  `${view}, ${width} px: the chart is ${drawnAs}, smaller than the ${beforeWidth}x${beforeHeight} px it was`
+                  `${view}, ${width} px: the chart is ${drawnAs}, not larger than the ${beforeWidth}x${beforeHeight} px it was`
                 );
               }
-            } else if (chartWidth * chartHeight <= beforeWidth * beforeHeight * GROWTH) {
-              wrong.push(
-                `${view}, ${width} px: the chart is ${drawnAs}, not larger than the ${beforeWidth}x${beforeHeight} px it was`
-              );
             }
           }
         }

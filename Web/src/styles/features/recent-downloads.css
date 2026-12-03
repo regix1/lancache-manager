@@ -402,6 +402,52 @@
   }
 }
 
+/* On desktop cards (1180px+), trim the well's bottom margin above the Show all button's own top
+   padding, trim the footer readout's top padding, and use 8px vertical row padding (4px with
+   16px detail line-height when three-line detailed rows are shown) so five full rows fit inside
+   the shared height cap in both simple and detailed views, including with only finished downloads,
+   while keeping the 24px gap under the header controls. In-progress rows carry only one right-hand
+   fact (the last window), so from 420px container width they stay on two lines instead of wrapping
+   onto a third. */
+@media (min-width: 1180px) {
+  .recent-downloads-panel .rdl-well {
+    margin-bottom: 0.5rem;
+  }
+
+  .recent-downloads-panel .dash-readout--footer {
+    padding-top: 0.75rem;
+  }
+
+  .rdl-row {
+    padding-block: 0.5rem;
+  }
+
+  .rdl-row:has(.rdl-row-detail) {
+    padding-block: 0.25rem;
+  }
+
+  .rdl-row-detail {
+    line-height: 1rem;
+  }
+
+  @container (min-width: 420px) and (max-width: 539.98px) {
+    .rdl-row-detail.rdl-lines-window,
+    .rdl-row-summary.rdl-lines-window {
+      flex-wrap: nowrap;
+    }
+
+    .rdl-lines-window .rdl-row-detail-who {
+      flex: 1 1 auto;
+    }
+
+    .rdl-lines-window .rdl-row-detail-when {
+      flex: 0 0 auto;
+      flex-wrap: nowrap;
+      justify-content: flex-end;
+    }
+  }
+}
+
 /* On a narrow card the first line keeps a short bar without its percent, and the gaps tighten, so
    the name keeps room to read. The percent takes the second line's figure column. */
 @container (max-width: 419.98px) {
