@@ -222,6 +222,7 @@ async fn main() -> Result<()> {
             &slice_sizes,
             removal_core::SliceReach::ForwardWalkIsComplete,
             &collection_progress,
+            None,
         )?;
         removal_core::write_progress(&progress_path, &reporter, "completed", "signalr.epicRemove.counting.complete", json!({ "files": cache_files_found, "gameName": game_name }), 100.0, cache_files_found, cache_files_found)?;
         return Ok(());

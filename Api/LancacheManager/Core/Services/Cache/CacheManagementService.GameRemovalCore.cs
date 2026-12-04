@@ -89,181 +89,257 @@ public partial class CacheManagementService
         // kept and the card names the datasources that did not finish.
         var failedDatasources = new List<string>();
         Exception? firstFailure = null;
-        foreach (var execution in executionPlan.RunnableDatasources)
+        string? sweepKey = removalSelection is { Kind: RemovalKind.Named, GameKey: { } namedGameKey, Service: { } sweepService }
+            ? $"named:{sweepService.ToLowerInvariant()}:{namedGameKey}"
+            : null;
+        var operationsDirectory = sweepKey != null ? _pathResolver.GetOperationsDirectory() : null;
+        ArmedSweep? launchArmed = null;
+        if (sweepKey != null)
         {
-            var datasource = execution.Datasource;
-            try
+            _armedSweeps.TryGetValue(sweepKey, out launchArmed);
+        }
+        var deletedDatasources = new List<(RemovalDatasourceContext Execution, GameCacheRemovalReport Report, long NewestLogEntryIdBefore)>();
+        try
+        {
+            foreach (var execution in executionPlan.RunnableDatasources)
             {
-                if (operationId.HasValue)
+                var datasource = execution.Datasource;
+                var sweepFilePath = sweepKey != null
+                    ? CountSweepFilePath(operationsDirectory!, sweepKey, datasource.Name)
+                    : null;
+                try
                 {
-                    await _operationStateService.StartWorkAsync(
-                        operationId.Value,
-                        datasource.Name,
-                        cancellationToken);
-                }
-
-                var newestLogEntryIdBefore = await ReadNewestLogEntryIdAsync(cancellationToken);
-
-                // The binary only deletes cache files; the log lines go in this datasource's log step.
-                var dsReport = await RunRustRemovalProcessAsync<GameRemovalProgress, GameCacheRemovalReport>(
-                    logTag,
-                    execution,
-                    () =>
+                    if (operationId.HasValue)
                     {
-                        // One entry per argument, so a game name reaches the remover exactly as stored.
-                        List<string> arguments =
-                        [
-                            "--progress",
-                            "--key-scheme",
-                            _capabilityService.GetKeySchemeWireValue(datasource),
-                            .. RustProcessHelper.SliceSizeArguments(_stateService.GetCacheSliceSizeBytes()),
-                            "--skip-db-delete",
-                            "--datasource",
-                            datasource.Name
-                        ];
-                        if (operationId.HasValue)
-                        {
-                            arguments.AddRange(["--operation-id", operationId.Value.ToString()]);
-                        }
-                        // The named remover takes a key and the Epic remover an app id; the Steam remover rejects both flags.
-                        // `--flag=value` keeps a key that begins with "-" the flag's value.
-                        // The named remover also takes the service the rows name, so it removes the
-                        // files of the rows this removal deletes and no other service's.
-                        if (removalSelection is { Kind: RemovalKind.Named, GameKey: { } gameKey, Service: { } namedService })
-                        {
-                            arguments.Add("--game-key=" + gameKey);
-                            arguments.Add("--service=" + namedService);
-                        }
-                        if (removalSelection is { Kind: RemovalKind.Epic, GameKey: { } epicAppId })
-                        {
-                            arguments.Add("--epic-app-id=" + epicAppId);
-                        }
-                        // Every game remover keeps the file of a URL a download logged after this cut
-                        // requested, the same cut the log step reads.
-                        arguments.Add("--newest-log-entry-id=" + newestLogEntryIdBefore);
-                        // clap reads every entry after `--` as a value, so a game name that begins
-                        // with "-" is never taken for a flag.
-                        arguments.AddRange(["--", datasource.LogPath, datasource.CachePath, target, execution.OutputJsonPath, execution.ProgressJsonPath]);
-                        var process = _rustProcessHelper.CreateProcessStartInfo(rustBinaryPath, arguments);
-                        _logger.LogInformation("{LogTag} Running removal for datasource '{DatasourceName}': {Binary} {Args}",
-                            logTag, datasource.Name, rustBinaryPath, process.ArgumentList);
-                        return process;
-                    },
-                    rustProcessName,
-                    cancellationToken,
-                    operationId,
-                    async progress =>
+                        await _operationStateService.StartWorkAsync(
+                            operationId.Value,
+                            datasource.Name,
+                            cancellationToken);
+                    }
+
+                    var newestLogEntryIdBefore = await ReadNewestLogEntryIdAsync(cancellationToken);
+
+                    // The binary only deletes cache files; the log lines go in the log-step loop after all deletes.
+                    GameCacheRemovalReport dsReport;
+                    try
                     {
-                        if (onProgress != null)
-                        {
-                            var scaledProgress = ScaleRemovalProgress(
-                                execution.ExecutionIndex,
-                                execution.TotalConfiguredDatasources,
-                                progress.PercentComplete);
-                            await onProgress(
-                                scaledProgress,
-                                progress.StageKey,
-                                progress.Context,
-                                aggregatedReport.CacheFilesDeleted,
-                                checked((long)aggregatedReport.TotalBytesFreed));
-                        }
-                    },
-                    result => _rustProcessHelper.ReadOutputJsonAsync<GameCacheRemovalReport>(
-                        result.OutputJsonPath,
-                        outputReadLabel));
-
-                // Accepted before anything else can throw, so a failure after the cache step rolls
-                // this datasource's log step forward in the repair.
-                await SaveRemovalSourceAsync(
-                    operationId,
-                    datasource.Name,
-                    aggregatedReport.CacheFilesDeleted + dsReport.CacheFilesDeleted,
-                    checked((long)(aggregatedReport.TotalBytesFreed + dsReport.TotalBytesFreed)),
-                    dsReport.PurgeDepotIds,
-                    newestLogEntryIdBefore);
-
-                // Aggregate results from this datasource
-                aggregatedReport.CacheFilesDeleted += dsReport.CacheFilesDeleted;
-                aggregatedReport.TotalBytesFreed += dsReport.TotalBytesFreed;
-                aggregatedReport.EmptyDirsRemoved += dsReport.EmptyDirsRemoved;
-                if (!string.IsNullOrEmpty(dsReport.GameName))
-                {
-                    aggregatedReport.GameName = dsReport.GameName;
-                }
-                aggregateExtras?.Invoke(aggregatedReport, dsReport);
-
-                if (operationId.HasValue)
-                {
-                    await _operationStateService.StartWorkAsync(
-                        operationId.Value,
-                        datasource: null,
-                        cancellationToken);
-                    // Marked before the log step's purge and history commit: a force stop after this line becomes a
-                    // cancel, which stops a log child that has not published and lets one that has finish with the
-                    // tail; one that came first canceled the token the step checks.
-                    _operationTracker.MarkWorkCommitted(operationId.Value);
-                    aggregatedReport.LogEntriesRemoved += await RunRemovalLogStepAsync(
-                        operationId.Value,
-                        datasource,
-                        removalSelection with
-                        {
-                            DatasourceNames = [datasource.Name],
-                            NewestLogEntryIdBefore = newestLogEntryIdBefore
-                        },
-                        dsReport.PurgeUrls,
-                        async purgeProgress =>
-                        {
-                            if (onProgress != null)
+                        dsReport = await RunRustRemovalProcessAsync<GameRemovalProgress, GameCacheRemovalReport>(
+                            logTag,
+                            execution,
+                            () =>
                             {
-                                await onProgress(
-                                    ScaleRemovalProgress(
+                                // One entry per argument, so a game name reaches the remover exactly as stored.
+                                List<string> arguments =
+                                [
+                                    .. RemoverArguments(datasource),
+                                    "--skip-db-delete"
+                                ];
+                                if (operationId.HasValue)
+                                {
+                                    arguments.AddRange(["--operation-id", operationId.Value.ToString()]);
+                                }
+                                // The named remover takes a key and the Epic remover an app id; the Steam remover rejects both flags.
+                                // `--flag=value` keeps a key that begins with "-" the flag's value.
+                                // The named remover also takes the service the rows name, so it removes the
+                                // files of the rows this removal deletes and no other service's.
+                                if (removalSelection is { Kind: RemovalKind.Named, GameKey: { } gameKey, Service: { } namedService })
+                                {
+                                    arguments.Add("--game-key=" + gameKey);
+                                    arguments.Add("--service=" + namedService);
+                                    if (sweepFilePath != null
+                                        && launchArmed != null
+                                        && _armedSweeps.TryGetValue(sweepKey!, out var armed)
+                                        && ReferenceEquals(armed, launchArmed)
+                                        && _cacheScanGate.StartDownloadWatch() == armed.WatchStart
+                                        && File.Exists(sweepFilePath)
+                                        && _cacheScanGate.CheckDownloadRefusal() == null)
+                                    {
+                                        arguments.AddRange(["--sweep-file", sweepFilePath]);
+                                    }
+                                }
+                                if (removalSelection is { Kind: RemovalKind.Epic, GameKey: { } epicAppId })
+                                {
+                                    arguments.Add("--epic-app-id=" + epicAppId);
+                                }
+                                // Every game remover keeps the file of a URL a download logged after this cut
+                                // requested, the same cut the log step reads.
+                                arguments.Add("--newest-log-entry-id=" + newestLogEntryIdBefore);
+                                // clap reads every entry after `--` as a value, so a game name that begins
+                                // with "-" is never taken for a flag.
+                                arguments.AddRange(["--", datasource.LogPath, datasource.CachePath, target, execution.OutputJsonPath, execution.ProgressJsonPath]);
+                                var process = _rustProcessHelper.CreateProcessStartInfo(rustBinaryPath, arguments);
+                                _logger.LogInformation("{LogTag} Running removal for datasource '{DatasourceName}': {Binary} {Args}",
+                                    logTag, datasource.Name, rustBinaryPath, process.ArgumentList);
+                                return process;
+                            },
+                            rustProcessName,
+                            cancellationToken,
+                            operationId,
+                            async progress =>
+                            {
+                                if (onProgress != null)
+                                {
+                                    var scaledProgress = ScaleRemovalProgress(
                                         execution.ExecutionIndex,
                                         execution.TotalConfiguredDatasources,
-                                        purgeProgress.PercentComplete),
-                                    "signalr.gameRemove.logs.removing",
-                                    null,
-                                    aggregatedReport.CacheFilesDeleted,
-                                    checked((long)aggregatedReport.TotalBytesFreed));
-                            }
-                        },
-                        cancellationToken);
+                                        progress.PercentComplete,
+                                        rangeStart: 0d,
+                                        rangeEnd: 50d);
+                                    await onProgress(
+                                        scaledProgress,
+                                        progress.StageKey,
+                                        progress.Context,
+                                        aggregatedReport.CacheFilesDeleted,
+                                        checked((long)aggregatedReport.TotalBytesFreed));
+                                }
+                            },
+                            result => _rustProcessHelper.ReadOutputJsonAsync<GameCacheRemovalReport>(
+                                result.OutputJsonPath,
+                                outputReadLabel));
+                    }
+                    finally
+                    {
+                        if (sweepFilePath != null)
+                        {
+                            await _rustProcessHelper.DeleteTempFileAsync(sweepFilePath);
+                        }
+                    }
+
+                    // Accepted before anything else can throw, so a failure after the cache step rolls
+                    // this datasource's log step forward in the repair.
+                    await SaveRemovalSourceAsync(
+                        operationId,
+                        datasource.Name,
+                        aggregatedReport.CacheFilesDeleted + dsReport.CacheFilesDeleted,
+                        checked((long)(aggregatedReport.TotalBytesFreed + dsReport.TotalBytesFreed)),
+                        dsReport.PurgeDepotIds,
+                        newestLogEntryIdBefore);
+
+                    // Aggregate results from this datasource
+                    aggregatedReport.CacheFilesDeleted += dsReport.CacheFilesDeleted;
+                    aggregatedReport.TotalBytesFreed += dsReport.TotalBytesFreed;
+                    aggregatedReport.EmptyDirsRemoved += dsReport.EmptyDirsRemoved;
+                    if (!string.IsNullOrEmpty(dsReport.GameName))
+                    {
+                        aggregatedReport.GameName = dsReport.GameName;
+                    }
+                    aggregateExtras?.Invoke(aggregatedReport, dsReport);
+
+                    deletedDatasources.Add((execution, dsReport, newestLogEntryIdBefore));
                 }
-
-                datasourcesProcessed++;
-
-                if (onProgress != null)
+                catch (Exception failure) when (failure is not OperationCanceledException)
                 {
-                    var scaledProgress = ScaleRemovalProgress(
-                        execution.ExecutionIndex + 1,
-                        execution.TotalConfiguredDatasources);
-                    // Synthetic per-datasource completion tick; Rust has already written its own
-                    // "completed" progress entry. Pass an empty stageKey so the frontend falls
-                    // through to the registry's default completed message.
-                    await onProgress(
-                        scaledProgress,
-                        string.Empty,
-                        null,
-                        aggregatedReport.CacheFilesDeleted,
-                        checked((long)aggregatedReport.TotalBytesFreed));
+                    _logger.LogError(failure, "{LogTag} Removal failed for datasource '{DatasourceName}'", logTag, datasource.Name);
+                    failedDatasources.Add(datasource.Name);
+                    firstFailure ??= failure;
                 }
+                catch (OperationCanceledException) when (failedDatasources.Count > 0 && operationId.HasValue)
+                {
+                    // A datasource that already failed keeps its files and history; the canceled card names it.
+                    await _operationStateService.SetRunWarningAsync(operationId.Value, new RunWarning(
+                        "common.notifications.warnings.datasourcesFailed",
+                        new Dictionary<string, object?> { ["datasources"] = string.Join(", ", failedDatasources) }));
+                    throw;
+                }
+            }
 
-                _logger.LogInformation(
-                    "{LogTag} Datasource '{DatasourceName}': removed {Files} files ({Bytes} bytes) for {Target}",
-                    logTag, datasource.Name, dsReport.CacheFilesDeleted, dsReport.TotalBytesFreed, targetDescription);
-            }
-            catch (Exception failure) when (failure is not OperationCanceledException)
+            var workCommitted = false;
+            foreach (var (execution, dsReport, newestLogEntryIdBefore) in deletedDatasources)
             {
-                _logger.LogError(failure, "{LogTag} Removal failed for datasource '{DatasourceName}'", logTag, datasource.Name);
-                failedDatasources.Add(datasource.Name);
-                firstFailure ??= failure;
+                var datasource = execution.Datasource;
+                var datasourceName = datasource.Name;
+                try
+                {
+                    if (operationId.HasValue)
+                    {
+                        await _operationStateService.StartWorkAsync(
+                            operationId.Value,
+                            datasource: null,
+                            cancellationToken);
+                        if (!workCommitted)
+                        {
+                            // Marked before the log step's purge and history commit: a force stop after this line becomes a
+                            // cancel, which stops a log child that has not published and lets one that has finish with the
+                            // tail; one that came first canceled the token the step checks.
+                            _operationTracker.MarkWorkCommitted(operationId.Value);
+                            workCommitted = true;
+                        }
+                        aggregatedReport.LogEntriesRemoved += await RunRemovalLogStepAsync(
+                            operationId.Value,
+                            datasource,
+                            removalSelection with
+                            {
+                                DatasourceNames = [datasourceName],
+                                NewestLogEntryIdBefore = newestLogEntryIdBefore
+                            },
+                            dsReport.PurgeUrls,
+                            async purgeProgress =>
+                            {
+                                if (onProgress != null)
+                                {
+                                    await onProgress(
+                                        ScaleRemovalProgress(
+                                            execution.ExecutionIndex,
+                                            execution.TotalConfiguredDatasources,
+                                            purgeProgress.PercentComplete,
+                                            rangeStart: 50d,
+                                            rangeEnd: 100d),
+                                        "signalr.gameRemove.logs.removing",
+                                        null,
+                                        aggregatedReport.CacheFilesDeleted,
+                                        checked((long)aggregatedReport.TotalBytesFreed));
+                                }
+                            },
+                            cancellationToken);
+                    }
+
+                    datasourcesProcessed++;
+
+                    if (onProgress != null)
+                    {
+                        var scaledProgress = ScaleRemovalProgress(
+                            execution.ExecutionIndex + 1,
+                            execution.TotalConfiguredDatasources,
+                            rangeStart: 50d,
+                            rangeEnd: 100d);
+                        // Synthetic per-datasource completion tick; Rust has already written its own
+                        // "completed" progress entry. Pass an empty stageKey so the frontend falls
+                        // through to the registry's default completed message.
+                        await onProgress(
+                            scaledProgress,
+                            string.Empty,
+                            null,
+                            aggregatedReport.CacheFilesDeleted,
+                            checked((long)aggregatedReport.TotalBytesFreed));
+                    }
+
+                    _logger.LogInformation(
+                        "{LogTag} Datasource '{DatasourceName}': removed {Files} files ({Bytes} bytes) for {Target}",
+                        logTag, datasource.Name, dsReport.CacheFilesDeleted, dsReport.TotalBytesFreed, targetDescription);
+                }
+                catch (Exception failure) when (failure is not OperationCanceledException)
+                {
+                    _logger.LogError(failure, "{LogTag} Removal failed for datasource '{DatasourceName}'", logTag, datasource.Name);
+                    failedDatasources.Add(datasource.Name);
+                    firstFailure ??= failure;
+                }
+                catch (OperationCanceledException) when (failedDatasources.Count > 0 && operationId.HasValue)
+                {
+                    // A datasource that already failed keeps its files and history; the canceled card names it.
+                    await _operationStateService.SetRunWarningAsync(operationId.Value, new RunWarning(
+                        "common.notifications.warnings.datasourcesFailed",
+                        new Dictionary<string, object?> { ["datasources"] = string.Join(", ", failedDatasources) }));
+                    throw;
+                }
             }
-            catch (OperationCanceledException) when (failedDatasources.Count > 0 && operationId.HasValue)
+        }
+        finally
+        {
+            if (sweepKey != null)
             {
-                // A datasource that already failed keeps its files and history; the canceled card names it.
-                await _operationStateService.SetRunWarningAsync(operationId.Value, new RunWarning(
-                    "common.notifications.warnings.datasourcesFailed",
-                    new Dictionary<string, object?> { ["datasources"] = string.Join(", ", failedDatasources) }));
-                throw;
+                await (launchArmed != null
+                    ? DisarmSavedSweepAsync(sweepKey, launchArmed)
+                    : DeleteSavedSweepFilesAsync(sweepKey));
             }
         }
 

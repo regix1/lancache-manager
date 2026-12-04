@@ -160,7 +160,7 @@ fn merge_url_files<T: std::hash::Hash + Eq>(
     };
     for walk in walks {
         matched.files.extend(walk.files);
-        matched.slice_sizes.extend(walk.slice_size);
+        matched.slice_sizes.extend(walk.slice_sizes);
     }
     matched
 }
@@ -220,7 +220,7 @@ fn url_digests_in_index(
         );
         cache_utils::UrlCacheFiles {
             files: found.files.into_iter().map(|(digest, _key)| digest).collect(),
-            slice_size: found.slice_size,
+            slice_sizes: found.slice_sizes,
         }
     } else {
         let Ok(found) =
@@ -277,7 +277,7 @@ fn url_paths_on_disk(
         )
         .map(|found| cache_utils::UrlCacheFiles {
             files: found.files.into_iter().map(|candidate| candidate.path).collect(),
-            slice_size: found.slice_size,
+            slice_sizes: found.slice_sizes,
         }),
     };
     walk.map_err(|error| {

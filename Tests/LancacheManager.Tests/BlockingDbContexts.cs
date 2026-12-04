@@ -9,12 +9,17 @@ namespace LancacheManager.Tests;
 /// </summary>
 internal sealed class BlockingDbContexts : IDbContextFactory<AppDbContext>
 {
-    private readonly DbContextOptions<AppDbContext> _options;
+    private readonly IDbContextFactory<AppDbContext> _inner;
     private int _asyncCreateCount;
 
     public BlockingDbContexts(DbContextOptions<AppDbContext> options)
+        : this(new TestDbContextFactory(options))
     {
-        _options = options;
+    }
+
+    public BlockingDbContexts(IDbContextFactory<AppDbContext> inner)
+    {
+        _inner = inner;
     }
 
     public TaskCompletionSource<bool> FirstCreateStarted { get; } =
@@ -25,7 +30,7 @@ internal sealed class BlockingDbContexts : IDbContextFactory<AppDbContext>
 
     public int AsyncCreateCount => Volatile.Read(ref _asyncCreateCount);
 
-    public AppDbContext CreateDbContext() => new(_options);
+    public AppDbContext CreateDbContext() => _inner.CreateDbContext();
 
     public async Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
     {
@@ -35,6 +40,6 @@ internal sealed class BlockingDbContexts : IDbContextFactory<AppDbContext>
             await ReleaseFirstCreate.Task.WaitAsync(cancellationToken);
         }
 
-        return new AppDbContext(_options);
+        return await _inner.CreateDbContextAsync(cancellationToken);
     }
 }

@@ -120,6 +120,58 @@ public sealed class OperationWaitlistCancelDuringPromotionTests
     }
 
     [Fact]
+    public void CancelResolvedBeforeHandoff_RetriesHandoffAfterLockAndCancelsPromotedOperation()
+    {
+        var tracker = new PromotionHarness().Tracker;
+        var waitingCts = new CancellationTokenSource();
+        var promotedCts = new CancellationTokenSource();
+        var waitingId = tracker.RegisterOperation(
+            OperationType.CacheFileCount,
+            "Cache file count: Valorant",
+            waitingCts,
+            initialStatus: OperationStatus.Waiting);
+        var promotedId = tracker.RegisterOperation(
+            OperationType.CacheFileCount,
+            "Cache file count: Valorant",
+            promotedCts);
+        var waitingOperation = tracker.GetOperation(waitingId)!;
+
+        OperationCancelResult cancelResult = default;
+        var cancelThread = new Thread(() =>
+        {
+            cancelResult = tracker.CancelOperation(waitingId);
+        })
+        {
+            IsBackground = true
+        };
+
+        // Hold lock(waitingOperation) while CancelOperation runs ResolveHandoff before the handoff exists,
+        // then record the handoff and complete waitingId before releasing the lock.
+        lock (waitingOperation)
+        {
+            cancelThread.Start();
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (!cancelThread.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin))
+            {
+                Assert.True(DateTime.UtcNow < deadline, "CancelOperation did not reach lock(waitingOperation)");
+                Thread.Yield();
+            }
+
+            tracker.RecordHandoff(waitingId, promotedId);
+            tracker.CompleteOperation(waitingId, success: true);
+        }
+
+        Assert.True(cancelThread.Join(TimeSpan.FromSeconds(5)), "CancelOperation did not finish");
+        Assert.Equal(OperationCancelResult.Requested, cancelResult);
+        Assert.True(promotedCts.IsCancellationRequested);
+        var promoted = tracker.GetOperation(promotedId)!;
+        Assert.True(promoted.Canceled);
+        Assert.Equal(OperationStatus.Canceling, promoted.Status);
+        tracker.CompleteOperation(promotedId, false, canceled: true);
+        Assert.Equal(OperationStatus.Canceled, tracker.GetOperation(promotedId)!.Status);
+    }
+
+    [Fact]
     public async Task PromotionWithoutCancel_LeavesThePromotedOperationRunningAsync()
     {
         var harness = new PromotionHarness();

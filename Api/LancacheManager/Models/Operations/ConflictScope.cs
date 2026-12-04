@@ -1,4 +1,5 @@
 using System.Globalization;
+using LancacheManager.Infrastructure.Data;
 
 namespace LancacheManager.Models;
 
@@ -47,7 +48,10 @@ public readonly record struct ConflictScope(string Kind, string Key)
     /// </summary>
     public bool Covers(ConflictScope other, string? otherGameService) =>
         Kind == "service" && otherGameService != null &&
-        string.Equals(Key, otherGameService.ToLowerInvariant(), StringComparison.Ordinal);
+        string.Equals(
+            BannerSource.CacheServiceFamily(Key),
+            BannerSource.CacheServiceFamily(otherGameService),
+            StringComparison.Ordinal);
 
     /// <summary>
     /// Canonical "<c>kind:key</c>" string that names the scope in conflict verdicts and their log

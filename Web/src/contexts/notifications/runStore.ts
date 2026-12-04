@@ -1228,7 +1228,8 @@ function drawRun(entry: RunEntry): UnifiedNotification {
           .join(' ')
       : undefined;
   const amber = warningLine !== undefined && run.status !== 'failed';
-  const line = warningLine ?? detail.detailMessage;
+  const countTarget = cardType(run) === 'cache_file_count' && run.target ? run.target : undefined;
+  const line = warningLine ?? detail.detailMessage ?? countTarget;
   const failures = run.consecutiveFailures ?? 0;
   const lines = [
     kept && failures > 1

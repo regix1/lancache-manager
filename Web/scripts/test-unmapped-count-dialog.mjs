@@ -63,7 +63,7 @@ const runCount = async (answers) => {
   let poll = 0;
   const api = {
     startUnmappedCacheFileCount: () => Promise.resolve({ operationId: 'count-1' }),
-    cancelOperation: () => Promise.resolve(),
+    stopCacheFileCount: () => Promise.resolve(),
     getCacheFileCountStatus: () => {
       const answer = answers[Math.min(poll++, answers.length - 1)];
       return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
@@ -87,6 +87,9 @@ const runCount = async (answers) => {
     setCacheFileBytes: () => undefined,
     setCountedUnmappedServices: () => undefined,
     setUnmappedRemovalError: () => undefined,
+    setBackgroundableCountId: () => undefined,
+    backgroundedCountRef: { current: null },
+    pollCountRef: { current: null },
     COUNT_POLL_INTERVAL_MS: 5,
     COUNT_CANCEL_RETRY_MS: 60
   })();

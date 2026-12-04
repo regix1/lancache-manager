@@ -228,7 +228,7 @@ function resolveJsonPath(obj, dotPath) {
 let missingCount = 0;
 let collisionCount = 0;
 for (const [key, files] of referencedKeys) {
-  if (!definedKeys.has(key)) {
+  if (!definedKeys.has(key) && !definedKeys.has(`${key}_one`) && !definedKeys.has(`${key}_other`)) {
     // Check if the path resolves to an object (leaf/object collision between workers)
     const resolved = resolveJsonPath(enJson, key);
     if (resolved !== null && typeof resolved === 'object') {
@@ -246,7 +246,8 @@ for (const [key, files] of referencedKeys) {
 // ── Check 2: every en.json key should be referenced somewhere ─────────────────
 let unusedCount = 0;
 for (const key of definedKeys) {
-  if (!referencedKeys.has(key)) {
+  const pluralBase = key.replace(/_(?:one|other)$/, '');
+  if (!referencedKeys.has(key) && (pluralBase === key || !referencedKeys.has(pluralBase))) {
     console.warn(`UNUSED:  ${key}`);
     unusedCount++;
   }

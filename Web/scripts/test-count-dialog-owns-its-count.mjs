@@ -38,7 +38,7 @@ const createServer = () => {
       startServiceCacheFileCount() {
         return this.startUnmappedCacheFileCount();
       },
-      cancelOperation(operationId) {
+      stopCacheFileCount(operationId) {
         statuses.set(operationId, 'Canceled');
         return Promise.resolve();
       },
@@ -73,6 +73,9 @@ const openDialog = (server, onFailed, { onError = () => undefined, serviceToRemo
     setUnmappedRemovalError: (error) => {
       if (error !== null) onError(error);
     },
+    setBackgroundableCountId: () => undefined,
+    backgroundedCountRef: { current: null },
+    pollCountRef: { current: null },
     COUNT_POLL_INTERVAL_MS: 5,
     COUNT_CANCEL_RETRY_MS: 60
   });
@@ -114,8 +117,8 @@ test('a reopened dialog starts its own count at once, even while the first start
 test('a cancel that fails once is sent again, so a closed dialog does not leave its count running', async () => {
   const server = createServer();
   let failures = 1;
-  const cancel = server.api.cancelOperation;
-  server.api.cancelOperation = (operationId) =>
+  const cancel = server.api.stopCacheFileCount;
+  server.api.stopCacheFileCount = (operationId) =>
     failures-- > 0 ? Promise.reject(new Error('timed out')) : cancel(operationId);
   const dialog = openDialog(server, () => undefined);
 
@@ -133,8 +136,8 @@ const failingCancels = (failures, serviceToRemove = null) => {
   const server = createServer();
   const sentAt = [];
   const errors = [];
-  const cancel = server.api.cancelOperation;
-  server.api.cancelOperation = (operationId) => {
+  const cancel = server.api.stopCacheFileCount;
+  server.api.stopCacheFileCount = (operationId) => {
     sentAt.push(Date.now());
     return failures-- > 0 ? Promise.reject(new Error('timed out')) : cancel(operationId);
   };

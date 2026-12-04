@@ -68,6 +68,20 @@ public static class BannerSource
     }
 
     /// <summary>
+    /// Canonical cache-file service family for <paramref name="service"/>: folds every alias
+    /// <see cref="NormalizeService"/> recognizes plus <c>wsus</c> (Delivery Optimization traffic
+    /// whose cache files and LogEntries carry Xbox game slices) to <see cref="XboxService"/>, and
+    /// returns any other non-empty service lowercased so cache-overlap checks share one rule.
+    /// </summary>
+    public static string? CacheServiceFamily(string? service)
+    {
+        if (string.IsNullOrWhiteSpace(service)) return null;
+        var lower = service.ToLowerInvariant();
+        if (lower == "wsus") return XboxService;
+        return NormalizeService(lower) ?? lower;
+    }
+
+    /// <summary>
     /// Resolves the curated banner entry (an embedded:// sentinel) for a keyed (service, game key). Returns null when
     /// the service is not keyed, the key is empty, or no curated entry exists (no fallback
     /// placeholder URL - a missing entry means no banner is fetched).

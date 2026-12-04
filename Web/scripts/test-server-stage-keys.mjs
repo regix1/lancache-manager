@@ -385,7 +385,10 @@ export function checkLocales(keys, bundles) {
   const placeholders = (text) =>
     [...text.matchAll(/{{\s*-?\s*([\w.]+)[^}]*}}/g)].map((match) => match[1]).sort();
   for (const key of keys) {
-    const sentences = bundles.map((bundle) => lookup(bundle, key));
+    const sentences = bundles.map(
+      (bundle) =>
+        lookup(bundle, key) ?? lookup(bundle, `${key}_other`) ?? lookup(bundle, `${key}_one`)
+    );
     sentences.forEach((sentence, index) => {
       if (sentence === undefined) violations.push(`locale ${index} is missing string ${key}`);
     });
@@ -726,6 +729,25 @@ test('message and reason controls reject missing leaves, mismatched placeholders
       [{ errors: { refused: 'No {{name}}' } }, { errors: { refused: '否 {{name}}' } }]
     )
   );
+  assertClean(
+    checkLocales(
+      ['signalr.sweep.files'],
+      [
+        { signalr: { sweep: { files_one: '{{count}} file', files_other: '{{count}} files' } } },
+        { signalr: { sweep: { files_other: '{{count}} 个文件' } } }
+      ]
+    )
+  );
+  for (const bundle of [{}, { signalr: { sweep: { files_other: '{{n}} 个文件' } } }])
+    assert.ok(
+      checkLocales(
+        ['signalr.sweep.files'],
+        [
+          { signalr: { sweep: { files_one: '{{count}} file', files_other: '{{count}} files' } } },
+          bundle
+        ]
+      ).length > 0
+    );
   for (const map of [{ valid: 'errors.refused', invented: 'errors.refused' }, {}])
     assert.ok(checkReasonSets(['valid'], ['valid'], map).length > 0);
   assert.ok(

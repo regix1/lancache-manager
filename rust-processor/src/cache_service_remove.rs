@@ -78,6 +78,10 @@ struct Args {
     /// Operation that owns the durable cache-root receipt.
     #[arg(long = "operation-id")]
     operation_id: Option<String>,
+
+    /// Path to save or load a KEY-header sweep result between count and removal.
+    #[arg(long = "sweep-file")]
+    sweep_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Serialize)]
@@ -102,11 +106,11 @@ impl RemovalReport {
         }
     }
 
-    fn completed(
+    fn completed<V>(
         service: &str,
         cache_files_deleted: usize,
         total_bytes_freed: u64,
-        urls: HashMap<String, i64>,
+        urls: HashMap<String, V>,
         kept_urls: &HashSet<String>,
     ) -> Self {
         Self {
@@ -125,23 +129,6 @@ impl RemovalReport {
 fn write_removal_report(path: &Path, report: &RemovalReport) -> Result<()> {
     fs::write(path, serde_json::to_string_pretty(report)?)?;
     Ok(())
-}
-
-/// Keep access-log and database provenance when any bare-metal candidate could not prove
-/// its recipe-computed key. Otherwise a skipped cache file would become undiscoverable.
-fn cache_candidate_verified_for_deletion(
-    scheme: cache_utils::CacheKeyScheme,
-    cache_path: &Path,
-    expected_key: Option<&str>,
-) -> bool {
-    match scheme {
-        cache_utils::CacheKeyScheme::Monolithic => true,
-        cache_utils::CacheKeyScheme::BareMetal => {
-            expected_key
-                .and_then(|expected| cache_utils::cache_file_key_matches(cache_path, expected))
-                == Some(true)
-        }
-    }
 }
 
 /// Returns each unique URL for the service along with the max BytesServed observed for it,
@@ -177,365 +164,6 @@ async fn get_service_urls_from_db(pool: &PgPool, service: &str) -> Result<HashMa
     Ok(urls)
 }
 
-/// Every on-disk cache slice the service's URLs cover, existence-filtered through the
-/// `cache_utils` chokepoint.
-///
-/// All-slice existence walk (matches detection coverage) instead of the size-derived
-/// candidate list, so range-served objects that log each ~1 MiB range as a separate row are
-/// fully enumerated rather than truncated to slice 0. Collected as 16-byte file-name digests -
-/// a steam-sized service is millions of slices, and holding a full PathBuf per slice peaked at
-/// hundreds of MB. The canonical path is rebuilt per digest at deletion time (the same layout
-/// the existence probe here uses).
-///
-/// `remove_cache_files_for_service` deletes exactly this list, so `.len()` is the count of
-/// files a removal will delete and it reaches no delete loop. Deriving that number any other
-/// way would compute a cache key nginx never wrote.
-fn collect_cache_digests<'a>(
-    cache_dir: &Path,
-    service: &str,
-    urls: &'a HashMap<String, i64>,
-    scheme: cache_utils::CacheKeyScheme,
-    slice_sizes: &[u64],
-    progress: Option<&removal_core::CollectionProgress<'_>>,
-    on_sweep_folder: &(dyn Fn(usize) + Sync),
-) -> Result<Vec<(u128, Option<String>, &'a str)>> {
-    use rayon::prelude::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    let total_urls = urls.len();
-    let urls_walked = AtomicUsize::new(0);
-    let last_reported_percent = AtomicUsize::new(0);
-    let service_owned = service.to_string();
-
-    let mut walked: Vec<(u128, Option<String>, &str)> = urls
-        .par_iter()
-        .map(|(url, _total_bytes)| {
-            // A file that cannot be proven present or gone stops the removal: the walk could not
-            // tell which slice size the URL uses.
-            let presence = |digest: u128| {
-                cache_utils::cache_file_presence(
-                    cache_dir,
-                    &cache_utils::cache_path_for_digest(cache_dir, digest),
-                )
-            };
-            let digests = match scheme {
-                cache_utils::CacheKeyScheme::Monolithic => {
-                    cache_utils::existing_cache_digests_for_url(service, url, slice_sizes, presence)
-                        .map(|found| {
-                            found
-                                .files
-                                .into_iter()
-                                .map(|digest| (digest, None, url.as_str()))
-                                .collect::<Vec<_>>()
-                        })
-                }
-                cache_utils::CacheKeyScheme::BareMetal => {
-                    cache_utils::existing_bare_metal_keyed_digests_for_url(
-                        service,
-                        url,
-                        slice_sizes,
-                        presence,
-                    )
-                    .map(|found| {
-                        found
-                            .files
-                            .into_iter()
-                            .map(|(digest, key)| (digest, Some(key), url.as_str()))
-                            .collect::<Vec<_>>()
-                    })
-                }
-            };
-
-            if let Some(progress) = progress {
-                let walked = urls_walked.fetch_add(1, Ordering::Relaxed) + 1;
-                let current_pct = (walked * 100) / total_urls;
-                let prev_pct = last_reported_percent.load(Ordering::Relaxed);
-                if current_pct > prev_pct
-                    && last_reported_percent
-                        .compare_exchange(
-                            prev_pct,
-                            current_pct,
-                            Ordering::SeqCst,
-                            Ordering::Relaxed,
-                        )
-                        .is_ok()
-                {
-                    removal_core::report_collection_progress(progress, walked, total_urls, 30.0);
-                }
-            }
-
-            digests
-        })
-        .collect::<std::io::Result<Vec<_>>>()
-        .map_err(|error| {
-            anyhow::anyhow!(
-                "a cache file under {} could not be checked, so this removal cannot tell which slices exist: {}",
-                cache_dir.display(),
-                error
-            )
-        })?
-        .into_iter()
-        .flatten()
-        .collect();
-    walked.sort_unstable_by(|a, b| a.2.cmp(b.2));
-
-    // Slices behind a partial-eviction hole wider than the walk's miss tolerance are invisible
-    // above; recover them from their own KEY headers so the removal covers the whole object
-    // (see removal_core::key_header_residue).
-    let claimed: HashSet<u128> = walked.iter().map(|(digest, _, _)| *digest).collect();
-    let base_urls: HashMap<u128, &str> = urls
-        .keys()
-        .filter_map(|url| {
-            cache_utils::object_key_base(&service_owned, url)
-                .map(|base| (cache_utils::calculate_md5_digest(&base), url.as_str()))
-        })
-        .collect();
-    let bases: HashSet<u128> = base_urls.keys().copied().collect();
-
-    if removal_core::every_slice_claimed(
-        cache_dir,
-        urls.keys().map(|url| (&service_owned, url)),
-        &claimed,
-        slice_sizes,
-    ) {
-        return Ok(walked);
-    }
-
-    let mut digests = walked;
-    digests.extend(
-        removal_core::key_header_residue(cache_dir, &bases, &claimed, on_sweep_folder)?
-            .into_iter()
-            .map(|(digest, key)| {
-                let url = base_urls[&cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(&key))];
-                (digest, Some(key), url)
-            }),
-    );
-    digests.sort_unstable_by(|a, b| a.2.cmp(b.2));
-    Ok(digests)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn remove_cache_files_for_service(
-    cache_dir: &Path,
-    service: &str,
-    urls: &HashMap<String, i64>,
-    progress_path: &Path,
-    reporter: &ProgressReporter,
-    scheme: cache_utils::CacheKeyScheme,
-    slice_sizes: &[u64],
-    late_holders: Option<&dyn Fn() -> Result<HashSet<String>>>,
-) -> Result<(usize, u64, usize, usize, usize)> {
-    // Returns (deleted_count, bytes_freed, permission_errors, verification_skips, undeleted_files).
-    use rayon::prelude::*;
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-
-    eprintln!("Removing cache files for service '{}'...", service);
-    eprintln!("Collecting cache file paths for deletion...");
-
-    // Re-walked from disk here, inside the deleting process, so the set deleted is the set
-    // that exists now rather than one an earlier pass recorded.
-    let digests_to_delete =
-        collect_cache_digests(cache_dir, service, urls, scheme, slice_sizes, None, &|folders| {
-            // The card stays at the removal's starting 10% while the sweep reads the rest of the cache.
-            let _ = removal_core::write_progress(
-                progress_path,
-                reporter,
-                "removing_cache",
-                SERVICE_SWEEP_STAGE_KEY,
-                json!({ "n": folders, "total": removal_core::TOP_LEVEL_CACHE_FOLDERS }),
-                10.0,
-                folders,
-                removal_core::TOP_LEVEL_CACHE_FOLDERS,
-            );
-        })?;
-
-    let total_paths = digests_to_delete.len();
-    eprintln!("Checking {} potential cache file locations...", total_paths);
-
-    let deleted_files = AtomicUsize::new(0);
-    let bytes_freed = AtomicU64::new(0);
-    let permission_errors = AtomicUsize::new(0);
-    let verification_skips = AtomicUsize::new(0);
-    let undeleted_files = AtomicUsize::new(0);
-    // Track how many paths have been checked for progress (not just deleted)
-    let paths_checked = AtomicUsize::new(0);
-    // Track last reported percent to avoid writing progress too frequently
-    let last_reported_percent = AtomicUsize::new(0);
-
-    let mut kept_urls: HashSet<String> = HashSet::new();
-    for batch in digests_to_delete.chunks(removal_core::LATE_HOLDER_BATCH_PATHS) {
-        if cancel::is_canceled() {
-            break;
-        }
-        if let Some(late_holders) = late_holders {
-            kept_urls = late_holders()?;
-        }
-        batch.par_iter().for_each(|(digest, expected_key, url)| {
-            // Cooperative cancellation: skip remaining files if cancel was requested.
-            // Already-deleted files stay deleted — consistent partial state that C# reconciles.
-            if cancel::is_canceled() {
-                return;
-            }
-
-            let checked = paths_checked.fetch_add(1, Ordering::Relaxed) + 1;
-
-            if !kept_urls.contains(*url) {
-                let cache_path = cache_utils::cache_path_for_digest(cache_dir, *digest);
-                let present = match cache_utils::cache_file_presence(cache_dir, &cache_path) {
-                    Ok(present) => present,
-                    Err(e) => {
-                        // Behind a folder the app cannot search, or under a linked cache folder whose disk is
-                        // gone, the file may still be there, so the removal keeps the history.
-                        eprintln!("  cannot check {}: {}", cache_path.display(), e);
-                        undeleted_files.fetch_add(1, Ordering::Relaxed);
-                        false
-                    }
-                };
-                if present {
-                    match cache_utils::safe_cache_path_under_root(cache_dir, &cache_path) {
-                        Ok(_) => {
-                            // Bare-metal deletion gate: the file must prove it holds the
-                            // recipe-computed key. A missing expected key, unreadable header,
-                            // or mismatch all fail closed. Monolithic keeps its legacy no-header path.
-                            if !cache_candidate_verified_for_deletion(
-                                scheme,
-                                &cache_path,
-                                expected_key.as_deref(),
-                            ) {
-                                let skips = verification_skips.fetch_add(1, Ordering::Relaxed) + 1;
-                                if skips <= 5 {
-                                    eprintln!(
-                                        "  skipping {}: embedded KEY did not verify against the computed key",
-                                        cache_path.display()
-                                    );
-                                }
-                            } else {
-                                let size = match fs::metadata(&cache_path) {
-                                    Ok(metadata) => cache_utils::allocated_size(&metadata),
-                                    // The file is still deleted below; only the freed-bytes total
-                                    // is short by its size, so say which file it was short by.
-                                    Err(e) => {
-                                        eprintln!(
-                                            "  Warning: could not read the size of {}, it is missing from the freed total: {}",
-                                            cache_path.display(),
-                                            e
-                                        );
-                                        0
-                                    }
-                                };
-
-                                match fs::remove_file(&cache_path) {
-                                    Ok(_) => {
-                                        bytes_freed.fetch_add(size, Ordering::Relaxed);
-                                        let count = deleted_files.fetch_add(1, Ordering::Relaxed) + 1;
-                                        if count.is_multiple_of(100) {
-                                            eprintln!("  Deleted {} cache files ({:.2} MB freed)...",
-                                                count, bytes_freed.load(Ordering::Relaxed) as f64 / 1_048_576.0);
-                                        }
-                                    }
-                                    Err(e) => {
-                                        if e.kind() == std::io::ErrorKind::PermissionDenied {
-                                            let err_count = permission_errors.fetch_add(1, Ordering::Relaxed) + 1;
-                                            if err_count <= 5 {
-                                                eprintln!("  ERROR: Permission denied deleting {}: {}", cache_path.display(), e);
-                                            }
-                                        } else if e.kind() != std::io::ErrorKind::NotFound {
-                                            // A busy file, an I/O error or a read-only mount leaves the file on disk.
-                                            undeleted_files.fetch_add(1, Ordering::Relaxed);
-                                            eprintln!("  ERROR: Failed to delete {}: {}", cache_path.display(), e);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("  skipping unsafe path {}: {}", cache_path.display(), e);
-                            // The file stays on disk, so the removal must not delete its history; one that
-                            // vanished first is gone.
-                            if e.kind() != std::io::ErrorKind::NotFound {
-                                undeleted_files.fetch_add(1, Ordering::Relaxed);
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Report granular progress during the removal phase (10% - 70%).
-            // Write on EITHER an integer-percent advance OR every 8th path probed, so small
-            // removals still emit motion while the C# poller / SignalR can observe updates.
-            if total_paths > 0 {
-                let current_pct = (checked * 100) / total_paths;
-                let prev_pct = last_reported_percent.load(Ordering::Relaxed);
-                let advanced_percent = current_pct > prev_pct;
-                let every_n_files = checked & 0x7 == 0; // every 8 paths
-                if advanced_percent || every_n_files {
-                    let should_write = if advanced_percent {
-                        last_reported_percent
-                            .compare_exchange(prev_pct, current_pct, Ordering::SeqCst, Ordering::Relaxed)
-                            .is_ok()
-                    } else {
-                        true
-                    };
-                    if should_write {
-                        let overall_percent = 10.0 + (checked as f64 / total_paths as f64) * 60.0;
-                        let del_count = deleted_files.load(Ordering::Relaxed);
-                        let _ = removal_core::write_progress(progress_path, reporter, "removing_cache", "signalr.serviceRemove.cache.file.progress", json!({ "n": del_count, "total": total_paths }), overall_percent, del_count, total_paths);
-                    }
-                }
-            }
-        });
-    }
-
-    let final_deleted = deleted_files.load(Ordering::Relaxed);
-    let final_bytes = bytes_freed.load(Ordering::Relaxed);
-    let final_permission_errors = permission_errors.load(Ordering::Relaxed);
-    let final_verification_skips = verification_skips.load(Ordering::Relaxed);
-    let final_undeleted_files = undeleted_files.load(Ordering::Relaxed);
-
-    if final_permission_errors > 5 {
-        eprintln!(
-            "  ... and {} more permission errors",
-            final_permission_errors - 5
-        );
-    }
-    eprintln!(
-        "Deleted {} cache files ({:.2} GB freed), {} permission errors",
-        final_deleted,
-        final_bytes as f64 / 1_073_741_824.0,
-        final_permission_errors
-    );
-    if final_verification_skips > 0 {
-        eprintln!(
-            "Left {} file(s) untouched because their embedded KEY did not verify against the computed key",
-            final_verification_skips
-        );
-    }
-
-    // After the parallel deletion phase: flush partial progress on cancel, as the same pair
-    // (deleted out of the paths walked) every tick above reports.
-    if cancel::is_canceled() {
-        let _ = removal_core::write_progress(
-            progress_path,
-            reporter,
-            "removing_cache",
-            "signalr.serviceRemove.cache.file.progress",
-            json!({ "n": final_deleted, "total": total_paths }),
-            10.0 + (paths_checked.load(Ordering::Relaxed) as f64 / total_paths.max(1) as f64)
-                * 60.0,
-            final_deleted,
-            total_paths,
-        );
-    }
-
-    Ok((
-        final_deleted,
-        final_bytes,
-        final_permission_errors,
-        final_verification_skips,
-        final_undeleted_files,
-    ))
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
     cancel::install();
@@ -564,7 +192,10 @@ async fn main() -> Result<()> {
     eprintln!("  Service: {}", service);
 
     // A sample read error stops the removal here, before it touches anything.
-    let slice_sizes = cache_utils::slice_sizes_for_run(&cache_dir, manual_slice_size)?;
+    let slice_sample = cache_utils::sample_slice_sizes(&cache_dir)?;
+    let slice_sizes = cache_utils::cache_slice_sizes(manual_slice_size, &slice_sample.sizes);
+    let one_slice_size =
+        cache_utils::cache_holds_one_slice_size(manual_slice_size, &slice_sample.sizes);
 
     let pool = db::create_pool().await?;
 
@@ -580,11 +211,15 @@ async fn main() -> Result<()> {
     // Step 1: Get all URLs for this service from database
     removal_core::write_progress(&progress_path, &reporter, "querying_database", "signalr.serviceRemove.db.querying", json!({}), 5.0, 0, 0)?;
     let keep_set_boundary = if args.count_only {
-        0
+        removal_core::keep_set_boundary(&pool, None).await?
     } else {
         removal_core::keep_set_boundary(&pool, args.newest_log_entry_id).await?
     };
     let urls = get_service_urls_from_db(&pool, service).await?;
+    let service_urls: HashMap<String, (String, i64)> = urls
+        .into_iter()
+        .map(|(url, bytes)| (url, (service.to_string(), bytes)))
+        .collect();
 
     // A count run stops here. It walks the same list a removal would walk, reports how many of
     // those files exist on disk, and returns before the delete loop below is reachable. A
@@ -596,65 +231,116 @@ async fn main() -> Result<()> {
             reporter: &reporter,
             stage_key: "signalr.serviceRemove.counting.progress",
         };
-        let digests = collect_cache_digests(
+        let save_sweep = args.sweep_file.as_deref().map(|path| removal_core::SweepSave {
+            path,
+            datasource: &args.datasource,
+            log_boundary: keep_set_boundary,
+        });
+        let cache_files_found = removal_core::count_cache_files(
             &cache_dir,
+            &service_urls,
+            &output_json,
             service,
-            &urls,
             key_scheme,
             &slice_sizes,
-            Some(&collection_progress),
-            &|folders| {
-                removal_core::report_sweep_progress(&collection_progress, SERVICE_SWEEP_STAGE_KEY, folders)
+            removal_core::SliceReach::SweepKeyHeaders {
+                stage_key: SERVICE_SWEEP_STAGE_KEY,
+                one_slice_size,
+                saved_sweep: None,
             },
-        )?;
-        let cache_files_found = digests.len();
-        let bytes_found = cache_utils::total_size_from_filesystem(
-            digests
-                .iter()
-                .map(|(digest, _, _)| cache_utils::cache_path_for_digest(&cache_dir, *digest)),
-        );
-
-        fs::write(
-            &output_json,
-            serde_json::to_string_pretty(&removal_core::CacheFileCount {
-                entity: service.to_string(),
-                cache_files_found,
-                bytes_found,
-            })?,
+            &collection_progress,
+            save_sweep,
         )?;
         removal_core::write_progress(&progress_path, &reporter, "completed", "signalr.serviceRemove.counting.complete", json!({ "files": cache_files_found, "service": service }), 100.0, cache_files_found, cache_files_found)?;
-
-        eprintln!("Cache files found: {}", cache_files_found);
         return Ok(());
     }
 
-    if urls.is_empty() {
+    if service_urls.is_empty() {
         eprintln!("No URLs found for service '{}'", service);
         removal_core::write_progress(&progress_path, &reporter, "completed", "signalr.serviceRemove.noUrls", json!({}), 100.0, 0, 0)?;
         return Ok(());
     }
 
     // Step 2: Remove cache files
-    let url_count = urls.len();
+    let url_count = service_urls.len();
     removal_core::write_progress(&progress_path, &reporter, "removing_cache", "signalr.serviceRemove.cache.removing", json!({ "count": url_count }), 10.0, 0, url_count)?;
+    let saved_sweep = if let Some(sweep_path) = args.sweep_file.as_deref() {
+        let bases = removal_core::object_key_bases(
+            service_urls.iter().map(|(url, (service, _))| (service, url)),
+        );
+        match removal_core::load_saved_sweep(
+            sweep_path,
+            &args.datasource,
+            &cache_dir,
+            key_scheme,
+            &slice_sizes,
+            &bases,
+        ) {
+            Some(saved) => {
+                let late_bases = removal_core::object_bases_logged_since(
+                    &pool,
+                    &args.datasource,
+                    saved.log_boundary,
+                )
+                .await?;
+                if bases.iter().any(|base| late_bases.contains(base)) {
+                    eprintln!(
+                        "Ignoring saved sweep {}: newer log rows exist for this removal's objects after id {}",
+                        sweep_path.display(),
+                        saved.log_boundary
+                    );
+                    None
+                } else {
+                    Some(saved)
+                }
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
     cache_repair::prepare_receipt(&cache_dir, args.operation_id.as_deref())?;
     let late_holders = removal_core::late_holder_reader(&pool, &args.datasource, keep_set_boundary);
+    eprintln!("Removing cache files for service '{}'...", service);
+    let outcome = removal_core::remove_cache_files(
+        &cache_dir,
+        &service_urls,
+        &progress_path,
+        &reporter,
+        &removal_core::RemovalStageKeys {
+            cache_file_progress: "signalr.serviceRemove.cache.file.progress",
+        },
+        removal_core::ProgressCadence::OnPercentAdvanceOrEveryEighth,
+        key_scheme,
+        &slice_sizes,
+        removal_core::SliceReach::SweepKeyHeaders {
+            stage_key: SERVICE_SWEEP_STAGE_KEY,
+            one_slice_size,
+            saved_sweep: saved_sweep.as_ref(),
+        },
+        Some(&late_holders),
+    )?;
     let (
         cache_files_deleted,
         total_bytes_freed,
         cache_permission_errors,
         verification_skips,
         cache_undeleted_files,
-    ) = remove_cache_files_for_service(
-        &cache_dir,
-        service,
-        &urls,
-        &progress_path,
-        &reporter,
-        key_scheme,
-        &slice_sizes,
-        Some(&late_holders),
-    )?;
+        unreadable_keys,
+    ) = (
+        outcome.deleted_files,
+        outcome.bytes_freed,
+        outcome.permission_errors,
+        outcome.verification_skips,
+        outcome.undeleted_files,
+        outcome.unreadable_keys,
+    );
+    eprintln!(
+        "Deleted {} cache files ({:.2} GB freed), {} permission errors",
+        cache_files_deleted,
+        total_bytes_freed as f64 / 1_073_741_824.0,
+        cache_permission_errors
+    );
 
     // After cache removal: if cancellation arrived, the removal step flushed partial progress;
     // exit 0. C# re-runs reconciliation/detection after a canceled remove.
@@ -666,7 +352,11 @@ async fn main() -> Result<()> {
     // A failed bare-metal KEY check leaves the cache candidate untouched. Preserve its
     // access-log and database provenance, write the successfully completed cache portion,
     // and fail the logical removal so the caller can surface and retry it.
-    if let Err(error) = removal_core::ensure_cache_deletions_verified(verification_skips, cache_undeleted_files) {
+    if let Err(error) = removal_core::ensure_cache_deletions_verified(
+        verification_skips,
+        cache_undeleted_files,
+        unreadable_keys,
+    ) {
         let report = RemovalReport::partial(service, cache_files_deleted, total_bytes_freed);
         write_removal_report(&output_json, &report)?;
         return Err(error);
@@ -690,7 +380,7 @@ async fn main() -> Result<()> {
         service,
         cache_files_deleted,
         total_bytes_freed,
-        urls,
+        service_urls,
         &kept_urls,
     );
     write_removal_report(&output_json, &report)?;
@@ -756,27 +446,95 @@ mod tests {
         fs::write(path, contents).unwrap();
     }
 
+    fn service_urls_map(service: &str, urls: &[&str]) -> HashMap<String, (String, i64)> {
+        urls.iter()
+            .map(|url| ((*url).to_string(), (service.to_string(), 0_i64)))
+            .collect()
+    }
+
+    fn remove_service_urls(
+        cache_dir: &Path,
+        service_urls: &HashMap<String, (String, i64)>,
+        progress_path: &Path,
+        scheme: cache_utils::CacheKeyScheme,
+        slice_sizes: &[u64],
+        one_slice_size: bool,
+    ) -> Result<removal_core::CacheRemovalOutcome> {
+        removal_core::remove_cache_files(
+            cache_dir,
+            service_urls,
+            progress_path,
+            &ProgressReporter::new(false),
+            &removal_core::RemovalStageKeys {
+                cache_file_progress: "signalr.serviceRemove.cache.file.progress",
+            },
+            removal_core::ProgressCadence::OnPercentAdvanceOrEveryEighth,
+            scheme,
+            slice_sizes,
+            removal_core::SliceReach::SweepKeyHeaders {
+                stage_key: SERVICE_SWEEP_STAGE_KEY,
+                one_slice_size,
+                saved_sweep: None,
+            },
+            None,
+        )
+    }
+
     #[test]
     fn bare_metal_requires_an_expected_key_while_monolithic_keeps_legacy_behavior() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("cache-file");
-        write_cache_file(&path, Some("expected"));
+        let service = "steam";
+        let url = "/depot/1/chunk/abcdef";
+        let service_urls = service_urls_map(service, &[url]);
 
-        assert!(cache_candidate_verified_for_deletion(
+        let monolithic_temp = tempfile::tempdir().unwrap();
+        let monolithic_path =
+            cache_utils::calculate_cache_path_no_range(monolithic_temp.path(), service, url);
+        write_cache_file(&monolithic_path, None);
+        let monolithic = remove_service_urls(
+            monolithic_temp.path(),
+            &service_urls,
+            &monolithic_temp.path().join("progress.json"),
             cache_utils::CacheKeyScheme::Monolithic,
-            &path,
-            None,
-        ));
-        assert!(!cache_candidate_verified_for_deletion(
+            &[cache_utils::DEFAULT_SLICE_SIZE],
+            true,
+        )
+        .unwrap();
+        assert_eq!((monolithic.deleted_files, monolithic.verification_skips), (1, 0));
+
+        let expected_key = cache_utils::bare_metal_object_key_base(service, url).unwrap();
+        let bare_missing_temp = tempfile::tempdir().unwrap();
+        let bare_missing_path = cache_utils::cache_path_for_digest(
+            bare_missing_temp.path(),
+            cache_utils::calculate_md5_digest(&expected_key),
+        );
+        write_cache_file(&bare_missing_path, None);
+        let bare_missing = remove_service_urls(
+            bare_missing_temp.path(),
+            &service_urls,
+            &bare_missing_temp.path().join("progress.json"),
             cache_utils::CacheKeyScheme::BareMetal,
-            &path,
-            None,
-        ));
-        assert!(cache_candidate_verified_for_deletion(
+            &[cache_utils::DEFAULT_SLICE_SIZE],
+            true,
+        )
+        .unwrap();
+        assert_eq!((bare_missing.deleted_files, bare_missing.verification_skips), (0, 1));
+
+        let bare_match_temp = tempfile::tempdir().unwrap();
+        let bare_match_path = cache_utils::cache_path_for_digest(
+            bare_match_temp.path(),
+            cache_utils::calculate_md5_digest(&expected_key),
+        );
+        write_cache_file(&bare_match_path, Some(&expected_key));
+        let bare_match = remove_service_urls(
+            bare_match_temp.path(),
+            &service_urls,
+            &bare_match_temp.path().join("progress.json"),
             cache_utils::CacheKeyScheme::BareMetal,
-            &path,
-            Some("expected"),
-        ));
+            &[cache_utils::DEFAULT_SLICE_SIZE],
+            true,
+        )
+        .unwrap();
+        assert_eq!((bare_match.deleted_files, bare_match.verification_skips), (1, 0));
     }
 
     #[test]
@@ -792,28 +550,25 @@ mod tests {
         write_cache_file(&cache_path, Some("wrong-key"));
 
         let progress_path = temp.path().join("progress.json");
-        let urls = HashMap::from([(url.to_string(), 0_i64)]);
-        let (deleted, bytes, permission_errors, verification_skips, undeleted_files) =
-            remove_cache_files_for_service(
-                temp.path(),
-                service,
-                &urls,
-                &progress_path,
-                &ProgressReporter::new(false),
-                cache_utils::CacheKeyScheme::BareMetal,
-                &[cache_utils::DEFAULT_SLICE_SIZE],
-                None,
-            )
-            .unwrap();
+        let urls = service_urls_map(service, &[url]);
+        let outcome = remove_service_urls(
+            temp.path(),
+            &urls,
+            &progress_path,
+            cache_utils::CacheKeyScheme::BareMetal,
+            &[cache_utils::DEFAULT_SLICE_SIZE],
+            true,
+        )
+        .unwrap();
 
         assert!(cache_path.exists(), "unverified file must remain untouched");
         assert_eq!(
             (
-                deleted,
-                bytes,
-                permission_errors,
-                verification_skips,
-                undeleted_files
+                outcome.deleted_files,
+                outcome.bytes_freed,
+                outcome.permission_errors,
+                outcome.verification_skips,
+                outcome.undeleted_files
             ),
             (0, 0, 0, 1, 0)
         );
@@ -825,8 +580,8 @@ mod tests {
 
     #[test]
     fn verification_skips_write_a_partial_report_and_block_log_and_database_removal() {
-        assert!(removal_core::ensure_cache_deletions_verified(0, 0).is_ok());
-        let error = removal_core::ensure_cache_deletions_verified(2, 0)
+        assert!(removal_core::ensure_cache_deletions_verified(0, 0, 0).is_ok());
+        let error = removal_core::ensure_cache_deletions_verified(2, 0, 0)
             .unwrap_err()
             .to_string();
         assert!(error.contains("2 file(s)"));
@@ -857,47 +612,171 @@ mod tests {
         write_cache_file(&no_range, None);
         write_cache_file(&noslice, None);
 
-        let urls = HashMap::from([(url.to_string(), 0_i64)]);
-        let counted = collect_cache_digests(
+        let urls = service_urls_map(service, &[url]);
+        let counted = removal_core::collect_cache_digests(
             temp.path(),
-            service,
             &urls,
             cache_utils::CacheKeyScheme::Monolithic,
             &[cache_utils::DEFAULT_SLICE_SIZE],
+            removal_core::SliceReach::SweepKeyHeaders {
+                stage_key: SERVICE_SWEEP_STAGE_KEY,
+                one_slice_size: true,
+                saved_sweep: None,
+            },
             None,
-            &|_| {},
+            &|_, _| {},
         )
         .unwrap()
+        .files
         .len();
 
         assert_eq!(counted, 2);
         assert!(no_range.exists(), "counting must not delete anything");
         assert!(noslice.exists(), "counting must not delete anything");
 
-        let (deleted, _bytes, permission_errors, verification_skips, undeleted_files) =
-            remove_cache_files_for_service(
-                temp.path(),
-                service,
-                &urls,
-                &temp.path().join("progress.json"),
-                &ProgressReporter::new(false),
-                cache_utils::CacheKeyScheme::Monolithic,
-                &[cache_utils::DEFAULT_SLICE_SIZE],
-                None,
-            )
-            .unwrap();
+        let outcome = remove_service_urls(
+            temp.path(),
+            &urls,
+            &temp.path().join("progress.json"),
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[cache_utils::DEFAULT_SLICE_SIZE],
+            true,
+        )
+        .unwrap();
 
         assert_eq!(
             (
-                deleted,
-                permission_errors,
-                verification_skips,
-                undeleted_files
+                outcome.deleted_files,
+                outcome.permission_errors,
+                outcome.verification_skips,
+                outcome.undeleted_files
             ),
             (counted, 0, 0, 0)
         );
         assert!(!no_range.exists());
         assert!(!noslice.exists());
+    }
+
+    #[test]
+    fn service_urls_cached_at_eight_mib_and_one_mib_are_both_counted_and_removed() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = "steam";
+        let eight_mib = 8 * cache_utils::DEFAULT_SLICE_SIZE;
+        let mut slice_paths = Vec::new();
+        for (url, slice_size, count) in [
+            ("/depot/1/chunk/eight", eight_mib, 3u64),
+            ("/depot/2/chunk/one", cache_utils::DEFAULT_SLICE_SIZE, 2),
+        ] {
+            for chunk in 0..count {
+                let start = chunk * slice_size;
+                let end = start + slice_size - 1;
+                let path = cache_utils::calculate_cache_path(temp.path(), service, url, start, end);
+                write_cache_file(&path, Some(&format!("{service}{url}bytes={start}-{end}")));
+                slice_paths.push(path);
+            }
+        }
+        let urls = service_urls_map(service, &["/depot/1/chunk/eight", "/depot/2/chunk/one"]);
+
+        let counted = removal_core::collect_cache_digests(
+            temp.path(),
+            &urls,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[cache_utils::DEFAULT_SLICE_SIZE],
+            removal_core::SliceReach::SweepKeyHeaders {
+                stage_key: SERVICE_SWEEP_STAGE_KEY,
+                one_slice_size: true,
+                saved_sweep: None,
+            },
+            None,
+            &|_, _| {},
+        )
+        .unwrap()
+        .files
+        .len();
+        assert_eq!(counted, 5);
+
+        let outcome = remove_service_urls(
+            temp.path(),
+            &urls,
+            &temp.path().join("progress.json"),
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[cache_utils::DEFAULT_SLICE_SIZE],
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                outcome.deleted_files,
+                outcome.permission_errors,
+                outcome.verification_skips,
+                outcome.undeleted_files
+            ),
+            (5, 0, 0, 0)
+        );
+        assert!(slice_paths.iter().all(|path| !path.exists()));
+    }
+
+    #[test]
+    fn service_mixed_slice_size_object_complete_at_eight_mib_still_counts_and_deletes_one_mib_slice() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let url = "/bundle/mixed";
+        let base = cache_utils::object_key_base("riot", url).unwrap();
+        let eight_mib = 8 * cache_utils::DEFAULT_SLICE_SIZE;
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let slice_sizes = [eight_mib, one_mib];
+
+        let write_slice = |key: &str, body: &str| {
+            let path =
+                cache_utils::cache_path_for_digest(&root, cache_utils::calculate_md5_digest(key));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, body).unwrap();
+            path
+        };
+        let eight_zero = format!("{base}bytes=0-{}", eight_mib - 1);
+        write_slice(
+            &eight_zero,
+            &format!(
+                "KEY: {eight_zero}\nHTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{}\r\n\r\nbody",
+                eight_mib - 1,
+                2 * eight_mib
+            ),
+        );
+        let eight_one = format!("{base}bytes={eight_mib}-{}", 2 * eight_mib - 1);
+        write_slice(&eight_one, &format!("KEY: {eight_one}\nbody"));
+        let one_twenty = format!("{base}bytes={}-{}", 20 * one_mib, 21 * one_mib - 1);
+        let one_twenty_path = write_slice(&one_twenty, &format!("KEY: {one_twenty}\nbody"));
+
+        let urls = service_urls_map("riot", &[url]);
+        let counted = removal_core::collect_cache_digests(
+            &root,
+            &urls,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &slice_sizes,
+            removal_core::SliceReach::SweepKeyHeaders {
+                stage_key: SERVICE_SWEEP_STAGE_KEY,
+                one_slice_size: false,
+                saved_sweep: None,
+            },
+            None,
+            &|_, _| {},
+        )
+        .unwrap()
+        .files
+        .len();
+        assert_eq!(counted, 3);
+
+        let outcome = remove_service_urls(
+            &root,
+            &urls,
+            &temp.path().join("progress.json"),
+            cache_utils::CacheKeyScheme::Monolithic,
+            &slice_sizes,
+            false,
+        )
+        .unwrap();
+        assert_eq!(outcome.deleted_files, 3);
+        assert!(!one_twenty_path.exists());
     }
 
     #[cfg(unix)]
@@ -908,23 +787,35 @@ mod tests {
         // A folder where the cache file should be: the unlink fails with "is a directory".
         let cache_path = cache_utils::calculate_cache_path_no_range(temp.path(), "steam", url);
         fs::create_dir_all(&cache_path).unwrap();
-        let urls = HashMap::from([(url.to_string(), 0_i64)]);
+        let urls = service_urls_map("steam", &[url]);
 
-        let outcome = remove_cache_files_for_service(
+        let outcome = remove_service_urls(
             temp.path(),
-            "steam",
             &urls,
             &temp.path().join("progress.json"),
-            &ProgressReporter::new(false),
             cache_utils::CacheKeyScheme::Monolithic,
             &[cache_utils::DEFAULT_SLICE_SIZE],
-            None,
+            true,
         )
         .unwrap();
 
         assert!(cache_path.exists());
-        assert_eq!(outcome, (0, 0, 0, 0, 1));
-        assert!(removal_core::ensure_cache_deletions_verified(outcome.3, outcome.4).is_err());
+        assert_eq!(
+            (
+                outcome.deleted_files,
+                outcome.bytes_freed,
+                outcome.permission_errors,
+                outcome.verification_skips,
+                outcome.undeleted_files
+            ),
+            (0, 0, 0, 0, 1)
+        );
+        assert!(removal_core::ensure_cache_deletions_verified(
+            outcome.verification_skips,
+            outcome.undeleted_files,
+            outcome.unreadable_keys,
+        )
+        .is_err());
     }
 
     #[cfg(unix)]
@@ -939,17 +830,15 @@ mod tests {
         let folder = cache_path.parent().unwrap();
         fs::create_dir_all(folder.parent().unwrap()).unwrap();
         fs::write(folder, b"not a folder").unwrap();
-        let urls = HashMap::from([(url.to_string(), 0_i64)]);
+        let urls = service_urls_map("steam", &[url]);
 
-        let error = remove_cache_files_for_service(
+        let error = remove_service_urls(
             temp.path(),
-            "steam",
             &urls,
             &temp.path().join("progress.json"),
-            &ProgressReporter::new(false),
             cache_utils::CacheKeyScheme::Monolithic,
             &[cache_utils::DEFAULT_SLICE_SIZE],
-            None,
+            true,
         )
         .unwrap_err();
 
@@ -968,23 +857,34 @@ mod tests {
         let hex_folder = cache_path.parent().unwrap().parent().unwrap().to_path_buf();
         std::os::unix::fs::symlink(other_disk.path(), &hex_folder).unwrap();
         write_cache_file(&cache_path, None);
-        let urls = HashMap::from([(url.to_string(), 0_i64)]);
+        let urls = service_urls_map("steam", &[url]);
 
-        let outcome = remove_cache_files_for_service(
+        let outcome = remove_service_urls(
             temp.path(),
-            "steam",
             &urls,
             &temp.path().join("progress.json"),
-            &ProgressReporter::new(false),
             cache_utils::CacheKeyScheme::Monolithic,
             &[cache_utils::DEFAULT_SLICE_SIZE],
-            None,
+            true,
         )
         .unwrap();
 
         assert!(!cache_path.exists());
-        assert_eq!((outcome.0, outcome.2, outcome.3, outcome.4), (1, 0, 0, 0));
-        assert!(removal_core::ensure_cache_deletions_verified(outcome.3, outcome.4).is_ok());
+        assert_eq!(
+            (
+                outcome.deleted_files,
+                outcome.permission_errors,
+                outcome.verification_skips,
+                outcome.undeleted_files
+            ),
+            (1, 0, 0, 0)
+        );
+        assert!(removal_core::ensure_cache_deletions_verified(
+            outcome.verification_skips,
+            outcome.undeleted_files,
+            outcome.unreadable_keys,
+        )
+        .is_ok());
     }
 
     #[cfg(unix)]
@@ -1000,17 +900,15 @@ mod tests {
         // The disk behind the link is no longer mounted: the file may still be on it, and so may
         // other slices of the object, so the slice walk stops the removal before any delete.
         fs::remove_dir_all(other_disk.path()).unwrap();
-        let urls = HashMap::from([(url.to_string(), 0_i64)]);
+        let urls = service_urls_map("steam", &[url]);
 
-        let error = remove_cache_files_for_service(
+        let error = remove_service_urls(
             temp.path(),
-            "steam",
             &urls,
             &temp.path().join("progress.json"),
-            &ProgressReporter::new(false),
             cache_utils::CacheKeyScheme::Monolithic,
             &[cache_utils::DEFAULT_SLICE_SIZE],
-            None,
+            true,
         )
         .unwrap_err();
 
@@ -1020,16 +918,21 @@ mod tests {
     #[test]
     fn counting_a_service_with_no_urls_reports_zero() {
         let temp = tempfile::tempdir().unwrap();
-        let counted = collect_cache_digests(
+        let counted = removal_core::collect_cache_digests(
             temp.path(),
-            "steam",
             &HashMap::new(),
             cache_utils::CacheKeyScheme::Monolithic,
             &[cache_utils::DEFAULT_SLICE_SIZE],
+            removal_core::SliceReach::SweepKeyHeaders {
+                stage_key: SERVICE_SWEEP_STAGE_KEY,
+                one_slice_size: true,
+                saved_sweep: None,
+            },
             None,
-            &|_| {},
+            &|_, _| {},
         )
         .unwrap()
+        .files
         .len();
 
         assert_eq!(counted, 0);
@@ -1074,26 +977,37 @@ mod tests {
             reporter: &reporter,
             stage_key: "signalr.serviceRemove.counting.progress",
         };
-        let urls = HashMap::from([(url.to_string(), 0_i64)]);
+        let urls = service_urls_map("riot", &[url]);
 
-        let counted = collect_cache_digests(
+        let counted = removal_core::collect_cache_digests(
             &root,
-            "riot",
             &urls,
             cache_utils::CacheKeyScheme::Monolithic,
             &[cache_utils::DEFAULT_SLICE_SIZE],
+            removal_core::SliceReach::SweepKeyHeaders {
+                stage_key: SERVICE_SWEEP_STAGE_KEY,
+                one_slice_size: true,
+                saved_sweep: None,
+            },
             Some(&progress),
-            &|folders| {
-                removal_core::report_sweep_progress(&progress, SERVICE_SWEEP_STAGE_KEY, folders)
+            &|stage_key, sweep| {
+                removal_core::report_sweep_progress(&progress, stage_key, sweep)
             },
         )
         .unwrap()
+        .files
         .len();
 
         assert_eq!(counted, 2);
         let written: serde_json::Value =
             serde_json::from_slice(&fs::read(progress_path).unwrap()).unwrap();
         assert_eq!(written["stageKey"], "signalr.serviceRemove.cache.sweeping");
+        assert!(
+            written["context"]["count"].as_u64().is_some(),
+            "sweep count context was {}",
+            written["context"]
+        );
+        assert!(written["context"].get("total").is_none());
     }
 
     #[test]

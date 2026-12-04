@@ -162,7 +162,7 @@ public sealed class NamedRemovalCountAgreementTests
             + "    --count-only) count=1 ;;\n"
             + "    --keyless-name=*) names=$((names + 1)) ;;\n"
             + "    --keyless-name) names=$((names + 1)); shift ;;\n"
-            + "    --key-scheme|--slice-size|--datasource|--operation-id|--game-key) shift ;;\n"
+            + "    --key-scheme|--slice-size|--datasource|--operation-id|--game-key|--sweep-file) shift ;;\n"
             + "    -*) ;;\n"
             + "    *) values+=(\"$1\") ;;\n"
             + "  esac\n"

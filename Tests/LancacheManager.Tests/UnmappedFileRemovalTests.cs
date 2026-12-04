@@ -768,14 +768,31 @@ public sealed partial class UnmappedFileRemovalTests
         Assert.Equal(unwatched, stopped.OperationId);
         Assert.Equal("errors.cache.countStopped", stopped.StageKey);
 
-        // A dialog that keeps asking keeps its count, well past the limit.
-        for (var poll = 0; poll < 12; poll++)
+        // A dialog that keeps asking keeps its count across two consecutive unpolled control watches.
+        for (var pass = 0; pass < 2; pass++)
         {
-            controller.GetCacheFileCountStatus(watched);
-            await Task.Delay(100);
+            using var controlStop = new CancellationTokenSource();
+            var controlId = run.Repairs.Tracker.RegisterOperation(
+                OperationType.CacheFileCount,
+                $"Control unpolled count {pass}",
+                new CancellationTokenSource());
+            var controlWatch = run.Service.CancelUnpolledCountAsync(controlId, controlStop);
+            var deadline = Stopwatch.StartNew();
+            while (!controlWatch.IsCompleted)
+            {
+                Assert.True(deadline.Elapsed < TimeSpan.FromSeconds(10), "the control unpolled watch did not finish");
+                controller.GetCacheFileCountStatus(watched);
+                await Task.WhenAny(controlWatch, Task.Delay(50));
+            }
+
+            await controlWatch;
+            Assert.True(run.Repairs.Tracker.GetOperation(controlId)!.Canceled);
+            run.Repairs.Tracker.CompleteOperation(controlId, success: false, canceled: true);
         }
 
-        Assert.Null(run.Repairs.Tracker.GetOperation(watched)!.CompletedAt);
+        var watchedOperation = run.Repairs.Tracker.GetOperation(watched)!;
+        Assert.False(watchedOperation.Canceled);
+        Assert.Null(watchedOperation.CompletedAt);
         run.Repairs.Tracker.CancelOperation(watched);
         Assert.Equal(OperationStatus.Canceled, (await EndedAsync(run, watched)).Status);
     }
@@ -1183,7 +1200,8 @@ public sealed partial class UnmappedFileRemovalTests
                 Log,
                 datasources,
                 Importer,
-                checker);
+                checker,
+                Contexts);
         }
 
         public OperationRepairTests.RepairHarness Repairs { get; }

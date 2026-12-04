@@ -33,6 +33,7 @@ export const NOTIFICATION_TITLE_KEYS: Record<NotificationType, string | null> = 
   prefill_login: 'common.notifications.titles.prefillLogin',
   download_history_upgrade: 'common.notifications.titles.downloadHistoryUpgrade',
   unmapped_file_removal: 'common.notifications.titles.unmappedFileRemoval',
+  cache_file_count: 'common.notifications.titles.cacheFileCount',
   cache_repair: 'common.notifications.titles.cacheRepair',
   // A one-shot error toast rather than an operation, so it carries no operation eyebrow.
   steam_session_error: null,
@@ -49,6 +50,5 @@ export const scheduleTitleKey = (scheduleKey: string): string | null => {
 
 /** Titles of operations that draw no card but can still hold a run back, by operation wire type. */
 export const CARDLESS_OPERATION_TITLE_KEYS: Record<string, string> = {
-  statusCheck: 'common.notifications.titles.statusCheck',
-  cacheFileCount: 'common.notifications.titles.cacheFileCount'
+  statusCheck: 'common.notifications.titles.statusCheck'
 };

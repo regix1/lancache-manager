@@ -23,7 +23,9 @@ public partial class CacheManagementService
         // each native mutation.
         RequireUnambiguousKeyScheme();
 
+        var sweepKey = $"service:{serviceName.ToLowerInvariant()}";
         await _cacheLock.WaitAsync(cancellationToken);
+        _armedSweeps.TryGetValue(sweepKey, out var launchArmed);
         try
         {
             _logger.LogInformation("[ServiceRemoval] Starting service cache removal for '{Service}'", serviceName);
@@ -68,9 +70,12 @@ public partial class CacheManagementService
             // kept and the card names the datasources that did not finish.
             var failedDatasources = new List<string>();
             Exception? firstFailure = null;
+            var operationsDirectory = _pathResolver.GetOperationsDirectory();
+            var deletedDatasources = new List<(RemovalDatasourceContext Execution, ServiceCacheRemovalReport Report, long NewestLogEntryIdBefore)>();
             foreach (var execution in executionPlan.RunnableDatasources)
             {
                 var datasource = execution.Datasource;
+                var sweepFilePath = CountSweepFilePath(operationsDirectory, sweepKey, datasource.Name);
                 try
                 {
                     if (operationId.HasValue)
@@ -83,27 +88,32 @@ public partial class CacheManagementService
 
                     var newestLogEntryIdBefore = await ReadNewestLogEntryIdAsync(cancellationToken);
 
-                    // The binary only deletes cache files; the log lines go in this datasource's log step.
+                    // The binary only deletes cache files; the log lines go in the log-step loop after all deletes.
                     var dsReport = await RunRustRemovalProcessAsync<ServiceRemovalProgress, ServiceCacheRemovalReport>(
                         "[ServiceRemoval]",
                         execution,
                         () =>
                         {
+                            string[] sweepFileArguments =
+                                launchArmed != null
+                                && _armedSweeps.TryGetValue(sweepKey, out var armed)
+                                && ReferenceEquals(armed, launchArmed)
+                                && _cacheScanGate.StartDownloadWatch() == armed.WatchStart
+                                && File.Exists(sweepFilePath)
+                                && _cacheScanGate.CheckDownloadRefusal() == null
+                                    ? ["--sweep-file", sweepFilePath]
+                                    : [];
                             // One entry per argument, so the service reaches the remover as given.
                             // clap reads every entry after `--` as a value, so a service that begins
                             // with "-" is never taken for a flag.
                             var startInfo = _rustProcessHelper.CreateProcessStartInfo(
                                 rustBinaryPath,
                                 [
-                                    "--progress",
-                                    "--key-scheme",
-                                    _capabilityService.GetKeySchemeWireValue(datasource),
-                                    .. RustProcessHelper.SliceSizeArguments(_stateService.GetCacheSliceSizeBytes()),
+                                    .. RemoverArguments(datasource),
                                     "--skip-db-delete",
-                                    "--datasource",
-                                    datasource.Name,
                                     "--newest-log-entry-id=" + newestLogEntryIdBefore,
                                     .. operationId.HasValue ? new[] { "--operation-id", operationId.Value.ToString() } : [],
+                                    .. sweepFileArguments,
                                     "--",
                                     datasource.LogPath,
                                     datasource.CachePath,
@@ -126,7 +136,9 @@ public partial class CacheManagementService
                                     ScaleRemovalProgress(
                                         execution.ExecutionIndex,
                                         execution.TotalConfiguredDatasources,
-                                        progressData.PercentComplete),
+                                        progressData.PercentComplete,
+                                        rangeStart: 0d,
+                                        rangeEnd: 50d),
                                     progressData.StageKey,
                                     progressData.Context,
                                     aggregatedReport.CacheFilesDeleted,
@@ -158,6 +170,7 @@ public partial class CacheManagementService
                                 return report;
                             }
                         });
+                    await _rustProcessHelper.DeleteTempFileAsync(sweepFilePath);
 
                     // Accepted before anything else can throw, so a failure after the cache step rolls
                     // this datasource's log step forward in the repair.
@@ -174,16 +187,48 @@ public partial class CacheManagementService
                     aggregatedReport.TotalBytesFreed += dsReport.TotalBytesFreed;
                     aggregatedReport.DatabaseEntriesDeleted += dsReport.DatabaseEntriesDeleted;
 
+                    deletedDatasources.Add((execution, dsReport, newestLogEntryIdBefore));
+                }
+                catch (Exception failure) when (failure is not OperationCanceledException)
+                {
+                    _logger.LogError(failure, "[ServiceRemoval] Removal failed for datasource '{DatasourceName}'", datasource.Name);
+                    failedDatasources.Add(datasource.Name);
+                    firstFailure ??= failure;
+                }
+                catch (OperationCanceledException) when (failedDatasources.Count > 0 && operationId.HasValue)
+                {
+                    // A datasource that already failed keeps its files and history; the canceled card names it.
+                    await _operationStateService.SetRunWarningAsync(operationId.Value, new RunWarning(
+                        "common.notifications.warnings.datasourcesFailed",
+                        new Dictionary<string, object?> { ["datasources"] = string.Join(", ", failedDatasources) }));
+                    throw;
+                }
+                finally
+                {
+                    await _rustProcessHelper.DeleteTempFileAsync(sweepFilePath);
+                }
+            }
+
+            var workCommitted = false;
+            foreach (var (execution, dsReport, newestLogEntryIdBefore) in deletedDatasources)
+            {
+                var datasource = execution.Datasource;
+                try
+                {
                     if (operationId.HasValue)
                     {
                         await _operationStateService.StartWorkAsync(
                             operationId.Value,
                             datasource: null,
                             cancellationToken);
-                        // Marked before the log step's purge and history commit: a force stop after this line becomes
-                        // a cancel, which stops a log child that has not published and lets one that has finish with
-                        // the tail; one that came first canceled the token the step checks.
-                        _operationTracker.MarkWorkCommitted(operationId.Value);
+                        if (!workCommitted)
+                        {
+                            // Marked before the log step's purge and history commit: a force stop after this line becomes
+                            // a cancel, which stops a log child that has not published and lets one that has finish with
+                            // the tail; one that came first canceled the token the step checks.
+                            _operationTracker.MarkWorkCommitted(operationId.Value);
+                            workCommitted = true;
+                        }
                         aggregatedReport.LogEntriesRemoved += await RunRemovalLogStepAsync(
                             operationId.Value,
                             datasource,
@@ -201,7 +246,9 @@ public partial class CacheManagementService
                                         ScaleRemovalProgress(
                                             execution.ExecutionIndex,
                                             execution.TotalConfiguredDatasources,
-                                            purgeProgress.PercentComplete),
+                                            purgeProgress.PercentComplete,
+                                            rangeStart: 50d,
+                                            rangeEnd: 100d),
                                         "signalr.serviceRemove.logs.removing",
                                         null,
                                         aggregatedReport.CacheFilesDeleted,
@@ -215,11 +262,13 @@ public partial class CacheManagementService
 
                     if (onProgress != null)
                     {
-                        // Synthetic completion tick after Rust exits; empty stageKey → registry default.
+                        // Synthetic completion tick after Rust exits; empty stageKey -> registry default.
                         await onProgress(
                             ScaleRemovalProgress(
                                 execution.ExecutionIndex + 1,
-                                execution.TotalConfiguredDatasources),
+                                execution.TotalConfiguredDatasources,
+                                rangeStart: 50d,
+                                rangeEnd: 100d),
                             string.Empty,
                             null,
                             aggregatedReport.CacheFilesDeleted,
@@ -229,9 +278,6 @@ public partial class CacheManagementService
                     _logger.LogInformation(
                         "[ServiceRemoval] Datasource '{DatasourceName}': removed {Files} files ({Bytes} bytes) for service '{Service}'",
                         datasource.Name, dsReport.CacheFilesDeleted, dsReport.TotalBytesFreed, serviceName);
-
-                    // Clean up progress file for this datasource
-                    await _rustProcessHelper.DeleteTempFileAsync(execution.ProgressJsonPath);
                 }
                 catch (Exception failure) when (failure is not OperationCanceledException)
                 {
@@ -336,7 +382,16 @@ public partial class CacheManagementService
         }
         finally
         {
-            _cacheLock.Release();
+            try
+            {
+                await (launchArmed != null
+                    ? DisarmSavedSweepAsync(sweepKey, launchArmed)
+                    : DeleteSavedSweepFilesAsync(sweepKey));
+            }
+            finally
+            {
+                _cacheLock.Release();
+            }
         }
     }
 

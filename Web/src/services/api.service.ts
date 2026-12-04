@@ -344,6 +344,7 @@ const CACHE_FILE_REMOVAL_SCOPE = 'scope=cacheFiles';
 interface CacheFileCountStart {
   operationId: string;
   status?: OperationStartResponse['status'];
+  background?: boolean;
 }
 
 /**
@@ -1924,7 +1925,8 @@ class ApiService {
         url,
         this.getFetchOptions({
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' }
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(15000)
         })
       );
       return await this.handleResponse<CacheFileCountStart>(res);
@@ -1941,11 +1943,50 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/cache/count/${encodeURIComponent(operationId)}/status`,
-        this.getFetchOptions({})
+        this.getFetchOptions({
+          signal: AbortSignal.timeout(10000)
+        })
       );
       return await this.handleResponse<CacheFileCountStatus>(res);
     } catch (error: unknown) {
       console.error('getCacheFileCountStatus error:', error);
+      throw error;
+    }
+  }
+
+  // Move a running cache-file count to the background so the dialog can close without stopping it.
+  static async keepCacheFileCountInBackground(operationId: string): Promise<void> {
+    try {
+      const res = await fetch(
+        `${API_BASE}/cache/count/${encodeURIComponent(operationId)}/background`,
+        this.getFetchOptions({
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(5000)
+        })
+      );
+      await this.handleResponse<void>(res);
+    } catch (error: unknown) {
+      console.error('keepCacheFileCountInBackground error:', error);
+      throw error;
+    }
+  }
+
+  // Stop a dialog's cache-file count on close; the server ignores this if the count is already
+  // running in the background.
+  static async stopCacheFileCount(operationId: string): Promise<void> {
+    try {
+      const res = await fetch(
+        `${API_BASE}/cache/count/${encodeURIComponent(operationId)}/stop`,
+        this.getFetchOptions({
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(5000)
+        })
+      );
+      await this.handleResponse<void>(res);
+    } catch (error: unknown) {
+      console.error('stopCacheFileCount error:', error);
       throw error;
     }
   }

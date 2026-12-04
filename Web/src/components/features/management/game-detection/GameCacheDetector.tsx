@@ -201,6 +201,17 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   // True while a count's start request is out, so a failed count's Retry shows the run.
   const [countStarting, setCountStarting] = useState(false);
   const [cacheFileBytes, setCacheFileBytes] = useState<number | null>(null);
+  // Running, non-joined count id eligible for "Count in background".
+  const [backgroundableCountId, setBackgroundableCountId] = useState<string | null>(null);
+  const [countBackgroundBusy, setCountBackgroundBusy] = useState<string | null>(null);
+  const countBackgroundBusyRef = useRef<string | null>(null);
+  // Holds the id handed off to the background so the count effect cleanup does not cancel it.
+  const backgroundedCountRef = useRef<string | null>(null);
+  // Lets the background handler poll on 409 or cancel a count whose dialog closed before failure.
+  const pollCountRef = useRef<{
+    poll: (operationId: string) => Promise<void>;
+    cancel: (operationId: string) => void;
+  } | null>(null);
   // The unmapped dialog shares the count flow above. Its per-service breakdown comes with the same
   // answer as the file count, and a Retry bumps the attempt to start the count again.
   const [unmappedRemovalOpen, setUnmappedRemovalOpen] = useState(false);
@@ -726,6 +737,8 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
       setCountStage(null);
       setCountFailed(false);
       setCountStarting(false);
+      setBackgroundableCountId(null);
+      pollCountRef.current = null;
       return;
     }
 
@@ -762,6 +775,10 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     // True once the server reported the count over. A count whose last status request failed is
     // not finished, so closing the dialog still cancels it.
     let finished = false;
+    // True once this count delivered a file count; a later empty poll from a 409 race is ignored.
+    let answered = false;
+    let joined = false;
+    let inFlightPolls = 0;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
     setCacheFileCount(null);
@@ -769,21 +786,37 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     setCacheFileBytes(null);
     setCountedUnmappedServices([]);
     setUnmappedRemovalError(null);
+    setBackgroundableCountId(null);
 
     const poll = async (operationId: string) => {
+      inFlightPolls += 1;
       try {
-        const status = await ApiService.getCacheFileCountStatus(operationId);
-        if (stopped) return;
+        let status: Awaited<ReturnType<typeof ApiService.getCacheFileCountStatus>>;
+        try {
+          status = await ApiService.getCacheFileCountStatus(operationId);
+        } finally {
+          inFlightPolls -= 1;
+        }
+        if (stopped || answered) return;
 
         if (status.isProcessing) {
           if (status.stageKey) {
             setCountStage({ key: status.stageKey, context: status.context ?? {} });
+            if (!unmappedRemovalOpen && !joined) {
+              setBackgroundableCountId(operationId);
+            }
           }
+          if (pollTimer) clearTimeout(pollTimer);
           pollTimer = setTimeout(() => void poll(operationId), COUNT_POLL_INTERVAL_MS);
           return;
         }
 
+        if (inFlightPolls > 0 && status.cacheFilesFound === undefined && !status.stageKey) {
+          return;
+        }
+
         finished = true;
+        setBackgroundableCountId(null);
         // Only the count this dialog started can answer for it. A number left behind by an
         // earlier count is exactly the stale figure this whole change exists to stop showing.
         if (
@@ -791,6 +824,12 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
           status.cacheFilesFound !== undefined &&
           status.bytesFound !== undefined
         ) {
+          answered = true;
+          if (pollTimer) {
+            clearTimeout(pollTimer);
+            pollTimer = null;
+          }
+          setCountFailed(false);
           setCacheFileCount(status.cacheFilesFound);
           setCacheFileBytes(status.bytesFound);
           setCountedUnmappedServices(status.unmappedServices ?? []);
@@ -804,7 +843,8 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         }
       } catch (err) {
         console.error('[GameCacheDetector] Cache file count failed:', err);
-        if (!stopped) {
+        if (!stopped && !answered && inFlightPolls === 0) {
+          setBackgroundableCountId(null);
           setCountStage(null);
           setCountFailed(true);
           setCountFailures((failures: number) => failures + 1);
@@ -817,10 +857,10 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     // left (closed, or replaced by a Retry), so a failure is logged, not shown in a dialog about
     // another count.
     const cancelCount = (operationId: string) => {
-      void ApiService.cancelOperation(operationId)
+      void ApiService.stopCacheFileCount(operationId)
         .catch(() =>
           new Promise((resolve) => setTimeout(resolve, COUNT_CANCEL_RETRY_MS)).then(() =>
-            ApiService.cancelOperation(operationId)
+            ApiService.stopCacheFileCount(operationId)
           )
         )
         .catch((err: unknown) => {
@@ -828,18 +868,35 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         });
     };
 
+    pollCountRef.current = {
+      poll,
+      cancel: (operationId: string) => {
+        if (!finished && !joined) {
+          cancelCount(operationId);
+        }
+      }
+    };
+
     let startedOperationId: string | null = null;
     startCount(gameToRemove).then(
       (started) => {
         if (stopped) {
-          // The dialog closed before the start answered.
-          cancelCount(started.operationId);
+          // The dialog closed before the start answered. A joined background count stays running.
+          if (!started.background) {
+            cancelCount(started.operationId);
+          }
           return;
         }
         startedOperationId = started.operationId;
+        joined = started.background === true;
         setCountStarting(false);
         setCountStage(null);
         setCountFailed(false);
+        setBackgroundableCountId(
+          !unmappedRemovalOpen && !joined && started.status !== 'waiting'
+            ? started.operationId
+            : null
+        );
         void poll(started.operationId);
       },
       (err: unknown) => {
@@ -855,12 +912,76 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
 
     return () => {
       stopped = true;
+      pollCountRef.current = null;
       if (pollTimer) clearTimeout(pollTimer);
-      if (startedOperationId && !finished) {
+      if (
+        startedOperationId &&
+        !finished &&
+        !joined &&
+        backgroundedCountRef.current !== startedOperationId
+      ) {
         cancelCount(startedOperationId);
       }
     };
   }, [gameToRemove, serviceToRemove, unmappedRemovalOpen, countAttempt]);
+
+  const keepCountInBackground = async () => {
+    const operationId = backgroundableCountId;
+    if (!operationId || countBackgroundBusyRef.current === operationId) return;
+
+    const targetGame = gameToRemove;
+    const targetService = serviceToRemove;
+    const countSession = pollCountRef.current;
+    countBackgroundBusyRef.current = operationId;
+    setCountBackgroundBusy(operationId);
+    backgroundedCountRef.current = operationId;
+    const isCountNotRunningError = (error: unknown) =>
+      error instanceof ApiError &&
+      error.status === 409 &&
+      error.body?.stageKey === 'errors.cache.countNotRunning';
+    try {
+      try {
+        await ApiService.keepCacheFileCountInBackground(operationId);
+      } catch (firstErr: unknown) {
+        if (
+          (firstErr instanceof ApiError && firstErr.kind === 'network') ||
+          firstErr instanceof TypeError
+        ) {
+          await ApiService.keepCacheFileCountInBackground(operationId);
+        } else {
+          throw firstErr;
+        }
+      }
+      if (countSession !== null && pollCountRef.current === countSession) {
+        if (targetGame) {
+          setGameToRemove((current) => (current === targetGame ? null : current));
+        } else if (targetService) {
+          setServiceToRemove((current) => (current === targetService ? null : current));
+        }
+      }
+    } catch (err: unknown) {
+      if (backgroundedCountRef.current === operationId) {
+        backgroundedCountRef.current = null;
+      }
+      if (countSession === null || pollCountRef.current !== countSession) {
+        if (!isCountNotRunningError(err)) {
+          countSession?.cancel(operationId);
+        }
+        return;
+      }
+      if (isCountNotRunningError(err)) {
+        setRemovalError(null);
+        await countSession.poll(operationId);
+      } else {
+        setRemovalError(failedAttempt(getErrorMessage(err)));
+      }
+    } finally {
+      if (countBackgroundBusyRef.current === operationId) {
+        countBackgroundBusyRef.current = null;
+      }
+      setCountBackgroundBusy((current) => (current === operationId ? null : current));
+    }
+  };
 
   // Translated at render rather than inside the effect, so switching language cannot restart a
   // walk that has been running for minutes.
@@ -1540,6 +1661,14 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         onConfirm={confirmRemoval}
         onRetry={countFailed ? () => setCountAttempt(countAttempt + 1) : undefined}
         retryBusy={countStarting}
+        onBackground={
+          backgroundableCountId !== null && cacheFileCount === null && !countFailed
+            ? keepCountInBackground
+            : undefined
+        }
+        backgroundBusy={
+          backgroundableCountId !== null && countBackgroundBusy === backgroundableCountId
+        }
         fileCount={cacheFileCount ?? undefined}
         fileBytes={cacheFileBytes}
         statusMessage={countStatusMessage}
@@ -1560,6 +1689,14 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         onConfirm={confirmServiceRemoval}
         onRetry={countFailed ? () => setCountAttempt(countAttempt + 1) : undefined}
         retryBusy={countStarting}
+        onBackground={
+          backgroundableCountId !== null && cacheFileCount === null && !countFailed
+            ? keepCountInBackground
+            : undefined
+        }
+        backgroundBusy={
+          backgroundableCountId !== null && countBackgroundBusy === backgroundableCountId
+        }
         fileCount={cacheFileCount ?? undefined}
         fileBytes={cacheFileBytes}
         statusMessage={countStatusMessage}

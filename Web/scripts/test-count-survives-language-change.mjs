@@ -34,7 +34,7 @@ test('changing the language while a count runs neither starts another nor cancel
     },
     getCacheFileCountStatus: (operationId) =>
       Promise.resolve({ operationId, isProcessing: true, stageKey: 'counting' }),
-    cancelOperation: (operationId) => {
+    stopCacheFileCount: (operationId) => {
       cancels.push(operationId);
       return Promise.resolve();
     }
@@ -62,6 +62,9 @@ test('changing the language while a count runs neither starts another nor cancel
         setCountedUnmappedServices: () => undefined,
         setUnmappedRemovalError: () => undefined,
         setCountFailures: () => undefined,
+        setBackgroundableCountId: () => undefined,
+        backgroundedCountRef: { current: null },
+        pollCountRef: { current: null },
         COUNT_POLL_INTERVAL_MS: 60_000,
         COUNT_CANCEL_RETRY_MS: 60_000
       })

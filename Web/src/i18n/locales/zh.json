@@ -401,6 +401,7 @@
       "cancelPrefillLogin": "取消登录",
       "cancelDownloadHistoryUpgrade": "取消下载历史升级",
       "cancelUnmappedFileRemoval": "停止移除未映射文件",
+      "cancelCacheFileCount": "取消缓存文件计数",
       "cancelOperationAria": "取消操作",
       "forceKillOperation": "再次点击以强制终止",
       "forceStop": "强制停止",
@@ -5741,6 +5742,7 @@
       "depotScope": "涉及 {{count}} 个仓库。",
       "depotScope_other": "涉及 {{count}} 个仓库。",
       "removeButton": "从缓存中移除",
+      "keepCountingInBackground": "后台统计",
       "removeEvictedButton": "移除已淘汰的数据",
       "titleEvicted": "移除已淘汰的数据",
       "confirmEvicted": "移除 {{name}} 的 {{count}} 条已淘汰下载记录及其日志条目。活跃的缓存文件不会被删除。",
@@ -7432,6 +7434,10 @@
       "running": "正在移除未映射文件",
       "complete": "未映射文件已移除"
     },
+    "cacheFileCount": {
+      "running": "正在统计此次移除将要删除的缓存文件",
+      "ready": "统计完成。再次打开移除窗口以确认"
+    },
     "downloadHistoryUpgrade": {
       "indexing": "正在重建重复检查索引",
       "merging": "正在合并拆分的下载记录",
@@ -7885,7 +7891,7 @@
       },
       "cache": {
         "removing": "正在移除 {{count}} 个URL的缓存文件",
-        "sweeping": "正在检查缓存其余部分中属于此游戏的文件：{{n}} / {{total}} 个文件夹",
+        "sweeping_other": "正在检查缓存其余部分中属于此游戏的文件：已检查 {{count}} 个文件",
         "file": {
           "progress": "已检查 {{n}} / {{total}} 个文件"
         }
@@ -7986,7 +7992,7 @@
       },
       "cache": {
         "removing": "正在检查 {{count}} 个 URL 是否有可移除的缓存文件",
-        "sweeping": "正在检查缓存其余部分中属于此服务的文件：{{n}} / {{total}} 个文件夹",
+        "sweeping_other": "正在检查缓存其余部分中属于此服务的文件：已检查 {{count}} 个文件",
         "file": {
           "progress": "已检查 {{n}} / {{total}} 个文件"
         }
@@ -8142,6 +8148,7 @@
       "readOnly": "无法清除缓存：缓存目录为只读。这通常是 docker-compose.yml 中 PUID/PGID 设置不正确导致的。LANCache 容器被配置为以 UID/GID {{uidGid}} 运行（通过 PUID/PGID 环境变量配置）。",
       "countFailed": "统计因错误而停止，因此没有可供确认的数字。请重试；详情请查看服务器日志。",
       "countStopped": "统计在完成前被停止，因此没有可供确认的数字。请重试统计。",
+      "countNotRunning": "此统计已结束，无法移至后台",
       "sliceSizeInvalid": "切片大小必须是正整数（单位为 MB）。"
     },
     "clientGroups": {

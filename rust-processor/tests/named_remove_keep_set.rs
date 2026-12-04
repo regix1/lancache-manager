@@ -24,29 +24,8 @@ const OTHER_KEY: &str = "wow";
 
 /// One download with one log row for `url`, as the import stores them.
 async fn add_download(pool: &PgPool, service: &str, key: &str, datasource: &str, url: &str) {
-    let id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO "Downloads" ("Service", "ClientIp", "StartTimeUtc", "EndTimeUtc", "CacheHitBytes",
-               "CacheMissBytes", "IsActive", "Datasource", "BattleNetAppId")
-           VALUES ($1, '10.0.0.5', now(), now(), 100, 0, false, $2, $3) RETURNING "Id""#,
-    )
-    .bind(service)
-    .bind(datasource)
-    .bind(key)
-    .fetch_one(pool)
-    .await
-    .expect("insert download");
-    sqlx::query(
-        r#"INSERT INTO "LogEntries" ("Timestamp", "ClientIp", "Service", "Method", "Url", "StatusCode",
-               "BytesServed", "CacheStatus", "DownloadId", "CreatedAt", "Datasource")
-           VALUES (now(), '10.0.0.5', $1, 'GET', $2, 200, 100, 'HIT', $3, now(), $4)"#,
-    )
-    .bind(service)
-    .bind(url)
-    .bind(id)
-    .bind(datasource)
-    .execute(pool)
-    .await
-    .expect("insert log row");
+    let id = ingest_run::insert_download(pool, service, key, datasource).await;
+    ingest_run::insert_log_entry(pool, service, url, id, datasource).await;
 }
 
 /// The first slice's cache file of `url` and the header nginx writes at its start, with an object
@@ -147,6 +126,11 @@ async fn a_download_logged_during_the_sweep_keeps_the_file_it_requested() {
         let temp = tempfile::tempdir().unwrap();
         let (file, header) = first_slice(&temp.path().join("cache"), "blizzard", URL);
         if logged_during_the_sweep {
+            // Seed one regular 1 MiB slice so the slice-size sample observes a single-size cache;
+            // a FIFO is not a regular file, so an empty sample would run the sweep without opening slice 0.
+            let (sample_file, sample_header) =
+                first_slice(&temp.path().join("cache"), "steam", "/depot/1/chunk/sample");
+            fs::write(&sample_file, sample_header).unwrap();
             // The sweep reads the first slice's header after it has read which downloads hold each URL and
             // before it deletes anything, so a FIFO there holds the sweep until the test answers it.
             let path = CString::new(file.as_os_str().as_bytes()).unwrap();

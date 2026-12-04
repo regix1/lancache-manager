@@ -401,6 +401,7 @@
       "cancelPrefillLogin": "Cancel sign-in",
       "cancelDownloadHistoryUpgrade": "Cancel download history upgrade",
       "cancelUnmappedFileRemoval": "Stop removing unmapped files",
+      "cancelCacheFileCount": "Cancel cache file count",
       "cancelOperationAria": "Cancel operation",
       "forceKillOperation": "Click again to force kill",
       "forceStop": "Force stop",
@@ -5746,6 +5747,7 @@
       "depotScope": "Covers {{count}} depot.",
       "depotScope_other": "Covers {{count}} depots.",
       "removeButton": "Remove from Cache",
+      "keepCountingInBackground": "Count in background",
       "removeEvictedButton": "Remove Evicted Data",
       "titleEvicted": "Remove Evicted Data",
       "confirmEvicted": "Remove {{count}} evicted download record(s) and their log entries for {{name}}. Active cache files will not be deleted.",
@@ -7471,6 +7473,10 @@
       "running": "Removing unmapped files",
       "complete": "Unmapped files removed"
     },
+    "cacheFileCount": {
+      "running": "Counting the cache files this removal will delete",
+      "ready": "Count finished. Open the removal again to confirm it"
+    },
     "downloadHistoryUpgrade": {
       "indexing": "Rebuilding the duplicate check index",
       "merging": "Merging split download rows",
@@ -7924,7 +7930,8 @@
       },
       "cache": {
         "removing": "Checking {{count}} URLs for cache files to remove",
-        "sweeping": "Checking the rest of the cache for this game's files: {{n}} of {{total}} folders",
+        "sweeping_one": "Checking the rest of the cache for this game's files: {{count}} file checked",
+        "sweeping_other": "Checking the rest of the cache for this game's files: {{count}} files checked",
         "file": {
           "progress": "Checked {{n}} of {{total}} files"
         }
@@ -8025,7 +8032,8 @@
       },
       "cache": {
         "removing": "Checking {{count}} URLs for cache files to remove",
-        "sweeping": "Checking the rest of the cache for this service's files: {{n}} of {{total}} folders",
+        "sweeping_one": "Checking the rest of the cache for this service's files: {{count}} file checked",
+        "sweeping_other": "Checking the rest of the cache for this service's files: {{count}} files checked",
         "file": {
           "progress": "Checked {{n}} of {{total}} files"
         }
@@ -8181,6 +8189,7 @@
       "readOnly": "Cannot clear cache: cache directory is read-only. This is typically caused by incorrect PUID/PGID settings in your docker-compose.yml. The LANCache container is configured to run as UID/GID {{uidGid}} (configured via PUID/PGID environment variables).",
       "countFailed": "The count stopped with an error, so there is no number to confirm against. Try again; the server log has the details.",
       "countStopped": "The count was stopped before it finished, so there is no number to confirm against. Try again to count.",
+      "countNotRunning": "This count already ended, so it cannot move to the background",
       "sliceSizeInvalid": "The slice size must be a positive whole number of megabytes."
     },
     "clientGroups": {

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using Docker.DotNet;
 using Docker.DotNet.Models;
@@ -75,10 +76,36 @@ public partial class CacheManagementService
     private static readonly SemaphoreSlim _cachedScanLock = new(1, 1);
 
     // When each running count's dialog last asked for it, as a Stopwatch timestamp.
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, long> _countPolls = new();
+    private readonly ConcurrentDictionary<Guid, long> _countPolls = new();
 
     // A hidden browser tab can slow the dialog's one-second poll to about once a minute.
     private readonly TimeSpan _countPollLimit = TimeSpan.FromMinutes(3);
+
+    // How long a finished backgrounded count answer stays joinable before reopening recounts.
+    private readonly TimeSpan _backgroundAnswerLifetime = TimeSpan.FromHours(1);
+
+    // Entities whose count was moved to the background, mapped to the operation id the browser holds.
+    private readonly ConcurrentDictionary<(string Kind, string Key), Guid> _backgroundCounts = new();
+
+    // Backgrounded operation ids that a reopened dialog has joined, so an in-flight poll from the
+    // closing dialog does not drop an answer before the user reopens Remove.
+    private readonly ConcurrentDictionary<Guid, byte> _joinedBackgroundCounts = new();
+
+    // Synchronizes background-count registration, stop-vs-background exclusion, answer read/drop,
+    // and reopen checks. Lock order: _backgroundCountSync -> lock (operation) (ShowCard) or
+    // _backgroundCountSync -> lock (_unreadCounts). Never held across watchStop.Cancel, CancelOperation,
+    // or CloseRun.
+    private readonly object _backgroundCountSync = new();
+
+    // Count operation ids (waiting and promoted) stopped by a dialog close, so a racing
+    // KeepCacheFileCountInBackground cannot raise a card or register a background entry.
+    private readonly HashSet<Guid> _stoppedCounts = new();
+
+    // Stop handles for each running count's unpolled-cancel watch, keyed by the running count id.
+    private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _countWatchStops = new();
+
+    // Armed saved-sweep handles per named or service entity, keyed by "named:<service>:<key>" or "service:<name>".
+    private readonly ConcurrentDictionary<string, ArmedSweep> _armedSweeps = new();
 
     /// <summary>
     /// Context dictionary of the most recent cache-file-scan progress tick (same shape as the
@@ -148,6 +175,11 @@ public partial class CacheManagementService
         }
 
         _cachedScanFilePath = Path.Combine(_pathResolver.GetStateDirectory(), "cached_cache_scan.json");
+
+        if (operationTracker is not null)
+        {
+            operationTracker.OperationCompleting += ForgetFinishedBackgroundCounts;
+        }
 
         _logger.LogInformation("CacheManagementService initialized with {Count} datasource(s)", _datasourceService.DatasourceCount);
     }
@@ -946,11 +978,21 @@ public partial class CacheManagementService
     private static double ScaleRemovalProgress(
         int completedDatasources,
         int totalConfiguredDatasources,
-        double datasourcePercent = 0d)
+        double datasourcePercent = 0d,
+        double rangeStart = 0d,
+        double rangeEnd = 100d)
     {
         var totalDatasources = Math.Max(1, totalConfiguredDatasources);
-        return (completedDatasources * 100.0 / totalDatasources)
-            + (datasourcePercent / totalDatasources);
+        var localPercent = double.IsFinite(datasourcePercent)
+            ? Math.Clamp(datasourcePercent, 0d, 100d)
+            : 0d;
+        var fraction = Math.Clamp(
+            (completedDatasources + (localPercent / 100.0)) / totalDatasources,
+            0d,
+            1d);
+        var start = double.IsFinite(rangeStart) ? Math.Clamp(rangeStart, 0d, 100d) : 0d;
+        var end = double.IsFinite(rangeEnd) ? Math.Clamp(rangeEnd, start, 100d) : 100d;
+        return Math.Clamp(start + (fraction * (end - start)), 0d, 100d);
     }
 
     private RemovalExecutionPlan PrepareRemovalExecutionPlan(
@@ -1076,101 +1118,109 @@ public partial class CacheManagementService
         // before ProcessStartInfo is handed to the process helper.
         var startInfo = createStartInfo();
 
-        var result = await _rustProcessHelper.ExecuteTrackedProcessWithProgressEventsAsync(
-            startInfo,
-            operationId,
-            cancellationToken,
-            onProgress == null
-                ? null
-                : async _ =>
-                {
-                    // The stdout event is a zero-latency wake-up only; the removal binaries'
-                    // progress-file DTOs are unchanged, so real data still comes from
-                    // re-reading the same progress file each tick (mirrors
-                    // CacheClearingService's hybrid). The Rust side writes the file before
-                    // emitting the stdout event at every checkpoint, so this read is never stale.
-                    var progressData = await _rustProcessHelper.ReadProgressFileAsync<TProgress>(execution.ProgressJsonPath);
-                    if (progressData == null)
-                    {
-                        return;
-                    }
-
-                    await onProgress(progressData);
-                },
-            failedProcessDescription);
-
-        _logger.LogInformation(
-            "{LogPrefix} Process exit code for datasource '{DatasourceName}': {Code}",
-            logPrefix,
-            execution.Datasource.Name,
-            result.ExitCode);
-
-        if (!string.IsNullOrEmpty(result.Output))
-        {
-            _logger.LogInformation(
-                "{LogPrefix} Process output for datasource '{DatasourceName}':\n{Output}",
-                logPrefix,
-                execution.Datasource.Name,
-                result.Output);
-        }
-
-        if (!string.IsNullOrEmpty(result.Error))
-        {
-            _logger.LogInformation(
-                "{LogPrefix} Process stderr for datasource '{DatasourceName}': {Error}",
-                logPrefix,
-                execution.Datasource.Name,
-                result.Error);
-        }
-
-        if (result.ExitCode != 0)
-        {
-            _logger.LogError(
-                "{LogPrefix} Failed for datasource '{DatasourceName}' with exit code {Code}: {Error}",
-                logPrefix,
-                execution.Datasource.Name,
-                result.ExitCode,
-                result.Error);
-        }
-
-        // The removal binaries write a report on their failure exits too; the exit code is
-        // enforced right after, so an unreadable report on a failed run is only logged.
-        TReport? report = default;
-        Exception? reportError = null;
         try
         {
-            report = await buildReportAsync(new RustRemovalProcessResult(
-                execution.Datasource,
-                execution.OutputJsonPath,
-                execution.ProgressJsonPath,
-                result.Output,
-                result.Error));
-        }
-        catch (Exception ex)
-        {
-            reportError = ex;
-            if (result.ExitCode == 0)
+            var result = await _rustProcessHelper.ExecuteTrackedProcessWithProgressEventsAsync(
+                startInfo,
+                operationId,
+                cancellationToken,
+                onProgress == null
+                    ? null
+                    : async _ =>
+                    {
+                        // The stdout event is a zero-latency wake-up only; the removal binaries'
+                        // progress-file DTOs are unchanged, so real data still comes from
+                        // re-reading the same progress file each tick (mirrors
+                        // CacheClearingService's hybrid). The Rust side writes the file before
+                        // emitting the stdout event at every checkpoint, so this read is never stale.
+                        var progress = await _rustProcessHelper.ReadProgressFileAsync<TProgress>(execution.ProgressJsonPath);
+                        if (progress == null)
+                        {
+                            return;
+                        }
+
+                        await onProgress(progress);
+                    },
+                failedProcessDescription);
+
+            _logger.LogInformation(
+                "{LogPrefix} Process exit code for datasource '{DatasourceName}': {Code}",
+                logPrefix,
+                execution.Datasource.Name,
+                result.ExitCode);
+
+            if (!string.IsNullOrEmpty(result.Output))
             {
-                throw;
+                _logger.LogInformation(
+                    "{LogPrefix} Process output for datasource '{DatasourceName}':\n{Output}",
+                    logPrefix,
+                    execution.Datasource.Name,
+                    result.Output);
             }
 
-            _logger.LogWarning(ex,
-                "{LogPrefix} Report unreadable after nonzero exit for datasource '{DatasourceName}'",
-                logPrefix,
-                execution.Datasource.Name);
+            if (!string.IsNullOrEmpty(result.Error))
+            {
+                _logger.LogInformation(
+                    "{LogPrefix} Process stderr for datasource '{DatasourceName}': {Error}",
+                    logPrefix,
+                    execution.Datasource.Name,
+                    result.Error);
+            }
+
+            if (result.ExitCode != 0)
+            {
+                _logger.LogError(
+                    "{LogPrefix} Failed for datasource '{DatasourceName}' with exit code {Code}: {Error}",
+                    logPrefix,
+                    execution.Datasource.Name,
+                    result.ExitCode,
+                    result.Error);
+            }
+
+            // The removal binaries write a report on their failure exits too; the exit code is
+            // enforced right after, so an unreadable report on a failed run is only logged.
+            TReport? report = default;
+            Exception? reportError = null;
+            try
+            {
+                report = await buildReportAsync(new RustRemovalProcessResult(
+                    execution.Datasource,
+                    execution.OutputJsonPath,
+                    execution.ProgressJsonPath,
+                    result.Output,
+                    result.Error));
+            }
+            catch (Exception ex)
+            {
+                reportError = ex;
+                if (result.ExitCode == 0)
+                {
+                    throw;
+                }
+
+                _logger.LogWarning(ex,
+                    "{LogPrefix} Report unreadable after nonzero exit for datasource '{DatasourceName}'",
+                    logPrefix,
+                    execution.Datasource.Name);
+            }
+
+            result.EnsureSuccess(failedProcessDescription, execution.Datasource.Name, cancellationToken);
+
+            if (report == null)
+            {
+                // Exit code 0 with a null (not thrown) report result - surface it rather than
+                // returning null into callers that aggregate from it.
+                throw reportError ?? new InvalidDataException(
+                    $"{failedProcessDescription} produced no readable report for datasource '{execution.Datasource.Name}'");
+            }
+
+            return report;
         }
-
-        result.EnsureSuccess(failedProcessDescription, execution.Datasource.Name, cancellationToken);
-
-        if (report == null)
+        finally
         {
-            // Exit code 0 with a null (not thrown) report result - surface it rather than
-            // returning null into callers that aggregate from it.
-            throw reportError ?? new InvalidDataException(
-                $"{failedProcessDescription} produced no readable report for datasource '{execution.Datasource.Name}'");
+            await _rustProcessHelper.DeleteTempFileAsync(execution.ProgressJsonPath);
+            await _rustProcessHelper.DeleteTempFileAsync(execution.OutputJsonPath);
         }
-
-        return report;
     }
 
     // -------------------------------------------------------------------------
@@ -1442,14 +1492,15 @@ public partial class CacheManagementService
     /// Ends a count once nothing has asked for it for <see cref="_countPollLimit"/>: a reloaded page
     /// or a lost start answer leaves a count with no dialog to show it or stop it.
     /// </summary>
-    internal async Task CancelUnpolledCountAsync(Guid operationId, CancellationToken stop)
+    internal async Task CancelUnpolledCountAsync(Guid operationId, CancellationTokenSource stop)
     {
         _countPolls[operationId] = Stopwatch.GetTimestamp();
+        _countWatchStops[operationId] = stop;
         try
         {
             while (true)
             {
-                await Task.Delay(_countPollLimit / 4, stop);
+                await Task.Delay(_countPollLimit / 4, stop.Token);
                 if (Stopwatch.GetElapsedTime(_countPolls[operationId]) >= _countPollLimit)
                 {
                     _logger.LogInformation(
@@ -1466,6 +1517,7 @@ public partial class CacheManagementService
         }
         finally
         {
+            _countWatchStops.TryRemove(new KeyValuePair<Guid, CancellationTokenSource>(operationId, stop));
             _countPolls.TryRemove(operationId, out _);
         }
     }
@@ -1477,6 +1529,336 @@ public partial class CacheManagementService
         {
             _countPolls.TryUpdate(operationId, Stopwatch.GetTimestamp(), polledAt);
         }
+    }
+
+    /// <summary>
+    /// Records a target's running count as backgrounded under the id the browser holds and stops
+    /// its unpolled-cancel watch so closing the dialog does not end it.
+    /// </summary>
+    public void KeepCountInBackground(Guid browserOperationId, Guid countOperationId, string scopeKind, string scopeKey)
+    {
+        CancellationTokenSource? watchStop = null;
+        lock (_backgroundCountSync)
+        {
+            if (_stoppedCounts.Contains(browserOperationId) || _stoppedCounts.Contains(countOperationId))
+            {
+                return;
+            }
+
+            var live = _operationTracker.GetOperation(countOperationId, followHandoff: true);
+            if (live is { Canceled: true } || live is { Status: OperationStatus.Canceling })
+            {
+                return;
+            }
+
+            _joinedBackgroundCounts.TryRemove(browserOperationId, out _);
+            _backgroundCounts[(scopeKind, scopeKey)] = browserOperationId;
+            if (!_countWatchStops.TryGetValue(live?.Id ?? countOperationId, out watchStop)
+                && live != null
+                && live.Id != countOperationId)
+            {
+                _countWatchStops.TryGetValue(countOperationId, out watchStop);
+            }
+        }
+
+        watchStop?.Cancel();
+    }
+
+    /// <summary>
+    /// Atomically verifies a count is still running and not stopped, raises its card visibility,
+    /// records the background entry, restores any recently read answer from a concurrent in-flight
+    /// poll, and stops its unpolled-cancel watch.
+    /// </summary>
+    public bool TryKeepCountInBackground(
+        Guid browserOperationId,
+        Guid countOperationId,
+        string scopeKind,
+        string scopeKey)
+    {
+        CancellationTokenSource? watchStop = null;
+        lock (_backgroundCountSync)
+        {
+            if (_stoppedCounts.Contains(browserOperationId) || _stoppedCounts.Contains(countOperationId))
+            {
+                return false;
+            }
+
+            var lookupId = countOperationId;
+            OperationInfo? live = null;
+            for (var attempt = 0; attempt < 8; attempt++)
+            {
+                var candidate = ResolveCountOperation(lookupId, out var isLive);
+                if (!isLive
+                    || candidate is not { Canceled: false }
+                    || candidate.Status == OperationStatus.Canceling
+                    || _stoppedCounts.Contains(candidate.Id)
+                    || (candidate.PreviousOperationId is { } previousId && _stoppedCounts.Contains(previousId)))
+                {
+                    return false;
+                }
+
+                if (_operationTracker.ShowCard(candidate.Id))
+                {
+                    live = candidate;
+                    break;
+                }
+
+                var successor = _operationTracker.GetOperation(candidate.Id, followHandoff: true);
+                if (successor == null || successor.Id == candidate.Id)
+                {
+                    return false;
+                }
+
+                lookupId = successor.Id;
+            }
+
+            if (live is null)
+            {
+                return false;
+            }
+
+            _joinedBackgroundCounts.TryRemove(browserOperationId, out _);
+            _backgroundCounts[(scopeKind, scopeKey)] = browserOperationId;
+            RestoreRecentlyReadCount(browserOperationId, live.Id);
+            if (!_countWatchStops.TryGetValue(live.Id, out watchStop) && live.Id != countOperationId)
+            {
+                _countWatchStops.TryGetValue(countOperationId, out watchStop);
+            }
+        }
+
+        watchStop?.Cancel();
+        return true;
+    }
+
+    /// <summary>
+    /// Marks an unbackgrounded running cache-file count as stopped and cancels it. Ignores non-count
+    /// operations, already-terminal counts, and counts moved to the background under either waiting
+    /// or promoted operation id.
+    /// </summary>
+    public void StopCacheFileCount(Guid operationId)
+    {
+        CancellationTokenSource? watchStop = null;
+        var shouldCancel = false;
+        lock (_backgroundCountSync)
+        {
+            var operation = ResolveCountOperation(operationId, out var isLive);
+            if (!isLive
+                || operation is null
+                || IsCountInBackgroundLocked(operationId, operation))
+            {
+                return;
+            }
+
+            _stoppedCounts.Add(operationId);
+            _stoppedCounts.Add(operation.Id);
+            if (operation.PreviousOperationId is { } previousId)
+            {
+                _stoppedCounts.Add(previousId);
+            }
+
+            if (!_countWatchStops.TryGetValue(operation.Id, out watchStop) && operation.Id != operationId)
+            {
+                _countWatchStops.TryGetValue(operationId, out watchStop);
+            }
+
+            shouldCancel = true;
+        }
+
+        if (shouldCancel)
+        {
+            watchStop?.Cancel();
+            _operationTracker.CancelOperation(operationId);
+        }
+    }
+
+    internal OperationInfo? ResolveCountOperation(Guid operationId, out bool isLive)
+    {
+        var operation = _operationTracker.GetOperation(operationId, followHandoff: true);
+        for (var hop = 0; hop < 8 && operation is { Type: OperationType.CacheFileCount }; hop++)
+        {
+            if (Volatile.Read(ref operation.CompletedFlag) == 0
+                && !operation.Status.IsTerminal()
+                && operation.CompletedAt == null)
+            {
+                isLive = true;
+                return operation;
+            }
+
+            var successor = _operationTracker.GetOperation(operation.Id, followHandoff: true);
+            if (successor == null || successor.Id == operation.Id)
+            {
+                isLive = false;
+                return operation;
+            }
+
+            operation = successor;
+        }
+
+        isLive = false;
+        return operation;
+    }
+
+    /// <summary>Returns whether <paramref name="operationId"/> is currently held as a backgrounded count.</summary>
+    public bool IsCountInBackground(Guid operationId)
+    {
+        var resolved = _operationTracker.GetOperation(operationId, followHandoff: true);
+        lock (_backgroundCountSync)
+        {
+            return IsCountInBackgroundLocked(operationId, resolved);
+        }
+    }
+
+    private bool IsCountInBackgroundLocked(Guid operationId, OperationInfo? resolved)
+    {
+        var resolvedId = resolved?.Id;
+        var previousId = resolved?.PreviousOperationId;
+        foreach (var backgroundId in _backgroundCounts.Values)
+        {
+            if (backgroundId == operationId
+                || (resolvedId.HasValue && backgroundId == resolvedId.Value)
+                || (previousId.HasValue && backgroundId == previousId.Value))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Returns the backgrounded count's operation id for <paramref name="scopeKind"/> /
+    /// <paramref name="scopeKey"/> when it is still running or holds a still-fresh answer, or null
+    /// when a new count should start instead. Reads <see cref="_cacheFileCounts"/> directly so the
+    /// reopened dialog's first status poll still receives a finished answer.
+    /// </summary>
+    public async Task<Guid?> FindBackgroundCountAsync(
+        string scopeKind,
+        string scopeKey,
+        CancellationToken cancellationToken = default)
+    {
+        var key = (scopeKind, scopeKey);
+        var entryService = ServiceOf(new ConflictScope(scopeKind, scopeKey));
+        Guid operationId;
+        CacheFileCountState? state;
+        var shouldDrop = false;
+
+        lock (_backgroundCountSync)
+        {
+            if (!_backgroundCounts.TryGetValue(key, out operationId))
+            {
+                return null;
+            }
+
+            var live = ResolveCountOperation(operationId, out var isLive);
+            var hasState = TryGetCountState(operationId, live, out state);
+            if (isLive
+                && live is { Canceled: false }
+                && live.Status != OperationStatus.Canceling
+                && (!hasState || (state!.CacheFilesFound == null && state.EndingKey == null)))
+            {
+                _joinedBackgroundCounts[operationId] = 0;
+                return operationId;
+            }
+
+            if (!hasState || (state!.CacheFilesFound == null && state.EndingKey == null))
+            {
+                shouldDrop = true;
+            }
+            else if (state.CacheFilesFound != null)
+            {
+                if (state.ExpiresAt <= DateTime.UtcNow)
+                {
+                    shouldDrop = true;
+                }
+                else if (HasActiveConflictingWriter(entryService))
+                {
+                    // While a cache or log writer of the same service (or a global writer) is active,
+                    // do not hand out the finished number; keep the entry until the writer ends.
+                    return null;
+                }
+                else if (state.LogBoundary is null)
+                {
+                    _joinedBackgroundCounts[operationId] = 0;
+                    return operationId;
+                }
+            }
+            else
+            {
+                _joinedBackgroundCounts[operationId] = 0;
+                return operationId;
+            }
+        }
+
+        if (shouldDrop)
+        {
+            DropBackgroundCount(key, operationId);
+            return null;
+        }
+
+        var boundary = state!.LogBoundary!.Value;
+        await using var context = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        bool hasNewerLogEntry;
+        if (entryService == null)
+        {
+            hasNewerLogEntry = await context.LogEntries
+                .AnyAsync(entry => entry.Id > boundary, cancellationToken);
+        }
+        else
+        {
+            var newerServices = await context.LogEntries
+                .Where(entry => entry.Id > boundary)
+                .Select(entry => entry.Service)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+            hasNewerLogEntry = newerServices.Any(
+                service => string.Equals(
+                    BannerSource.CacheServiceFamily(service),
+                    entryService,
+                    StringComparison.Ordinal));
+        }
+
+        if (hasNewerLogEntry)
+        {
+            DropBackgroundCount(key, operationId);
+            return null;
+        }
+
+        var expiredAfterAwait = false;
+        lock (_backgroundCountSync)
+        {
+            if (!_backgroundCounts.TryGetValue(key, out var currentId) || currentId != operationId)
+            {
+                return null;
+            }
+
+            var liveAfter = _operationTracker.GetOperation(operationId, followHandoff: true);
+            if (!TryGetCountState(operationId, liveAfter, out var stateAfter)
+                || stateAfter.CacheFilesFound == null)
+            {
+                return null;
+            }
+
+            if (stateAfter.ExpiresAt <= DateTime.UtcNow)
+            {
+                expiredAfterAwait = true;
+            }
+            else if (HasActiveConflictingWriter(entryService))
+            {
+                return null;
+            }
+            else
+            {
+                _joinedBackgroundCounts[operationId] = 0;
+                return operationId;
+            }
+        }
+
+        if (expiredAfterAwait)
+        {
+            DropBackgroundCount(key, operationId);
+        }
+
+        return null;
     }
 
     /// <summary>

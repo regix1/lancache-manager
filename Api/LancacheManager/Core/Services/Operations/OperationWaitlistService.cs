@@ -151,6 +151,7 @@ public sealed class OperationWaitlistService : IOperationWaitlist
             // Re-check under the gate: the blocker may have finished before this enqueue
             // committed - in that case start immediately instead of parking forever.
             var conflict = await _conflictChecker.CheckAsync(type, scope, ct);
+            conflict ??= FindBlockedWaiterConflict(type, scope, beforeSequence: long.MaxValue);
 
             var parkScope = scope;
             var retryAfterParking = false;
@@ -428,6 +429,61 @@ public sealed class OperationWaitlistService : IOperationWaitlist
             blocker?.Metadata is CacheClearingRepair { FullRepair: true });
     }
 
+    private OperationConflictResponse? FindBlockedWaiterConflict(
+        OperationType candidateType,
+        ConflictScope candidateScope,
+        long beforeSequence)
+    {
+        if (candidateType != OperationType.CacheFileCount)
+        {
+            return null;
+        }
+
+        List<Waiter> snapshot;
+        lock (_sync)
+        {
+            snapshot = _waiters.ToList();
+        }
+
+        foreach (var waiter in snapshot)
+        {
+            if (waiter.Sequence >= beforeSequence)
+            {
+                continue;
+            }
+
+            if (_tracker.GetOperation(waiter.WaitingId) is not { Status: OperationStatus.Waiting } waitingOp)
+            {
+                continue;
+            }
+
+            if (waiter.LastBlockerId is not { } blockerId
+                || _tracker.GetOperation(blockerId)?.Type != OperationType.CacheFileCount)
+            {
+                continue;
+            }
+
+            // A corruption removal with no target covers a set of services and parks on whichever
+            // one was busy, so a per-entity count on any other service must also wait until the
+            // blocking count ends.
+            var isMultiServiceCorruptionRemoval =
+                waiter.Type == OperationType.CorruptionRemoval && waitingOp.Target == null;
+
+            if ((isMultiServiceCorruptionRemoval && candidateScope.Kind != "bulk")
+                || OperationConflictChecker.WouldBlock(waiter.Type, waiter.Scope, candidateType, candidateScope))
+            {
+                return OperationConflictChecker.BuildResponse(
+                    waitingOp,
+                    isMultiServiceCorruptionRemoval ? ConflictScope.Bulk() : waiter.Scope,
+                    stageKey: "errors.conflict.overlappingEntity",
+                    englishError: null,
+                    context: null);
+            }
+        }
+
+        return null;
+    }
+
     private bool RemoveWaiter(Guid waitingId)
     {
         lock (_sync)
@@ -565,6 +621,7 @@ public sealed class OperationWaitlistService : IOperationWaitlist
                     var waiterKey = _tracker.GetOperation(waiter.WaitingId)?.RequestKey ?? OperationRequestKey.Plain;
                     var conflict = await _conflictChecker.CheckAsync(waiter.Type, waiter.Scope, CancellationToken.None);
                     var duplicateId = GetDuplicateId(conflict, waiterKey);
+                    conflict ??= FindBlockedWaiterConflict(waiter.Type, waiter.Scope, beforeSequence: waiter.Sequence);
                     if (conflict != null && !duplicateId.HasValue)
                     {
                         // Still blocked; independent-scope waiters behind it may still promote.

@@ -5,11 +5,13 @@ using System.Text.RegularExpressions;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Routing;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -92,6 +94,7 @@ public sealed partial class CacheFileCountContractTests
     [InlineData("StartNamedGameCacheFileCountAsync", typeof(HttpPostAttribute), "count/game/named/{service}/{gameName}")]
     [InlineData("StartUnmappedCacheFileCountAsync", typeof(HttpPostAttribute), "count/unmapped")]
     [InlineData("GetCacheFileCountStatus", typeof(HttpGetAttribute), "count/{operationId:guid}/status")]
+    [InlineData("StopCacheFileCount", typeof(HttpPostAttribute), "count/{operationId:guid}/stop")]
     public void CountRoutes_MatchTheUrlsTheFrontendBuilds(string methodName, Type attributeType, string expectedRoute)
     {
         var method = typeof(CacheController).GetMethod(methodName, BindingFlags.Public | BindingFlags.Instance);
@@ -129,7 +132,7 @@ public sealed partial class CacheFileCountContractTests
         // it leaves no number, and refusing on that alone left the dialog saying the count failed
         // with a Remove button that could never be pressed.
         AssertMatches(ConfirmDisabledRegex(), source, "a confirm button disabled only while the count runs");
-        Assert.Contains("ApiService.cancelOperation(", source, StringComparison.Ordinal);
+        Assert.Contains("ApiService.stopCacheFileCount(", source, StringComparison.Ordinal);
 
         // Both confirmations are counted, not only the service one: a game removal reaches the
         // same stale number through the same modal.
@@ -420,14 +423,18 @@ public sealed partial class CacheFileCountContractTests
         var metrics = new RemovalMetrics { EntityKey = string.Empty, EntityName = "unmapped files", EntityKind = "bulk" };
 
         // The queue's order: the waiting count W registers, the promotion registers the running
-        // count R, W hands off to R and ends, and W is reaped while R still runs.
+        // count R, W hands off to R and ends, and W is reaped while R still runs. Dialog counts
+        // register hidden, so neither is kept until closed after completion.
+        var hiddenNotice = new RunNotice(NotificationMode.Hidden, RunTrigger.Manual);
         var waiting = tracker.RegisterOperation(
-            OperationType.CacheFileCount, "Cache File Count (unmapped files)", new CancellationTokenSource(), metrics);
+            OperationType.CacheFileCount, "Cache File Count (unmapped files)", new CancellationTokenSource(), metrics,
+            notice: hiddenNotice);
         Guid running;
         using (tracker.BeginPromotion(waiting, OperationType.CacheFileCount))
         {
             running = tracker.RegisterOperation(
-                OperationType.CacheFileCount, "Cache file count: unmapped files", new CancellationTokenSource(), metrics);
+                OperationType.CacheFileCount, "Cache file count: unmapped files", new CancellationTokenSource(), metrics,
+                notice: hiddenNotice);
         }
         tracker.RecordHandoff(waiting, running);
         tracker.CompleteOperation(waiting, success: true);
@@ -481,7 +488,8 @@ public sealed partial class CacheFileCountContractTests
         ILogger<CacheManagementService>? logger = null,
         DatasourceService? datasourceService = null,
         RustLogProcessorService? logProcessor = null,
-        IOperationConflictChecker? conflictChecker = null)
+        IOperationConflictChecker? conflictChecker = null,
+        IDbContextFactory<AppDbContext>? contexts = null)
     {
         var configuration = new ConfigurationBuilder().Build();
         pathResolver ??= DispatchProxy.Create<IPathResolver, PathResolverProxy>();
@@ -498,7 +506,7 @@ public sealed partial class CacheFileCountContractTests
             nginxLogRotationService: null!,
             datasourceService,
             stateService ?? DispatchProxy.Create<IStateService, NullReturningProxy>(),
-            dbContextFactory: null!,
+            dbContextFactory: contexts!,
             gameCacheDetectionService: gameCacheDetectionService!,
             tracker ?? DispatchProxy.Create<IUnifiedOperationTracker, NullReturningProxy>(),
             notifications ?? DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
@@ -564,7 +572,7 @@ public sealed partial class CacheFileCountContractTests
             stateService: null!,
             services: null!);
 
-    private static CacheFileCountStatusResponse Status(CacheController controller, Guid operationId) =>
+    internal static CacheFileCountStatusResponse Status(CacheController controller, Guid operationId) =>
         Assert.IsType<CacheFileCountStatusResponse>(
             Assert.IsType<OkObjectResult>(controller.GetCacheFileCountStatus(operationId)).Value);
 

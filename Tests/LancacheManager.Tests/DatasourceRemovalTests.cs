@@ -323,9 +323,9 @@ public sealed class DatasourceRemovalTests
         {
             await harness.WaitForBetaProgressAsync();
 
-            // Two datasources share the bar: alpha's whole run fills the first half, and beta's 25%
-            // is a quarter of the second half.
-            Assert.Equal(62.5, harness.Tracker.GetOperation(operationId)!.PercentComplete);
+            // Two datasources share the delete phase (0..50%): alpha's delete fills 0..25%, and
+            // beta's 25% reaches 31.25% before the 50..100% log phase begins.
+            Assert.Equal(31.25, harness.Tracker.GetOperation(operationId)!.PercentComplete);
             var progress = harness.ReadMessages()
                 .Where(message => message.Value is RemovalProgressUpdate)
                 .Select(message => (RemovalProgressUpdate)message.Value!)
@@ -333,7 +333,7 @@ public sealed class DatasourceRemovalTests
             var betaProgress = Assert.Single(
                 progress,
                 update => update.StageKey == harness.BetaStage);
-            Assert.Equal(62.5, betaProgress.PercentComplete);
+            Assert.Equal(31.25, betaProgress.PercentComplete);
             Assert.All(progress, update => Assert.True(
                 update.PercentComplete <= betaProgress.PercentComplete,
                 $"the bar read {update.PercentComplete} before beta's {betaProgress.PercentComplete}"));

@@ -42,6 +42,10 @@ interface CacheRemovalModalProps {
   onRetry?: () => void;
   /** True while the retried count's start is unanswered; only Retry shows it. */
   retryBusy?: boolean;
+  /** Moves the running count to the background and closes the dialog; unset when unavailable. */
+  onBackground?: () => void;
+  /** True while the background handoff request is in flight; only that button shows it. */
+  backgroundBusy?: boolean;
 }
 
 const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
@@ -60,7 +64,9 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
   confirming: liveConfirming,
   error: liveError,
   onRetry: liveOnRetry,
-  retryBusy: liveRetryBusy
+  retryBusy: liveRetryBusy,
+  onBackground: liveOnBackground,
+  backgroundBusy: liveBackgroundBusy
 }) => {
   const { t } = useTranslation();
   // The dialog closes when `target` clears, and the parent resets the shared count figures when
@@ -76,7 +82,9 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
       confirming: liveConfirming,
       error: liveError,
       onRetry: liveOnRetry,
-      retryBusy: liveRetryBusy
+      retryBusy: liveRetryBusy,
+      onBackground: liveOnBackground,
+      backgroundBusy: liveBackgroundBusy
     }),
     [
       target,
@@ -88,7 +96,9 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
       liveConfirming,
       liveError,
       liveOnRetry,
-      liveRetryBusy
+      liveRetryBusy,
+      liveOnBackground,
+      liveBackgroundBusy
     ]
   );
   const {
@@ -101,7 +111,9 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
     confirming,
     error,
     onRetry,
-    retryBusy
+    retryBusy,
+    onBackground,
+    backgroundBusy
   } = useHeldValue(target ? live : null) ?? live;
 
   const isGame = shownTarget?.type === 'game';
@@ -189,15 +201,31 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
     );
   }
 
+  const secondaryAction = !isEvictedRemoval ? (
+    <Button
+      type="button"
+      variant="default"
+      onClick={onBackground}
+      loading={onBackground ? backgroundBusy : false}
+      aria-hidden={onBackground ? undefined : true}
+      tabIndex={onBackground ? undefined : -1}
+      className={`confirmation-modal__secondary min-h-[44px] sm:min-h-10${onBackground ? '' : ' invisible'}`}
+    >
+      {t('modals.cacheRemoval.keepCountingInBackground')}
+    </Button>
+  ) : undefined;
+
   return (
     <ConfirmationModal
       opened={target !== null}
       onClose={onClose}
       onConfirm={onConfirm}
       title={modalTitle}
+      size={isEvictedRemoval ? undefined : 'lg'}
       confirmDisabled={confirmDisabled}
       confirmBusy={confirmBusy}
       loading={confirming}
+      secondaryAction={secondaryAction}
       confirmLabel={
         titleOverride !== undefined && evictedCount !== undefined
           ? t('modals.cacheRemoval.removeEvictedButton')

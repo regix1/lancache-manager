@@ -778,6 +778,7 @@ fn run_unmapped_files(
             permission_errors: 0,
             verification_skips: 0,
             undeleted_files: 0,
+            unreadable_keys: 0,
         },
     };
 

@@ -67,7 +67,8 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
     /// row message is its stage key at every step, each progress update sends the row, and a
     /// success keeps the last stage key instead of the generic completion text.
     /// </summary>
-    private static bool DrawsCardFromRow(OperationType type) => type == OperationType.UnmappedFileRemoval;
+    private static bool DrawsCardFromRow(OperationType type) =>
+        type is OperationType.UnmappedFileRemoval or OperationType.CacheFileCount;
 
     private readonly ProcessManager _processManager;
     private readonly ILogger<UnifiedOperationTracker> _logger;
@@ -99,6 +100,9 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         _logger = logger;
         _notifications = notifications;
     }
+
+    /// <inheritdoc />
+    public event Action<OperationInfo>? OperationCompleting;
 
     /// <inheritdoc />
     public event Action<OperationInfo>? OperationTerminal;
@@ -135,7 +139,12 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             ScanThreshold = scanThreshold,
             ScanLookbackDays = scanLookbackDays,
             Status = initialStatus,
-            Message = DrawsCardFromRow(type) ? "signalr.unmappedRemove.running" : "signalr.generic.starting",
+            Message = type switch
+            {
+                OperationType.UnmappedFileRemoval => "signalr.unmappedRemove.running",
+                OperationType.CacheFileCount => "signalr.cacheFileCount.running",
+                _ => "signalr.generic.starting"
+            },
             StartedAt = startedAt ?? DateTime.UtcNow,
             CancellationTokenSource = cts,
             Metadata = metadata,
@@ -429,31 +438,45 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         {
             if (operation.CompletedFlag != 0 || operation.Status.IsTerminal() || IsJoined(operationId))
             {
-                // An operation that is no step of a multi-step run has nothing after it to stop.
+                // An operation that is no step of a multi-step run has nothing after it to stop,
+                // unless a handoff landed after ResolveHandoff ran and before this lock was acquired.
                 if (!_stepsAwaitingNext.TryGetValue(operationId, out var nextStep))
                 {
-                    return OperationCancelResult.AlreadyFinished;
+                    if (followHandoff
+                        && _handoffs.TryGetValue(operationId, out var handoff)
+                        && handoff.CancelFollows
+                        && handoff.To != operationId)
+                    {
+                        nextStepId = handoff.To;
+                    }
+                    else
+                    {
+                        return OperationCancelResult.AlreadyFinished;
+                    }
                 }
-
-                // The next step has not registered: its HandOffStep reads this and cancels it. A second X before
-                // the next step registers finds the first one's cancel still kept for it.
-                if (KeepCancelForNextStep(operationId))
+                else
                 {
-                    return OperationCancelResult.KeptForNextStep;
-                }
+                    // The next step has not registered: its HandOffStep reads this and cancels it. A second X before
+                    // the next step registers finds the first one's cancel still kept for it.
+                    if (KeepCancelForNextStep(operationId))
+                    {
+                        return OperationCancelResult.KeptForNextStep;
+                    }
 
-                if (nextStep == NextStepState.HandedOff && followHandoff
-                    && _handoffs.TryGetValue(operationId, out var link) && link.CancelFollows)
-                {
-                    // The next step's link landed after this call resolved the id and before it took the lock.
-                    nextStepId = link.To;
-                }
+                    if (nextStep == NextStepState.HandedOff && followHandoff
+                        && _handoffs.TryGetValue(operationId, out var link) && link.CancelFollows
+                        && link.To != operationId)
+                    {
+                        // The next step's link landed after this call resolved the id and before it took the lock.
+                        nextStepId = link.To;
+                    }
 
-                // A link the caller does not follow (its own retry follows it), or one already removed because the
-                // run's later step was reaped: the run is over.
-                if (nextStepId is null)
-                {
-                    return OperationCancelResult.AlreadyFinished;
+                    // A link the caller does not follow (its own retry follows it), or one already removed because the
+                    // run's later step was reaped: the run is over.
+                    if (nextStepId is null)
+                    {
+                        return OperationCancelResult.AlreadyFinished;
+                    }
                 }
             }
             else
@@ -552,19 +575,41 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             return false;
         }
 
-        CancellationTokenSource? cts;
-        Process? process;
+        CancellationTokenSource? cts = null;
+        Process? process = null;
+        Guid? nextStepId = null;
         lock (operation)
         {
-            if (operation.CompletedFlag != 0 || operation.Status.IsTerminal() || IsJoined(operationId)) return true;
-            cts = operation.CancellationTokenSource;
-            process = operation.AssociatedProcess;
-            operation.Status = OperationStatus.Canceling;
-            operation.Canceled = true;
-            operation.Message = "signalr.generic.canceling";
-            // The step's work can still end green; its next step reads this when it registers and starts canceled.
-            KeepCancelForNextStep(operationId);
-            Publish(operation);
+            if (operation.CompletedFlag != 0 || operation.Status.IsTerminal() || IsJoined(operationId))
+            {
+                if (followHandoff
+                    && _handoffs.TryGetValue(operationId, out var handoff)
+                    && handoff.CancelFollows
+                    && handoff.To != operationId)
+                {
+                    nextStepId = handoff.To;
+                }
+                else
+                {
+                    return true;
+                }
+            }
+            else
+            {
+                cts = operation.CancellationTokenSource;
+                process = operation.AssociatedProcess;
+                operation.Status = OperationStatus.Canceling;
+                operation.Canceled = true;
+                operation.Message = "signalr.generic.canceling";
+                // The step's work can still end green; its next step reads this when it registers and starts canceled.
+                KeepCancelForNextStep(operationId);
+                Publish(operation);
+            }
+        }
+
+        if (nextStepId is { } next)
+        {
+            return ForceKillOperation(next);
         }
 
         _ = DrainRunsAsync();
@@ -739,6 +784,51 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         return true;
     }
 
+    public bool ShowCard(Guid operationId)
+    {
+        if (!_operations.TryGetValue(operationId, out var operation)) return false;
+        var published = false;
+        lock (operation)
+        {
+            if (operation.CompletedFlag != 0
+                || operation.Status.IsTerminal()
+                || operation.Canceled
+                || operation.Status == OperationStatus.Canceling)
+            {
+                return false;
+            }
+
+            var before = ReadVisibility(operation);
+            if (RunVisibility.Card < before)
+            {
+                operation.VisibilityFloor = RunVisibility.Card;
+                if (ReadVisibility(operation) != before)
+                {
+                    Publish(operation);
+                    published = true;
+                }
+            }
+        }
+
+        if (published) _ = DrainRunsAsync();
+        return true;
+    }
+
+    private void RaiseVisibilityFloor(OperationInfo operation, RunVisibility floor)
+    {
+        lock (operation)
+        {
+            if (operation.CompletedFlag != 0 || operation.Status.IsTerminal()) return;
+            var before = ReadVisibility(operation);
+            if (floor >= before) return;
+            operation.VisibilityFloor = floor;
+            if (ReadVisibility(operation) == before) return;
+            Publish(operation);
+        }
+
+        _ = DrainRunsAsync();
+    }
+
     public void BeginRepair(Guid operationId)
     {
         if (!_operations.TryGetValue(operationId, out var operation)) return;
@@ -874,35 +964,11 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             return;
         }
 
-        // A waiting run that handed its work on lifts the run doing it to its own visibility when
-        // that is more visible, and that row goes out before this run's terminal row, so the
-        // browser merges the waiting card into an entry that is already a card. The two locks are
-        // taken one after the other, never nested; an ended successor reads its frozen
-        // visibility, so the floor changes nothing there.
-        var successorId = ResolveHandoff(operationId, throughJoins: true);
-        if (successorId != operationId && _operations.TryGetValue(successorId, out var successor))
-        {
-            RunVisibility handedOn;
-            lock (operation) handedOn = ReadVisibility(operation);
-            lock (successor)
-            {
-                var before = ReadVisibility(successor);
-                if (handedOn < before)
-                {
-                    successor.VisibilityFloor = handedOn;
-                    if (ReadVisibility(successor) != before) Publish(successor);
-                }
-            }
-            _ = DrainRunsAsync();
-        }
-
-        CancellationTokenSource? cts;
-        Func<OperationTerminalInfo, Task>? emit;
-        Action? cleanup;
-        OperationTerminalInfo terminal;
-        Action<OperationInfo>? terminalSubscribers;
-        Exception? publicationError = null;
-        bool keep;
+        // Claim the single completion slot under lock (operation) while leaving Status non-terminal,
+        // so duplicate CompleteOperation calls return without re-firing OperationCompleting while
+        // the single OperationCompleting invocation still runs synchronously and lock-free while
+        // GetActiveOperations() sees the operation as active.
+        RunVisibility handedOn;
         lock (operation)
         {
             if (commit != null)
@@ -914,8 +980,40 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
                     throw new OperationCanceledException("Operation canceled before its checkpoint");
                 commit();
             }
-            if (Interlocked.CompareExchange(ref operation.CompletedFlag, 1, 0) != 0) return;
 
+            if (Interlocked.CompareExchange(ref operation.CompletedFlag, 1, 0) != 0) return;
+            handedOn = ReadVisibility(operation);
+        }
+
+        // Notify synchronous listeners without holding any lock so invalidation runs while the
+        // operation still counts as active; handler faults are logged and contained.
+        var completingSubscribers = OperationCompleting;
+        if (completingSubscribers != null)
+        {
+            try { completingSubscribers(operation); }
+            catch (Exception ex) { _logger.LogWarning(ex, "OperationCompleting handler threw for {Id}", operationId); }
+        }
+
+        // A waiting run that handed its work on lifts the run doing it to its own visibility when
+        // that is more visible, and that row goes out before this run's terminal row, so the
+        // browser merges the waiting card into an entry that is already a card. The two locks are
+        // taken one after the other, never nested; an ended successor reads its frozen
+        // visibility, so the floor changes nothing there.
+        var successorId = ResolveHandoff(operationId, throughJoins: true);
+        if (successorId != operationId && _operations.TryGetValue(successorId, out var successor))
+        {
+            RaiseVisibilityFloor(successor, handedOn);
+        }
+
+        CancellationTokenSource? cts;
+        Func<OperationTerminalInfo, Task>? emit;
+        Action? cleanup;
+        OperationTerminalInfo terminal;
+        Action<OperationInfo>? terminalSubscribers;
+        Exception? publicationError = null;
+        bool keep;
+        lock (operation)
+        {
             // Frozen now so no later write (the terminal callback below replacing the metadata the
             // flags live in, a notice trigger raised without this lock, a handoff floor, the link
             // removed when the successor is reaped) changes how the ended run is drawn or whether it
@@ -1217,32 +1315,36 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
     }
 
     /// <summary>
-    /// The three operation types the notification bar never draws a card for, so none of their
+    /// The two operation types the notification bar never draws a card for, so none of their
     /// endings is kept until closed.
     /// </summary>
-    private static readonly HashSet<OperationType> _operationTypesWithoutCard = new() { OperationType.StatusCheck, OperationType.CacheFileCount, OperationType.PerformanceOptimization };
+    private static readonly HashSet<OperationType> _operationTypesWithoutCard = new() { OperationType.StatusCheck, OperationType.PerformanceOptimization };
 
     /// <summary>
     /// True for an ending the browser draws as a red or amber card that stays until someone closes
     /// it: a failure, a success or a cancel with a warning, or a skip that showed a full card. A
     /// plain cancel and a plain success are not kept; the browser lets them leave on their own unless Keep
-    /// Notifications Visible holds them. Phases (operations with a parent) are not kept, except a
-    /// per-platform scheduled prefill run, which owns its card even when restored under its
-    /// run-level container. A run whose repair failed out is always kept, a phase included, so its
-    /// Retry stays until someone closes it.
+    /// Notifications Visible holds them. A backgrounded cache file count is kept on completion or
+    /// failure while its dialog-held count stays hidden and is never kept. Phases (operations with a
+    /// parent) are not kept, except a per-platform scheduled prefill run, which owns its card even
+    /// when restored under its run-level container. A run whose repair failed out is always kept, a
+    /// phase included, so its Retry stays until someone closes it.
     /// </summary>
     internal static bool KeepsUntilClosed(OperationInfo operation) =>
-        operation.RepairError is not null
-        || ((operation.ParentOperationId == null || operation.Metadata is ScheduledPrefillServiceRunState)
-            && !(operation.Metadata is ScheduledPrefillOperationMetadata)
-            && !_operationTypesWithoutCard.Contains(operation.Type)
-            && operation.Status switch
-            {
-                OperationStatus.Failed => true,
-                OperationStatus.Completed or OperationStatus.Canceled => ReadWarnings(operation).Count > 0,
-                OperationStatus.Skipped => ReadVisibility(operation) == RunVisibility.Card,
-                _ => false
-            });
+        operation.Type == OperationType.CacheFileCount
+            ? ReadVisibility(operation) == RunVisibility.Card
+                && operation.Status is OperationStatus.Completed or OperationStatus.Failed
+            : operation.RepairError is not null
+                || ((operation.ParentOperationId == null || operation.Metadata is ScheduledPrefillServiceRunState)
+                    && !(operation.Metadata is ScheduledPrefillOperationMetadata)
+                    && !_operationTypesWithoutCard.Contains(operation.Type)
+                    && operation.Status switch
+                    {
+                        OperationStatus.Failed => true,
+                        OperationStatus.Completed or OperationStatus.Canceled => ReadWarnings(operation).Count > 0,
+                        OperationStatus.Skipped => ReadVisibility(operation) == RunVisibility.Card,
+                        _ => false
+                    });
 
     /// <summary>
     /// True for an operation the browser gets no row for: the scheduled-prefill run-level container,

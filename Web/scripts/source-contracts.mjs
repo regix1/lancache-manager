@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -92,6 +93,15 @@ export const attributesOf = (sourceFile, tagName) =>
         ])
     )
   );
+
+/** The attributes of `sourceFile`'s one `tag` element whose `target` text holds `target`, when given. */
+export const dialogAttributes = (sourceFile, tag, target) => {
+  const found = attributesOf(sourceFile, tag).filter(
+    (attributes) => target === undefined || attributes.target.includes(target)
+  );
+  assert.equal(found.length, 1, `expected one ${tag} element, target text ${target}`);
+  return found[0];
+};
 
 /**
  * The props a parent hands a child element (one `attributesOf` entry), each shipped expression read

@@ -251,6 +251,8 @@ public sealed class EndpointAuthorizationContractTests
         "CacheController.StartUnmappedCacheFileCount",
         "CacheController.RemoveUnmappedFiles",
         "CacheController.GetCacheFileCountStatus",
+        "CacheController.KeepCacheFileCountInBackground",
+        "CacheController.StopCacheFileCount",
         "CacheController.GetAllActiveRemovals",
         "CacheController.RemoveAllEvicted",
         "CacheController.RemoveEvictedForEntity",

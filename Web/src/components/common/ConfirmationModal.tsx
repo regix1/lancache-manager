@@ -49,6 +49,8 @@ interface ConfirmationModalProps {
   icon?: React.ReactNode;
   /** Widen the dialog when the body carries a list or a scroll region rather than a sentence. */
   size?: 'sm' | 'md' | 'lg' | 'xl' | '2xl' | 'full';
+  /** Optional secondary action rendered unwrapped in the actions row before Cancel. */
+  secondaryAction?: React.ReactNode;
 }
 
 export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
@@ -65,7 +67,8 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
   confirmBusy = false,
   busyLabel,
   icon,
-  size = 'md'
+  size = 'md',
+  secondaryAction
 }) => {
   const { t } = useTranslation();
   const busy = loading || confirmBusy;
@@ -100,6 +103,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
               </span>
             </span>
           )}
+          {secondaryAction}
           <Button
             variant="default"
             onClick={onClose}

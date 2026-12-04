@@ -37,7 +37,7 @@ const runCount = (start, state, open = true) =>
     ApiService: {
       startUnmappedCacheFileCount: () => start.promise,
       getCacheFileCountStatus: () => new Promise(() => undefined),
-      cancelOperation: () => Promise.resolve()
+      stopCacheFileCount: () => Promise.resolve()
     },
     classifyGameFromCacheInfo: () => {
       throw new Error('only the unmapped count runs here');
@@ -50,6 +50,9 @@ const runCount = (start, state, open = true) =>
     setCacheFileBytes: () => undefined,
     setCountedUnmappedServices: () => undefined,
     setUnmappedRemovalError: () => undefined,
+    setBackgroundableCountId: () => undefined,
+    backgroundedCountRef: { current: null },
+    pollCountRef: { current: null },
     COUNT_POLL_INTERVAL_MS: 5,
     COUNT_CANCEL_RETRY_MS: 60
   })();

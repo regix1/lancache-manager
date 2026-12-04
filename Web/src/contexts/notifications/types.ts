@@ -47,6 +47,7 @@ export type NotificationType =
   | 'prefill_login'
   | 'download_history_upgrade'
   | 'unmapped_file_removal'
+  | 'cache_file_count'
   | 'steam_session_error'
   | 'cache_repair'
   | 'generic';

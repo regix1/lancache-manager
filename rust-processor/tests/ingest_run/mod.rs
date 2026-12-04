@@ -2,10 +2,14 @@
 //! run over a log file into it, shared by the ingest integration tests.
 
 use std::fs;
-use std::process::{Command, Output};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 use std::str::FromStr;
+use std::time::Duration;
 
+use lancache_processor::cache_utils;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
+use tokio::io::AsyncWriteExt;
 
 fn test_database_url() -> String {
     std::env::var("LANCACHE_TEST_DATABASE_URL")
@@ -144,4 +148,154 @@ impl IngestSchema {
             .unwrap();
         self.admin.close().await;
     }
+}
+
+#[allow(dead_code)] // each test binary compiles this module; only removal tests seed rows directly
+pub async fn insert_download(
+    pool: &PgPool,
+    service: &str,
+    game_key: &str,
+    datasource: &str,
+) -> i64 {
+    sqlx::query_scalar(
+        r#"INSERT INTO "Downloads" ("Service", "ClientIp", "StartTimeUtc", "EndTimeUtc", "CacheHitBytes",
+               "CacheMissBytes", "IsActive", "Datasource", "BattleNetAppId")
+           VALUES ($1, '10.0.0.5', now(), now(), 100, 0, false, $2, $3) RETURNING "Id""#,
+    )
+    .bind(service)
+    .bind(datasource)
+    .bind(game_key)
+    .fetch_one(pool)
+    .await
+    .expect("insert download")
+}
+
+#[allow(dead_code)] // each test binary compiles this module; only removal tests seed rows directly
+pub async fn insert_log_entry(
+    pool: &PgPool,
+    service: &str,
+    url: &str,
+    download_id: i64,
+    datasource: &str,
+) -> i64 {
+    sqlx::query_scalar(
+        r#"INSERT INTO "LogEntries" ("Timestamp", "ClientIp", "Service", "Method", "Url", "StatusCode",
+               "BytesServed", "CacheStatus", "DownloadId", "CreatedAt", "Datasource")
+           VALUES (now(), '10.0.0.5', $1, 'GET', $2, 200, 100, 'HIT', $3, now(), $4)
+           RETURNING "Id""#,
+    )
+    .bind(service)
+    .bind(url)
+    .bind(download_id)
+    .bind(datasource)
+    .fetch_one(pool)
+    .await
+    .expect("insert log entry")
+}
+
+#[allow(dead_code)] // each test binary compiles this module; only the sweep reuse tests run the Blizzard remover
+pub const DATASOURCE: &str = "alpha";
+#[allow(dead_code)] // each test binary compiles this module; only the sweep reuse tests run the Blizzard remover
+pub const BLIZZARD_URL: &str = "/tpr/wow/data/ab/cd/abcd0011.index";
+#[allow(dead_code)] // each test binary compiles this module; only the sweep reuse tests run the Blizzard remover
+pub const GAME_KEY: &str = "wow_classic";
+
+#[allow(dead_code)] // each test binary compiles this module; only the slice tests build slice keys
+pub fn slice_key(base: &str, slice_size: u64, index: u64) -> String {
+    let start = index * slice_size;
+    format!("{base}bytes={start}-{}", start + slice_size - 1)
+}
+
+#[allow(dead_code)] // each test binary compiles this module; only the sweep reuse tests write slices
+pub fn write_slice_zero(cache: &Path, base: &str, total_bytes: u64) -> PathBuf {
+    let key = slice_key(base, cache_utils::DEFAULT_SLICE_SIZE, 0);
+    let path = cache_utils::cache_path_for_digest(cache, cache_utils::calculate_md5_digest(&key));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        format!(
+            "\nKEY: {key}\nHTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{total_bytes}\r\n\r\nbody",
+            cache_utils::DEFAULT_SLICE_SIZE - 1
+        ),
+    )
+    .unwrap();
+    path
+}
+
+#[allow(dead_code)] // each test binary compiles this module; only the sweep reuse tests write slices
+pub fn write_slice(cache: &Path, base: &str, index: u64) -> PathBuf {
+    let key = slice_key(base, cache_utils::DEFAULT_SLICE_SIZE, index);
+    let path = cache_utils::cache_path_for_digest(cache, cache_utils::calculate_md5_digest(&key));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, format!("\nKEY: {key}\nbody")).unwrap();
+    path
+}
+
+#[allow(dead_code)] // each test binary compiles this module; only the sweep reuse tests run the Blizzard remover
+pub async fn run_blizzard_bin(
+    schema: &IngestSchema,
+    temp: &Path,
+    count_only: bool,
+    key_scheme: &str,
+    sweep_file: Option<&Path>,
+    send_cancel: bool,
+    expect_success: bool,
+) -> (std::process::ExitStatus, String) {
+    let logs = temp.join("logs");
+    let cache = temp.join("cache");
+    fs::create_dir_all(&logs).unwrap();
+    fs::create_dir_all(&cache).unwrap();
+    let suffix = if count_only { "count" } else { "delete" };
+    let stderr_path = temp.join(format!("stderr-{suffix}.txt"));
+
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_cache_blizzard_remove"));
+    cmd.arg(&logs)
+        .arg(&cache)
+        .arg("WoW Classic")
+        .arg(temp.join(format!("report-{suffix}.json")))
+        .arg(temp.join(format!("progress-{suffix}.json")))
+        .arg("--game-key")
+        .arg(GAME_KEY)
+        .arg("--service")
+        .arg("blizzard")
+        .arg("--key-scheme")
+        .arg(key_scheme)
+        .arg("--slice-size")
+        .arg(cache_utils::DEFAULT_SLICE_SIZE.to_string())
+        .arg("--datasource")
+        .arg(DATASOURCE)
+        .arg("--skip-db-delete");
+    if count_only {
+        cmd.arg("--count-only");
+    }
+    if let Some(sweep) = sweep_file {
+        cmd.arg("--sweep-file").arg(sweep);
+    }
+    cmd.env("DATABASE_URL", schema.scoped_database_url())
+        .stdin(if send_cancel {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&stderr_path).unwrap());
+
+    let mut child = cmd.spawn().unwrap();
+    if send_cancel {
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(b"CANCEL\n").await.unwrap();
+        drop(stdin);
+    }
+    let status = match tokio::time::timeout(Duration::from_secs(60), child.wait()).await {
+        Ok(status) => status.unwrap(),
+        Err(_) => {
+            child.kill().await.unwrap();
+            panic!("cache_blizzard_remove did not exit within 60 s");
+        }
+    };
+    let log = fs::read_to_string(&stderr_path).unwrap();
+    if expect_success {
+        assert!(status.success(), "cache_blizzard_remove failed:\n{log}");
+    }
+    (status, log)
 }

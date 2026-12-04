@@ -13,14 +13,14 @@
 //!
 //! Behavior is byte-identical to the pre-consolidation bins:
 //!   * `remove_cache_files` walks every on-disk slice via the scheme-aware
-//!     `cache_utils::existing_keyed_paths_for_url_with_scheme` dispatcher,
+//!     `cache_utils::existing_keyed_digests_for_url_with_scheme` dispatcher,
 //!   * progress is emitted in the 10%-70% band using each service's own stage keys,
 //!   * the `ProgressCadence` enum reproduces the two existing emit cadences verbatim
 //!     (Steam = every integer-percent advance OR every 8th probe; Epic/named =
 //!     every integer-percent advance only).
 
 use anyhow::Result;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -71,6 +71,48 @@ pub enum ProgressCadence {
 /// below this total.
 pub const TOP_LEVEL_CACHE_FOLDERS: usize = 256;
 
+/// Progress snapshot reported by the KEY-header sweep: files visited so far (for the displayed
+/// counter) and top-level cache folders started (for the folder-based percent bar).
+#[derive(Clone, Copy, Debug)]
+pub struct SweepProgress {
+    pub files_checked: usize,
+    pub folders_started: usize,
+}
+
+/// Minimum interval between file-count progress ticks within a single top-level folder.
+/// Zero under `cfg!(test)` so unit tests observe every file without wall-clock waits.
+const SWEEP_TICK: std::time::Duration = if cfg!(test) {
+    std::time::Duration::ZERO
+} else {
+    std::time::Duration::from_millis(500)
+};
+
+const SAVED_SWEEP_VERSION: u32 = 2;
+
+/// Saved KEY-header sweep residue written by a count run and re-checked by the delete run that
+/// follows it so a quiet cache does not read every file header twice.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedSweep {
+    pub version: u32,
+    pub datasource: String,
+    pub cache_dir: String,
+    pub key_scheme: String,
+    pub slice_sizes: Vec<u64>,
+    pub objects: String,
+    pub claimed: String,
+    pub log_boundary: i64,
+    pub sweep_started_secs: u64,
+    pub residue: Vec<(String, String)>,
+}
+
+/// Destination and metadata for saving a count run's KEY-header sweep.
+pub struct SweepSave<'a> {
+    pub path: &'a Path,
+    pub datasource: &'a str,
+    pub log_boundary: i64,
+}
+
 /// Whether the forward slice walk already reaches every slice of this removal's objects, or
 /// the KEY-header pass has to look for the ones it cannot.
 ///
@@ -80,17 +122,22 @@ pub const TOP_LEVEL_CACHE_FOLDERS: usize = 256;
 /// slice 0 always reaches, so those removals skip the pass rather than pay a header read per
 /// unclaimed cache file. This is the same split detection makes when it decides which buckets
 /// to register for late attribution.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 #[allow(dead_code)]
-pub enum SliceReach {
+pub enum SliceReach<'a> {
     /// Steam / Epic: every slice is reachable by walking forward from slice 0.
     ForwardWalkIsComplete,
     /// Services and named games: sweep KEY headers for slices behind eviction holes, reporting the
-    /// sweep's folder count under `stage_key`.
-    SweepKeyHeaders { stage_key: &'static str },
+    /// sweep's progress under `stage_key`.
+    SweepKeyHeaders {
+        stage_key: &'static str,
+        one_slice_size: bool,
+        saved_sweep: Option<&'a SavedSweep>,
+    },
 }
 
 /// Outcome of the cache-file deletion phase.
+#[derive(Debug)]
 pub struct CacheRemovalOutcome {
     pub deleted_files: usize,
     pub bytes_freed: u64,
@@ -103,14 +150,17 @@ pub struct CacheRemovalOutcome {
     /// Files that are still on disk because their delete failed for a reason other than permission
     /// (in use, an I/O error, a read-only mount) or their path was refused as unsafe.
     pub undeleted_files: usize,
+    /// Unclaimed cache files whose embedded KEY header could not be read due to an open or read
+    /// I/O error during the sweep; any of them may belong to this removal behind an eviction hole.
+    pub unreadable_keys: usize,
 }
 
 /// Paths deleted between two reads of the late holders.
 pub const LATE_HOLDER_BATCH_PATHS: usize = 1024;
 
-/// The URLs of `datasource`'s log rows imported after `after_id` that belong to a download: each was
-/// requested by a download the remover did not see when it read its keep set, so its file is that
-/// download's too. Reads only the rows past `after_id`, by the primary key.
+/// The URLs of `datasource`'s log rows imported after `after_id` (any row with a URL, whether or
+/// not linked to a download): each was requested after the remover read its keep set, so its file
+/// must stay on disk. Reads only the rows past `after_id`, by the primary key.
 pub async fn late_holder_urls(
     pool: &sqlx::PgPool,
     datasource: &str,
@@ -120,7 +170,6 @@ pub async fn late_holder_urls(
         "SELECT DISTINCT \"Url\" FROM \"LogEntries\"
          WHERE \"Id\" > $1
            AND LOWER(\"Datasource\") = LOWER($2)
-           AND \"DownloadId\" IS NOT NULL
            AND \"Url\" IS NOT NULL",
     )
     .persistent(false)
@@ -129,6 +178,135 @@ pub async fn late_holder_urls(
     .fetch_all(pool)
     .await?;
     Ok(urls.into_iter().collect())
+}
+
+/// Object key bases logged for `datasource` after `after_id` (any row with a URL, whether or
+/// not linked to a download). Used to invalidate a saved sweep when a newer row arrived for one
+/// of this removal's objects.
+pub async fn object_bases_logged_since(
+    pool: &sqlx::PgPool,
+    datasource: &str,
+    after_id: i64,
+) -> Result<HashSet<u128>> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT DISTINCT \"Service\", \"Url\" FROM \"LogEntries\"
+         WHERE \"Id\" > $1
+           AND LOWER(\"Datasource\") = LOWER($2)
+           AND \"Url\" IS NOT NULL",
+    )
+    .persistent(false)
+    .bind(after_id)
+    .bind(datasource)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|(service, url)| cache_utils::object_key_base(service, url))
+        .map(|base| cache_utils::calculate_md5_digest(&base))
+        .collect())
+}
+
+fn digest_set_hash<'d>(digests: impl IntoIterator<Item = &'d u128>) -> String {
+    let mut sorted: Vec<u128> = digests.into_iter().copied().collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut ctx = md5::Context::new();
+    for digest in sorted {
+        ctx.consume(digest.to_be_bytes());
+    }
+    format!("{:x}", ctx.compute())
+}
+
+/// Load a saved KEY-header sweep and verify it matches this run's version, datasource, cache root,
+/// key scheme, slice sizes, and object set. Returns `None` (with one diagnostic line) on any
+/// missing, unreadable, malformed, or mismatched file so the caller sweeps as usual.
+pub fn load_saved_sweep(
+    path: &Path,
+    datasource: &str,
+    cache_dir: &Path,
+    scheme: cache_utils::CacheKeyScheme,
+    slice_sizes: &[u64],
+    bases: &HashSet<u128>,
+) -> Option<SavedSweep> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) => {
+            eprintln!("Ignoring saved sweep {}: {}", path.display(), error);
+            return None;
+        }
+    };
+    let saved: SavedSweep = match serde_json::from_reader(file) {
+        Ok(saved) => saved,
+        Err(error) => {
+            eprintln!(
+                "Ignoring saved sweep {}: invalid JSON ({})",
+                path.display(),
+                error
+            );
+            return None;
+        }
+    };
+    if saved.version != SAVED_SWEEP_VERSION {
+        eprintln!(
+            "Ignoring saved sweep {}: version {} does not match {}",
+            path.display(),
+            saved.version,
+            SAVED_SWEEP_VERSION
+        );
+        return None;
+    }
+    if saved.datasource != datasource {
+        eprintln!(
+            "Ignoring saved sweep {}: datasource '{}' does not match '{}'",
+            path.display(),
+            saved.datasource,
+            datasource
+        );
+        return None;
+    }
+    let expected_cache_dir = cache_dir.to_string_lossy();
+    if saved.cache_dir != expected_cache_dir.as_ref() {
+        eprintln!(
+            "Ignoring saved sweep {}: cache_dir '{}' does not match '{}'",
+            path.display(),
+            saved.cache_dir,
+            expected_cache_dir
+        );
+        return None;
+    }
+    let expected_scheme = match scheme {
+        cache_utils::CacheKeyScheme::Monolithic => "monolithic",
+        cache_utils::CacheKeyScheme::BareMetal => "bare_metal",
+    };
+    if saved.key_scheme != expected_scheme {
+        eprintln!(
+            "Ignoring saved sweep {}: key_scheme '{}' does not match '{}'",
+            path.display(),
+            saved.key_scheme,
+            expected_scheme
+        );
+        return None;
+    }
+    if saved.slice_sizes != slice_sizes {
+        eprintln!(
+            "Ignoring saved sweep {}: slice_sizes {:?} do not match {:?}",
+            path.display(),
+            saved.slice_sizes,
+            slice_sizes
+        );
+        return None;
+    }
+    let expected_objects = digest_set_hash(bases);
+    if saved.objects != expected_objects {
+        eprintln!(
+            "Ignoring saved sweep {}: object set {} does not match {}",
+            path.display(),
+            saved.objects,
+            expected_objects
+        );
+        return None;
+    }
+    Some(saved)
 }
 
 /// The log row id the keep set is read against: the host's cut when it passed one, so the remover
@@ -196,18 +374,29 @@ pub fn report_collection_progress(
 pub fn report_sweep_progress(
     progress: &CollectionProgress<'_>,
     stage_key: &str,
-    folders_started: usize,
+    sweep: SweepProgress,
 ) {
     let _ = write_progress(
         progress.progress_path,
         progress.reporter,
         "counting_files",
         stage_key,
-        json!({ "n": folders_started, "total": TOP_LEVEL_CACHE_FOLDERS }),
-        30.0 + (folders_started as f64 / TOP_LEVEL_CACHE_FOLDERS as f64) * 65.0,
-        folders_started,
+        json!({ "count": sweep.files_checked }),
+        30.0 + (sweep.folders_started as f64 / TOP_LEVEL_CACHE_FOLDERS as f64) * 65.0,
+        sweep.folders_started,
         TOP_LEVEL_CACHE_FOLDERS,
     );
+}
+
+/// Result of [`collect_cache_digests`]: every on-disk digest (with its bare-metal expected key
+/// when needed) paired with the URL it belongs to, any fresh KEY-header residue found by a sweep
+/// in this process, the hash of the forward walk's claimed digest set, and the count of unclaimed
+/// cache files whose KEY header could not be read during the sweep.
+pub struct CollectedFiles<'a> {
+    pub files: Vec<(u128, Option<String>, &'a str)>,
+    pub fresh_residue: Option<Vec<(u128, String)>>,
+    pub claimed_hash: String,
+    pub unreadable_keys: usize,
 }
 
 /// Every on-disk cache slice the removal set covers, existence-filtered through the
@@ -219,7 +408,11 @@ pub fn report_sweep_progress(
 /// on-disk slice for the URL, so `total_bytes` is not needed here. Under the bare-metal
 /// scheme each candidate carries the literal key it must prove before deletion.
 ///
-/// `remove_cache_files` deletes exactly this list, so `collect_cache_paths(..).len()` is
+/// Collected as 16-byte file-name digests rather than `PathBuf`s so a service-wide removal
+/// with millions of slices avoids holding a full path buffer per slice. The canonical path is
+/// rebuilt per digest at deletion or sizing time.
+///
+/// `remove_cache_files` deletes exactly this list, so `collect_cache_digests(..).files.len()` is
 /// the count of files a removal will delete and it reaches no delete loop. Deriving that
 /// number any other way would compute a cache key nginx never wrote.
 ///
@@ -227,21 +420,21 @@ pub fn report_sweep_progress(
 /// cannot reach, unless [`every_slice_claimed`] proves there are none; the count and the delete loop
 /// run this same collection, so both see the whole object and agree.
 ///
-/// Each path carries the URL it belongs to, so a removal can keep the files of a URL that gained a
+/// Each digest carries the URL it belongs to, so a removal can keep the files of a URL that gained a
 /// holder while it ran.
-pub fn collect_cache_paths<'a>(
+pub fn collect_cache_digests<'a>(
     cache_dir: &Path,
     url_data: &'a HashMap<String, (String, i64)>,
     scheme: cache_utils::CacheKeyScheme,
     slice_sizes: &[u64],
-    reach: SliceReach,
+    reach: SliceReach<'_>,
     progress: Option<&CollectionProgress<'_>>,
-    on_sweep_folder: &(dyn Fn(&str, usize) + Sync),
-) -> Result<Vec<(PathBuf, Option<String>, &'a str)>> {
+    on_sweep: &(dyn Fn(&str, SweepProgress) + Sync),
+) -> Result<CollectedFiles<'a>> {
     use rayon::prelude::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let walk_percent_to = if reach == SliceReach::ForwardWalkIsComplete {
+    let walk_percent_to = if matches!(reach, SliceReach::ForwardWalkIsComplete) {
         95.0
     } else {
         30.0
@@ -250,20 +443,20 @@ pub fn collect_cache_paths<'a>(
     let urls_walked = AtomicUsize::new(0);
     let last_reported_percent = AtomicUsize::new(0);
 
-    let mut walked: Vec<(PathBuf, Option<String>, &str)> = url_data
+    let mut walked: Vec<(u128, Option<String>, &str)> = url_data
         .par_iter()
         .map(|(url, (service, _total_bytes))| {
-            let paths = cache_utils::existing_keyed_paths_for_url_with_scheme(
+            let digests = cache_utils::existing_keyed_digests_for_url_with_scheme(
                 scheme,
                 cache_dir,
                 service,
                 url,
                 slice_sizes,
             )
-            .map(|paths| {
-                paths
+            .map(|digests| {
+                digests
                     .into_iter()
-                    .map(|(path, key)| (path, key, url.as_str()))
+                    .map(|(digest, key)| (digest, key, url.as_str()))
                     .collect::<Vec<_>>()
             });
 
@@ -285,7 +478,7 @@ pub fn collect_cache_paths<'a>(
                 }
             }
 
-            paths
+            digests
         })
         .collect::<std::io::Result<Vec<_>>>()
         .map_err(|error| {
@@ -300,18 +493,22 @@ pub fn collect_cache_paths<'a>(
         .collect();
     walked.sort_unstable_by(|a, b| a.2.cmp(b.2));
 
-    let SliceReach::SweepKeyHeaders { stage_key } = reach else {
-        return Ok(walked);
+    let SliceReach::SweepKeyHeaders {
+        stage_key,
+        one_slice_size,
+        saved_sweep,
+    } = reach
+    else {
+        return Ok(CollectedFiles {
+            files: walked,
+            fresh_residue: None,
+            claimed_hash: String::new(),
+            unreadable_keys: 0,
+        });
     };
 
-    let claimed: HashSet<u128> = walked
-        .iter()
-        .filter_map(|(path, _, _)| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .and_then(cache_utils::parse_cache_file_digest)
-        })
-        .collect();
+    let claimed: HashSet<u128> = walked.iter().map(|(digest, _, _)| *digest).collect();
+    let claimed_hash = digest_set_hash(&claimed);
 
     // Each object key base back to its URL, so a slice the sweep finds keeps the URL it belongs to.
     let base_urls: HashMap<u128, &str> = url_data
@@ -328,28 +525,86 @@ pub fn collect_cache_paths<'a>(
         url_data.iter().map(|(url, (service, _))| (service, url)),
         &claimed,
         slice_sizes,
+        one_slice_size,
     ) {
-        return Ok(walked);
+        return Ok(CollectedFiles {
+            files: walked,
+            fresh_residue: None,
+            claimed_hash,
+            unreadable_keys: 0,
+        });
     }
 
-    let mut paths = walked;
-    paths.extend(
-        key_header_residue(cache_dir, &bases, &claimed, &|folders| {
-            on_sweep_folder(stage_key, folders)
-        })?
-        .into_iter()
-        .map(|(digest, key)| {
-            // The sweep returns only slices whose key base is one of `bases`.
-            let url = base_urls[&cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(&key))];
-            (
-                cache_utils::cache_path_for_digest(cache_dir, digest),
-                Some(key),
-                url,
-            )
-        }),
-    );
-    paths.sort_unstable_by(|a, b| a.2.cmp(b.2));
-    Ok(paths)
+    if let Some(saved) = saved_sweep {
+        if claimed_hash == saved.claimed {
+            let mut files = walked;
+            let mut seen = claimed.clone();
+            for (digest_hex, key) in &saved.residue {
+                let Some(digest) = cache_utils::parse_cache_file_digest(digest_hex) else {
+                    continue;
+                };
+                if seen.contains(&digest) {
+                    continue;
+                }
+                let base =
+                    cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(key));
+                let Some(&url) = base_urls.get(&base) else {
+                    continue;
+                };
+                seen.insert(digest);
+                files.push((digest, Some(key.clone()), url));
+            }
+            // Re-check files modified at or after the count started (with a 2 s margin for coarse
+            // filesystem timestamps) so slices written by an in-flight request after the count are
+            // deleted even before an access-log line is flushed.
+            let cutoff = std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(
+                saved.sweep_started_secs.saturating_sub(2),
+            ));
+            let recent_sweep =
+                key_header_residue(cache_dir, &bases, &seen, cutoff, &|sweep| {
+                    on_sweep(stage_key, sweep)
+                })?;
+            for (digest, key) in recent_sweep.residue {
+                if !seen.insert(digest) {
+                    continue;
+                }
+                let base =
+                    cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(&key));
+                if let Some(&url) = base_urls.get(&base) {
+                    files.push((digest, Some(key), url));
+                }
+            }
+            files.sort_unstable_by(|a, b| a.2.cmp(b.2));
+            return Ok(CollectedFiles {
+                files,
+                fresh_residue: None,
+                claimed_hash,
+                unreadable_keys: recent_sweep.unreadable_keys,
+            });
+        }
+        eprintln!(
+            "Saved sweep claimed set changed (saved {} vs current {}); sweeping cache again.",
+            saved.claimed, claimed_hash
+        );
+    }
+
+    let sweep = key_header_residue(cache_dir, &bases, &claimed, None, &|sweep| {
+        on_sweep(stage_key, sweep)
+    })?;
+    let mut files = walked;
+    files.extend(sweep.residue.iter().filter_map(|(digest, key)| {
+        let base = cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(key));
+        base_urls
+            .get(&base)
+            .map(|&url| (*digest, Some(key.clone()), url))
+    }));
+    files.sort_unstable_by(|a, b| a.2.cmp(b.2));
+    Ok(CollectedFiles {
+        files,
+        fresh_residue: Some(sweep.residue),
+        claimed_hash,
+        unreadable_keys: sweep.unreadable_keys,
+    })
 }
 
 /// The md5 digest of each (service, url)'s unsliced object key: what a cache file's own
@@ -364,17 +619,22 @@ pub fn object_key_bases<'a>(
 }
 
 /// Whether the forward walk already claimed every slice of every object, so no slice can sit behind an
-/// eviction hole and the KEY-header sweep has nothing to find. An object counts when the walk claimed its
-/// slice 0 at one of `slice_sizes` and every slice at that size up to the size slice 0's own
-/// `Content-Range` header names. A missing slice 0, an unreadable header or a header with no size means
-/// the sweep runs.
+/// eviction hole and the KEY-header sweep has nothing to find. Returns false unless `one_slice_size`
+/// holds (a mixed-size cache can hold another size's slice behind a hole even when one size is complete).
+/// Otherwise an object counts when at least one entry of `slice_sizes` has its slice 0 claimed and
+/// every entry of `slice_sizes` whose slice 0 is claimed is complete up to its `Content-Range` size.
 pub fn every_slice_claimed<'a>(
     cache_dir: &Path,
     mut objects: impl Iterator<Item = (&'a String, &'a String)>,
     claimed: &HashSet<u128>,
     slice_sizes: &[u64],
+    one_slice_size: bool,
 ) -> bool {
     use std::io::Read;
+
+    if !one_slice_size {
+        return false;
+    }
 
     objects.all(|(service, url)| {
         let Some(base) = cache_utils::object_key_base(service, url) else {
@@ -387,35 +647,49 @@ pub fn every_slice_claimed<'a>(
                 start + slice_size - 1
             ))
         };
-        let Some((slice_size, first)) = slice_sizes
-            .iter()
-            .map(|&slice_size| (slice_size, slice(0, slice_size)))
-            .find(|(_, first)| claimed.contains(first))
-        else {
-            return false;
-        };
-        // The cached response's headers follow the KEY line inside the same first 8 KiB the KEY read covers.
-        let mut head = Vec::new();
-        let Ok(file) = fs::File::open(cache_utils::cache_path_for_digest(cache_dir, first)) else {
-            return false;
-        };
-        if file.take(8192).read_to_end(&mut head).is_err() {
-            return false;
-        }
-        let size = head.split(|byte| *byte == b'\n').find_map(|line| {
-            let colon = line.iter().position(|byte| *byte == b':')?;
-            if !line[..colon].eq_ignore_ascii_case(b"content-range") {
-                return None;
+        let mut claimed_any = false;
+        for &slice_size in slice_sizes {
+            let first = slice(0, slice_size);
+            if !claimed.contains(&first) {
+                continue;
             }
-            let (_, text) =
-                crate::cache_structural_scanner::parse_content_range(&line[colon + 1..])?;
-            text.rsplit_once('/')?.1.parse::<u64>().ok()
-        });
-        let Some(size) = size else {
-            return false;
-        };
-        (1..size.div_ceil(slice_size)).all(|index| claimed.contains(&slice(index, slice_size)))
+            claimed_any = true;
+            // The cached response's headers follow the KEY line inside the same first 8 KiB the KEY read covers.
+            let mut head = Vec::new();
+            let Ok(file) = fs::File::open(cache_utils::cache_path_for_digest(cache_dir, first)) else {
+                return false;
+            };
+            if file.take(8192).read_to_end(&mut head).is_err() {
+                return false;
+            }
+            let size = head.split(|byte| *byte == b'\n').find_map(|line| {
+                let colon = line.iter().position(|byte| *byte == b':')?;
+                if !line[..colon].eq_ignore_ascii_case(b"content-range") {
+                    return None;
+                }
+                let (_, text) =
+                    crate::cache_structural_scanner::parse_content_range(&line[colon + 1..])?;
+                text.rsplit_once('/')?.1.parse::<u64>().ok()
+            });
+            let Some(size) = size else {
+                return false;
+            };
+            if !(1..size.div_ceil(slice_size))
+                .all(|index| claimed.contains(&slice(index, slice_size)))
+            {
+                return false;
+            }
+        }
+        claimed_any
     })
+}
+
+/// Result of [`key_header_residue`]: matched unclaimed slices and the count of unclaimed cache
+/// files whose `KEY:` header could not be read due to an open or read I/O error.
+#[derive(Debug)]
+pub struct KeyHeaderSweep {
+    pub residue: Vec<(u128, String)>,
+    pub unreadable_keys: usize,
 }
 
 /// The cache files whose own `KEY:` header names one of `bases`' objects but which the
@@ -432,21 +706,28 @@ pub fn every_slice_claimed<'a>(
 /// deleting pass pays it once rather than per URL. Files already claimed are skipped without
 /// being opened. A 2-hex folder linked to another disk is read like the eviction index reads it; a
 /// folder of the layout it cannot read is an error.
-/// Reports each top-level cache folder it starts reading through `on_folder`.
+/// Reports folder and file progress through `on_progress`.
 pub fn key_header_residue(
     cache_dir: &Path,
     bases: &HashSet<u128>,
     claimed: &HashSet<u128>,
-    on_folder: &(dyn Fn(usize) + Sync),
-) -> Result<Vec<(u128, String)>> {
+    modified_since: Option<std::time::SystemTime>,
+    on_progress: &(dyn Fn(SweepProgress) + Sync),
+) -> Result<KeyHeaderSweep> {
     use rayon::prelude::*;
 
     if bases.is_empty() {
-        return Ok(Vec::new());
+        return Ok(KeyHeaderSweep {
+            residue: Vec::new(),
+            unreadable_keys: 0,
+        });
     }
 
     let hidden = std::sync::atomic::AtomicBool::new(false);
     let folders_started = std::sync::atomic::AtomicUsize::new(0);
+    let files_checked = std::sync::atomic::AtomicUsize::new(0);
+    let unreadable_keys = std::sync::atomic::AtomicUsize::new(0);
+    let last_tick = std::sync::Mutex::new(std::time::Instant::now());
     let residue: Vec<(u128, String)> = cache_utils::cache_root_walk(cache_dir, |_| {})
         .parallelism(jwalk::Parallelism::RayonNewPool(num_cpus::get()))
         .into_iter()
@@ -454,11 +735,28 @@ pub fn key_header_residue(
             if cache_utils::hides_cache_files(cache_dir, item) {
                 hidden.store(true, std::sync::atomic::Ordering::Relaxed);
             }
-            // The walk is depth first, so a top-level folder is reached once the folders before it were read.
-            if matches!(item, Ok(entry) if entry.depth == 1) {
-                let started =
-                    folders_started.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                on_folder(started.min(TOP_LEVEL_CACHE_FOLDERS));
+            let Ok(entry) = item else {
+                return;
+            };
+            let new_folder = entry.depth == 1;
+            if new_folder {
+                folders_started.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            } else if entry.file_type().is_file() {
+                files_checked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                return;
+            }
+            // A slow disk reads about a hundred headers a second, so a tick per folder left the line still for minutes.
+            let mut last = last_tick.lock().unwrap_or_else(|e| e.into_inner());
+            if new_folder || last.elapsed() >= SWEEP_TICK {
+                *last = std::time::Instant::now();
+                drop(last);
+                on_progress(SweepProgress {
+                    files_checked: files_checked.load(std::sync::atomic::Ordering::Relaxed),
+                    folders_started: folders_started
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        .min(TOP_LEVEL_CACHE_FOLDERS),
+                });
             }
         })
         .filter_map(|entry| entry.ok())
@@ -478,8 +776,34 @@ pub fn key_header_residue(
             if claimed.contains(&digest) {
                 return None;
             }
+            if let Some(cutoff) = modified_since {
+                if let Ok(meta) = entry.metadata() {
+                    if let Ok(mtime) = meta.modified() {
+                        if mtime < cutoff {
+                            return None;
+                        }
+                    }
+                }
+            }
 
-            let key = cache_utils::read_cache_file_key(&entry.path())?;
+            let path = entry.path();
+            let key = match cache_utils::try_read_cache_file_key(&path) {
+                Ok(Some(key)) => key,
+                Ok(None) => return None,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+                Err(error) => {
+                    let count =
+                        unreadable_keys.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if count <= 5 {
+                        eprintln!(
+                            "  cannot read KEY header from {}: {}",
+                            path.display(),
+                            error
+                        );
+                    }
+                    return None;
+                }
+            };
             let base = cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(&key));
             bases.contains(&base).then_some((digest, key))
         })
@@ -492,7 +816,17 @@ pub fn key_header_residue(
             cache_dir.display()
         );
     }
-    Ok(residue)
+    let final_unreadable_keys = unreadable_keys.load(std::sync::atomic::Ordering::Relaxed);
+    if final_unreadable_keys > 5 {
+        eprintln!(
+            "  ... and {} more cache file(s) with unreadable KEY headers",
+            final_unreadable_keys - 5
+        );
+    }
+    Ok(KeyHeaderSweep {
+        residue,
+        unreadable_keys: final_unreadable_keys,
+    })
 }
 
 /// What a count run writes for the C# side to read. Deliberately not shaped like a removal
@@ -509,7 +843,7 @@ pub struct CacheFileCount {
 /// different function, so it is unreachable from here, and no path is derived a second way.
 ///
 /// `#[allow(dead_code)]`: see the `ProgressCadence` note above. Only the bins that offer a count call this.
-#[allow(dead_code)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn count_cache_files(
     cache_dir: &Path,
     url_data: &HashMap<String, (String, i64)>,
@@ -517,20 +851,68 @@ pub fn count_cache_files(
     entity: &str,
     scheme: cache_utils::CacheKeyScheme,
     slice_sizes: &[u64],
-    reach: SliceReach,
+    reach: SliceReach<'_>,
     progress: &CollectionProgress<'_>,
+    save_sweep: Option<SweepSave<'_>>,
 ) -> Result<usize> {
-    let paths = collect_cache_paths(
+    let sweep_started_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let collected = collect_cache_digests(
         cache_dir,
         url_data,
         scheme,
         slice_sizes,
         reach,
         Some(progress),
-        &|stage_key, folders| report_sweep_progress(progress, stage_key, folders),
+        &|stage_key, sweep| report_sweep_progress(progress, stage_key, sweep),
     )?;
-    let cache_files_found = paths.len();
-    let bytes_found = cache_utils::total_size_from_filesystem(paths.iter().map(|(path, _, _)| path));
+    if collected.unreadable_keys > 0 {
+        anyhow::bail!(
+            "{} cache file(s) had unreadable KEY headers during the cache sweep; count aborted so incomplete results are not published",
+            collected.unreadable_keys
+        );
+    }
+    if !cancel::is_canceled() {
+        if let (Some(save), Some(residue)) = (save_sweep, collected.fresh_residue) {
+            let bases =
+                object_key_bases(url_data.iter().map(|(url, (service, _))| (service, url)));
+            let key_scheme = match scheme {
+                cache_utils::CacheKeyScheme::Monolithic => "monolithic",
+                cache_utils::CacheKeyScheme::BareMetal => "bare_metal",
+            };
+            let saved_sweep = SavedSweep {
+                version: SAVED_SWEEP_VERSION,
+                datasource: save.datasource.to_string(),
+                cache_dir: cache_dir.to_string_lossy().into_owned(),
+                key_scheme: key_scheme.to_string(),
+                slice_sizes: slice_sizes.to_vec(),
+                objects: digest_set_hash(&bases),
+                claimed: collected.claimed_hash,
+                log_boundary: save.log_boundary,
+                sweep_started_secs,
+                residue: residue
+                    .into_iter()
+                    .map(|(digest, key)| (format!("{digest:032x}"), key))
+                    .collect(),
+            };
+            if let Err(error) = progress_utils::write_progress_json(save.path, &saved_sweep) {
+                eprintln!(
+                    "Warning: could not save sweep to {}: {}",
+                    save.path.display(),
+                    error
+                );
+            }
+        }
+    }
+    let cache_files_found = collected.files.len();
+    let bytes_found = cache_utils::total_size_from_filesystem(
+        collected
+            .files
+            .iter()
+            .map(|(digest, _, _)| cache_utils::cache_path_for_digest(cache_dir, *digest)),
+    );
 
     fs::write(
         output_json,
@@ -566,7 +948,7 @@ pub fn remove_cache_files(
     cadence: ProgressCadence,
     scheme: cache_utils::CacheKeyScheme,
     slice_sizes: &[u64],
-    reach: SliceReach,
+    reach: SliceReach<'_>,
     late_holders: Option<&dyn Fn() -> Result<HashSet<String>>>,
 ) -> Result<CacheRemovalOutcome> {
     use rayon::prelude::*;
@@ -584,27 +966,29 @@ pub fn remove_cache_files(
 
     // Re-walked from disk here, inside the deleting process, so the set deleted is the set
     // that exists now rather than one an earlier pass recorded.
-    let paths_to_check = collect_cache_paths(
+    let collected = collect_cache_digests(
         cache_dir,
         url_data,
         scheme,
         slice_sizes,
         reach,
         None,
-        &|stage_key, folders| {
+        &|stage_key, sweep| {
             // The card stays at the removal's starting 10% while the sweep reads the rest of the cache.
             let _ = write_progress(
                 progress_path,
                 reporter,
                 "removing_cache",
                 stage_key,
-                json!({ "n": folders, "total": TOP_LEVEL_CACHE_FOLDERS }),
+                json!({ "count": sweep.files_checked }),
                 10.0,
-                folders,
+                sweep.folders_started,
                 TOP_LEVEL_CACHE_FOLDERS,
             );
         },
     )?;
+    let final_unreadable_keys = collected.unreadable_keys;
+    let paths_to_check = collected.files;
 
     let total_paths = paths_to_check.len();
     eprintln!("Checking {} potential cache file locations...", total_paths);
@@ -613,7 +997,7 @@ pub fn remove_cache_files(
     let last_reported_percent = AtomicUsize::new(0);
 
     // Parallel deletion with progress reporting
-    let delete_one = |(path, expected_key, url): &(PathBuf, Option<String>, &str),
+    let delete_one = |(digest, expected_key, url): &(u128, Option<String>, &str),
                       kept_urls: &HashSet<String>| {
         // Cooperative cancellation: skip remaining files if cancel was requested.
         // Already-deleted files stay deleted — consistent partial state that C# reconciles.
@@ -622,9 +1006,10 @@ pub fn remove_cache_files(
         }
 
         let checked = paths_checked.fetch_add(1, Ordering::Relaxed) + 1;
+        let path = cache_utils::cache_path_for_digest(cache_dir, *digest);
 
         // A URL a download logged since the keep set was read requested keeps its file.
-        let present = !kept_urls.contains(*url) && match cache_utils::cache_file_presence(cache_dir, path) {
+        let present = !kept_urls.contains(*url) && match cache_utils::cache_file_presence(cache_dir, &path) {
             Ok(present) => present,
             Err(e) => {
                 // Behind a folder the app cannot search, or under a linked cache folder whose disk is
@@ -638,7 +1023,7 @@ pub fn remove_cache_files(
             // Refuse a file that is a link, or anything outside the cache root other than under a
             // linked 2-hex cache folder. Such a file stays on disk, so the removal must not delete
             // its history; one that vanished first is gone.
-            if let Err(e) = cache_utils::safe_cache_path_under_root(cache_dir, path) {
+            if let Err(e) = cache_utils::safe_cache_path_under_root(cache_dir, &path) {
                 eprintln!("  skipping unsafe path {}: {}", path.display(), e);
                 if e.kind() != std::io::ErrorKind::NotFound {
                     undeleted_files.fetch_add(1, Ordering::Relaxed);
@@ -656,7 +1041,7 @@ pub fn remove_cache_files(
                 cache_utils::CacheKeyScheme::Monolithic => true,
                 cache_utils::CacheKeyScheme::BareMetal => expected_key
                     .as_deref()
-                    .and_then(|expected| cache_utils::cache_file_key_matches(path, expected))
+                    .and_then(|expected| cache_utils::cache_file_key_matches(&path, expected))
                     == Some(true),
             };
 
@@ -671,7 +1056,7 @@ pub fn remove_cache_files(
             } else {
                 // Read before the delete and counted only after it, so a file that stays is never
                 // reported freed.
-                let size = match fs::metadata(path) {
+                let size = match fs::metadata(&path) {
                     Ok(metadata) => cache_utils::allocated_size(&metadata),
                     // The file is still deleted below; only the freed-bytes total is
                     // short by its size, so say which file it was short by.
@@ -685,7 +1070,7 @@ pub fn remove_cache_files(
                     }
                 };
 
-                match fs::remove_file(path) {
+                match fs::remove_file(&path) {
                     Ok(_) => {
                         bytes_freed.fetch_add(size, Ordering::Relaxed);
                         let count = deleted_files.fetch_add(1, Ordering::Relaxed) + 1;
@@ -826,6 +1211,12 @@ pub fn remove_cache_files(
             final_undeleted_files
         );
     }
+    if final_unreadable_keys > 0 {
+        eprintln!(
+            "  Could not read embedded KEY headers from {} unclaimed cache file(s) during the sweep",
+            final_unreadable_keys
+        );
+    }
 
     // After the parallel deletion phase: flush partial progress on cancel.
     if cancel::is_canceled() {
@@ -850,15 +1241,18 @@ pub fn remove_cache_files(
         permission_errors: final_permission_errors,
         verification_skips: final_verification_skips,
         undeleted_files: final_undeleted_files,
+        unreadable_keys: final_unreadable_keys,
     })
 }
 
-/// Bare-metal KEY verification left one or more cache files untouched, or a file could not be
-/// deleted or was refused as unsafe. Either way the file is still cached, so abort the log/DB
-/// tail and keep its provenance for a corrected retry.
+/// Bare-metal KEY verification left one or more cache files untouched, a file could not be
+/// deleted or was refused as unsafe, or unclaimed cache files had unreadable KEY headers during
+/// the sweep. Either way a file may still be cached, so abort the log/DB tail and keep its
+/// provenance for a corrected retry.
 pub fn ensure_cache_deletions_verified(
     verification_skips: usize,
     undeleted_files: usize,
+    unreadable_keys: usize,
 ) -> Result<()> {
     if verification_skips > 0 {
         anyhow::bail!(
@@ -870,6 +1264,12 @@ pub fn ensure_cache_deletions_verified(
         anyhow::bail!(
             "{} cache file(s) could not be deleted (in use, an I/O error, a read-only mount or an unsafe path); access logs and database records were left intact",
             undeleted_files
+        );
+    }
+    if unreadable_keys > 0 {
+        anyhow::bail!(
+            "{} cache file(s) had unreadable KEY headers during the cache sweep; access logs and database records were left intact",
+            unreadable_keys
         );
     }
     Ok(())
@@ -966,7 +1366,7 @@ pub fn run_url_removal_steps(
     lifecycle: &RemovalLifecycleKeys,
     cadence: ProgressCadence,
     slice_sizes: &[u64],
-    reach: SliceReach,
+    reach: SliceReach<'_>,
     late_holders: Option<&dyn Fn() -> Result<HashSet<String>>>,
     write_failure_report: &dyn Fn(&RemovalTail) -> Result<()>,
 ) -> Result<Option<RemovalTail>> {
@@ -1028,9 +1428,11 @@ pub fn run_url_removal_steps(
     // correctly left the candidate untouched; preserve its URL provenance as well
     // so a corrected retry can still find it instead of turning it into an orphan.
     // A file that could not be deleted is still cached the same way.
-    if let Err(error) =
-        ensure_cache_deletions_verified(outcome.verification_skips, outcome.undeleted_files)
-    {
+    if let Err(error) = ensure_cache_deletions_verified(
+        outcome.verification_skips,
+        outcome.undeleted_files,
+        outcome.unreadable_keys,
+    ) {
         write_failure_report(&tail)?;
         return Err(error);
     }
@@ -1109,6 +1511,8 @@ mod tests {
             &[cache_utils::DEFAULT_SLICE_SIZE],
             SliceReach::SweepKeyHeaders {
                 stage_key: "test.cache.sweeping",
+                one_slice_size: true,
+                saved_sweep: None,
             },
             None,
         )
@@ -1139,12 +1543,15 @@ mod tests {
             &[cache_utils::DEFAULT_SLICE_SIZE],
             SliceReach::SweepKeyHeaders {
                 stage_key: "test.cache.sweeping",
+                one_slice_size: true,
+                saved_sweep: None,
             },
             &CollectionProgress {
                 progress_path: &progress_path,
                 reporter: &reporter,
                 stage_key: "test.cache.counting",
             },
+            None,
         )
         .unwrap();
 
@@ -1202,12 +1609,15 @@ mod tests {
             &[cache_utils::DEFAULT_SLICE_SIZE],
             SliceReach::SweepKeyHeaders {
                 stage_key: "test.cache.sweeping",
+                one_slice_size: true,
+                saved_sweep: None,
             },
             &CollectionProgress {
                 progress_path: &progress_path,
                 reporter: &reporter,
                 stage_key: "test.cache.counting",
             },
+            None,
         )
         .unwrap();
         assert_eq!(counted, 5);
@@ -1256,12 +1666,15 @@ mod tests {
             &[cache_utils::DEFAULT_SLICE_SIZE],
             SliceReach::SweepKeyHeaders {
                 stage_key: "test.cache.sweeping",
+                one_slice_size: true,
+                saved_sweep: None,
             },
             &CollectionProgress {
                 progress_path: &progress_path,
                 reporter: &reporter,
                 stage_key: "test.cache.counting",
             },
+            None,
         )
         .unwrap();
 
@@ -1285,12 +1698,15 @@ mod tests {
             &[cache_utils::DEFAULT_SLICE_SIZE],
             SliceReach::SweepKeyHeaders {
                 stage_key: "test.cache.sweeping",
+                one_slice_size: true,
+                saved_sweep: None,
             },
             &CollectionProgress {
                 progress_path: &progress_path,
                 reporter: &reporter,
                 stage_key: "test.cache.counting",
             },
+            None,
         )
         .unwrap();
 
@@ -1299,18 +1715,24 @@ mod tests {
 
     #[test]
     fn verification_skips_block_log_and_database_removal() {
-        assert!(ensure_cache_deletions_verified(0, 0).is_ok());
+        assert!(ensure_cache_deletions_verified(0, 0, 0).is_ok());
 
-        let error = ensure_cache_deletions_verified(2, 0)
+        let error = ensure_cache_deletions_verified(2, 0, 0)
             .unwrap_err()
             .to_string();
         assert!(error.contains("2 file(s)"));
         assert!(error.contains("access logs, and database records were left intact"));
 
-        let error = ensure_cache_deletions_verified(0, 1)
+        let error = ensure_cache_deletions_verified(0, 1, 0)
             .unwrap_err()
             .to_string();
         assert!(error.contains("1 cache file(s) could not be deleted"));
+        assert!(error.contains("access logs and database records were left intact"));
+
+        let error = ensure_cache_deletions_verified(0, 0, 3)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("3 cache file(s) had unreadable KEY headers"));
         assert!(error.contains("access logs and database records were left intact"));
     }
 
@@ -1681,12 +2103,15 @@ mod tests {
             &[cache_utils::DEFAULT_SLICE_SIZE],
             SliceReach::SweepKeyHeaders {
                 stage_key: "test.cache.sweeping",
+                one_slice_size: true,
+                saved_sweep: None,
             },
             &CollectionProgress {
                 progress_path,
                 reporter: &reporter,
                 stage_key: "test.cache.counting",
             },
+            None,
         )
         .unwrap()
     }
@@ -1716,9 +2141,10 @@ mod tests {
             .collect();
         let claimed: HashSet<u128> = [reachable].into_iter().collect();
 
-        let residue = key_header_residue(&root, &bases, &claimed, &|_| {}).unwrap();
+        let sweep = key_header_residue(&root, &bases, &claimed, None, &|_| {}).unwrap();
 
-        let (digest, key) = assert_single(residue);
+        assert_eq!(sweep.unreadable_keys, 0);
+        let (digest, key) = assert_single(sweep.residue);
         assert_eq!(digest, stranded);
         assert!(key.starts_with(base));
     }
@@ -1745,9 +2171,10 @@ mod tests {
             .into_iter()
             .collect();
 
-        let residue = key_header_residue(&root, &bases, &HashSet::new(), &|_| {}).unwrap();
+        let sweep = key_header_residue(&root, &bases, &HashSet::new(), None, &|_| {}).unwrap();
 
-        let (digest, _) = assert_single(residue);
+        assert_eq!(sweep.unreadable_keys, 0);
+        let (digest, _) = assert_single(sweep.residue);
         assert_eq!(digest, stranded);
     }
 
@@ -1777,7 +2204,7 @@ mod tests {
             .into_iter()
             .collect();
 
-        assert!(key_header_residue(&root, &bases, &HashSet::new(), &|_| {}).is_err());
+        assert!(key_header_residue(&root, &bases, &HashSet::new(), None, &|_| {}).is_err());
     }
 
     #[test]
@@ -1793,9 +2220,79 @@ mod tests {
             .collect();
         let claimed: HashSet<u128> = [only_slice].into_iter().collect();
 
-        assert!(key_header_residue(&root, &bases, &claimed, &|_| {})
+        let sweep = key_header_residue(&root, &bases, &claimed, None, &|_| {}).unwrap();
+        assert!(sweep.residue.is_empty());
+        assert_eq!(sweep.unreadable_keys, 0);
+    }
+
+    #[test]
+    fn the_key_header_pass_skips_files_older_than_modified_since() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+
+        let base = "wsus/filestreamingservice/files/object";
+        let old_slice = write_keyed_cache_file(
+            &root,
+            &format!("{base}bytes={}-{}", 400 * 1_048_576, 401 * 1_048_576 - 1),
+        );
+        let recent_slice = write_keyed_cache_file(
+            &root,
+            &format!("{base}bytes={}-{}", 410 * 1_048_576, 411 * 1_048_576 - 1),
+        );
+        let old_path = cache_utils::cache_path_for_digest(&root, old_slice);
+        let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&old_path)
             .unwrap()
-            .is_empty());
+            .set_modified(old_time)
+            .unwrap();
+
+        let bases: HashSet<u128> = [cache_utils::calculate_md5_digest(base)]
+            .into_iter()
+            .collect();
+        let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+
+        let sweep =
+            key_header_residue(&root, &bases, &HashSet::new(), Some(cutoff), &|_| {}).unwrap();
+
+        assert_eq!(sweep.unreadable_keys, 0);
+        let (digest, _) = assert_single(sweep.residue);
+        assert_eq!(digest, recent_slice);
+    }
+
+    #[test]
+    fn the_sweep_reports_climbing_file_counts_within_a_single_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let leaf = root.join("ab").join("cd");
+        fs::create_dir_all(&leaf).unwrap();
+        for i in 0..50usize {
+            let name = format!("ab{:030x}", i);
+            fs::write(leaf.join(name), "KEY: other/object\nbody").unwrap();
+        }
+        let bases = HashSet::from([cache_utils::calculate_md5_digest("riot/bundle/missing")]);
+        let ticks = std::sync::Mutex::new(Vec::<SweepProgress>::new());
+
+        key_header_residue(&root, &bases, &HashSet::new(), None, &|sweep| {
+            ticks.lock().unwrap().push(sweep);
+        })
+        .unwrap();
+
+        let ticks = ticks.into_inner().unwrap();
+        assert!(
+            ticks
+                .iter()
+                .any(|t| t.folders_started == 1 && t.files_checked > 0 && t.files_checked < 50),
+            "expected a mid-folder tick with folders_started == 1 and 0 < files_checked < 50, got {ticks:?}"
+        );
+        assert!(
+            ticks
+                .windows(2)
+                .all(|pair| pair[0].files_checked <= pair[1].files_checked),
+            "files_checked must never decrease: {ticks:?}"
+        );
+        assert_eq!(ticks.last().unwrap().files_checked, 50);
     }
 
     #[test]
@@ -1817,7 +2314,12 @@ mod tests {
         assert_eq!(counted, 2);
         let progress = read_progress(&progress_path);
         assert_eq!(progress["stageKey"], "test.cache.sweeping");
-        assert_eq!(progress["context"]["total"], 256);
+        assert!(
+            progress["context"]["count"].as_u64().unwrap() >= 2,
+            "sweep count context was {}",
+            progress["context"]
+        );
+        assert_eq!(progress["totalFiles"], 256);
         let percent = progress["percentComplete"].as_f64().unwrap();
         assert!(
             percent > 30.0 && percent <= 95.0,
@@ -1912,6 +2414,142 @@ mod tests {
     }
 
     #[test]
+    fn mixed_slice_size_object_complete_at_eight_mib_still_counts_and_deletes_one_mib_slice() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let url = "/bundle/mixed";
+        let base = cache_utils::object_key_base("riot", url).unwrap();
+        let eight_mib = 8 * cache_utils::DEFAULT_SLICE_SIZE;
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let slice_sizes = [eight_mib, one_mib];
+
+        // Complete 2-slice object at 8 MiB (16 MiB total) so the 8 MiB forward walk claims all of it.
+        let eight_zero_key = format!("{base}bytes=0-{}", eight_mib - 1);
+        let eight_zero_path = cache_utils::cache_path_for_digest(
+            &root,
+            cache_utils::calculate_md5_digest(&eight_zero_key),
+        );
+        fs::create_dir_all(eight_zero_path.parent().unwrap()).unwrap();
+        fs::write(
+            &eight_zero_path,
+            format!(
+                "KEY: {eight_zero_key}\nHTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{}\r\n\r\nbody",
+                eight_mib - 1,
+                2 * eight_mib
+            ),
+        )
+        .unwrap();
+        let eight_one_key = format!("{base}bytes={eight_mib}-{}", 2 * eight_mib - 1);
+        write_keyed_cache_file(&root, &eight_one_key);
+
+        // A 1 MiB slice at index 20 of the same object sits behind an eviction hole at 1 MiB.
+        let one_twenty_key = slice_key(&base, 20);
+        write_keyed_cache_file(&root, &one_twenty_key);
+        let one_twenty_path = cache_utils::cache_path_for_digest(
+            &root,
+            cache_utils::calculate_md5_digest(&one_twenty_key),
+        );
+
+        let urls = HashMap::from([(url.to_string(), ("riot".to_string(), 0_i64))]);
+        let progress_path = temp.path().join("progress.json");
+        let reporter = ProgressReporter::new(false);
+        let counted = count_cache_files(
+            &root,
+            &urls,
+            &temp.path().join("count.json"),
+            "Mixed Game",
+            cache_utils::CacheKeyScheme::Monolithic,
+            &slice_sizes,
+            SliceReach::SweepKeyHeaders {
+                stage_key: "test.cache.sweeping",
+                one_slice_size: false,
+                saved_sweep: None,
+            },
+            &CollectionProgress {
+                progress_path: &progress_path,
+                reporter: &reporter,
+                stage_key: "test.cache.counting",
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(counted, 3);
+
+        let outcome = remove_cache_files(
+            &root,
+            &urls,
+            &progress_path,
+            &reporter,
+            &TEST_STAGE_KEYS,
+            ProgressCadence::OnPercentAdvance,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &slice_sizes,
+            SliceReach::SweepKeyHeaders {
+                stage_key: "test.cache.sweeping",
+                one_slice_size: false,
+                saved_sweep: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(outcome.deleted_files, 3);
+        assert!(!one_twenty_path.exists());
+    }
+
+    #[test]
+    fn forward_walk_chunk_cached_at_both_one_mib_and_eight_mib_counts_and_deletes_both() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let url = "/depot/1/chunk/both";
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let eight_mib = 8 * one_mib;
+        let slice_sizes = [eight_mib, one_mib];
+
+        let p8 = cache_utils::calculate_cache_path(&root, "steam", url, 0, eight_mib - 1);
+        let p1 = cache_utils::calculate_cache_path(&root, "steam", url, 0, one_mib - 1);
+        write_cache_file(&p8, Some(&format!("steam{url}bytes=0-{}", eight_mib - 1)));
+        write_cache_file(&p1, Some(&format!("steam{url}bytes=0-{}", one_mib - 1)));
+
+        let urls = HashMap::from([(url.to_string(), ("steam".to_string(), 0_i64))]);
+        let progress_path = temp.path().join("progress.json");
+        let reporter = ProgressReporter::new(false);
+        let counted = count_cache_files(
+            &root,
+            &urls,
+            &temp.path().join("count.json"),
+            "Steam Mixed",
+            cache_utils::CacheKeyScheme::Monolithic,
+            &slice_sizes,
+            SliceReach::ForwardWalkIsComplete,
+            &CollectionProgress {
+                progress_path: &progress_path,
+                reporter: &reporter,
+                stage_key: "test.cache.counting",
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(counted, 2);
+
+        let outcome = remove_cache_files(
+            &root,
+            &urls,
+            &progress_path,
+            &reporter,
+            &TEST_STAGE_KEYS,
+            ProgressCadence::OnPercentAdvance,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &slice_sizes,
+            SliceReach::ForwardWalkIsComplete,
+            None,
+        )
+        .unwrap();
+        assert_eq!(outcome.deleted_files, 2);
+        assert!(!p8.exists());
+        assert!(!p1.exists());
+    }
+
+    #[test]
     fn object_key_bases_hashes_the_unsliced_key_each_slice_strips_back_to() {
         let service = "wsus".to_string();
         let url = "/filestreamingservice/files/object".to_string();
@@ -1925,6 +2563,257 @@ mod tests {
         let from_header =
             cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(&slice_key));
         assert!(bases.contains(&from_header));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_key_header_blocks_count_and_removal() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::CommandExt;
+
+        // Root ignores chmod 000 (CAP_DAC_OVERRIDE / CAP_DAC_READ_SEARCH), so re-exec this single
+        // test as nobody (65534:65534) when invoked as UID 0 so File::open genuinely fails with
+        // PermissionDenied rather than running vacuously.
+        if unsafe { libc::geteuid() } == 0 {
+            let exe = std::env::current_exe().unwrap();
+            let output = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "removal_core::tests::unreadable_key_header_blocks_count_and_removal",
+                    "--nocapture",
+                ])
+                .uid(65534)
+                .gid(65534)
+                .output()
+                .expect("failed to re-exec chmod 000 test as uid 65534");
+            assert!(
+                output.status.success(),
+                "non-root child test failed:\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        struct RestorePermissions(PathBuf);
+        impl Drop for RestorePermissions {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o644));
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let base = cache_utils::object_key_base("riot", "/bundle/unreadable").unwrap();
+        write_slice_zero(
+            &root,
+            &slice_key(&base, 0),
+            401 * cache_utils::DEFAULT_SLICE_SIZE,
+        );
+        let stranded_digest = write_keyed_cache_file(&root, &slice_key(&base, 400));
+        let stranded_path = cache_utils::cache_path_for_digest(&root, stranded_digest);
+
+        fs::set_permissions(&stranded_path, fs::Permissions::from_mode(0o000)).unwrap();
+        let _guard = RestorePermissions(stranded_path.clone());
+
+        let open_err = fs::File::open(&stranded_path)
+            .expect_err("chmod 000 file must not be readable in this test environment");
+        assert_eq!(open_err.kind(), std::io::ErrorKind::PermissionDenied);
+
+        let urls = HashMap::from([(
+            "/bundle/unreadable".to_string(),
+            ("riot".to_string(), 0_i64),
+        )]);
+        let output_json = temp.path().join("count.json");
+        let progress_path = temp.path().join("progress.json");
+        let sweep_path = temp.path().join("saved-sweep.json");
+        let reporter = ProgressReporter::new(false);
+
+        let count_result = count_cache_files(
+            &root,
+            &urls,
+            &output_json,
+            "Unreadable Game",
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[cache_utils::DEFAULT_SLICE_SIZE],
+            SliceReach::SweepKeyHeaders {
+                stage_key: "test.cache.sweeping",
+                one_slice_size: true,
+                saved_sweep: None,
+            },
+            &CollectionProgress {
+                progress_path: &progress_path,
+                reporter: &reporter,
+                stage_key: "test.cache.counting",
+            },
+            Some(SweepSave {
+                path: &sweep_path,
+                datasource: "default",
+                log_boundary: 10,
+            }),
+        );
+        assert!(
+            count_result.is_err(),
+            "count_cache_files must fail when an unclaimed cache file has an unreadable KEY header"
+        );
+        assert!(
+            !sweep_path.exists(),
+            "count_cache_files must not write a saved sweep file when KEY headers were unreadable"
+        );
+        assert!(
+            !output_json.exists(),
+            "count_cache_files must not publish a partial count JSON when KEY headers were unreadable"
+        );
+
+        let bases = HashSet::from([cache_utils::calculate_md5_digest(&base)]);
+        let slice_zero_digest = cache_utils::calculate_md5_digest(&slice_key(&base, 0));
+        let claimed = HashSet::from([slice_zero_digest]);
+        let sweep = key_header_residue(&root, &bases, &claimed, None, &|_| {}).unwrap();
+        assert!(sweep.residue.is_empty());
+        assert_eq!(sweep.unreadable_keys, 1);
+
+        let outcome = remove_cache_files(
+            &root,
+            &urls,
+            &progress_path,
+            &reporter,
+            &TEST_STAGE_KEYS,
+            ProgressCadence::OnPercentAdvance,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[cache_utils::DEFAULT_SLICE_SIZE],
+            SliceReach::SweepKeyHeaders {
+                stage_key: "test.cache.sweeping",
+                one_slice_size: true,
+                saved_sweep: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(outcome.unreadable_keys, 1);
+        let verify_err = ensure_cache_deletions_verified(
+            outcome.verification_skips,
+            outcome.undeleted_files,
+            outcome.unreadable_keys,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(verify_err.contains("1 cache file(s) had unreadable KEY headers"));
+        assert!(verify_err.contains("access logs and database records were left intact"));
+
+        let failure_reports = std::cell::Cell::new(0);
+        let step_err = run_url_removal_steps(
+            &root,
+            &urls,
+            &progress_path,
+            &reporter,
+            &TEST_STAGE_KEYS,
+            &RemovalLifecycleKeys {
+                cache_removing: "test.cache.removing",
+                dirs_cleaning: "test.dirs.cleaning",
+                db_deleting: "test.db.deleting",
+            },
+            ProgressCadence::OnPercentAdvance,
+            &[cache_utils::DEFAULT_SLICE_SIZE],
+            SliceReach::SweepKeyHeaders {
+                stage_key: "test.cache.sweeping",
+                one_slice_size: true,
+                saved_sweep: None,
+            },
+            None,
+            &|tail| {
+                assert!(tail.purge_urls.is_empty());
+                failure_reports.set(failure_reports.get() + 1);
+                Ok(())
+            },
+        )
+        .err()
+        .expect("unreadable KEY headers must stop run_url_removal_steps before log/DB removal")
+        .to_string();
+        assert_eq!(failure_reports.get(), 1);
+        assert!(step_err.contains("1 cache file(s) had unreadable KEY headers"));
+    }
+
+    #[tokio::test]
+    async fn late_holder_urls_includes_post_cut_unlinked_entries() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let db_url = std::env::var("LANCACHE_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .expect("set LANCACHE_TEST_DATABASE_URL or DATABASE_URL");
+        let base_options = PgConnectOptions::from_str(&db_url).unwrap();
+        let schema = format!("late_unlinked_{}", uuid::Uuid::new_v4().simple());
+
+        let admin = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(base_options.clone())
+            .await
+            .expect("connect to test database");
+        sqlx::query(&format!(r#"CREATE SCHEMA "{schema}""#))
+            .execute(&admin)
+            .await
+            .unwrap();
+
+        let pool = PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(
+                base_options
+                    .clone()
+                    .options([("search_path", schema.as_str())]),
+            )
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE "LogEntries" (
+                "Id" BIGINT PRIMARY KEY,
+                "Url" TEXT,
+                "DownloadId" BIGINT,
+                "Datasource" TEXT NOT NULL
+            );
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        for (id, url, download_id, datasource) in [
+            (1_i64, "/pre-cut/linked", Some(10_i64), "alpha"),
+            (2_i64, "/pre-cut/unlinked", None, "alpha"),
+            (3_i64, "/post-cut/linked", Some(20_i64), "alpha"),
+            (4_i64, "/post-cut/unlinked", None, "alpha"),
+            (5_i64, "/post-cut/other-ds", None, "beta"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "LogEntries" ("Id", "Url", "DownloadId", "Datasource")
+                   VALUES ($1, $2, $3, $4)"#,
+            )
+            .bind(id)
+            .bind(url)
+            .bind(download_id)
+            .bind(datasource)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let result = late_holder_urls(&pool, "alpha", 2).await;
+
+        pool.close().await;
+        let _ = sqlx::query(&format!(r#"DROP SCHEMA IF EXISTS "{schema}" CASCADE"#))
+            .execute(&admin)
+            .await;
+        admin.close().await;
+
+        let urls = result.unwrap();
+        assert!(urls.contains("/post-cut/linked"));
+        assert!(
+            urls.contains("/post-cut/unlinked"),
+            "post-cut row with DownloadId IS NULL must stay in late_holder_urls; got {urls:?}"
+        );
+        assert!(!urls.contains("/pre-cut/linked"));
+        assert!(!urls.contains("/pre-cut/unlinked"));
+        assert!(!urls.contains("/post-cut/other-ds"));
     }
 
     fn assert_single<T>(mut items: Vec<T>) -> T {

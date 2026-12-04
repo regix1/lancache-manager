@@ -18,20 +18,28 @@ public sealed class KeySchemeLaunchFreshnessContractTests
     }
 
     [Theory]
-    // The Steam/Epic/named game flavors share one per-datasource loop (GameRemovalCore), so the
-    // deferred-factory freshness contract is pinned there once rather than per flavor.
+    // The Steam/Epic/named game flavors share one per-datasource loop (GameRemovalCore), and all
+    // three remover launch lists (game removal, service removal, cache file count) build their
+    // prefix through RemoverArguments(datasource) inside the deferred ProcessStartInfo factory.
     [InlineData("Cache/CacheManagementService.GameRemovalCore.cs")]
     [InlineData("Cache/CacheManagementService.ServiceRemoval.cs")]
+    [InlineData("Cache/CacheManagementService.CacheFileCount.cs")]
     public void RemovalFlavorsResolveKeySchemeInsideDeferredLaunchFactory(string fileName)
     {
         var source = ReadSource(fileName);
         var runnerCall = source.IndexOf("RunRustRemovalProcessAsync", StringComparison.Ordinal);
         var factory = source.IndexOf("() =>", runnerCall, StringComparison.Ordinal);
-        var scheme = source.IndexOf("_capabilityService.GetKeySchemeWireValue(datasource)", factory, StringComparison.Ordinal);
+        var prefix = source.IndexOf("RemoverArguments(datasource)", factory, StringComparison.Ordinal);
 
         Assert.True(runnerCall >= 0, $"{fileName} does not use the shared removal runner");
         Assert.True(factory > runnerCall, $"{fileName} must pass a deferred ProcessStartInfo factory");
-        Assert.True(scheme > factory, $"{fileName} must resolve --key-scheme inside the deferred factory");
+        Assert.True(prefix > factory, $"{fileName} must build RemoverArguments inside the deferred factory");
+
+        var helperSource = ReadSource("Cache/CacheManagementService.CacheFileCount.cs");
+        var helper = helperSource.IndexOf("RemoverArguments(ResolvedDatasource datasource)", StringComparison.Ordinal);
+        var scheme = helperSource.IndexOf("_capabilityService.GetKeySchemeWireValue(datasource)", helper, StringComparison.Ordinal);
+        Assert.True(helper >= 0, "RemoverArguments helper is missing");
+        Assert.True(scheme > helper, "RemoverArguments must resolve --key-scheme when invoked");
     }
 
     [Fact]

@@ -215,6 +215,14 @@ public interface IUnifiedOperationTracker
     void RefreshRun(Guid operationId);
 
     /// <summary>
+    /// Raises a live operation's visibility to <see cref="RunVisibility.Card"/> and publishes its
+    /// row when its visibility changed. Returns <c>true</c> while the operation is still live and
+    /// not canceling or canceled, or <c>false</c> without changing or publishing anything for an
+    /// unknown, already-ended, canceling, or canceled operation.
+    /// </summary>
+    bool ShowCard(Guid operationId);
+
+    /// <summary>
     /// Records the schedule's failure streak on a kept ending and sends its row when either value
     /// changed. Does nothing for a live, closed or not-kept run. The schedule registry is the only
     /// writer and serializes its calls.
@@ -276,6 +284,15 @@ public interface IUnifiedOperationTracker
     /// delegate returns.
     /// </summary>
     IDisposable BeginPromotion(Guid waitingOperationId, OperationType type);
+
+    /// <summary>
+    /// Raised synchronously once per operation by <see cref="CompleteOperation"/> after claiming
+    /// the completion slot (<c>CompletedFlag</c>) and releasing the operation's lock, while the
+    /// operation's status is still non-terminal and it remains listed by
+    /// <see cref="GetActiveOperations"/>. Duplicate completion calls do not re-fire the event.
+    /// Handlers must not throw or block; invocation is wrapped defensively.
+    /// </summary>
+    event Action<OperationInfo>? OperationCompleting;
 
     /// <summary>
     /// Raised exactly once per operation when it reaches a terminal state (fired from

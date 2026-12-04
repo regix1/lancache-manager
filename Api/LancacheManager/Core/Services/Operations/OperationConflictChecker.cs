@@ -1,4 +1,5 @@
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
 
 namespace LancacheManager.Core.Services;
@@ -118,16 +119,18 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
         lock (_heldRunsLock)
         {
             return _heldRuns
-                .SelectMany(run => run.Scopes.Select(scope => new OperationInfo
-                {
-                    Id = run.CurrentOperationId(),
-                    Type = run.Type,
-                    Name = $"{run.Type}: {scope.Key}",
-                    Metadata = new RemovalMetrics { EntityKind = scope.Kind, EntityKey = scope.Key, EntityName = scope.Key }
-                }))
+                .SelectMany(run => run.Scopes.Select(scope => ScopedOperation(run.CurrentOperationId(), run.Type, scope)))
                 .ToList();
         }
     }
+
+    private static OperationInfo ScopedOperation(Guid id, OperationType type, ConflictScope scope) => new()
+    {
+        Id = id,
+        Type = type,
+        Name = $"{type}: {scope.Key}",
+        Metadata = new RemovalMetrics { EntityKind = scope.Kind, EntityKey = scope.Key, EntityName = scope.Key }
+    };
 
     private sealed class HeldRun(
         OperationConflictChecker owner,
@@ -157,6 +160,21 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
         or OperationType.UnmappedFileRemoval
         // A count reads the cache files a stopped removal may still be deleting until its repair finishes.
         or OperationType.CacheFileCount;
+
+    /// <summary>
+    /// True when starting <paramref name="prospectiveType"/> / <paramref name="prospectiveScope"/>
+    /// would block <paramref name="waitingType"/> / <paramref name="waitingScope"/> once active.
+    /// </summary>
+    internal static bool WouldBlock(
+        OperationType waitingType,
+        ConflictScope waitingScope,
+        OperationType prospectiveType,
+        ConflictScope prospectiveScope) =>
+        Evaluate(
+            waitingType,
+            waitingScope,
+            ScopedOperation(Guid.Empty, prospectiveType, prospectiveScope),
+            logPassOnly: false) != null;
 
     /// <summary>
     /// Pure decision function for ONE active op. Returns the 409 body if the new op must be
@@ -294,6 +312,19 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
             return BuildResponse(activeOp, activeScope,
                 stageKey: "errors.conflict.overlappingEntity",
                 englishError: $"Cannot start {newType}: an unmapped file removal is deleting cache files.",
+                context: new Dictionary<string, object?> { ["activeType"] = activeOp.Type.ToString() });
+        }
+
+        // A per-entity count holds the cache lock while walking the cache; parking a game,
+        // service or log removal behind it shows a waiting card naming the count instead of
+        // waiting silently on the lock. The unmapped count is bulk-scoped and holds no lock.
+        if (activeOp.Type == OperationType.CacheFileCount
+            && activeScope.Kind != "bulk"
+            && newType is OperationType.GameRemoval or OperationType.ServiceRemoval or OperationType.LogRemoval)
+        {
+            return BuildResponse(activeOp, activeScope,
+                stageKey: "errors.conflict.overlappingEntity",
+                englishError: $"Cannot start {newType}: a cache file count is reading the cache.",
                 context: new Dictionary<string, object?> { ["activeType"] = activeOp.Type.ToString() });
         }
 
@@ -521,7 +552,11 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
         //   ServiceRemoval  vs CorruptionRemoval
         //   ServiceRemoval  vs EvictionRemoval(scope=service)
         //   CorruptionRemoval vs EvictionRemoval(scope=service)
-        if (newScope.Kind == "service" && activeScope.Kind == "service" && newScope.Matches(activeScope))
+        if (newScope.Kind == "service" && activeScope.Kind == "service" &&
+            string.Equals(
+                BannerSource.CacheServiceFamily(newScope.Key),
+                BannerSource.CacheServiceFamily(activeScope.Key),
+                StringComparison.Ordinal))
         {
             return BuildResponse(activeOp, activeScope,
                 stageKey: "errors.conflict.serviceWideActive",
@@ -586,7 +621,10 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
         {
             // CorruptionRemoval is service-scoped; GameRemoval's service derived from kind.
             if (newScope.Kind == "service" && activeService != null &&
-                string.Equals(newScope.Key, activeService, StringComparison.OrdinalIgnoreCase))
+                string.Equals(
+                    BannerSource.CacheServiceFamily(newScope.Key),
+                    BannerSource.CacheServiceFamily(activeService),
+                    StringComparison.Ordinal))
             {
                 return BuildResponse(activeOp, activeScope,
                     stageKey: "errors.conflict.overlappingEntity",
@@ -602,7 +640,10 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
         if (newType == OperationType.GameRemoval && activeOp.Type == OperationType.CorruptionRemoval)
         {
             if (activeScope.Kind == "service" && newService != null &&
-                string.Equals(activeScope.Key, newService, StringComparison.OrdinalIgnoreCase))
+                string.Equals(
+                    BannerSource.CacheServiceFamily(activeScope.Key),
+                    BannerSource.CacheServiceFamily(newService),
+                    StringComparison.Ordinal))
             {
                 return BuildResponse(activeOp, activeScope,
                     stageKey: "errors.conflict.serviceWideActive",
@@ -625,7 +666,7 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
     /// and <see cref="EvictionRemovalMetadata"/> (EvictionRemoval). Falls back to
     /// <see cref="ConflictScope.Bulk"/> for globals / unknown metadata.
     /// </summary>
-    private static ConflictScope DeriveScope(OperationInfo op)
+    internal static ConflictScope DeriveScope(OperationInfo op)
     {
         switch (op.Metadata)
         {
@@ -667,7 +708,7 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
     /// (<c>"{service}:{gameName}"</c>), so a ServiceRemoval svc="blizzard" covers
     /// a named GameRemoval named:"blizzard:Diablo".
     /// </summary>
-    private static string? ServiceForScope(ConflictScope scope) => scope.Kind switch
+    internal static string? ServiceForScope(ConflictScope scope) => scope.Kind switch
     {
         "steam" => "steam",
         "epic" => "epicgames",
@@ -751,7 +792,7 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
         _ => null
     };
 
-    private static OperationConflictResponse BuildResponse(
+    internal static OperationConflictResponse BuildResponse(
         OperationInfo activeOp,
         ConflictScope activeScope,
         string stageKey,

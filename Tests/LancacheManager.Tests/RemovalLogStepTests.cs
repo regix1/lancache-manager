@@ -92,7 +92,7 @@ public sealed class RemovalLogStepTests
 
         Assert.Equal(OperationStatus.Completed, terminal.Status);
         Assert.Equal(
-            new[] { (false, false), (true, true), (false, false), (true, true) },
+            new[] { (false, false), (false, false), (true, true), (true, true) },
             rust.Launches.Select(launch => (launch.Purge, launch.StepHeld)));
         // Each purge counts read lines against the logs as they are now, so the importer reads that
         // datasource to the end right before it.
@@ -182,12 +182,14 @@ public sealed class RemovalLogStepTests
             Assert.Equal(OperationStatus.Canceled, repair.Outcome);
             var alpha = repair.Sources.Single(source => source.Datasource == "alpha");
             var beta = repair.Sources.Single(source => source.Datasource == "beta");
-            Assert.True(alpha.LogRewriteStarted && alpha.LogPositionsKept);
+            Assert.True(alpha.NativeCompletionAccepted);
+            Assert.False(alpha.LogRewriteStarted);
+            Assert.False(alpha.LogPositionsKept);
             Assert.True(beta.NativeLaunchAuthorized);
             Assert.False(beta.NativeCompletionAccepted);
             Assert.False(beta.LogRewriteStarted);
             Assert.False(beta.LogPositionsKept);
-            Assert.Equal(1, harness.Rust.Launches.Count(launch => launch.Purge));
+            Assert.Equal(0, harness.Rust.Launches.Count(launch => launch.Purge));
             Assert.DoesNotContain(
                 harness.ReadMessages(),
                 message => message.Value is string text && text.Contains("One or more errors", StringComparison.Ordinal));
@@ -201,11 +203,229 @@ public sealed class RemovalLogStepTests
         }
     }
 
+    [Theory]
+    [InlineData(OperationType.GameRemoval)]
+    [InlineData(OperationType.ServiceRemoval)]
+    public async Task CancelDuringFirstDatasourceDeleteSkipsSubsequentDatasourcesAndLogPurgesAsync(OperationType type)
+    {
+        await using var harness = await RemovalRepairHarness.CreateProducerAsync(Root(), type);
+        var rust = harness.Rust;
+        rust.BetaSucceeds = true;
+        rust.ReportUrls.Add("/report/url");
+        var alphaStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var alphaRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rust.OnRemoverRun = async run =>
+        {
+            if (run == 1)
+            {
+                alphaStarted.TrySetResult();
+                await alphaRelease.Task;
+            }
+        };
+        var config = harness.CreateConfig(type, Metrics(type), async (operationId, cancellationToken, report) =>
+        {
+            if (type == OperationType.GameRemoval)
+            {
+                var game = await harness.Manager.RemoveGameFromCacheAsync(
+                    SteamAppId,
+                    cancellationToken,
+                    Progress(report),
+                    operationId);
+                return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
+            }
+
+            var service = await harness.Manager.RemoveServiceFromCacheAsync(
+                "steam",
+                cancellationToken,
+                Progress(report),
+                operationId);
+            return (service.CacheFilesDeleted, checked((long)service.TotalBytesFreed));
+        });
+
+        var operationId = await TrackedRemovalOperationRunner.StartAsync(
+            harness.Tracker,
+            harness.NotificationService,
+            config);
+        try
+        {
+            await alphaStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(OperationCancelResult.Requested, harness.Tracker.CancelOperation(operationId));
+            alphaRelease.TrySetResult();
+            var terminal = await harness.WaitForTerminalAsync(operationId);
+            var repair = await harness.WaitForCompletedRepairAsync(operationId);
+
+            Assert.Equal(OperationStatus.Canceled, terminal.Status);
+            Assert.Equal(OperationStatus.Canceled, repair.Outcome);
+            Assert.Single(rust.Launches);
+            Assert.Equal(0, rust.Launches.Count(launch => launch.Purge));
+            var alpha = repair.Sources.Single(source => source.Datasource == "alpha");
+            var beta = repair.Sources.Single(source => source.Datasource == "beta");
+            Assert.True(alpha.NativeLaunchAuthorized);
+            Assert.False(alpha.NativeCompletionAccepted);
+            Assert.False(alpha.LogRewriteStarted);
+            Assert.False(beta.NativeLaunchAuthorized);
+            Assert.False(beta.NativeCompletionAccepted);
+            Assert.False(beta.LogRewriteStarted);
+        }
+        finally
+        {
+            alphaRelease.TrySetResult();
+            harness.ReleaseRust();
+            await harness.WaitForTerminalAsync(operationId);
+        }
+    }
+
+    [Theory]
+    [InlineData(OperationType.GameRemoval)]
+    [InlineData(OperationType.ServiceRemoval)]
+    public async Task TwoDatasourceRemovalProgressClimbsMonotonicallyAcrossDeleteAndLogStepsAsync(OperationType type)
+    {
+        await using var harness = await RemovalRepairHarness.CreateProducerAsync(Root(), type);
+        var rust = harness.Rust;
+        rust.ReportUrls.Add("/report/url");
+        harness.ReleaseRust();
+        var percentages = new List<double>();
+        var config = harness.CreateConfig(type, Metrics(type), async (operationId, cancellationToken, report) =>
+        {
+            Func<double, string, Dictionary<string, object?>?, int, long, Task> recordProgress =
+                (percent, stage, context, files, bytes) =>
+                {
+                    percentages.Add(percent);
+                    return report(new RemovalProgressUpdate(percent, stage, context, files, bytes));
+                };
+
+            if (type == OperationType.GameRemoval)
+            {
+                var game = await harness.Manager.RemoveGameFromCacheAsync(
+                    SteamAppId,
+                    cancellationToken,
+                    recordProgress,
+                    operationId);
+                return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
+            }
+
+            var service = await harness.Manager.RemoveServiceFromCacheAsync(
+                "steam",
+                cancellationToken,
+                recordProgress,
+                operationId);
+            return (service.CacheFilesDeleted, checked((long)service.TotalBytesFreed));
+        });
+
+        var operationId = await TrackedRemovalOperationRunner.StartAsync(
+            harness.Tracker,
+            harness.NotificationService,
+            config);
+        var terminal = await harness.WaitForTerminalAsync(operationId);
+        await harness.WaitForCompletedRepairAsync(operationId);
+
+        Assert.Equal(OperationStatus.Completed, terminal.Status);
+        Assert.True(percentages.Count >= 3, $"Expected at least 3 progress ticks, got {percentages.Count}.");
+        for (var i = 1; i < percentages.Count; i++)
+        {
+            Assert.True(
+                percentages[i] >= percentages[i - 1],
+                $"Progress dropped backward from {percentages[i - 1]} to {percentages[i]} at index {i} ({string.Join(", ", percentages)}).");
+        }
+        Assert.InRange(percentages[0], 0.0, 50.0);
+        Assert.Contains(percentages, p => p > 50.0 && p < 100.0);
+        Assert.Equal(100.0, percentages[^1]);
+    }
+
+    [Theory]
+    [InlineData(OperationType.GameRemoval)]
+    [InlineData(OperationType.ServiceRemoval)]
+    public async Task PostCutUnlinkedLogEntriesStayOutOfLogPurgeTargetsAsync(OperationType type)
+    {
+        await using var harness = await RemovalRepairHarness.CreateProducerAsync(Root(), type);
+        var rust = harness.Rust;
+        rust.BetaSucceeds = true;
+        rust.PurgeLinesRemoved = 1;
+        rust.ReportUrls.Add("/shared/unlinked/alpha");
+        rust.ReportUrls.Add("/report-only/unlinked/alpha");
+        rust.ReportUrls.Add("/removable/report/alpha");
+        await using (var seed = rust.Contexts.CreateDbContext())
+        {
+            AddRow(seed, "alpha", "steam", SteamAppId, depotId: null, "/shared/unlinked/alpha");
+            AddRow(seed, "alpha", "steam", SteamAppId, depotId: null, "/removable/row/alpha");
+            await seed.SaveChangesAsync();
+        }
+        rust.OnRemoverRun = async run =>
+        {
+            if (run != 1)
+            {
+                return;
+            }
+            var now = DateTime.UtcNow;
+            await using var live = rust.Contexts.CreateDbContext();
+            live.LogEntries.Add(new LogEntryRecord
+            {
+                DownloadId = null,
+                Service = "steam",
+                Datasource = "alpha",
+                ClientIp = "10.0.0.5",
+                Url = "/shared/unlinked/alpha",
+                Timestamp = now,
+                CreatedAt = now
+            });
+            live.LogEntries.Add(new LogEntryRecord
+            {
+                DownloadId = null,
+                Service = "steam",
+                Datasource = "alpha",
+                ClientIp = "10.0.0.5",
+                Url = "/report-only/unlinked/alpha",
+                Timestamp = now,
+                CreatedAt = now
+            });
+            await live.SaveChangesAsync();
+        };
+        var config = harness.CreateConfig(type, Metrics(type), async (operationId, cancellationToken, report) =>
+        {
+            if (type == OperationType.GameRemoval)
+            {
+                var game = await harness.Manager.RemoveGameFromCacheAsync(
+                    SteamAppId,
+                    cancellationToken,
+                    Progress(report),
+                    operationId);
+                return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
+            }
+
+            var service = await harness.Manager.RemoveServiceFromCacheAsync(
+                "steam",
+                cancellationToken,
+                Progress(report),
+                operationId);
+            return (service.CacheFilesDeleted, checked((long)service.TotalBytesFreed));
+        });
+
+        var operationId = await TrackedRemovalOperationRunner.StartAsync(
+            harness.Tracker,
+            harness.NotificationService,
+            config);
+        var terminal = await harness.WaitForTerminalAsync(operationId);
+        await harness.WaitForCompletedRepairAsync(operationId);
+
+        Assert.Equal(OperationStatus.Completed, terminal.Status);
+        var alphaPurge = rust.Launches.First(launch => launch.Purge);
+        var urls = alphaPurge.PurgeInput!.Value
+            .GetProperty("urls")
+            .EnumerateArray()
+            .Select(url => url.GetString())
+            .ToHashSet();
+        Assert.DoesNotContain("/shared/unlinked/alpha", urls);
+        Assert.DoesNotContain("/report-only/unlinked/alpha", urls);
+        Assert.Contains("/removable/report/alpha", urls);
+        Assert.Contains("/removable/row/alpha", urls);
+    }
+
     [Fact]
     public async Task CancelWhileTheLogStepWaitsForTheLockKeepsTheHistoryAsync()
     {
         await using var harness = await RemovalRepairHarness.CreateProducerAsync(Root(), OperationType.GameRemoval);
         var rust = harness.Rust;
+        rust.BetaSucceeds = true;
         await using (var seed = rust.Contexts.CreateDbContext())
         {
             AddRow(seed, "alpha", "steam", SteamAppId, depotId: 2, "/depot/2/alpha");
@@ -217,11 +437,17 @@ public sealed class RemovalLogStepTests
             new CancellationTokenSource());
         LogFileLock? held = null;
         // Another job's step takes the logs while this removal's first cache step runs.
-        rust.OnRemoverRun = async _ => held = await harness.Owner.LockLogFilesAsync(
-            other,
-            OperationType.EvictionRemoval,
-            LogFileLockKind.Rewrite,
-            CancellationToken.None);
+        rust.OnRemoverRun = async run =>
+        {
+            if (run == 1)
+            {
+                held = await harness.Owner.LockLogFilesAsync(
+                    other,
+                    OperationType.EvictionRemoval,
+                    LogFileLockKind.Rewrite,
+                    CancellationToken.None);
+            }
+        };
         var config = harness.CreateConfig(
             OperationType.GameRemoval,
             Metrics(OperationType.GameRemoval),
@@ -250,8 +476,12 @@ public sealed class RemovalLogStepTests
         Assert.True(alpha.NativeCompletionAccepted);
         Assert.False(alpha.LogRewriteStarted);
         Assert.False(alpha.LogPositionsKept);
-        Assert.False(repair.Sources.Single(source => source.Datasource == "beta").NativeLaunchAuthorized);
-        Assert.Equal(new[] { false }, rust.Launches.Select(launch => launch.Purge));
+        var beta = repair.Sources.Single(source => source.Datasource == "beta");
+        Assert.True(beta.NativeLaunchAuthorized);
+        Assert.True(beta.NativeCompletionAccepted);
+        Assert.False(beta.LogRewriteStarted);
+        Assert.False(beta.LogPositionsKept);
+        Assert.Equal(new[] { false, false }, rust.Launches.Select(launch => launch.Purge));
         await using (var check = rust.Contexts.CreateDbContext())
         {
             Assert.Equal(1, await check.Downloads.CountAsync(download => download.SteamAppId == SteamAppId));
@@ -348,6 +578,7 @@ public sealed class RemovalLogStepTests
     {
         await using var harness = await RemovalRepairHarness.CreateProducerAsync(Root(), OperationType.GameRemoval);
         var rust = harness.Rust;
+        rust.BetaSucceeds = true;
         rust.ReportUrls.Add("/report/url");
         var pass = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var passStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -433,7 +664,7 @@ public sealed class RemovalLogStepTests
         Assert.Equal(OperationStatus.Failed, terminal.Status);
         Assert.Equal(2, harness.RustCalls);
         Assert.Equal(
-            new[] { (false, false), (true, true), (false, false), (true, true) },
+            new[] { (false, false), (false, false), (true, true), (true, true) },
             rust.Launches.Select(launch => (launch.Purge, launch.StepHeld)));
         var redo = rust.Launches.Last().PurgeInput!.Value;
         Assert.Equal(new[] { 1L }, redo.GetProperty("depot_ids").EnumerateArray().Select(depot => depot.GetInt64()));
@@ -671,6 +902,7 @@ public sealed class RemovalLogStepTests
     {
         await using var harness = await RemovalRepairHarness.CreateProducerAsync(Root(), OperationType.GameRemoval);
         var rust = harness.Rust;
+        rust.BetaSucceeds = true;
         rust.HeldPurges = 1;
         rust.ReportDepotIds.Add(1);
         var config = harness.CreateConfig(
@@ -1022,16 +1254,18 @@ public sealed class RemovalLogStepTests
             await seed.SaveChangesAsync();
         }
         var runId = Guid.Empty;
-        // A warning restored after a restart holds its context values as JSON elements. Beta's remover
-        // runs after alpha's purge named alpha, so this puts alpha's name back in the restored form.
-        rust.OnRemoverRun = async run =>
+        // A warning restored after a restart holds its context values as JSON elements. Beta's log
+        // step runs after alpha's purge named alpha, so this puts alpha's name back in the restored form.
+        harness.Importer.OnRead = async datasource =>
         {
-            if (run == 2)
+            if (datasource.Name == "beta")
             {
                 await harness.Owner.SetRunWarningAsync(runId, new RunWarning(
                     "common.notifications.warnings.logLinesKept",
                     new Dictionary<string, object?> { ["datasources"] = JsonDocument.Parse("\"alpha\"").RootElement }));
             }
+
+            return true;
         };
         var config = harness.CreateConfig(
             OperationType.GameRemoval,
@@ -1125,7 +1359,8 @@ public sealed class RemovalLogStepTests
         Assert.Equal(expectedDetectionRemovals, detectionRemovals.Count);
     }
 
-    // Beta's cache step fails, so alpha's log step decides how the run ends. The import of alpha
+    // Both cache steps finish first, so alpha's log step runs first and decides how the run ends
+    // (in the "empty" case beta's log step fails and keeps the game listed). The import of alpha
     // never reads every log: its log is behind, or its folder is empty with or without a series
     // read before, or the read itself fails. A reset to the beginning, while the log is there or
     // after it is gone, once or twice, still leaves the emptied folder's series missing. A reset
@@ -1147,7 +1382,7 @@ public sealed class RemovalLogStepTests
         var root = Root();
         await using var harness = await RemovalRepairHarness.CreateProducerAsync(root, OperationType.GameRemoval);
         var rust = harness.Rust;
-        harness.ReleaseRust();
+        rust.BetaSucceeds = true;
         rust.ReportUrls.Add("/report/url");
         await using (var seed = rust.Contexts.CreateDbContext())
         {
@@ -1300,15 +1535,15 @@ public sealed class RemovalLogStepTests
     {
         await using var harness = await RemovalRepairHarness.CreateProducerAsync(Root(), OperationType.ServiceRemoval);
         var rust = harness.Rust;
-        harness.ReleaseRust();
+        rust.BetaSucceeds = true;
         await using (var seed = rust.Contexts.CreateDbContext())
         {
             AddRow(seed, "alpha", "steam", SteamAppId, depotId: 2, "/depot/2/alpha");
             AddRow(seed, "beta", "steam", SteamAppId, depotId: 2, "/depot/2/beta");
             await seed.SaveChangesAsync();
         }
-        // Alpha's import never reads its log to the end and beta's cache step fails, so the run fails
-        // with alpha's refusal.
+        // Both cache steps finish, then both imports fail to read their logs to the end, so the run
+        // fails with alpha's refusal.
         harness.Importer.OnRead = _ => Task.FromResult(false);
 
         var accepted = Assert.IsType<AcceptedResult>(await harness.CreateCacheController()

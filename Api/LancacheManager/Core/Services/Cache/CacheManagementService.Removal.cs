@@ -453,15 +453,14 @@ public partial class CacheManagementService
                 lateUrls = await context.LogEntries
                     .Where(logEntry => logEntry.Id > newestLogEntryIdBefore
                         && logEntry.Datasource.ToLower() == datasourceName
-                        && logEntry.DownloadId != null
-                        && !downloadIds.Contains(logEntry.DownloadId.Value))
+                        && (logEntry.DownloadId == null || !downloadIds.Contains(logEntry.DownloadId.Value)))
                     .Select(logEntry => logEntry.Url)
                     .Distinct()
                     .ToListAsync(cancellationToken);
             }
         }
         var targets = new LogPurgeTargets(
-            reportUrls.Except(lateUrls, StringComparer.Ordinal).Union(rowUrls, StringComparer.Ordinal).ToList(),
+            reportUrls.Union(rowUrls, StringComparer.Ordinal).Except(lateUrls, StringComparer.Ordinal).ToList(),
             depotIds,
             selection.Kind == RemovalKind.Service ? selection.Service : null);
 

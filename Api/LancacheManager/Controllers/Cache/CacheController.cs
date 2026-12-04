@@ -3021,6 +3021,19 @@ public class CacheController : ControllerBase
             return capabilityError;
         }
 
+        var cacheService = _cacheService;
+        if (cacheService is not null
+            && await cacheService.FindBackgroundCountAsync(entityKind, entityKey, requestCt) is { } existingId)
+        {
+            return Accepted(new CacheOperationResponse
+            {
+                Message = $"Started counting cache files for {entityName}",
+                OperationId = existingId,
+                Status = OperationStatus.Running,
+                Background = true
+            });
+        }
+
         Task<Guid?> StartCountAsync()
         {
             var cts = new CancellationTokenSource();
@@ -3035,27 +3048,35 @@ public class CacheController : ControllerBase
                     EntityKey = entityKey,
                     EntityName = entityName,
                     EntityKind = entityKind
-                });
-            _operationTracker.UpdateProgress(countOperationId, 0, startingStageKey);
+                },
+                notice: new RunNotice(NotificationMode.Hidden, RunTrigger.Manual),
+                target: entityName);
+            _operationTracker.UpdateProgress(countOperationId, 0, "signalr.cacheFileCount.running");
+            _cacheService.PublishCount(new CacheManagementService.CacheFileCountState(
+                countOperationId, null, null, null, null, StageKey: startingStageKey));
 
+            // Plain var (not using var) and registered before Task.Run so a background request
+            // arriving right after the start answer or right after finally neither misses the
+            // watch stop nor touches a disposed CTS.
+            var watchStop = new CancellationTokenSource();
+            var watch = _cacheService.CancelUnpolledCountAsync(countOperationId, watchStop);
             var countToken = cts.Token;
             _ = Task.Run(async () =>
             {
-                using var watchStop = new CancellationTokenSource();
-                var watch = _cacheService.CancelUnpolledCountAsync(countOperationId, watchStop.Token);
                 try
                 {
                     var cacheFilesFound = await countAsync(
                         countOperationId,
-                        (percentComplete, stageKey) =>
+                        (percentComplete, _) =>
                         {
-                            _operationTracker.UpdateProgress(countOperationId, percentComplete, stageKey);
+                            _operationTracker.UpdateProgress(countOperationId, percentComplete, "signalr.cacheFileCount.running");
                             return Task.CompletedTask;
                         },
                         countToken);
 
                     _logger.LogInformation(
                         "Cache file count completed for {Entity}: {Files} file(s)", entityName, cacheFilesFound);
+                    _operationTracker.UpdateProgress(countOperationId, 100, "signalr.cacheFileCount.ready");
                     _operationTracker.CompleteOperation(countOperationId, true);
                 }
                 catch (OperationCanceledException)
@@ -3101,8 +3122,14 @@ public class CacheController : ControllerBase
         // The queue checks and starts under one lock, so a count and a waiting job sent at the same
         // moment cannot both start.
         var queueResponse = await _operationQueue.EnqueueAsync(
-            OperationType.CacheFileCount, scope, $"Cache File Count ({entityName})", StartCountAsync, requestCt,
-            OperationRequestKey.Plain);
+            OperationType.CacheFileCount,
+            scope,
+            $"Cache File Count ({entityName})",
+            StartCountAsync,
+            requestCt,
+            OperationRequestKey.Plain,
+            notice: new RunNotice(NotificationMode.Hidden, RunTrigger.Manual),
+            target: entityName);
         if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
@@ -3114,6 +3141,58 @@ public class CacheController : ControllerBase
             OperationId = queueResponse.OperationId,
             Status = OperationStatus.Running
         });
+    }
+
+    /// <summary>
+    /// Moves a running cache-file count to the background so the dialog can close without stopping it.
+    /// </summary>
+    [Authorize(Policy = "AccountHolder")]
+    [HttpPost("count/{operationId:guid}/background")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public IActionResult KeepCacheFileCountInBackground(Guid operationId)
+    {
+        var operation = _cacheService.ResolveCountOperation(operationId, out var isLive);
+        if (isLive
+            && operation is
+            {
+                Canceled: false,
+                Metadata: RemovalMetrics { EntityKind: { Length: > 0 } entityKind } metrics
+            }
+            && operation.Status != OperationStatus.Canceling
+            && _cacheService.TryKeepCountInBackground(operationId, operation.Id, entityKind, metrics.EntityKey))
+        {
+            return NoContent();
+        }
+
+        if (isLive)
+        {
+            operation = _cacheService.ResolveCountOperation(operationId, out isLive);
+        }
+
+        if (!isLive
+            && operation is { Type: OperationType.CacheFileCount, Canceled: false }
+            && operation.Status != OperationStatus.Canceling
+            && (Volatile.Read(ref operation.CompletedFlag) != 0 || operation.CompletedAt != null))
+        {
+            _cacheService.RestoreRecentlyReadCount(operationId, operation.Id);
+        }
+
+        throw new ConflictException("The cache file count is no longer running.")
+        {
+            StageKey = "errors.cache.countNotRunning"
+        };
+    }
+
+    /// <summary>
+    /// Cancels a cache-file count when its dialog closes, unless the count was moved to the background.
+    /// </summary>
+    [Authorize(Policy = "AccountHolder")]
+    [HttpPost("count/{operationId:guid}/stop")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public IActionResult StopCacheFileCount(Guid operationId)
+    {
+        _cacheService.StopCacheFileCount(operationId);
+        return NoContent();
     }
 
     /// <summary>
@@ -3134,56 +3213,47 @@ public class CacheController : ControllerBase
         // A count that waited in the queue is polled by the id the browser holds; the tracker hands
         // that id off to the count that took its place, so the status is read under the running id
         // and answered under the requested one.
-        var countId = _operationTracker.GetOperation(operationId, followHandoff: true)?.Id ?? operationId;
+        var resolved = _cacheService.ResolveCountOperation(operationId, out var isLive);
+        var countId = resolved?.Id ?? operationId;
         _cacheService.RecordCountPoll(countId);
 
         // Looked up by the caller's own count, so another count starting cannot answer for this one.
         var published = _cacheService.GetCacheFileCount(countId);
-
-        // The finished answer wins: the operation may already be terminal, and the count it
-        // produced is what the caller is waiting for.
-        if (published?.CacheFilesFound != null)
+        if (TryGetPublishedCountStatus(operationId, published) is { } finished)
         {
-            return Ok(new CacheFileCountStatusResponse
-            {
-                IsProcessing = false,
-                OperationId = operationId,
-                PercentComplete = 100,
-                CacheFilesFound = published.CacheFilesFound,
-                BytesFound = published.BytesFound,
-                UnmappedServices = published.UnmappedServices
-            });
+            return Ok(finished);
         }
 
-        // A count that ended without a number answers its reason, also after the tracker dropped it.
-        if (published?.EndingKey != null)
+        var operation = _cacheService.ResolveCountOperation(countId, out isLive);
+        if (operation != null && (operation.Id != countId || !isLive))
         {
-            return Ok(new CacheFileCountStatusResponse
+            if (operation.Id != countId && isLive)
             {
-                IsProcessing = false,
-                OperationId = operationId,
-                StageKey = published.EndingKey
-            });
+                _cacheService.RecordCountPoll(operation.Id);
+            }
+
+            published = _cacheService.GetCacheFileCount(operation.Id);
+            if (TryGetPublishedCountStatus(operationId, published) is { } updated)
+            {
+                return Ok(updated);
+            }
         }
 
-        var operation = _operationTracker.GetOperation(countId);
-        if (operation != null
-            && operation.Type == OperationType.CacheFileCount
-            && operation.CompletedAt == null)
+        if (operation is { Type: OperationType.CacheFileCount }
+            && (isLive || (!operation.Status.IsTerminal() && operation.CompletedAt == null)))
         {
             return Ok(new CacheFileCountStatusResponse
             {
                 IsProcessing = true,
                 OperationId = operationId,
                 PercentComplete = operation.PercentComplete,
-                // UpdateProgress stores the current stage key in Message, so it doubles as the
-                // i18n key the confirmation renders. A cancel writes the generic canceling key there,
-                // which is not a progress line, so a stopping count answers no key and the dialog
-                // keeps its last progress line.
+                // The dialog reads its detailed stage key from the published count state while the
+                // tracker row carries the card's fixed key. A stopping count answers no key so the
+                // dialog keeps its last progress line.
                 StageKey = operation.Status == OperationStatus.Canceling
-                    || string.IsNullOrWhiteSpace(operation.Message)
+                    || string.IsNullOrWhiteSpace(published?.StageKey)
                         ? null
-                        : operation.Message,
+                        : published.StageKey,
                 Context = published?.Context
             });
         }
@@ -3213,6 +3283,39 @@ public class CacheController : ControllerBase
         }
 
         return Ok(new CacheFileCountStatusResponse { IsProcessing = false });
+    }
+
+    private static CacheFileCountStatusResponse? TryGetPublishedCountStatus(
+        Guid operationId,
+        CacheManagementService.CacheFileCountState? published)
+    {
+        // The finished answer wins: the operation may already be terminal, and the count it
+        // produced is what the caller is waiting for.
+        if (published?.CacheFilesFound != null)
+        {
+            return new CacheFileCountStatusResponse
+            {
+                IsProcessing = false,
+                OperationId = operationId,
+                PercentComplete = 100,
+                CacheFilesFound = published.CacheFilesFound,
+                BytesFound = published.BytesFound,
+                UnmappedServices = published.UnmappedServices
+            };
+        }
+
+        // A count that ended without a number answers its reason, also after the tracker dropped it.
+        if (published?.EndingKey != null)
+        {
+            return new CacheFileCountStatusResponse
+            {
+                IsProcessing = false,
+                OperationId = operationId,
+                StageKey = published.EndingKey
+            };
+        }
+
+        return null;
     }
 
     /// <summary>

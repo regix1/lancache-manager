@@ -47,7 +47,7 @@ export function translateRecoveryStage(
   fallbackKey: string
 ): string {
   const fallback = i18n.t(fallbackKey);
-  if (!stageKey || !i18n.exists(stageKey)) return fallback;
+  if (!stageKey || !i18n.exists(stageKey, context ?? {})) return fallback;
 
   const translated = i18n.t(stageKey, context ?? {});
   if (!hasUnresolvedInterpolation(i18n.t(stageKey, blankStringValues(context)))) return translated;

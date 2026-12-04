@@ -16,6 +16,9 @@ public class CacheOperationResponse
     /// <summary>The service this corruption removal targeted. Null for an all-services corruption removal.</summary>
     public string? Service { get; set; }
     public OperationStatus Status { get; set; } = OperationStatus.Running;
+
+    /// <summary>True when a count start joined an already-backgrounded count for the same entity.</summary>
+    public bool? Background { get; init; }
 }
 
 /// <summary>Accepted response for a corruption detection operation.</summary>

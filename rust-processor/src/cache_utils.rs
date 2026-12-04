@@ -1048,11 +1048,10 @@ pub fn cache_key_base_of(key: &str) -> &str {
     key
 }
 
-/// The cache files one URL walk found, and the slice size its ranged files use: None when no
-/// first slice was found at any size tried.
+/// The cache files one URL walk found, and the slice sizes whose first slice was found.
 pub struct UrlCacheFiles<T> {
     pub files: Vec<T>,
-    pub slice_size: Option<u64>,
+    pub slice_sizes: Vec<u64>,
 }
 
 /// Enumerate every EXISTING bare-metal cache file for (service, url), with its
@@ -1070,7 +1069,7 @@ pub fn existing_bare_metal_keyed_paths_for_url(
     let Some(base) = bare_metal_object_key_base(service, url) else {
         return Ok(UrlCacheFiles {
             files: Vec::new(),
-            slice_size: None,
+            slice_sizes: Vec::new(),
         });
     };
     let mut files: Vec<KeyedCachePath> = Vec::new();
@@ -1086,11 +1085,11 @@ pub fn existing_bare_metal_keyed_paths_for_url(
     if !bare_metal_service_slices(service) {
         return Ok(UrlCacheFiles {
             files,
-            slice_size: None,
+            slice_sizes: Vec::new(),
         });
     }
 
-    let (slices, slice_size) = walk_ranged_slices(&base, slice_sizes, |key| {
+    let (slices, found_sizes) = walk_ranged_slices(&base, slice_sizes, |key| {
         let path = cache_path_for_digest(cache_dir, calculate_md5_digest(key));
         Ok::<_, io::Error>(cache_file_presence(cache_dir, &path)?.then(|| KeyedCachePath {
             path,
@@ -1098,7 +1097,10 @@ pub fn existing_bare_metal_keyed_paths_for_url(
         }))
     })?;
     files.extend(slices);
-    Ok(UrlCacheFiles { files, slice_size })
+    Ok(UrlCacheFiles {
+        files,
+        slice_sizes: found_sizes,
+    })
 }
 
 /// Index twin of [`existing_bare_metal_keyed_paths_for_url`]: yields the md5-hex
@@ -1174,7 +1176,7 @@ where
     let Some(base) = bare_metal_object_key_base(service, url) else {
         return Ok(UrlCacheFiles {
             files: Vec::new(),
-            slice_size: None,
+            slice_sizes: Vec::new(),
         });
     };
     let mut files: Vec<(u128, String)> = Vec::new();
@@ -1187,45 +1189,48 @@ where
     if !bare_metal_service_slices(service) {
         return Ok(UrlCacheFiles {
             files,
-            slice_size: None,
+            slice_sizes: Vec::new(),
         });
     }
 
-    let (slices, slice_size) = walk_ranged_slices(&base, slice_sizes, |key| {
+    let (slices, found_sizes) = walk_ranged_slices(&base, slice_sizes, |key| {
         let digest = calculate_md5_digest(key);
         Ok(exists(digest)?.then(|| (digest, key.to_string())))
     })?;
     files.extend(slices);
-    Ok(UrlCacheFiles { files, slice_size })
+    Ok(UrlCacheFiles {
+        files,
+        slice_sizes: found_sizes,
+    })
 }
 
-/// Scheme dispatcher for deletion enumeration: every existing on-disk candidate for
+/// Scheme dispatcher for deletion enumeration: every existing on-disk digest for
 /// (service, url) plus, under bare-metal, the literal key each candidate must prove
 /// it holds before a caller may delete it. Monolithic candidates carry None and keep
 /// their shipped delete-without-header-read behavior.
 /// A file it cannot prove present or gone (see `cache_file_presence`) is an error, so the
 /// removal stops before it deletes anything rather than guess the URL's slice size.
 #[allow(dead_code)]
-pub fn existing_keyed_paths_for_url_with_scheme(
+pub fn existing_keyed_digests_for_url_with_scheme(
     scheme: CacheKeyScheme,
     cache_dir: &Path,
     service: &str,
     url: &str,
     slice_sizes: &[u64],
-) -> io::Result<Vec<(PathBuf, Option<String>)>> {
+) -> io::Result<Vec<(u128, Option<String>)>> {
     let presence =
         |digest: u128| cache_file_presence(cache_dir, &cache_path_for_digest(cache_dir, digest));
     Ok(match scheme {
         CacheKeyScheme::Monolithic => existing_cache_digests_for_url(service, url, slice_sizes, presence)?
             .files
             .into_iter()
-            .map(|digest| (cache_path_for_digest(cache_dir, digest), None))
+            .map(|digest| (digest, None))
             .collect(),
         CacheKeyScheme::BareMetal => {
             existing_bare_metal_keyed_digests_for_url(service, url, slice_sizes, presence)?
                 .files
                 .into_iter()
-                .map(|(digest, key)| (cache_path_for_digest(cache_dir, digest), Some(key)))
+                .map(|(digest, key)| (digest, Some(key)))
                 .collect()
         }
     })
@@ -1235,12 +1240,17 @@ pub fn existing_keyed_paths_for_url_with_scheme(
 /// Locates a marker beginning in the first 8 KiB (including one straddling that
 /// boundary), then reads up to 64 KiB of key bytes so a valid long request URI that
 /// crosses the initial read boundary remains verifiable.
-/// Returns None when the file is unreadable, the key is unreasonably long, or there
-/// is no complete KEY line — mutating callers must treat None as "do not touch"
-/// under the bare-metal scheme.
+/// Returns `Ok(None)` when the key is unreasonably long or there is no complete KEY line,
+/// and `Err` when opening or reading the file fails.
+pub fn try_read_cache_file_key(path: &Path) -> io::Result<Option<String>> {
+    let mut file = std::fs::File::open(path)?;
+    read_cache_file_key_from_reader(&mut file)
+}
+
+/// Calls [`try_read_cache_file_key`] and collapses open/read errors to `None`.
+/// Mutating callers must treat `None` as "do not touch" under the bare-metal scheme.
 pub fn read_cache_file_key(path: &Path) -> Option<String> {
-    let mut file = std::fs::File::open(path).ok()?;
-    read_cache_file_key_from_reader(&mut file).ok().flatten()
+    try_read_cache_file_key(path).ok().flatten()
 }
 
 /// `Ok(None)` when the file holds no complete, valid `KEY:` line; a read error is returned.
@@ -1418,6 +1428,16 @@ pub fn cache_slice_sizes(manual: Option<u64>, sampled: &[u64]) -> Vec<u64> {
     sizes
 }
 
+/// True only when the cache sample found at least one slice size and `manual` together with
+/// `sampled` name one distinct size. An empty sample gives no proof, so it returns false.
+pub fn cache_holds_one_slice_size(manual: Option<u64>, sampled: &[u64]) -> bool {
+    let Some(&first) = sampled.first() else {
+        return false;
+    };
+    let expected = manual.unwrap_or(first);
+    sampled.iter().all(|&size| size == expected)
+}
+
 /// The slice-size list for a run over `cache_dir`: the manual size when set, then the sizes the
 /// cache files carry, then 1 MiB. A manual size never replaces the sample, because files written
 /// before the setting changed keep their own size. A sample read error is returned so a run that
@@ -1579,12 +1599,15 @@ where
         files.push(noslice);
     }
 
-    let (slices, slice_size) = walk_ranged_slices(&base, slice_sizes, |key| {
+    let (slices, found_sizes) = walk_ranged_slices(&base, slice_sizes, |key| {
         let digest = calculate_md5_digest(key);
         Ok(exists(digest)?.then_some(digest))
     })?;
     files.extend(slices);
-    Ok(UrlCacheFiles { files, slice_size })
+    Ok(UrlCacheFiles {
+        files,
+        slice_sizes: found_sizes,
+    })
 }
 
 /// Maximum run of CONSECUTIVE absent slices tolerated by the collect-all detection walk before it
@@ -1670,12 +1693,15 @@ pub fn existing_cache_paths_for_url(
     }
 
     let base = format!("{}{}", service, nginx_cache_uri(url));
-    let (slices, slice_size) = walk_ranged_slices(&base, slice_sizes, |key| {
+    let (slices, found_sizes) = walk_ranged_slices(&base, slice_sizes, |key| {
         let path = cache_path_for_digest(cache_dir, calculate_md5_digest(key));
         Ok::<_, io::Error>(cache_file_presence(cache_dir, &path)?.then_some(path))
     })?;
     files.extend(slices);
-    Ok(UrlCacheFiles { files, slice_size })
+    Ok(UrlCacheFiles {
+        files,
+        slice_sizes: found_sizes,
+    })
 }
 
 #[allow(dead_code)]
@@ -1735,11 +1761,32 @@ fn slice_size_candidates(slice_sizes: &[u64]) -> Vec<u64> {
     sizes
 }
 
-/// The slice size of one object: the first of `slice_sizes`, then of the powers of two from 1 MiB
-/// to 64 MiB, whose first slice `first_slice_exists` reports; `slice_sizes`' first entry (1 MiB
-/// when it is empty) when no first slice exists, so an object whose first slice was evicted is
-/// still read at the size the run expects. Returns the size and whether a first slice was found;
-/// a probe error is returned.
+/// Every slice size an object is walked at: probes each candidate in [`slice_size_candidates`]
+/// once and returns every listed entry of `slice_sizes` (whether or not its first slice exists)
+/// plus every unlisted power-of-two size from 1 MiB to 64 MiB whose first slice exists, or
+/// `[(DEFAULT_SLICE_SIZE, false)]` when empty.
+fn resolve_slice_sizes<E, F>(
+    slice_sizes: &[u64],
+    mut first_slice_exists: F,
+) -> Result<Vec<(u64, bool)>, E>
+where
+    F: FnMut(u64) -> Result<bool, E>,
+{
+    let mut resolved: Vec<(u64, bool)> = Vec::new();
+    for size in slice_size_candidates(slice_sizes) {
+        let exists = first_slice_exists(size)?;
+        if exists || slice_sizes.contains(&size) {
+            resolved.push((size, exists));
+        }
+    }
+    if resolved.is_empty() {
+        resolved.push((DEFAULT_SLICE_SIZE, false));
+    }
+    Ok(resolved)
+}
+
+/// First resolved slice size of one object (for callers that pick one size per URL).
+/// Stops on the first hit in [`slice_size_candidates`] so a later discarded size is never probed.
 pub fn resolve_slice_size<E, F>(
     slice_sizes: &[u64],
     mut first_slice_exists: F,
@@ -1747,23 +1794,25 @@ pub fn resolve_slice_size<E, F>(
 where
     F: FnMut(u64) -> Result<bool, E>,
 {
-    let candidates = slice_size_candidates(slice_sizes);
-    for &size in &candidates {
+    for size in slice_size_candidates(slice_sizes) {
         if first_slice_exists(size)? {
             return Ok((size, true));
         }
     }
-    Ok((candidates[0], false))
+    Ok((
+        slice_sizes.first().copied().unwrap_or(DEFAULT_SLICE_SIZE),
+        false,
+    ))
 }
 
-/// Walks the ranged slices of the object whose cache key is `key_base` at the size
-/// [`resolve_slice_size`] finds: slices 1,2,… after the first, until `CONSECUTIVE_MISS_LIMIT`
-/// absences in a row. A `probe` error stops the walk and is returned.
+/// Walks the ranged slices of the object whose cache key is `key_base` at every size
+/// [`resolve_slice_sizes`] returns: slices 1,2,… after the first, until `CONSECUTIVE_MISS_LIMIT`
+/// absences in a row per size. A `probe` error stops the walk and is returned.
 fn walk_ranged_slices<T, E, F>(
     key_base: &str,
     slice_sizes: &[u64],
     mut probe: F,
-) -> Result<(Vec<T>, Option<u64>), E>
+) -> Result<(Vec<T>, Vec<u64>), E>
 where
     F: FnMut(&str) -> Result<Option<T>, E>,
 {
@@ -1771,7 +1820,7 @@ where
 
     let mut key = String::with_capacity(key_base.len() + 48);
     let mut hits: Vec<T> = Vec::new();
-    let (size, found) = resolve_slice_size(slice_sizes, |size| {
+    let sizes = resolve_slice_sizes(slice_sizes, |size| {
         key.clear();
         let _ = write!(key, "{}bytes=0-{}", key_base, size - 1);
         let hit = probe(&key)?;
@@ -1779,28 +1828,33 @@ where
         hits.extend(hit);
         Ok(found)
     })?;
-    let resolved = found.then_some(size);
+    let resolved: Vec<u64> = sizes
+        .iter()
+        .filter_map(|&(size, found)| found.then_some(size))
+        .collect();
 
-    let mut consecutive_misses = usize::from(!found);
-    for chunk in 1..MAX_OBJECT_CHUNKS as u64 {
-        // A slice that starts or ends past u64 cannot exist, so the walk ends there.
-        let Some((start, end)) = chunk
-            .checked_mul(size)
-            .and_then(|start| Some((start, start.checked_add(size - 1)?)))
-        else {
-            break;
-        };
-        key.clear();
-        let _ = write!(key, "{}bytes={}-{}", key_base, start, end);
-        match probe(&key)? {
-            Some(hit) => {
-                hits.push(hit);
-                consecutive_misses = 0;
-            }
-            None => {
-                consecutive_misses += 1;
-                if consecutive_misses >= CONSECUTIVE_MISS_LIMIT {
-                    break;
+    for (size, found) in sizes {
+        let mut consecutive_misses = usize::from(!found);
+        for chunk in 1..MAX_OBJECT_CHUNKS as u64 {
+            // A slice that starts or ends past u64 cannot exist, so the walk ends there.
+            let Some((start, end)) = chunk
+                .checked_mul(size)
+                .and_then(|start| Some((start, start.checked_add(size - 1)?)))
+            else {
+                break;
+            };
+            key.clear();
+            let _ = write!(key, "{}bytes={}-{}", key_base, start, end);
+            match probe(&key)? {
+                Some(hit) => {
+                    hits.push(hit);
+                    consecutive_misses = 0;
+                }
+                None => {
+                    consecutive_misses += 1;
+                    if consecutive_misses >= CONSECUTIVE_MISS_LIMIT {
+                        break;
+                    }
                 }
             }
         }
@@ -2672,7 +2726,7 @@ mod tests {
             Ok::<_, std::convert::Infallible>(present.contains(&digest))
         });
         assert_eq!(hits.files.len(), PRESENT_SLICES);
-        assert_eq!(hits.slice_size, Some(DEFAULT_SLICE_SIZE));
+        assert_eq!(hits.slice_sizes, vec![DEFAULT_SLICE_SIZE]);
     }
 
     fn slice_digests(url: &str, slice_size: u64, count: u64) -> Vec<u128> {
@@ -2687,11 +2741,11 @@ mod tests {
             .collect()
     }
 
-    fn walk_present(present: &HashSet<u128>, url: &str, slice_sizes: &[u64]) -> (usize, Option<u64>) {
+    fn walk_present(present: &HashSet<u128>, url: &str, slice_sizes: &[u64]) -> (usize, Vec<u64>) {
         let Ok(hits) = existing_cache_digests_for_url("steam", url, slice_sizes, |digest| {
             Ok::<_, std::convert::Infallible>(present.contains(&digest))
         });
-        (hits.files.len(), hits.slice_size)
+        (hits.files.len(), hits.slice_sizes)
     }
 
     #[test]
@@ -2704,16 +2758,16 @@ mod tests {
 
         assert_eq!(
             walk_present(&present, "/depot/eight", &[DEFAULT_SLICE_SIZE]),
-            (3, Some(eight_mib))
+            (3, vec![eight_mib])
         );
         assert_eq!(
             walk_present(&present, "/depot/one", &[DEFAULT_SLICE_SIZE]),
-            (2, Some(DEFAULT_SLICE_SIZE))
+            (2, vec![DEFAULT_SLICE_SIZE])
         );
         // A manual 8 MiB size still finds a URL cached at 1 MiB.
         assert_eq!(
             walk_present(&present, "/depot/one", &[eight_mib, DEFAULT_SLICE_SIZE]),
-            (2, Some(DEFAULT_SLICE_SIZE))
+            (2, vec![DEFAULT_SLICE_SIZE])
         );
     }
 
@@ -2724,12 +2778,109 @@ mod tests {
 
         assert_eq!(
             walk_present(&present, "/depot/ten", &[DEFAULT_SLICE_SIZE]),
-            (0, None)
+            (0, vec![])
         );
         assert_eq!(
             walk_present(&present, "/depot/ten", &[ten_mib, DEFAULT_SLICE_SIZE]),
-            (2, Some(ten_mib))
+            (2, vec![ten_mib])
         );
+    }
+
+    #[test]
+    fn missing_slice_zero_still_finds_slice_one_at_second_listed_size() {
+        let eight_mib = 8 * DEFAULT_SLICE_SIZE;
+        let one_mib = DEFAULT_SLICE_SIZE;
+        let url = "/depot/evicted-zero";
+        // Only slice 1 at 1 MiB exists (slice 0 evicted at both sizes).
+        let slice_one_key = format!("steam{url}bytes={one_mib}-{}", 2 * one_mib - 1);
+        let slice_one = calculate_md5_digest(&slice_one_key);
+        let present = HashSet::from([slice_one]);
+
+        let Ok(hits) = existing_cache_digests_for_url(
+            "steam",
+            url,
+            &[eight_mib, one_mib],
+            |digest| Ok::<_, std::convert::Infallible>(present.contains(&digest)),
+        );
+        assert_eq!(hits.files, vec![slice_one]);
+    }
+
+    #[test]
+    fn mixed_size_object_walks_second_listed_size_with_evicted_slice_zero() {
+        let eight_mib = 8 * DEFAULT_SLICE_SIZE;
+        let one_mib = DEFAULT_SLICE_SIZE;
+        let url = "/depot/mixed-evicted-zero";
+        let one_mib_slice_one =
+            calculate_md5_digest(&format!("steam{url}bytes={one_mib}-{}", 2 * one_mib - 1));
+        let mut present: HashSet<u128> = slice_digests(url, eight_mib, 3).into_iter().collect();
+        present.insert(one_mib_slice_one);
+
+        let Ok(hits) = existing_cache_digests_for_url(
+            "steam",
+            url,
+            &[eight_mib, one_mib],
+            |digest| Ok::<_, std::convert::Infallible>(present.contains(&digest)),
+        );
+        assert_eq!(hits.files.len(), 4);
+        assert_eq!(hits.slice_sizes, vec![eight_mib]);
+    }
+
+    #[test]
+    fn mixed_size_object_walks_unlisted_power_of_two_beside_listed_size() {
+        let eight_mib = 8 * DEFAULT_SLICE_SIZE;
+        let four_mib = 4 * DEFAULT_SLICE_SIZE;
+        let one_mib = DEFAULT_SLICE_SIZE;
+        let url = "/depot/mixed-unlisted-four";
+        let present: HashSet<u128> = slice_digests(url, eight_mib, 2)
+            .into_iter()
+            .chain(slice_digests(url, four_mib, 2))
+            .collect();
+
+        assert_eq!(
+            walk_present(&present, url, &[eight_mib, one_mib]),
+            (4, vec![eight_mib, four_mib])
+        );
+    }
+
+    #[test]
+    fn resolve_slice_size_probes_a_repeated_size_once() {
+        let eight_mib = 8 * DEFAULT_SLICE_SIZE;
+        let mut probed = Vec::new();
+        let Ok(resolved) = resolve_slice_size(&[eight_mib, eight_mib], |size| {
+            probed.push(size);
+            Ok::<_, std::convert::Infallible>(size == eight_mib)
+        });
+        assert_eq!(resolved, (eight_mib, true));
+        assert_eq!(probed, vec![eight_mib]);
+    }
+
+    #[test]
+    fn resolve_slice_size_stops_at_first_hit_without_probing_later_sizes() {
+        let eight_mib = 8 * DEFAULT_SLICE_SIZE;
+        let one_mib = DEFAULT_SLICE_SIZE;
+        let mut probed = Vec::new();
+        let resolved = resolve_slice_size(&[eight_mib, one_mib], |size| {
+            probed.push(size);
+            if size == eight_mib {
+                Ok(true)
+            } else {
+                Err(())
+            }
+        });
+        assert_eq!(resolved, Ok((eight_mib, true)));
+        assert_eq!(probed, vec![eight_mib]);
+    }
+
+    #[test]
+    fn cache_holds_one_slice_size_requires_a_non_empty_single_size_sample() {
+        let one_mib = DEFAULT_SLICE_SIZE;
+        let eight_mib = 8 * DEFAULT_SLICE_SIZE;
+        assert!(!cache_holds_one_slice_size(None, &[]));
+        assert!(!cache_holds_one_slice_size(Some(eight_mib), &[]));
+        assert!(cache_holds_one_slice_size(None, &[eight_mib]));
+        assert!(cache_holds_one_slice_size(Some(eight_mib), &[eight_mib]));
+        assert!(!cache_holds_one_slice_size(Some(one_mib), &[eight_mib]));
+        assert!(!cache_holds_one_slice_size(None, &[eight_mib, one_mib]));
     }
 
     #[test]
@@ -3227,5 +3378,24 @@ mod bare_metal_key_tests {
                 .as_deref(),
             Some(expected.as_str())
         );
+    }
+
+    #[test]
+    fn try_read_cache_file_key_distinguishes_key_absent_and_missing_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let valid = tmp.path().join("valid");
+        std::fs::write(&valid, b"\0\nKEY: wsus/files/object\nbody").unwrap();
+        assert_eq!(
+            try_read_cache_file_key(&valid).unwrap().as_deref(),
+            Some("wsus/files/object")
+        );
+
+        let no_key = tmp.path().join("no-key");
+        std::fs::write(&no_key, b"header without a key line\n").unwrap();
+        assert_eq!(try_read_cache_file_key(&no_key).unwrap(), None);
+
+        let missing = tmp.path().join("missing");
+        let err = try_read_cache_file_key(&missing).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
     }
 }

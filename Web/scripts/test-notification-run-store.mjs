@@ -442,6 +442,8 @@ test('a blocker is named by its operation type and target', () => {
     blockerLine({ blockedByName: 'Status Check', blockedByOperationType: 'statusCheck' }),
     '淘汰扫描 is waiting for 状态检查'
   );
+  // A cache file count draws a card only once it is kept in the background, and a run waiting
+  // behind it is named by its title either way.
   assert.equal(
     blockerLine({ blockedByName: 'Cache File Count', blockedByOperationType: 'cacheFileCount' }),
     '淘汰扫描 is waiting for 缓存文件计数'

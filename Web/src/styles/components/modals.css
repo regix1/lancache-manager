@@ -482,6 +482,10 @@
     min-width: 0;
   }
 
+  .confirmation-modal__secondary {
+    order: 1;
+  }
+
   .confirmation-modal__status {
     flex-basis: 100%;
   }

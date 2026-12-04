@@ -4,6 +4,7 @@ import {
   bindLifted,
   compileToUrl,
   liftHookCallback,
+  loadApi,
   MemoryStorage,
   moduleUrl
 } from './transpile-module.mjs';
@@ -84,35 +85,6 @@ const loadHost = async (storeUrl, nonce) => {
     }
   );
   return await import(hostUrl);
-};
-
-const loadApi = async (nonce) => {
-  const i18nUrl = moduleUrl(`// ${nonce}\nexport default { t: (key) => key };`);
-  const antiforgeryUrl = moduleUrl(`// ${nonce}\nexport const antiforgeryHeaders = () => ({});`);
-  const constantsUrl = moduleUrl(
-    `// ${nonce}\nexport const API_BASE = '/api'; export const APP_EVENTS = {};`
-  );
-  const errorUrl = moduleUrl(`// ${nonce}\nexport const isAbortError = () => false;`);
-  const timezoneUrl = moduleUrl(`// ${nonce}\nexport const getEffectiveTimezone = () => 'UTC';`);
-  const interactionUrl = moduleUrl(
-    `// ${nonce}\nexport const hasRecentUserInteraction = () => false;`
-  );
-  const apiErrorUrl = await compileToUrl('../src/services/apiError.ts', {
-    '@/i18n': i18nUrl,
-    '@utils/constants': constantsUrl
-  });
-  const reasonUrl = await compileToUrl('../src/types.ts');
-  const apiUrl = await compileToUrl('../src/services/api.service.ts', {
-    '@/i18n': i18nUrl,
-    '../types': reasonUrl,
-    '../utils/antiforgery': antiforgeryUrl,
-    '../utils/constants': constantsUrl,
-    '../utils/error': errorUrl,
-    '../utils/timezone': timezoneUrl,
-    '../utils/userInteractionTracker': interactionUrl,
-    './apiError': apiErrorUrl
-  });
-  return (await import(apiUrl)).default;
 };
 
 test('a pending reuse hides manual prompting, then rejection permits a manual retry', async (context) => {

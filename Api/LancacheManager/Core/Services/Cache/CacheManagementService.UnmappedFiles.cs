@@ -23,22 +23,58 @@ public partial class CacheManagementService
     {
         RequireUnambiguousKeyScheme();
 
-        PublishCount(new CacheFileCountState(operationId, null, null, null, null));
-
-        var pass = await _gameCacheDetectionService.RunUnmappedFilesPassAsync(
-            operationId,
-            null,
-            null,
-            async (percentComplete, stageKey, context) =>
+        var walk = new ActiveCountWalk(service: null, sweepKey: null);
+        _activeCountWalks[operationId] = walk;
+        try
+        {
+            for (var attempt = 0; attempt <= MaxStaleCountRetries; attempt++)
             {
-                PublishCount(new CacheFileCountState(operationId, context, null, null, null));
-                await onProgress(percentComplete, stageKey);
-            },
-            cancellationToken);
+                lock (_unreadCounts)
+                {
+                    walk.Reset();
+                }
 
-        PublishCount(new CacheFileCountState(
-            operationId, null, pass.EligibleFiles, pass.EligibleBytes, pass.EligibleByService));
-        return pass.EligibleFiles;
+                var logBoundary = await ReadNewestLogEntryIdAsync(cancellationToken);
+
+                var pass = await _gameCacheDetectionService.RunUnmappedFilesPassAsync(
+                    operationId,
+                    null,
+                    null,
+                    async (percentComplete, stageKey, context) =>
+                    {
+                        PublishCount(new CacheFileCountState(operationId, context, null, null, null, StageKey: stageKey));
+                        await onProgress(percentComplete, stageKey);
+                    },
+                    cancellationToken);
+
+                if (TryPublishWalkResult(
+                    walk,
+                    new CacheFileCountState(
+                        operationId,
+                        null,
+                        pass.EligibleFiles,
+                        pass.EligibleBytes,
+                        pass.EligibleByService,
+                        LogBoundary: logBoundary)))
+                {
+                    return pass.EligibleFiles;
+                }
+
+                if (attempt < MaxStaleCountRetries)
+                {
+                    _logger.LogInformation(
+                        "[UnmappedCount] Cache changed during count attempt {Attempt}; recounting",
+                        attempt + 1);
+                }
+            }
+
+            throw new InvalidOperationException(
+                $"Unmapped cache file count remained stale after {MaxStaleCountRetries} recount(s).");
+        }
+        finally
+        {
+            _activeCountWalks.TryRemove(new KeyValuePair<Guid, ActiveCountWalk>(operationId, walk));
+        }
     }
 
     /// <summary>

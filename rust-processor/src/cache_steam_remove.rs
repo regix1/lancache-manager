@@ -465,6 +465,7 @@ async fn main() -> Result<()> {
             &slice_sizes,
             removal_core::SliceReach::ForwardWalkIsComplete,
             &collection_progress,
+            None,
         )?;
         removal_core::write_progress(&progress_path, &reporter, "completed", "signalr.gameRemove.counting.complete", json!({ "files": cache_files_found, "gameName": game_name }), 100.0, cache_files_found, cache_files_found)?;
         return Ok(());
@@ -504,6 +505,7 @@ async fn main() -> Result<()> {
         cache_permission_errors,
         verification_skips,
         undeleted_files,
+        unreadable_keys,
     ) = {
         let count = url_data.len();
         removal_core::write_progress(&progress_path, &reporter, "removing_cache", "signalr.gameRemove.cache.removing", json!({ "count": count }), 10.0, 0, 0)?;
@@ -553,10 +555,15 @@ async fn main() -> Result<()> {
             outcome.permission_errors,
             outcome.verification_skips,
             outcome.undeleted_files,
+            outcome.unreadable_keys,
         )
     };
 
-    if let Err(error) = removal_core::ensure_cache_deletions_verified(verification_skips, undeleted_files) {
+    if let Err(error) = removal_core::ensure_cache_deletions_verified(
+        verification_skips,
+        undeleted_files,
+        unreadable_keys,
+    ) {
         let report = RemovalReport {
             steam_app_id,
             game_name: game_name.to_string(),

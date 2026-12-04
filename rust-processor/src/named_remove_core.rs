@@ -93,6 +93,10 @@ struct Args {
     /// Operation that owns the durable cache-root receipt.
     #[arg(long = "operation-id")]
     operation_id: Option<String>,
+
+    /// Path to save or load a KEY-header sweep result between count and removal.
+    #[arg(long = "sweep-file")]
+    sweep_file: Option<PathBuf>,
 }
 
 /// Named services reuse the Steam removal stage keys (`signalr.gameRemove.*`)
@@ -260,7 +264,10 @@ pub async fn run(service: &str) -> Result<()> {
             anyhow::bail!("The {} remover cannot remove a game of service '{}'", pinned, service);
         }
         // A sample read error stops the removal here, before it touches anything.
-        let slice_sizes = cache_utils::slice_sizes_for_run(&cache_dir, manual_slice_size)?;
+        let slice_sample = cache_utils::sample_slice_sizes(&cache_dir)?;
+        let slice_sizes = cache_utils::cache_slice_sizes(manual_slice_size, &slice_sample.sizes);
+        let one_slice_size =
+            cache_utils::cache_holds_one_slice_size(manual_slice_size, &slice_sample.sizes);
 
         // Per-game Riot removal works the same on bare-metal as on monolithic: the game -> URL
         // mapping is materialized in the database at ingest (the CDN host names the game, the
@@ -332,6 +339,11 @@ pub async fn run(service: &str) -> Result<()> {
                 reporter: &reporter,
                 stage_key: "signalr.gameRemove.counting.progress",
             };
+            let save_sweep = args.sweep_file.as_deref().map(|path| removal_core::SweepSave {
+                path,
+                datasource: &args.datasource,
+                log_boundary: keep_set_boundary,
+            });
             let cache_files_found = removal_core::count_cache_files(
                 &cache_dir,
                 &url_data,
@@ -341,8 +353,11 @@ pub async fn run(service: &str) -> Result<()> {
                 &slice_sizes,
                 removal_core::SliceReach::SweepKeyHeaders {
                     stage_key: NAMED_SWEEP_STAGE_KEY,
+                    one_slice_size,
+                    saved_sweep: None,
                 },
                 &collection_progress,
+                save_sweep,
             )?;
             removal_core::write_progress(
                 &progress_path,
@@ -393,6 +408,41 @@ pub async fn run(service: &str) -> Result<()> {
         let write_failure_report = |tail: &removal_core::RemovalTail| -> Result<()> {
             RemovalReport::from_tail(game_name, tail).write(&output_json)
         };
+        let saved_sweep = if let Some(sweep_path) = args.sweep_file.as_deref() {
+            let bases = removal_core::object_key_bases(
+                url_data.iter().map(|(url, (service, _))| (service, url)),
+            );
+            match removal_core::load_saved_sweep(
+                sweep_path,
+                &args.datasource,
+                &cache_dir,
+                cache_utils::active_key_scheme(),
+                &slice_sizes,
+                &bases,
+            ) {
+                Some(saved) => {
+                    let late_bases = removal_core::object_bases_logged_since(
+                        &pool,
+                        &args.datasource,
+                        saved.log_boundary,
+                    )
+                    .await?;
+                    if bases.iter().any(|base| late_bases.contains(base)) {
+                        eprintln!(
+                            "Ignoring saved sweep {}: newer log rows exist for this removal's objects after id {}",
+                            sweep_path.display(),
+                            saved.log_boundary
+                        );
+                        None
+                    } else {
+                        Some(saved)
+                    }
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
         cache_repair::prepare_receipt(&cache_dir, args.operation_id.as_deref())?;
         let Some(tail) = removal_core::run_url_removal_steps(
             &cache_dir,
@@ -407,6 +457,8 @@ pub async fn run(service: &str) -> Result<()> {
             // can sit behind an eviction hole the forward walk cannot cross.
             removal_core::SliceReach::SweepKeyHeaders {
                 stage_key: NAMED_SWEEP_STAGE_KEY,
+                one_slice_size,
+                saved_sweep: saved_sweep.as_ref(),
             },
             Some(&removal_core::late_holder_reader(
                 &pool,

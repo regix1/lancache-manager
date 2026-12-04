@@ -6,7 +6,7 @@ import { quietConsole } from './component-hooks.mjs';
 import { passThrough, withStubs } from './component-tree.mjs';
 import { slot } from './failure-attempt.mjs';
 import { LoadingSpinner } from './markup-shape.mjs';
-import { attributesOf, shippedProps } from './source-contracts.mjs';
+import { dialogAttributes, shippedProps } from './source-contracts.mjs';
 import { bindLifted, liftHookCallback, make, parseSource } from './transpile-module.mjs';
 
 /**
@@ -28,15 +28,6 @@ const UNMAPPED_DIALOG = 'src/components/modals/cache/UnmappedRemovalModal.tsx';
 const noop = () => undefined;
 const countEffect = liftHookCallback(DETECTOR, 'useEffect', 'Could not start the cache file count');
 const detector = parseSource(DETECTOR);
-
-/** The attributes of the detector's one `tag` element whose `target` text holds `target`, when given. */
-const dialogAttributes = (tag, target) => {
-  const found = attributesOf(detector, tag).filter(
-    (attributes) => target === undefined || attributes.target.includes(target)
-  );
-  assert.equal(found.length, 1, `expected one ${tag} element, target text ${target}`);
-  return found[0];
-};
 
 const Button = make('src/components/ui/Button.tsx', 'Button', {
   React,
@@ -91,21 +82,21 @@ const dialogs = [
   {
     name: 'game',
     open: { gameToRemove: game, serviceToRemove: null, unmappedRemovalOpen: false },
-    attributes: dialogAttributes('CacheRemovalModal', 'gameToRemove'),
+    attributes: dialogAttributes(detector, 'CacheRemovalModal', 'gameToRemove'),
     Dialog: CacheRemovalModal,
     startName: 'startGameCacheFileCount'
   },
   {
     name: 'service',
     open: { gameToRemove: null, serviceToRemove: service, unmappedRemovalOpen: false },
-    attributes: dialogAttributes('CacheRemovalModal', 'serviceToRemove'),
+    attributes: dialogAttributes(detector, 'CacheRemovalModal', 'serviceToRemove'),
     Dialog: CacheRemovalModal,
     startName: 'startServiceCacheFileCount'
   },
   {
     name: 'unmapped',
     open: { gameToRemove: null, serviceToRemove: null, unmappedRemovalOpen: true },
-    attributes: dialogAttributes('UnmappedRemovalModal'),
+    attributes: dialogAttributes(detector, 'UnmappedRemovalModal'),
     Dialog: UnmappedRemovalModal,
     startName: 'startUnmappedCacheFileCount'
   }
@@ -145,6 +136,9 @@ for (const { name, open, attributes, Dialog, startName } of dialogs) {
             countStatusMessage: 'the count failed',
             removalConfirming: false,
             removalError: null,
+            backgroundableCountId: null,
+            countBackgroundBusy: false,
+            keepCountInBackground: noop,
             unmappedRemoving: false,
             unmappedRemovalError: null
           })
@@ -163,7 +157,7 @@ for (const { name, open, attributes, Dialog, startName } of dialogs) {
           return start.promise;
         },
         getCacheFileCountStatus: () => new Promise(noop),
-        cancelOperation: () => Promise.resolve()
+        stopCacheFileCount: () => Promise.resolve()
       },
       classifyGameFromCacheInfo: () => ({ kind: 'steamGame', steamAppId: 400 }),
       t: (key) => key,
@@ -176,6 +170,9 @@ for (const { name, open, attributes, Dialog, startName } of dialogs) {
       setCacheFileBytes: state.bytes.set,
       setCountedUnmappedServices: noop,
       setUnmappedRemovalError: noop,
+      setBackgroundableCountId: noop,
+      backgroundedCountRef: { current: null },
+      pollCountRef: { current: null },
       COUNT_POLL_INTERVAL_MS: 5,
       COUNT_CANCEL_RETRY_MS: 60
     })();

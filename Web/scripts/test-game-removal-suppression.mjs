@@ -222,7 +222,7 @@ test('all maintenance runs map to their card type and registry cancel contract',
     assert.equal(entry?.cancelKind, cancelKind, wireType);
   }
 
-  assert.equal(OPERATION_WIRE_TYPE_TO_NOTIFICATION_TYPE.cacheFileCount, undefined);
+  assert.equal(OPERATION_WIRE_TYPE_TO_NOTIFICATION_TYPE.cacheFileCount, 'cache_file_count');
 });
 
 const CASES = [

@@ -305,7 +305,8 @@ const CANCEL_TOOLTIP = {
   bulkRemoval: 'common.notifications.cancelBulkRemoval',
   prefillLogin: 'common.notifications.cancelPrefillLogin',
   downloadHistoryUpgrade: 'common.notifications.cancelDownloadHistoryUpgrade',
-  unmappedFileRemoval: 'common.notifications.cancelUnmappedFileRemoval'
+  unmappedFileRemoval: 'common.notifications.cancelUnmappedFileRemoval',
+  cacheFileCount: 'common.notifications.cancelCacheFileCount'
 } as const;
 
 export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
@@ -1658,6 +1659,15 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
     type: 'unmapped_file_removal',
     cancelKind: 'serverOp',
     cancelTooltipKey: CANCEL_TOOLTIP.unmappedFileRemoval,
+    recovery: { kind: 'none' }
+  },
+
+  // A backgrounded cache-file count draws its card from the server run row alone. This entry
+  // wires the cancel button to the operation endpoint; it needs no SignalR events or recovery.
+  {
+    type: 'cache_file_count',
+    cancelKind: 'serverOp',
+    cancelTooltipKey: CANCEL_TOOLTIP.cacheFileCount,
     recovery: { kind: 'none' }
   }
 ];

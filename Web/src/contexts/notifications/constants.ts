@@ -6,8 +6,8 @@ import type { NotificationType } from './types';
 
 /**
  * Backend OperationType wire string (camelCase) -> notification type of the run card a run row
- * draws. A wire type absent here draws no card (statusCheck, cacheFileCount and
- * performanceOptimization); the server lists those same types as the ones without a card.
+ * draws. A wire type absent here draws no card (statusCheck and performanceOptimization); the
+ * server lists those same types as the ones without a card.
  */
 export const OPERATION_WIRE_TYPE_TO_NOTIFICATION_TYPE: Record<string, NotificationType> = {
   cacheClearing: 'cache_clearing',
@@ -36,7 +36,8 @@ export const OPERATION_WIRE_TYPE_TO_NOTIFICATION_TYPE: Record<string, Notificati
   dashboardCacheWarmer: 'dashboard_cache_warmer',
   prefillLogin: 'prefill_login',
   downloadHistoryUpgrade: 'download_history_upgrade',
-  unmappedFileRemoval: 'unmapped_file_removal'
+  unmappedFileRemoval: 'unmapped_file_removal',
+  cacheFileCount: 'cache_file_count'
 };
 
 /** Removal/clearing operation types that share the backend _cacheLock. */
