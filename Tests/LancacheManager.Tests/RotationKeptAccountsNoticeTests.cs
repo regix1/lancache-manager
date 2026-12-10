@@ -1,13 +1,8 @@
 using System.Text.Json;
-using LancacheManager.Controllers;
 using LancacheManager.Models;
-using LancacheManager.Security;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
@@ -33,27 +28,7 @@ public sealed class RotationKeptAccountsNoticeTests
         var owner = SignInModeScene.Account(installation.Logins.Owner.AccountId!.Value, "owner", SessionType.Admin, mainAdmin: true);
         await installation.SeedAsync(owner, SignInModeScene.Account(memberId, "member", SessionType.User, mainAdmin: false));
         var (_, ownerSession) = await installation.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner);
-        var request = new DefaultHttpContext { RequestServices = installation.App };
-        request.Items["Session"] = ownerSession;
-        var rotation = new ApiKeysController(
-            installation.Database.Factory,
-            installation.ApiKey,
-            steamKit2Service: null!,
-            xboxCatalogMappingService: null!,
-            epicMappingService: null!,
-            installation.Logins.Storage,
-            installation.Logins.Xbox,
-            installation.Logins.Epic,
-            installation.State,
-            installation.Sessions,
-            installation.App.GetRequiredService<IdentityAuditService>(),
-            installation.App.GetRequiredService<IConfiguration>(),
-            new AuthenticationHelper(installation.ApiKey, NullLogger<AuthenticationHelper>.Instance),
-            NullLogger<ApiKeysController>.Instance,
-            installation.Access)
-        {
-            ControllerContext = new ControllerContext { HttpContext = request }
-        };
+        var rotation = installation.Rotation(ownerSession);
 
         // The member's saved Steam login cannot be deleted, as when its file is owned by another user,
         // so the rotation cannot delete the member's account.

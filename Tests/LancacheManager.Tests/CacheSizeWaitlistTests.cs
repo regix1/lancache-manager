@@ -22,7 +22,7 @@ public sealed class CacheSizeWaitlistTests
         var waitingResponse = new OperationStartResponse
         {
             OperationId = Guid.NewGuid(),
-            Status = OperationStartStatus.Waiting
+            Status = OperationStartStatus.Queued
         };
         var queue = new RecordingOperationWaitlist(waitingResponse);
 
@@ -70,7 +70,7 @@ public sealed class CacheSizeWaitlistTests
         var root = CreateDatasourceRoot();
         try
         {
-            var waiting = new OperationStartResponse { OperationId = Guid.NewGuid(), Status = OperationStartStatus.Waiting };
+            var waiting = new OperationStartResponse { OperationId = Guid.NewGuid(), Status = OperationStartStatus.Queued };
             var queue = new RecordingOperationWaitlist(waiting);
 
             var result = await ClearAsync(CreateController(queue, NotificationMode.All, CreateDatasourceService(root)), datasourceName);
@@ -123,7 +123,7 @@ public sealed class CacheSizeWaitlistTests
         var root = CreateDatasourceRoot();
         try
         {
-            var waiting = new OperationStartResponse { OperationId = Guid.NewGuid(), Status = OperationStartStatus.Waiting };
+            var waiting = new OperationStartResponse { OperationId = Guid.NewGuid(), Status = OperationStartStatus.Queued };
             var queue = new RecordingOperationWaitlist(waiting);
 
             var result = await CreateController(queue, NotificationMode.All, CreateDatasourceService(root))
@@ -231,7 +231,7 @@ public sealed class CacheSizeWaitlistTests
         return new DatasourceService(configuration, pathResolver, NullLogger<DatasourceService>.Instance);
     }
 
-    private static CacheController CreateController(IOperationWaitlist queue, NotificationMode mode, DatasourceService datasourceService)
+    internal static CacheController CreateController(IOperationWaitlist queue, NotificationMode mode, DatasourceService datasourceService)
     {
         // The button reads only the schedule's effective mode, so the service needs no loop behind it.
         var cacheSizeScan = (CacheSizeScanScheduledService)RuntimeHelpers.GetUninitializedObject(typeof(CacheSizeScanScheduledService));

@@ -565,7 +565,7 @@ public sealed class AccountHolderRouteAccessTests
         return result.Principal!;
     }
 
-    private static async Task<HttpClient> CreateUserClientAsync(EndpointAuthorizationHost host)
+    internal static async Task<HttpClient> CreateUserClientAsync(EndpointAuthorizationHost host)
     {
         var client = host.Application.CreateClient();
 
@@ -597,7 +597,7 @@ public sealed class AccountHolderRouteAccessTests
         }
     }
 
-    private static async Task<Guid> SessionIdAsync(HttpClient client)
+    internal static async Task<Guid> SessionIdAsync(HttpClient client)
     {
         var status = await client.GetFromJsonAsync<JsonElement>("/api/auth/status");
         return status.GetProperty("sessionId").GetGuid();

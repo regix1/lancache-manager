@@ -85,10 +85,14 @@ test('the stage-key gate passes in a web-only copy, as the Docker web stage buil
   const root = mkdtempSync(join(tmpdir(), 'stage-key-web-copy-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'app', 'scripts'), { recursive: true });
-  copyFileSync(
-    join(WEB, 'scripts', 'validate-stage-keys.mjs'),
-    join(root, 'app', 'scripts', 'validate-stage-keys.mjs')
-  );
+  // The gate and the shared scripts it imports, directly or through source-contracts.mjs.
+  for (const script of [
+    'validate-stage-keys.mjs',
+    'source-contracts.mjs',
+    'transpile-module.mjs'
+  ]) {
+    copyFileSync(join(WEB, 'scripts', script), join(root, 'app', 'scripts', script));
+  }
   copyFileSync(join(WEB, 'package.json'), join(root, 'app', 'package.json'));
   symlinkSync(join(WEB, 'src'), join(root, 'app', 'src'), 'junction');
   symlinkSync(join(WEB, 'node_modules'), join(root, 'app', 'node_modules'), 'junction');

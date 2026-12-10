@@ -28,6 +28,7 @@ import { useSelectionSet } from '@hooks/useSelectionSet';
 import { getErrorMessage } from '@utils/error';
 import { formatCount } from '@utils/formatters';
 import { datasourceFailureValues, translateRecoveryStage } from '@utils/stageKeyMessage';
+import { STATUS_SURFACE_CLASSES, VARIANT_BY_STATUS } from '@utils/statusVariant';
 
 interface LogProcessingStepProps {
   onComplete: () => void;
@@ -234,12 +235,11 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
     const checkActiveProcessing = async () => {
       try {
         const status = await ApiService.getProcessingStatus();
-        if (status.isProcessing) {
+        // A status with no pass id is a log position reset holding the processor, not a pass this step can follow.
+        if (status.isProcessing && status.operationId) {
           completionHandledRef.current = false;
           sessionStartedRef.current = true;
-          if (status.operationId) {
-            setActiveOperationId(status.operationId);
-          }
+          setActiveOperationId(status.operationId);
           setLastEventAt(Date.now());
           setProcessing(true);
           setProgress({
@@ -285,6 +285,8 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
       // A tick belongs to the pass that was current when it fired. A pass whose completion was shown, or that a new pass
       // replaced while this tick's reads were out, is left alone.
       const pass = activeOperationIdRef.current;
+      // A Process click's start can wait on another job's log step; until it answers there is no pass to read.
+      if (pass === null && actionLoading !== null) return;
       const stale = () => activeOperationIdRef.current !== pass || completionHandledRef.current;
 
       try {
@@ -294,8 +296,9 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
         const otherPass =
           pass !== null && Boolean(status.operationId) && status.operationId !== pass;
         if (!status.isProcessing || otherPass) {
-          // Once no pass runs the processing status only says idle, so the pass's own run says how it ended; the
-          // server keeps a dropped run's ending readable for 5 minutes, past this watchdog's longest wait.
+          // Once no pass runs the processing status only says idle, so the pass's own run says how it ended.
+          // The server keeps a reaped run's ending readable for 5 minutes; after a longer sleep or disconnect
+          // status comes back null and the step reports an unknown outcome instead of dropping silently to idle.
           const run = pass ? await ApiService.getTrackedOperation(pass) : null;
           if (stale()) return;
           if (run?.nextOperationId) {
@@ -309,7 +312,7 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
           if (
             run?.status === 'running' ||
             run?.status === 'canceling' ||
-            run?.status === 'waiting'
+            run?.status === 'queued'
           ) {
             // The pass is still saving its outcome; its run is read again at the next tick.
             endingPendingRef.current = true;
@@ -341,6 +344,11 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
               tone: 'info',
               message: t('initialization.logProcessing.failedToProcessDatasource')
             });
+          } else {
+            setNotice({
+              tone: 'info',
+              message: t('initialization.logProcessing.outcomeUnknown')
+            });
           }
         } else {
           setLastEventAt(Date.now());
@@ -360,7 +368,7 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
     }, 5000);
 
     return () => clearInterval(watchdog);
-  }, [processing, lastEventAt, t]);
+  }, [processing, lastEventAt, actionLoading, t]);
 
   // When a run finishes having imported nothing, the log format may not be recognized.
   // Surface a hint only if the datasource diagnostics confirm unrecognized/misplaced lines.
@@ -515,26 +523,33 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
 
   const hasMultiple = datasources.length > 1;
   const progressPercent = progress?.progress || 0;
+  const headerSurface =
+    STATUS_SURFACE_CLASSES[
+      complete
+        ? VARIANT_BY_STATUS.completed
+        : processing
+          ? VARIANT_BY_STATUS.running
+          : VARIANT_BY_STATUS.queued
+    ];
+  const noticeSurface = notice
+    ? STATUS_SURFACE_CLASSES[
+        notice.tone === 'error' ? VARIANT_BY_STATUS.failed : VARIANT_BY_STATUS.running
+      ]
+    : null;
 
   return (
     <div className="space-y-5">
       {/* Header */}
       <div className="flex flex-col items-center text-center">
         <div
-          className={`w-16 h-16 rounded-full flex items-center justify-center mb-4 ${
-            complete
-              ? 'bg-themed-success'
-              : processing
-                ? 'bg-themed-primary-subtle'
-                : 'bg-themed-info'
-          }`}
+          className={`w-16 h-16 rounded-full flex items-center justify-center mb-4 ${headerSurface.bg}`}
         >
           {complete ? (
-            <CheckCircle className="w-8 h-8 icon-success" />
+            <CheckCircle className={`w-8 h-8 ${headerSurface.icon}`} />
           ) : processing ? (
-            <LoadingSpinner inline size="xl" className="icon-primary" />
+            <LoadingSpinner inline size="xl" className={headerSurface.icon} />
           ) : (
-            <FileText className="w-8 h-8 icon-info" />
+            <FileText className={`w-8 h-8 ${headerSurface.icon}`} />
           )}
         </div>
         <h3 className="text-xl font-semibold text-themed-primary mb-1">
@@ -661,47 +676,69 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
                           </Badge>
                         )}
                       </div>
-                      <div className="flex items-center gap-3">
-                        <div className="flex items-center gap-2">
-                          <Tooltip
-                            content={
-                              ds.cacheWritable
-                                ? t('initialization.logProcessing.cacheWritable')
-                                : t('initialization.logProcessing.cacheReadOnly')
-                            }
-                            position="top"
-                          >
-                            <span className="flex items-center gap-1 text-xs">
-                              {ds.cacheWritable ? (
-                                <CheckCircle className="w-3.5 h-3.5 text-themed-success" />
-                              ) : (
-                                <XCircle className="w-3.5 h-3.5 icon-warning" />
-                              )}
-                            </span>
-                          </Tooltip>
-                          <Tooltip
-                            content={
-                              ds.logsWritable
-                                ? t('initialization.logProcessing.logsWritable')
-                                : t('initialization.logProcessing.logsReadOnly')
-                            }
-                            position="top"
-                          >
-                            <span className="flex items-center gap-1 text-xs">
-                              {ds.logsWritable ? (
-                                <CheckCircle className="w-3.5 h-3.5 text-themed-success" />
-                              ) : (
-                                <XCircle className="w-3.5 h-3.5 icon-warning" />
-                              )}
-                            </span>
-                          </Tooltip>
-                        </div>
-                        {isExpanded ? (
-                          <ChevronUp className="w-4 h-4 text-themed-muted" />
-                        ) : (
-                          <ChevronDown className="w-4 h-4 text-themed-muted" />
-                        )}
-                      </div>
+                      {isExpanded ? (
+                        <ChevronUp className="w-4 h-4 text-themed-muted" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-themed-muted" />
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-x-3 gap-y-1 mt-1 text-xs">
+                      <Tooltip
+                        content={
+                          ds.cacheWritable
+                            ? t('initialization.logProcessing.cacheWritable')
+                            : ds.cacheDiskFull
+                              ? t('errors.cache.diskFull')
+                              : t('initialization.logProcessing.cacheReadOnly')
+                        }
+                        position="top"
+                      >
+                        <span className="flex items-start gap-1">
+                          {ds.cacheWritable ? (
+                            <CheckCircle className="w-3.5 h-3.5 text-themed-success flex-shrink-0" />
+                          ) : (
+                            <XCircle className="w-3.5 h-3.5 icon-warning flex-shrink-0" />
+                          )}
+                          <span className="text-themed-muted">
+                            {t('initialization.logProcessing.cache')}
+                          </span>
+                          <span className="text-themed-secondary">
+                            {ds.cacheWritable
+                              ? t('initialization.permissionsCheck.writable')
+                              : ds.cacheDiskFull
+                                ? t('errors.cache.diskFull')
+                                : t('initialization.permissionsCheck.readOnly')}
+                          </span>
+                        </span>
+                      </Tooltip>
+                      <Tooltip
+                        content={
+                          ds.logsWritable
+                            ? t('initialization.logProcessing.logsWritable')
+                            : ds.logsDiskFull
+                              ? t('errors.cache.diskFull')
+                              : t('initialization.logProcessing.logsReadOnly')
+                        }
+                        position="top"
+                      >
+                        <span className="flex items-start gap-1">
+                          {ds.logsWritable ? (
+                            <CheckCircle className="w-3.5 h-3.5 text-themed-success flex-shrink-0" />
+                          ) : (
+                            <XCircle className="w-3.5 h-3.5 icon-warning flex-shrink-0" />
+                          )}
+                          <span className="text-themed-muted">
+                            {t('initialization.logProcessing.logs')}
+                          </span>
+                          <span className="text-themed-secondary">
+                            {ds.logsWritable
+                              ? t('initialization.permissionsCheck.writable')
+                              : ds.logsDiskFull
+                                ? t('errors.cache.diskFull')
+                                : t('initialization.permissionsCheck.readOnly')}
+                          </span>
+                        </span>
+                      </Tooltip>
                     </div>
                   </div>
 
@@ -771,19 +808,9 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
       )}
 
       {/* Outcome banner - carries failures and deliberate cancellations */}
-      {notice && (
-        <div
-          className={`p-3 rounded-lg ${
-            notice.tone === 'error' ? 'bg-themed-error' : 'bg-themed-info'
-          }`}
-        >
-          <p
-            className={`text-sm ${
-              notice.tone === 'error' ? 'text-themed-error' : 'text-themed-info'
-            }`}
-          >
-            {notice.message}
-          </p>
+      {notice && noticeSurface && (
+        <div className={`p-3 rounded-lg ${noticeSurface.bg}`}>
+          <p className={`text-sm ${noticeSurface.text}`}>{notice.message}</p>
         </div>
       )}
 

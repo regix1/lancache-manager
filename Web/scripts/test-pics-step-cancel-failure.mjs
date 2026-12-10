@@ -72,7 +72,7 @@ test('canceling the depot step keeps the step open with an alert on failure, use
     active.unmount();
   }
 
-  const ended = mountCancelStep({ ...running, isProcessing: false, status: 'error' });
+  const ended = mountCancelStep({ ...running, isProcessing: false, status: 'failed' });
   try {
     await ended.cancelButton(ended.shown()).props.onClick();
     await turns(2);

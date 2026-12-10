@@ -210,7 +210,7 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
               </HelpPopover>
             </p>
             {hostnamesReasonKey ? (
-              <Alert color="yellow" className="max-w-md">
+              <Alert color="warning" className="max-w-md">
                 {t(hostnamesReasonKey)}
               </Alert>
             ) : null}

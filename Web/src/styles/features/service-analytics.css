@@ -24,6 +24,25 @@
 @media (min-width: 1024px) {
   .dashboard-analytics-row {
     flex-direction: row;
+    min-height: var(--dashboard-analytics-held-height, auto);
+    max-height: var(--dashboard-analytics-held-height, none);
+  }
+
+  .dashboard-analytics-pane {
+    min-height: var(--dashboard-analytics-held-height, auto);
+    max-height: var(--dashboard-analytics-held-height, none);
+  }
+
+  .dashboard-analytics-pane > div {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .dashboard-analytics-row .service-chart-panel,
+  .dashboard-analytics-row .recent-downloads-panel {
+    max-height: var(--dashboard-analytics-held-height, none);
+    overflow: hidden;
   }
 
   .dashboard-analytics-pane-chart-expanded {
@@ -58,37 +77,72 @@
     /* Fits five full rows in Recent Downloads alongside header, footer, and Show all link. */
     --dashboard-analytics-panel-max-height: 40.75rem;
     --service-analytics-body-max-height: 28.75rem;
-    max-height: var(--dashboard-analytics-panel-max-height);
+    min-height: min(
+      var(--dashboard-analytics-held-height, 0px),
+      var(--dashboard-analytics-panel-max-height)
+    );
+    max-height: min(
+      var(--dashboard-analytics-held-height, var(--dashboard-analytics-panel-max-height)),
+      var(--dashboard-analytics-panel-max-height)
+    );
   }
 
-  .dashboard-analytics-row .recent-downloads-panel {
-    max-height: var(--dashboard-analytics-panel-max-height);
+  .dashboard-analytics-pane {
+    min-height: min(
+      var(--dashboard-analytics-held-height, 0px),
+      var(--dashboard-analytics-panel-max-height)
+    );
+    max-height: min(
+      var(--dashboard-analytics-held-height, var(--dashboard-analytics-panel-max-height)),
+      var(--dashboard-analytics-panel-max-height)
+    );
+  }
+
+  .dashboard-analytics-row .recent-downloads-panel,
+  .dashboard-analytics-row .service-chart-panel {
+    max-height: min(
+      var(--dashboard-analytics-held-height, var(--dashboard-analytics-panel-max-height)),
+      var(--dashboard-analytics-panel-max-height)
+    );
     overflow: hidden;
   }
 }
 
-/* The downloads list flexes to fill the shared row height; the 380px
-   CustomScrollbar cap only applies on stacked (mobile) layouts. Both the
-   scrollbar root and its viewport carry an inline max-height, so each needs
-   the !important release. */
+/* On desktop the downloads list follows its rows' height instead of stretching past them,
+   shrinking to scroll when capped or held, while an empty or loading card fills the row.
+   CustomScrollbar writes an inline max-height on its root and viewport, so both release it here. */
 @media (min-width: 1024px) {
   .dashboard-analytics-row .recent-downloads-panel .rdl-scroll {
-    flex: 1;
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
     min-height: 0;
   }
 
   .dashboard-analytics-row .recent-downloads-panel .rdl-scroll,
   .dashboard-analytics-row .recent-downloads-panel .rdl-scroll > div:first-child {
     max-height: none !important;
+  }
+
+  .dashboard-analytics-row .recent-downloads-panel .rdl-scroll > div:first-child {
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+
+  .dashboard-analytics-row .recent-downloads-panel.recent-downloads-panel--placeholder .rdl-scroll {
+    flex: 1;
     height: 100%;
   }
 
-  /* Empty state fills the flexed scroll area so its icon + text center in the
-     darker well instead of pinning to the top. min-height (not height) keeps a
-     real, longer list free to grow past the viewport and scroll. */
-  .dashboard-analytics-row .recent-downloads-panel .rdl-list {
-    display: flex;
-    flex-direction: column;
+  .dashboard-analytics-row
+    .recent-downloads-panel.recent-downloads-panel--placeholder
+    .rdl-scroll
+    > div:first-child {
+    flex: 1 1 auto;
+    height: 100%;
+  }
+
+  .dashboard-analytics-row .recent-downloads-panel.recent-downloads-panel--placeholder .rdl-list {
     min-height: 100%;
   }
 }
@@ -100,11 +154,10 @@
   height: 100%;
 }
 
-@media (min-width: 1180px) {
-  .service-chart-panel {
-    max-height: var(--dashboard-analytics-panel-max-height);
-    overflow: hidden;
-  }
+.service-chart-panel > .dash-range-footer,
+.dashboard-analytics-row .recent-downloads-panel > .dash-readout--footer,
+.dashboard-analytics-row .recent-downloads-panel > .dash-range-footer {
+  flex-shrink: 0;
 }
 
 /* Two rows on every view: the title with its help, then the view picker with the settings menu at
@@ -118,7 +171,7 @@
     'tabs actions';
   align-items: center;
   gap: 0.75rem var(--control-gap-compact);
-  margin-bottom: 1rem;
+  margin-bottom: 1.5rem;
   flex-shrink: 0;
 }
 
@@ -170,10 +223,10 @@
   overflow-x: auto;
 }
 
-/* Which view picker is on screen. The dropdown is the phone control; every wider screen gets the
-   strip of labeled tabs, so the views read as a row of choices rather than one hidden behind a
-   menu. This used to key off the panel's own width, which meant a two-column dashboard served the
-   dropdown on a full-size monitor. */
+/* Which view picker is on screen. The dropdown shows on phones (<=639.98px) and in the narrow
+   two-column tablet range (1024px to 1179.98px), where the five-tab strip does not fit beside the
+   settings menu; every other width (640px to 1023.98px and >=1180px) gets the strip of labeled
+   tabs so the views read as a row of choices rather than one hidden behind a menu. */
 /* Held at the width of the longest view label ("Cache Misses", 125px) rather than sized to
    whichever label is showing, so the picker never changes width with the view and the label never
    truncates. */
@@ -183,13 +236,26 @@
   flex-shrink: 0;
 }
 
-@media (max-width: 639.98px) {
+/* Below 640px (phones) and from 1024px to 1179.98px (the two-column range up to this file's
+   1180px wide-layout step, where the 437px five-tab strip does not fit the 385px control slot at
+   1024px beside the settings menu), show the view dropdown instead of crowding or clipping the
+   strip. */
+@media (max-width: 639.98px), (min-width: 1024px) and (max-width: 1179.98px) {
   .service-analytics-controls > .segmented-control-container {
     display: none;
   }
 
   .service-analytics-view-select {
     display: block;
+  }
+}
+
+/* In the two-column tablet range the dropdown fills enough of the wider control slot that the
+   header band above the Compare well leaves no large empty corner beside it, while still staying
+   one fixed width across every view. */
+@media (min-width: 1024px) and (max-width: 1179.98px) {
+  .service-analytics-view-select {
+    width: 11rem;
   }
 }
 
@@ -209,36 +275,23 @@
   }
 }
 
-/* The five view labels at the taller control height need about 437px, which a half-width
-   dashboard column does not have below roughly 1180px of viewport. Trimming the segment padding
-   keeps the strip on one line at that height. */
-@container (max-width: 560px) {
-  .service-analytics-controls .segmented-control-button {
-    padding-left: 0.5rem;
-    padding-right: 0.5rem;
-  }
-}
-
-/* A 1024px viewport (tablet landscape) leaves this panel about 433px, short of the trimmed strip. */
-@container (max-width: 460px) {
-  .service-analytics-controls .segmented-control-button {
-    padding-left: 0.375rem;
-    padding-right: 0.375rem;
-  }
-}
-
-/* Starts at its set height on every view (flex-basis auto reads `height`), so switching views does
-   not change the card's height; it still grows into a taller shared row and shrinks under the
-   capped one, the same on every view. */
+/* Sizes to its content up to the cap and shrinks to scroll when the desktop row is held or capped,
+   without stretching past short content, while an empty body keeps its full height. */
 .service-analytics-body {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   display: flex;
   flex-direction: column;
   margin-bottom: 1rem;
   min-height: 0;
-  height: var(--service-analytics-body-max-height);
+  height: auto;
   max-height: var(--service-analytics-body-max-height);
   overflow: hidden;
+}
+
+.service-analytics-body.service-analytics-body--placeholder {
+  flex: 1 1 auto;
+  height: var(--service-analytics-body-max-height);
+  max-height: none;
 }
 
 /* With no range chip after it (the stats section failed), the card ends on its own padding. */
@@ -246,9 +299,9 @@
   margin-bottom: 0;
 }
 
-/* A donut view fills the body with the donut and its list. */
+/* A donut view holds the donut and its list at content height, shrinking inside a held row. */
 .service-analytics-view {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   display: flex;
   flex-direction: column;
   gap: 1rem;
@@ -257,22 +310,24 @@
 }
 
 .service-analytics-chart-row {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   display: flex;
   gap: 1.5rem;
-  align-items: stretch;
+  align-items: flex-start;
   min-height: 0;
   min-width: 0;
 }
 
 .service-analytics-body[data-show-list='false'] .service-analytics-chart-row {
   flex-direction: column;
+  align-items: stretch;
 }
 
 /* The donut stays on the card, as large as its column allows, at the middle of the body's height
    beside the data panel. */
 .analytics-chart-container {
   flex: 1 1 0;
+  align-self: stretch;
   display: flex;
   justify-content: center;
   align-items: center;
@@ -282,25 +337,26 @@
   overflow: hidden;
 }
 
-/* With the list hidden the donut has the whole body, and its height is the shorter side. */
+/* With the list hidden the donut takes its square box up to the body cap. */
 .service-analytics-body[data-show-list='false'] .analytics-chart-container {
-  flex: 1 1 0;
+  flex: 0 1 auto;
 }
 
 .service-analytics-body[data-show-list='false'] .chart-wrapper {
-  width: auto;
-  height: 100%;
+  width: min(100%, 22rem);
+  height: auto;
 }
 
 /* The data panel: the shared well, headed with the view's name, holding the list (or Compare's
-   bars). It runs the body's full height beside the donut, a little wider than the donut's column
-   so the names, the size and the percent share one line. */
+   bars). Sizes to its rows up to the body height, scrolling inside when longer. */
 .analytics-list-container {
   flex: 1.2 1 0;
+  align-self: flex-start;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  max-height: 100%;
 }
 
 /* Side-by-side desktop cards grow the donut column so the taller row leaves no large empty band
@@ -313,7 +369,7 @@
     }
 
     .analytics-chart-container {
-      flex: 2.2 1 0;
+      flex: 2.5 1 0;
     }
 
     .analytics-list-container {
@@ -329,7 +385,7 @@
     }
 
     .analytics-chart-container {
-      flex: 1.4 1 0;
+      flex: 1.6 1 0;
     }
 
     .analytics-list-container {
@@ -360,40 +416,38 @@
   margin: -0.75rem -0.75rem 0.75rem;
 }
 
-/* Compare fills the body box like the donut views, so switching views keeps the card's height: one
-   panel holding the key, the bars, the axis and the misses note. */
+/* Compare sizes to its bars up to the body cap, shrinking and scrolling when longer or held. */
 .analytics-compare {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
   width: 100%;
   min-width: 0;
-  height: 100%;
   min-height: 0;
 }
 
+.analytics-compare > .analytics-list-container {
+  flex: 0 1 auto;
+  align-self: stretch;
+}
+
 .analytics-compare-plot {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
   min-height: 0;
 }
 
-/* The rows share the list's height up to a cap, so a few services spread over the card and a long
-   list scrolls. */
+/* Rows stack at their natural height without stretching empty space below the last bar. */
 .analytics-compare-list {
   display: flex;
   flex-direction: column;
-  min-height: 100%;
 }
 
-/* A row's smallest height is its name line and its bar, about 38px, so every service of a full
-   desktop card fits without the list scrolling; a few services still spread over the card. */
 .analytics-compare-row {
-  flex: 1 0 auto;
-  max-height: 5.5rem;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -494,28 +548,28 @@
   margin-top: 0.3rem;
 }
 
-/* The list fills the panel under its header and scrolls when it runs longer. */
+/* The list sizes to its rows under the header and shrinks to scroll when longer than the body. */
 .data-side {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  height: 100%;
   align-self: stretch;
   overflow: hidden;
 }
 
 .legend-scroll {
-  flex: 1;
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
   min-height: 0;
-  height: 100%;
   max-height: 100%;
 }
 
-/* The scroll viewport takes the list column's full height, so a long list scrolls inside it. */
+/* The scroll viewport follows its rows and shrinks to scroll inside a capped or held body. */
 .legend-scroll > div:first-child {
-  height: 100%;
+  flex: 0 1 auto;
   min-height: 0;
 }
 
@@ -526,14 +580,15 @@
 }
 
 /* A row: the name with its size and percent on one line, its share bar under it. The panel's
-   12px side padding keeps the figures clear of the scrollbar. A row opens nothing, so it has no
-   hover. */
+   12px side padding keeps the figures clear of the scrollbar. Every row carries the same 12px
+   inset on all four sides, so each bar sits as far from the divider under it as the last bar
+   sits from the well's border. A row opens nothing, so it has no hover. */
 .legend-item {
   --legend-color: var(--theme-text-secondary);
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
-  padding: 0.55rem 0.75rem;
+  padding: var(--list-row-inset);
 }
 
 .legend-row {
@@ -609,13 +664,12 @@
 
 /* On desktop side-by-side layouts the name spans line one and its bytes and percent sit below it,
    so neither competes for width in the narrower list beside the larger donut. Scoped under
-   .legend-row so Compare's .analytics-compare-label stays single-line, and compact enough that
-   all seven service rows fit without scrolling. */
+   .legend-row so Compare's .analytics-compare-label stays single-line. Rows keep their 12px
+   inset here too, so a long list scrolls inside the capped body. */
 @media (min-width: 1180px) {
   @container (min-width: 480.02px) {
     .legend-item {
       gap: 0.125rem;
-      padding: 0.3125rem 0.75rem;
     }
 
     .legend-row {
@@ -642,14 +696,15 @@
 
 @container (max-width: 480px) {
   /* A panel too narrow for the donut and its list side by side (phones, and the half-width
-     columns of a 1024-1179px window) stacks the donut over its list, in a taller body that keeps
-     one height on every view, so switching views does not change the card's height. */
+     columns of a 1024-1179px window) stacks the donut over its list at natural height up to the
+     stacked cap (released on phones below). */
   .service-analytics-body {
     --service-analytics-body-max-height: 42rem;
   }
 
   .service-analytics-chart-row {
     flex-direction: column;
+    align-items: stretch;
     gap: 0.75rem;
   }
 
@@ -662,7 +717,8 @@
   }
 
   .analytics-list-container {
-    flex: 1 1 0;
+    flex: 0 1 auto;
+    align-self: stretch;
   }
 
   /* With the list hidden the stacked donut is a square from the panel's width, at the body's
@@ -945,6 +1001,20 @@
   color: var(--theme-primary);
 }
 
+/* On desktop side-by-side layouts the loading body holds the body cap, and a full body with its 1rem
+   bottom margin fills that same room, so a list long enough to scroll draws the card at the height
+   it held while loading and neither Service Analytics nor the Recent Downloads card beside it
+   grows when the batch arrives. */
+@media (min-width: 1180px) {
+  .service-analytics-body {
+    max-height: calc(var(--service-analytics-body-max-height) - 1rem);
+  }
+
+  .service-analytics-loading {
+    min-height: var(--service-analytics-body-max-height);
+  }
+}
+
 /* ===== Mobile + Tablet (≤1023px) - phone overrides only, desktop unchanged ===== */
 @media (max-width: 1023.98px) {
   .service-chart-panel {
@@ -952,10 +1022,13 @@
     overflow: visible;
   }
 
-  .legend-scroll > div:first-child {
-    touch-action: pan-y;
-    overscroll-behavior: contain;
-    -webkit-overflow-scrolling: touch;
+  .service-analytics-body {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .data-side {
+    overflow: visible;
   }
 
   /* The custom scrollbar track sits over the right edge of the content. On touch devices

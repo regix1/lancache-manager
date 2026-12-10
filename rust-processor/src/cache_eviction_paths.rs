@@ -223,21 +223,24 @@ impl FilesOnDisk {
     }
 }
 
-/// Identity of one unique cache probe: datasource resolution + normalized service + URL.
-/// Probe results are memoized per `memo_key` for the current flush, since many downloads share
-/// the same (service, url, datasource) tuple and the on-disk index is immutable scan-wide.
+/// Identity of one unique cache probe: datasource resolution + normalized service + URL + sorted
+/// logged byte ranges. Probe results are memoized per `memo_key` for the current flush, since many
+/// downloads share the same (service, url, datasource, logged_ranges) tuple and the on-disk index
+/// is immutable scan-wide.
 ///
-/// For resolved datasources, `memo_key` is the md5 digest of the `(root, scheme, service, url)`
-/// composite. Unresolved datasource names use an explicit sentinel plus the raw datasource value;
-/// they never probe or support absence decisions. Including the scheme
-/// prevents datasources that share a root but use different key recipes from reusing one another's
-/// probe result. The strings on this struct live only for the current batch.
+/// For resolved datasources, `memo_key` is the md5 digest of the `(root, scheme, slice_sizes,
+/// service, url, sorted logged_ranges)` composite. Unresolved datasource names use an explicit
+/// sentinel plus the raw datasource value; they never probe or support absence decisions.
+/// Including the scheme prevents datasources that share a root but use different key recipes from
+/// reusing one another's probe result, and including the sorted logged ranges prevents downloads
+/// of the same URL with different byte ranges from sharing one probe answer. The strings on this
+/// struct live only for the current batch.
 ///
 /// `bytes_served` (the URL's `MAX(LogEntries.BytesServed)`) sizes the probe chunk count via
 /// `cache_utils::probe_chunks_for_bytes`, but is DELIBERATELY EXCLUDED from the memo identity.
 /// The byte size is a deterministic function of (service, url) within a scan, so two keys with
 /// the same tuple probe the same candidate set; keeping it out of the identity guarantees the
-/// memo still dedups each unique (root, scheme, service, url) within a flush
+/// memo still dedups each unique (root, scheme, service, url, logged_ranges) within a flush
 /// regardless of per-row size noise.
 pub(super) struct ProbeKey {
     pub(super) memo_key: u128,
@@ -245,6 +248,7 @@ pub(super) struct ProbeKey {
     service: String,
     url: String,
     bytes_served: i64,
+    logged_ranges: Vec<String>,
 }
 
 enum ProbeRecipe {
@@ -259,7 +263,7 @@ enum ProbeRecipe {
 }
 
 /// Separator for the memo-key composite. `\u{1}` cannot appear in a datasource path, scheme,
-/// service name, or logged URL, so the four parts stay unambiguous.
+/// service name, logged URL, or HTTP range header, so each part stays unambiguous.
 const MEMO_KEY_SEP: char = '\u{1}';
 
 impl ProbeKey {
@@ -268,6 +272,7 @@ impl ProbeKey {
         url: String,
         datasource: Option<&str>,
         bytes_served: i64,
+        mut logged_ranges: Vec<String>,
         roots: &DatasourceRoots,
     ) -> Self {
         let recipe = match roots.resolve(datasource) {
@@ -279,6 +284,8 @@ impl ProbeKey {
             None => ProbeRecipe::Unresolved,
         };
         let service = cache_utils::service_name_lowercase(service);
+        logged_ranges.sort_unstable();
+        logged_ranges.dedup();
         // Incremental md5 over the parts - this runs once per log row, and a composite
         // format! String here would be a per-row allocation on multi-million-row scans.
         let mut memo_hash = md5::Context::new();
@@ -292,10 +299,7 @@ impl ProbeKey {
                 memo_hash.consume([MEMO_KEY_SEP as u8]);
                 memo_hash.consume(roots.root_path(*root_index).as_os_str().as_encoded_bytes());
                 memo_hash.consume([MEMO_KEY_SEP as u8]);
-                memo_hash.consume(match scheme {
-                    cache_utils::CacheKeyScheme::Monolithic => b"monolithic".as_slice(),
-                    cache_utils::CacheKeyScheme::BareMetal => b"bare_metal".as_slice(),
-                });
+                memo_hash.consume(scheme.as_str().as_bytes());
                 // Two datasources on one root can carry different slice-size lists.
                 for size in slice_sizes.iter() {
                     memo_hash.consume([MEMO_KEY_SEP as u8]);
@@ -312,6 +316,10 @@ impl ProbeKey {
         memo_hash.consume(service.as_bytes());
         memo_hash.consume([MEMO_KEY_SEP as u8]);
         memo_hash.consume(url.as_bytes());
+        for range in &logged_ranges {
+            memo_hash.consume([MEMO_KEY_SEP as u8]);
+            memo_hash.consume(range.as_bytes());
+        }
         let memo_key = u128::from_be_bytes(memo_hash.compute().0);
         Self {
             memo_key,
@@ -319,13 +327,15 @@ impl ProbeKey {
             service,
             url,
             bytes_served,
+            logged_ranges,
         }
     }
 
-    /// True when any cache-key digest candidate for this (service, url) exists in the
-    /// resolved root's on-disk digest set. Early-exits on the first hit. The candidate
-    /// count is sized from `bytes_served` (clamped to [DEFAULT_MAX_CHUNKS, MAX_PROBE_CHUNKS]),
-    /// so large objects whose present slices fall past the first 100 MiB are still found.
+    /// True when any cache-key digest candidate for this (service, url) or its logged byte ranges
+    /// exists in the resolved root's on-disk digest set. Early-exits on the first hit. The
+    /// candidate count from slice 0 is sized from `bytes_served` (clamped to
+    /// `[DEFAULT_MAX_CHUNKS, MAX_PROBE_CHUNKS]`), and logged byte ranges additionally probe slices
+    /// aligned past that prefix.
     pub(super) fn has_cache_file(&self, files_on_disk: &FilesOnDisk) -> bool {
         let ProbeRecipe::Resolved {
             root_index,
@@ -342,24 +352,75 @@ impl ProbeKey {
         let max_chunks = cache_utils::probe_chunks_for_bytes(self.bytes_served);
         match scheme {
             cache_utils::CacheKeyScheme::Monolithic => {
-                cache_utils::cache_digest_candidates_iter(
+                if cache_utils::cache_digest_candidates_iter(
                     &self.service,
                     &self.url,
                     max_chunks,
                     slice_sizes,
                 )
                 .any(|digest| digests.contains(&digest))
+                {
+                    return true;
+                }
+                if self.logged_ranges.is_empty() {
+                    return false;
+                }
+                let normalized_url = cache_utils::nginx_cache_uri(&self.url);
+                let base = format!("{}{}", self.service, normalized_url);
+                self.has_logged_range_cache_file(&base, slice_sizes, digests)
             }
             cache_utils::CacheKeyScheme::BareMetal => {
-                cache_utils::bare_metal_digest_candidates_iter(
+                if cache_utils::bare_metal_digest_candidates_iter(
                     &self.service,
                     &self.url,
                     max_chunks,
                     slice_sizes,
                 )
                 .any(|digest| digests.contains(&digest))
+                {
+                    return true;
+                }
+                if self.logged_ranges.is_empty()
+                    || !cache_utils::bare_metal_service_slices(&self.service)
+                {
+                    return false;
+                }
+                let Some(base) = cache_utils::bare_metal_object_key_base(&self.service, &self.url)
+                else {
+                    return false;
+                };
+                self.has_logged_range_cache_file(&base, slice_sizes, digests)
             }
         }
+    }
+
+    fn has_logged_range_cache_file(
+        &self,
+        base: &str,
+        slice_sizes: &[u64],
+        digests: &HashSet<u128>,
+    ) -> bool {
+        use std::fmt::Write;
+
+        let mut key_buf = String::with_capacity(base.len() + 40);
+        for raw_range in &self.logged_ranges {
+            let Some(observed) = cache_utils::parse_http_byte_range(raw_range) else {
+                continue;
+            };
+            for &slice_size in slice_sizes {
+                let Some(aligned) = cache_utils::aligned_slice_ranges(&observed, slice_size) else {
+                    continue;
+                };
+                for (start, end) in aligned {
+                    key_buf.clear();
+                    let _ = write!(key_buf, "{base}bytes={start}-{end}");
+                    if digests.contains(&cache_utils::calculate_md5_digest(&key_buf)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// True when this key's resolved datasource cache root was indexed with at least one cache
@@ -907,6 +968,7 @@ mod tests {
             "/content".to_string(),
             Some("default"),
             0,
+            Vec::new(),
             &repair.roots,
         );
         let mut probe = DownloadProbe::default();
@@ -929,6 +991,7 @@ mod tests {
             "/content".to_string(),
             Some("default"),
             0,
+            Vec::new(),
             &repair.roots,
         );
         let unverifiable = ProbeKey::new(
@@ -936,6 +999,7 @@ mod tests {
             "/other".to_string(),
             Some("missing"),
             0,
+            Vec::new(),
             &repair.roots,
         );
         let mut probe = DownloadProbe::default();
@@ -1477,8 +1541,22 @@ mod tests {
         ];
         let roots = DatasourceRoots::from_configs(&datasources);
         let url = "/depot/1/chunk/abcdef";
-        let monolithic = ProbeKey::new("steam", url.to_string(), Some("monolithic"), 0, &roots);
-        let bare = ProbeKey::new("steam", url.to_string(), Some("bare"), 0, &roots);
+        let monolithic = ProbeKey::new(
+            "steam",
+            url.to_string(),
+            Some("monolithic"),
+            0,
+            Vec::new(),
+            &roots,
+        );
+        let bare = ProbeKey::new(
+            "steam",
+            url.to_string(),
+            Some("bare"),
+            0,
+            Vec::new(),
+            &roots,
+        );
 
         assert_ne!(monolithic.memo_key, bare.memo_key);
 
@@ -1505,7 +1583,7 @@ mod tests {
         let files = indexed_root(root, [bare_digest]);
 
         for datasource in [None, Some(""), Some("missing")] {
-            let key = ProbeKey::new("steam", url.to_string(), datasource, 0, &roots);
+            let key = ProbeKey::new("steam", url.to_string(), datasource, 0, Vec::new(), &roots);
             assert!(!key.has_cache_file(&files));
             assert!(!key.can_verify_absence(&files));
             assert!(!probe_for(&[key], &files).can_verify_absence());
@@ -1521,12 +1599,20 @@ mod tests {
         ];
         let roots = DatasourceRoots::from_configs(&datasources);
         let files = indexed_root(root, [1]);
-        let resolved = ProbeKey::new("steam", "/known".to_string(), Some("monolithic"), 0, &roots);
+        let resolved = ProbeKey::new(
+            "steam",
+            "/known".to_string(),
+            Some("monolithic"),
+            0,
+            Vec::new(),
+            &roots,
+        );
         let unresolved = ProbeKey::new(
             "steam",
             "/ambiguous".to_string(),
             Some("missing"),
             0,
+            Vec::new(),
             &roots,
         );
 
@@ -1544,8 +1630,15 @@ mod tests {
             .next()
             .unwrap();
         let files = indexed_root(root, [bare_digest]);
-        let null_key = ProbeKey::new("steam", url.to_string(), None, 0, &roots);
-        let unknown_key = ProbeKey::new("steam", url.to_string(), Some("missing"), 0, &roots);
+        let null_key = ProbeKey::new("steam", url.to_string(), None, 0, Vec::new(), &roots);
+        let unknown_key = ProbeKey::new(
+            "steam",
+            url.to_string(),
+            Some("missing"),
+            0,
+            Vec::new(),
+            &roots,
+        );
 
         assert!(null_key.has_cache_file(&files));
         assert!(null_key.can_verify_absence(&files));
@@ -1566,6 +1659,7 @@ mod tests {
             "/content".to_string(),
             Some("monolithic"),
             0,
+            Vec::new(),
             &roots,
         );
         let bare = ProbeKey::new(
@@ -1573,6 +1667,7 @@ mod tests {
             "/content".to_string(),
             Some("bare"),
             0,
+            Vec::new(),
             &roots,
         );
 
@@ -1597,10 +1692,17 @@ mod tests {
             "/content".to_string(),
             Some("monolithic"),
             0,
+            Vec::new(),
             &roots,
         );
-        let offline_key =
-            ProbeKey::new("steam", "/content".to_string(), Some("offline"), 0, &roots);
+        let offline_key = ProbeKey::new(
+            "steam",
+            "/content".to_string(),
+            Some("offline"),
+            0,
+            Vec::new(),
+            &roots,
+        );
 
         assert!(probe_for(&[indexed_key, offline_key], &files).can_verify_absence());
     }
@@ -1617,6 +1719,7 @@ mod tests {
             "/content".to_string(),
             Some("monolithic"),
             0,
+            Vec::new(),
             &roots,
         );
         let files = indexed_root(root, []);
@@ -1636,11 +1739,197 @@ mod tests {
             "/content".to_string(),
             Some("monolithic"),
             0,
+            Vec::new(),
             &roots,
         );
         let files = indexed_root(root, [1]);
 
         assert!(key.can_verify_absence(&files));
         assert!(probe_for(&[key], &files).can_verify_absence());
+    }
+
+    #[test]
+    fn ranged_download_with_only_slice_500_on_disk_is_not_evicted() {
+        let root = tempfile::tempdir().unwrap();
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let slice_start = 500 * one_mib;
+        let slice_end = slice_start + one_mib - 1;
+        let url = "/content/large.bin";
+        let slice_path =
+            cache_utils::calculate_cache_path(root.path(), "wsus", url, slice_start, slice_end);
+        std::fs::create_dir_all(slice_path.parent().unwrap()).unwrap();
+        std::fs::write(&slice_path, b"cache").unwrap();
+
+        let mut ds = datasource("monolithic", root.path(), "monolithic");
+        ds.slice_sizes = vec![one_mib];
+        let datasources = [ds];
+        let roots = DatasourceRoots::from_configs(&datasources);
+        let (files, unchecked) = collect_files_on_disk(&datasources, |_| {});
+        assert!(unchecked.is_empty());
+
+        let key = ProbeKey::new(
+            "wsus",
+            url.to_string(),
+            Some("monolithic"),
+            one_mib as i64,
+            vec![format!("bytes={slice_start}-{slice_end}")],
+            &roots,
+        );
+        let mut probe = probe_for(std::slice::from_ref(&key), &files);
+        assert!(probe.can_verify_absence());
+
+        let cached = key.has_cache_file(&files);
+        probe.note_hit(cached);
+        assert!(cached, "slice 500 is on disk and must not be marked evicted");
+        assert!(probe.has_hit);
+    }
+
+    #[test]
+    fn memo_key_includes_sorted_logged_ranges_and_keeps_empty_hash_unchanged() {
+        let root = Path::new("cache");
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let mut ds = datasource("monolithic", root, "monolithic");
+        ds.slice_sizes = vec![one_mib];
+        let datasources = [ds];
+        let roots = DatasourceRoots::from_configs(&datasources);
+        let url = "/content/large.bin";
+
+        let empty = ProbeKey::new(
+            "wsus",
+            url.to_string(),
+            Some("monolithic"),
+            one_mib as i64,
+            Vec::new(),
+            &roots,
+        );
+        let mut expected = md5::Context::new();
+        expected.consume(b"resolved");
+        expected.consume([MEMO_KEY_SEP as u8]);
+        expected.consume(root.as_os_str().as_encoded_bytes());
+        expected.consume([MEMO_KEY_SEP as u8]);
+        expected.consume(b"monolithic");
+        expected.consume([MEMO_KEY_SEP as u8]);
+        expected.consume(one_mib.to_be_bytes());
+        expected.consume([MEMO_KEY_SEP as u8]);
+        expected.consume(b"wsus");
+        expected.consume([MEMO_KEY_SEP as u8]);
+        expected.consume(url.as_bytes());
+        assert_eq!(empty.memo_key, u128::from_be_bytes(expected.compute().0));
+
+        let range_a = "bytes=0-1048575".to_string();
+        let range_b = "bytes=524288000-525336575".to_string();
+        let key_slice_0 = ProbeKey::new(
+            "wsus",
+            url.to_string(),
+            Some("monolithic"),
+            one_mib as i64,
+            vec![range_a.clone()],
+            &roots,
+        );
+        let key_slice_500 = ProbeKey::new(
+            "wsus",
+            url.to_string(),
+            Some("monolithic"),
+            one_mib as i64,
+            vec![range_b.clone()],
+            &roots,
+        );
+        assert_ne!(empty.memo_key, key_slice_0.memo_key);
+        assert_ne!(key_slice_0.memo_key, key_slice_500.memo_key);
+
+        let ordered = ProbeKey::new(
+            "wsus",
+            url.to_string(),
+            Some("monolithic"),
+            one_mib as i64,
+            vec![range_a.clone(), range_b.clone()],
+            &roots,
+        );
+        let reversed_with_dup = ProbeKey::new(
+            "wsus",
+            url.to_string(),
+            Some("monolithic"),
+            one_mib as i64,
+            vec![range_b, range_a, "bytes=0-1048575".to_string()],
+            &roots,
+        );
+        assert_eq!(ordered.memo_key, reversed_with_dup.memo_key);
+
+        // Rejected and over-limit ranges add no extra probe.
+        let slice_start = 500 * one_mib;
+        let slice_end = slice_start + one_mib - 1;
+        let slice_500_digest =
+            cache_utils::calculate_md5_digest(&format!("wsus{url}bytes={slice_start}-{slice_end}"));
+        let files = indexed_root(root, [slice_500_digest]);
+        let invalid_ranges = ProbeKey::new(
+            "wsus",
+            url.to_string(),
+            Some("monolithic"),
+            one_mib as i64,
+            vec![
+                "-".to_string(),
+                "bytes=524288000-".to_string(),
+                "bytes=-1024".to_string(),
+                "bytes=0-10,20-30".to_string(),
+                "bytes=100-50".to_string(),
+                format!("bytes=0-{}", 5000 * one_mib),
+            ],
+            &roots,
+        );
+        assert!(!invalid_ranges.has_cache_file(&files));
+    }
+
+    #[test]
+    fn bare_metal_ranged_download_probes_sliced_vhosts_and_skips_unsliced_vhosts() {
+        let root = Path::new("cache");
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let slice_start = 500 * one_mib;
+        let slice_end = slice_start + one_mib - 1;
+        let mut ds = datasource("bare", root, "bare_metal");
+        ds.slice_sizes = vec![one_mib];
+        let datasources = [ds];
+        let roots = DatasourceRoots::from_configs(&datasources);
+
+        let blizzard_url = "/tpr/wow/data/ab/cd/patch.bin";
+        let blizzard_slice_500 = cache_utils::calculate_md5_digest(&format!(
+            "lancache-blizzard{blizzard_url}bytes={slice_start}-{slice_end}"
+        ));
+        let blizzard_files = indexed_root(root, [blizzard_slice_500]);
+
+        let cached_key = ProbeKey::new(
+            "blizzard",
+            blizzard_url.to_string(),
+            Some("bare"),
+            one_mib as i64,
+            vec![format!("bytes={slice_start}-{slice_end}")],
+            &roots,
+        );
+        let evicted_key = ProbeKey::new(
+            "blizzard",
+            blizzard_url.to_string(),
+            Some("bare"),
+            one_mib as i64,
+            vec![format!("bytes=0-{}", one_mib - 1)],
+            &roots,
+        );
+        assert_ne!(cached_key.memo_key, evicted_key.memo_key);
+        assert!(cached_key.has_cache_file(&blizzard_files));
+        assert!(!evicted_key.has_cache_file(&blizzard_files));
+
+        // Steam is an unsliced bare-metal vhost, so logged ranges must not probe sliced keys.
+        let steam_url = "/depot/1/chunk/abcdef";
+        let steam_ranged_digest = cache_utils::calculate_md5_digest(&format!(
+            "lancache-steam{steam_url}bytes={slice_start}-{slice_end}"
+        ));
+        let steam_files = indexed_root(root, [steam_ranged_digest]);
+        let steam_key = ProbeKey::new(
+            "steam",
+            steam_url.to_string(),
+            Some("bare"),
+            one_mib as i64,
+            vec![format!("bytes={slice_start}-{slice_end}")],
+            &roots,
+        );
+        assert!(!steam_key.has_cache_file(&steam_files));
     }
 }

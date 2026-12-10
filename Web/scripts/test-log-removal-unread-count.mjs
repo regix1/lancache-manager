@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { hookStore, quietConsole, turns } from './component-hooks.mjs';
+import { quietConsole } from './component-hooks.mjs';
 import { elementsIn } from './component-tree.mjs';
-import { heldTimers, logRemovalManagerOn } from './removal-managers.mjs';
+import { drawLogRemoval } from './removal-managers.mjs';
 
 /**
  * The Log Removal card reads each datasource's service counts. A datasource whose counts could not
@@ -10,22 +10,6 @@ import { heldTimers, logRemovalManagerOn } from './removal-managers.mjs';
  * The card shows that row as a failure with a Retry, never as "0 entries" or "No services with log
  * entries", and does not tell the person that no service has log entries.
  */
-
-const drawCard = async (rows) => {
-  const { hooks, draw, unmount } = hookStore();
-  const Manager = logRemovalManagerOn(hooks, heldTimers(), {
-    ApiService: { getServiceLogCountsByDatasource: async () => rows }
-  });
-  const render = () =>
-    draw(() => Manager({ authMode: 'authenticated', mockMode: false, onError: () => undefined }));
-  try {
-    render();
-    await turns(4);
-    return elementsIn(render(), () => undefined);
-  } finally {
-    unmount();
-  }
-};
 
 const row = (datasource, countFailed, serviceCounts) => ({
   datasource,
@@ -41,7 +25,7 @@ test('a datasource whose log counts could not be read shows a failure, not an em
     [row('alpha', true, {})],
     [row('alpha', true, {}), row('beta', false, { steam: 3 })]
   ]) {
-    const elements = await quietConsole(() => drawCard(rows));
+    const elements = elementsIn(await quietConsole(() => drawLogRemoval(rows)), () => undefined);
     const failed = elements.find(
       (el) => el.type?.name === 'DatasourceListItem' && el.props.name === 'alpha'
     );

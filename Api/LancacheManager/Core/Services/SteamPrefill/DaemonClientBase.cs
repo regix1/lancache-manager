@@ -31,7 +31,9 @@ public abstract class DaemonClientBase : IDaemonClient
     private Task? _receiveTask;
     private CancellationTokenSource? _receiveCts;
     private bool _disposed;
+    private static long _nextAuthenticatedConnection;
     private volatile bool _isAuthenticated;
+    private long _lastAuthenticatedConnection;
     private long _statusGeneration;
     private DaemonStatus? _status;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
@@ -84,6 +86,11 @@ public abstract class DaemonClientBase : IDaemonClient
     public event Func<Task>? OnDisconnected;
 
     /// <summary>
+    /// Event raised after a connection is established and authenticated.
+    /// </summary>
+    internal event Func<Task>? OnConnected;
+
+    /// <summary>
     /// Whether currently connected to the daemon.
     /// </summary>
     public bool IsConnected => _connectionLifecycle.IsConnected;
@@ -92,6 +99,11 @@ public abstract class DaemonClientBase : IDaemonClient
     /// Whether the client has been authenticated with the daemon.
     /// </summary>
     public bool IsAuthenticated => IsConnected && _isAuthenticated;
+
+    /// <summary>
+    /// Monotonic identity of the last connection on this client that completed authentication, or 0 if none has.
+    /// </summary>
+    internal long LastAuthenticatedConnection => Volatile.Read(ref _lastAuthenticatedConnection);
 
     /// <summary>
     /// HKDF info string for credential encryption. Must match the daemon's implementation.
@@ -227,6 +239,8 @@ public abstract class DaemonClientBase : IDaemonClient
             {
                 _isAuthenticated = true; // No auth required
             }
+
+            Volatile.Write(ref _lastAuthenticatedConnection, Interlocked.Increment(ref _nextAuthenticatedConnection));
         }
         catch (OperationCanceledException)
         {
@@ -239,6 +253,8 @@ public abstract class DaemonClientBase : IDaemonClient
             await AbandonAttemptAsync(published, receiveCts, stream, socket);
             throw;
         }
+
+        _eventDrain.TryTrack(() => DaemonEventDispatch.InvokeAllAsync(OnConnected, _logger));
     }
 
     private async Task AbandonAttemptAsync(
@@ -525,7 +541,7 @@ public abstract class DaemonClientBase : IDaemonClient
                     var status = JsonSerializer.Deserialize<DaemonStatus>(root.GetRawText(), _jsonOptions);
                     if (status != null)
                     {
-                        await DaemonEventDispatch.InvokeAllAsync(OnStatusUpdate, status, _logger);
+                        await DaemonEventDispatch.InvokeAllAsync(OnStatusUpdate, NormalizeDaemonWords(status), _logger);
                     }
                     break;
 
@@ -744,8 +760,18 @@ public abstract class DaemonClientBase : IDaemonClient
     /// Null both when the daemon answered with no status and when the call to it failed. The two
     /// are the same answer to a caller: we do not know what the daemon is doing.
     /// </returns>
-    public Task<DaemonStatus?> GetStatusAsync(CancellationToken cancellationToken = default)
-        => GetStatusAsync(expiresAtUtc: null, cancellationToken);
+    public async Task<DaemonStatus?> GetStatusAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await GetStatusAsync(expiresAtUtc: null, cancellationToken);
+        }
+        catch (Exception ex) when (ex is IOException or SocketException)
+        {
+            _logger?.LogWarning(ex, "Failed to get daemon status");
+            return null;
+        }
+    }
 
     private async Task<DaemonStatus?> GetStatusAsync(
         DateTimeOffset? expiresAtUtc,
@@ -780,8 +806,9 @@ public abstract class DaemonClientBase : IDaemonClient
                 DaemonStatus status;
                 try
                 {
-                    status = JsonSerializer.Deserialize<DaemonStatus>(element.GetRawText(), _jsonOptions)
-                        ?? new DaemonStatus();
+                    status = NormalizeDaemonWords(
+                        JsonSerializer.Deserialize<DaemonStatus>(element.GetRawText(), _jsonOptions)
+                            ?? new DaemonStatus());
                 }
                 catch (JsonException ex)
                 {
@@ -827,7 +854,8 @@ public abstract class DaemonClientBase : IDaemonClient
         {
             throw;
         }
-        catch (Exception ex)
+        // A lost or refused connection goes to the caller: a cache-status read names it disconnected.
+        catch (Exception ex) when (ex is not (IOException or SocketException))
         {
             _logger?.LogWarning(ex, "Failed to get daemon status");
             return null;
@@ -894,6 +922,10 @@ public abstract class DaemonClientBase : IDaemonClient
                 catch (Exception ex)
                 {
                     dispatchCompletion?.TrySetException(ex);
+                    // The challenge wait would otherwise run to its timeout and read as no answer, so a failed connect
+                    // or send ends it now; a canceled caller keeps ending in no challenge.
+                    if (!cancellationToken.IsCancellationRequested)
+                        challengeTcs.TrySetException(ex);
                     _logger?.LogDebug(ex, "Login command completed or failed");
                 }
             }, CancellationToken.None);
@@ -1411,39 +1443,9 @@ public abstract class DaemonClientBase : IDaemonClient
     }
 
     /// <summary>
-    /// Check cache status by comparing cached depots against Steam manifests.
+    /// Check cache status by comparing cached depots against Steam manifests within the caller's deadline.
     /// </summary>
     public async Task<CacheStatusResult> CheckCacheStatusAsync(
-        List<uint> appIds,
-        List<CachedDepotInput> cachedDepots,
-        CancellationToken cancellationToken = default)
-    {
-        var scope = appIds.Distinct().Select(appId => new CacheAppScope
-        {
-            AppId = appId,
-            Authority = cachedDepots.Any(depot => depot.AppId == appId)
-                ? CacheAuthority.Snapshot
-                : CacheAuthority.Empty
-        }).ToList();
-        return await CheckCacheStatusAsync(
-            appIds,
-            cachedDepots,
-            scope,
-            expiresAtUtc: null,
-            operatingSystems: null,
-            cancellationToken,
-            cacheGeneration: null);
-    }
-
-    public Task<CacheStatusResult> CheckCacheStatusAsync(
-        IReadOnlyList<uint> appIds,
-        IReadOnlyList<CachedDepotInput> cachedDepots,
-        IReadOnlyList<CacheAppScope> scope,
-        DateTimeOffset expiresAtUtc,
-        CancellationToken cancellationToken = default)
-        => CheckCacheStatusAsync(appIds, cachedDepots, scope, (DateTimeOffset?)expiresAtUtc, null, cancellationToken, null);
-
-    public Task<CacheStatusResult> CheckCacheStatusAsync(
         IReadOnlyList<uint> appIds,
         IReadOnlyList<CachedDepotInput> cachedDepots,
         IReadOnlyList<CacheAppScope> scope,
@@ -1451,28 +1453,11 @@ public abstract class DaemonClientBase : IDaemonClient
         IReadOnlyList<string>? operatingSystems,
         CancellationToken cancellationToken = default,
         string? cacheGeneration = null)
-        => CheckCacheStatusAsync(
-            appIds,
-            cachedDepots,
-            scope,
-            (DateTimeOffset?)expiresAtUtc,
-            operatingSystems,
-            cancellationToken,
-            cacheGeneration);
-
-    private async Task<CacheStatusResult> CheckCacheStatusAsync(
-        IReadOnlyList<uint> appIds,
-        IReadOnlyList<CachedDepotInput> cachedDepots,
-        IReadOnlyList<CacheAppScope> scope,
-        DateTimeOffset? expiresAtUtc,
-        IReadOnlyList<string>? operatingSystems,
-        CancellationToken cancellationToken,
-        string? cacheGeneration)
     {
         var requested = appIds.Distinct().Select(appId => appId.ToString()).ToList();
         if (requested.Count == 0)
             return new CacheStatusResult { Version = 2, Apps = [] };
-        if (expiresAtUtc.HasValue && CacheStatusClock.GetUtcNow() >= expiresAtUtc.Value)
+        if (CacheStatusClock.GetUtcNow() >= expiresAtUtc)
             return CacheStatusResult.Unknown(requested, CacheReason.DeadlineReached);
 
         long generation;
@@ -1486,8 +1471,7 @@ public abstract class DaemonClientBase : IDaemonClient
         {
             throw;
         }
-        catch (OperationCanceledException) when (expiresAtUtc.HasValue
-            && CacheStatusClock.GetUtcNow() >= expiresAtUtc.Value)
+        catch (OperationCanceledException) when (CacheStatusClock.GetUtcNow() >= expiresAtUtc)
         {
             return CacheStatusResult.Unknown(requested, CacheReason.DeadlineReached);
         }
@@ -1497,7 +1481,7 @@ public abstract class DaemonClientBase : IDaemonClient
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        if (expiresAtUtc.HasValue && CacheStatusClock.GetUtcNow() >= expiresAtUtc.Value)
+        if (CacheStatusClock.GetUtcNow() >= expiresAtUtc)
             return CacheStatusResult.Unknown(requested, CacheReason.DeadlineReached);
         if (status is null)
             return CacheStatusResult.Unknown(requested, CacheReason.StatusUnavailable);
@@ -1510,8 +1494,7 @@ public abstract class DaemonClientBase : IDaemonClient
             return unsupported;
         }
 
-        var statusV2 = expiresAtUtc.HasValue
-            && status.Features.Contains("cacheStatusV2", StringComparer.Ordinal);
+        var statusV2 = status.Features.Contains("cacheStatusV2", StringComparer.Ordinal);
         var requestedIds = appIds.Distinct().ToHashSet();
         var sentScope = scope.Where(item => requestedIds.Contains(item.AppId)).ToList();
         if (sentScope.Count != requested.Count
@@ -1545,12 +1528,12 @@ public abstract class DaemonClientBase : IDaemonClient
         {
             parameters["cacheStatusVersion"] = "2";
             parameters["scope"] = JsonSerializer.Serialize(sentScope, _jsonOptions);
-            parameters["expiresAtUtc"] = expiresAtUtc!.Value.ToString("O");
+            parameters["expiresAtUtc"] = expiresAtUtc.ToString("O");
             if (cacheGeneration is not null)
                 parameters["cacheGeneration"] = cacheGeneration;
         }
 
-        if (expiresAtUtc.HasValue && CacheStatusClock.GetUtcNow() >= expiresAtUtc.Value)
+        if (CacheStatusClock.GetUtcNow() >= expiresAtUtc)
             return CacheStatusResult.Unknown(requested, CacheReason.DeadlineReached);
 
         CacheStatusResult result;
@@ -1559,7 +1542,7 @@ public abstract class DaemonClientBase : IDaemonClient
             var response = await SendCoreAsync(
                 "check-cache-status",
                 parameters,
-                expiresAtUtc.HasValue ? null : TimeSpan.FromMinutes(10),
+                null,
                 cancellationToken: cancellationToken,
                 expectedGeneration: generation,
                 expiresAtUtc: expiresAtUtc);
@@ -1569,8 +1552,7 @@ public abstract class DaemonClientBase : IDaemonClient
         {
             throw;
         }
-        catch (OperationCanceledException) when (expiresAtUtc.HasValue
-            && CacheStatusClock.GetUtcNow() >= expiresAtUtc.Value)
+        catch (OperationCanceledException) when (CacheStatusClock.GetUtcNow() >= expiresAtUtc)
         {
             result = CacheStatusResult.Unknown(sendIds.Select(appId => appId.ToString()), CacheReason.DeadlineReached);
         }
@@ -1738,8 +1720,9 @@ public abstract class DaemonClientBase : IDaemonClient
             throw new DaemonCommandException(response.ErrorCode, response.RequiresLogin == true, SignInLostStageKey);
         if (response.Data is not JsonElement element)
             throw new JsonException("Required cancellation result is absent.");
-        var snapshot = JsonSerializer.Deserialize<DaemonRunSnapshot>(element.GetRawText(), _jsonOptions)
-            ?? throw new JsonException("Required cancellation result is null.");
+        var snapshot = NormalizeDaemonWords(
+            JsonSerializer.Deserialize<DaemonRunSnapshot>(element.GetRawText(), _jsonOptions)
+                ?? throw new JsonException("Required cancellation result is null."));
         if (snapshot.OperationId != runId.ToString() || snapshot.DaemonInstanceId != daemonInstanceId)
             throw new JsonException("Cancellation acknowledgment has a different operation identity.");
         return snapshot;
@@ -1772,8 +1755,69 @@ public abstract class DaemonClientBase : IDaemonClient
             throw new DaemonCommandException(response.ErrorCode, response.RequiresLogin == true, SignInLostStageKey);
         if (response.Data is not JsonElement element)
             throw new JsonException("Required operation page is absent.");
-        return JsonSerializer.Deserialize<DaemonOperationPage>(element.GetRawText(), _jsonOptions)
+        var page = JsonSerializer.Deserialize<DaemonOperationPage>(element.GetRawText(), _jsonOptions)
             ?? throw new JsonException("Required operation page is null.");
+        return NormalizeDaemonWords(page);
+    }
+
+    // Older daemon images still emit "pending" for queued items, "success" for completed items, and "started" in
+    // the start reply (PrefillAsync); translate them at the wire boundary so downstream readers compare the current words only.
+    private static DaemonRunItem NormalizeDaemonWords(DaemonRunItem item)
+    {
+        var state = item.State == "pending" ? "queued" : item.State;
+        var result = item.Result == "success" ? "completed" : item.Result;
+        return ReferenceEquals(state, item.State) && ReferenceEquals(result, item.Result)
+            ? item
+            : item with { State = state, Result = result };
+    }
+
+    private static DaemonRunSnapshot NormalizeDaemonWords(DaemonRunSnapshot snapshot)
+    {
+        if (snapshot.CurrentItem is null)
+            return snapshot;
+        var current = NormalizeDaemonWords(snapshot.CurrentItem);
+        return ReferenceEquals(current, snapshot.CurrentItem)
+            ? snapshot
+            : snapshot with { CurrentItem = current };
+    }
+
+    private static DaemonOperationPage NormalizeDaemonWords(DaemonOperationPage page)
+    {
+        var operation = NormalizeDaemonWords(page.Operation);
+        var changed = !ReferenceEquals(operation, page.Operation);
+        List<DaemonRunItem>? items = null;
+        for (var i = 0; i < page.Items.Count; i++)
+        {
+            var item = page.Items[i];
+            var normalized = NormalizeDaemonWords(item);
+            if (!ReferenceEquals(normalized, item))
+            {
+                if (items is null)
+                {
+                    items = new List<DaemonRunItem>(page.Items.Count);
+                    for (var j = 0; j < i; j++)
+                        items.Add(page.Items[j]);
+                }
+                changed = true;
+            }
+            items?.Add(normalized);
+        }
+        return changed ? page with { Operation = operation, Items = items ?? page.Items } : page;
+    }
+
+    private static DaemonStatus NormalizeDaemonWords(DaemonStatus status)
+    {
+        if (status.ActiveOperations is not null)
+        {
+            for (var i = 0; i < status.ActiveOperations.Count; i++)
+                status.ActiveOperations[i] = NormalizeDaemonWords(status.ActiveOperations[i]);
+        }
+        if (status.RecentOperations is not null)
+        {
+            for (var i = 0; i < status.RecentOperations.Count; i++)
+                status.RecentOperations[i] = NormalizeDaemonWords(status.RecentOperations[i]);
+        }
+        return status;
     }
 
     public async Task<PrefillResult> PrefillAsync(Guid runId, string daemonInstanceId, DaemonRunOptions options,
@@ -1838,6 +1882,8 @@ public abstract class DaemonClientBase : IDaemonClient
             ?? throw new JsonException("Required prefill acknowledgment is null.");
         if (result.RunId != runId || result.DaemonInstanceId != daemonInstanceId)
             throw new JsonException("Prefill acknowledgment has a different operation identity.");
+        if (result.State == "started")
+            result.State = "running";
         return result;
     }
 

@@ -354,7 +354,7 @@ const DataSection: React.FC<DataSectionProps> = ({
         // reset - say so instead of the generic "reset started" message.
         if (result.status === 'alreadyRunning') {
           onSuccess(t('management.database.success.resetAlreadyRunning'));
-        } else if (result.status === 'waiting') {
+        } else if (result.status === 'queued') {
           onSuccess(t('common.notifications.willQueueBehindCurrent'));
         } else {
           onSuccess(
@@ -582,7 +582,7 @@ const DataSection: React.FC<DataSectionProps> = ({
 
         {/* The generic cautions are one lead sentence; what follows is only the consequences the
             selected tables actually carry, run together as prose rather than a bullet per table. */}
-        <Alert color="yellow" icon={null}>
+        <Alert color="warning" icon={null}>
           <p className="text-sm">
             {[
               t('management.sections.data.confirmClearWarnings.clearSummary'),

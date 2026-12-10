@@ -323,7 +323,11 @@ test('custom theme fetch failures during preview or editor cancel report i18n er
           toPreviewTheme,
           themeService,
           useTranslation: () => ({ t: (key) => key }),
-          useColorHistory: () => ({ history: [], addColor: () => undefined }),
+          useColorHistory: () => ({
+            commitColor: () => undefined,
+            restoreColor: () => undefined,
+            hasHistory: () => false
+          }),
           useScrollAreaHeight: () => [() => undefined, 400],
           useErrorHandler: () => ({ notifyError: (...args) => notified.push(args) })
         })

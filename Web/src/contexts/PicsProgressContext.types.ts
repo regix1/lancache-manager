@@ -15,7 +15,7 @@ type DepotScanPhase =
   | 'refreshingCatalog'
   | 'completed'
   | 'canceled'
-  | 'error'
+  | 'failed'
   | 'unknown';
 
 /**

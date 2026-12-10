@@ -72,7 +72,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var answer = await controller.RemoveGameFromCacheAsync(570, CancellationToken.None, CacheRemovalScope.CacheFiles);
         var removalId = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(answer).Value) switch
         {
-            { Status: OperationStartStatus.Waiting, OperationId: var waiting } => waiting,
+            { Status: OperationStartStatus.Queued, OperationId: var waiting } => waiting,
             var other => throw new Xunit.Sdk.XunitException(
                 $"the game removal answered {other.Status} while the prefill run ran, so this case proves nothing")
         };

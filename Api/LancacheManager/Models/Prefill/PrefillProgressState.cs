@@ -4,23 +4,17 @@ using System.Text.Json.Serialization;
 namespace LancacheManager.Models;
 
 /// <summary>
-/// Prefill operation lifecycle state - emitted by the prefill daemons (Steam / Epic) over
-/// their socket protocol and rebroadcast to the frontend via SignalR.
+/// Recognized prefill progress state values used by the server when initializing or inspecting
+/// progress updates. Any other daemon-emitted state maps to <see cref="Unknown"/>.
 ///
-/// The daemon is a separate binary process that we do not control, so an <see cref="Unknown"/>
-/// fallback is provided for forward compatibility with daemon versions that emit new values.
-///
-/// Serialized as lowercase strings on the wire ("idle", "downloading", "started",
-/// "completed", "failed", "error", "canceled", "app_completed", "already_cached") to
-/// preserve the pre-existing JSON contract with the frontend and the external daemon protocol.
+/// Serialized as lowercase strings on the wire ("unknown", "idle", "downloading").
 /// </summary>
 [JsonConverter(typeof(PrefillProgressStateJsonConverter))]
 public enum PrefillProgressState
 {
     /// <summary>
-    /// Catch-all for future daemon-emitted states that this version of the C# server
-    /// does not recognize. Preserved as an explicit member so deserialization never
-    /// throws on unrecognized daemon output.
+    /// Catch-all for any daemon-emitted state outside the recognized members so deserialization
+    /// and parsing never throw on other values.
     /// </summary>
     Unknown,
 
@@ -28,38 +22,7 @@ public enum PrefillProgressState
     Idle,
 
     /// <summary>Daemon is actively downloading content.</summary>
-    Downloading,
-
-    /// <summary>Prefill operation has been initiated (fired by the C# service, not the daemon).</summary>
-    Started,
-
-    /// <summary>Prefill operation completed successfully.</summary>
-    Completed,
-
-    /// <summary>Prefill operation failed.</summary>
-    Failed,
-
-    /// <summary>
-    /// Daemon-emitted error state. Normalized to <see cref="Failed"/> before the
-    /// state is forwarded to SignalR consumers.
-    /// </summary>
-    Error,
-
-    /// <summary>Prefill operation was canceled.</summary>
-    Canceled,
-
-    /// <summary>
-    /// Per-app completion event emitted by C# after observing a daemon app_completed
-    /// (successful download). Wire value: <c>"app_completed"</c>.
-    /// </summary>
-    AppCompleted,
-
-    /// <summary>
-    /// Per-app already-cached event emitted by C# when a daemon app_completed has
-    /// Result = AlreadyUpToDate. Wire value:
-    /// <c>"already_cached"</c>.
-    /// </summary>
-    AlreadyCached
+    Downloading
 }
 
 /// <summary>
@@ -99,13 +62,6 @@ public static class PrefillProgressStateExtensions
     {
         PrefillProgressState.Idle => "idle",
         PrefillProgressState.Downloading => "downloading",
-        PrefillProgressState.Started => "started",
-        PrefillProgressState.Completed => "completed",
-        PrefillProgressState.Failed => "failed",
-        PrefillProgressState.Error => "error",
-        PrefillProgressState.Canceled => "canceled",
-        PrefillProgressState.AppCompleted => "app_completed",
-        PrefillProgressState.AlreadyCached => "already_cached",
         PrefillProgressState.Unknown => "unknown",
         _ => state.ToString().ToLowerInvariant()
     };
@@ -113,22 +69,13 @@ public static class PrefillProgressStateExtensions
     /// <summary>
     /// Parses a raw state string (case-insensitive) into a <see cref="PrefillProgressState"/>,
     /// returning <see cref="PrefillProgressState.Unknown"/> for null, whitespace, or
-    /// unrecognized values. Never throws. Accepts both snake_case wire values
-    /// (<c>"app_completed"</c>, <c>"already_cached"</c>) and PascalCase enum names.
+    /// unrecognized values. Never throws.
     /// </summary>
     public static PrefillProgressState ParseOrUnknown(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))
         {
             return PrefillProgressState.Unknown;
-        }
-
-        // Snake-case wire values for the multi-word members must be mapped explicitly
-        // because Enum.TryParse does not understand "app_completed" → AppCompleted.
-        switch (value.Trim().ToLowerInvariant())
-        {
-            case "app_completed": return PrefillProgressState.AppCompleted;
-            case "already_cached": return PrefillProgressState.AlreadyCached;
         }
 
         if (Enum.TryParse<PrefillProgressState>(value, ignoreCase: true, out var parsed))
@@ -138,16 +85,4 @@ public static class PrefillProgressStateExtensions
 
         return PrefillProgressState.Unknown;
     }
-
-    /// <summary>
-    /// True if the state is one of the terminal lifecycle states (completed / failed / canceled / error).
-    /// </summary>
-    public static bool IsTerminal(this PrefillProgressState state) => state switch
-    {
-        PrefillProgressState.Completed => true,
-        PrefillProgressState.Failed => true,
-        PrefillProgressState.Canceled => true,
-        PrefillProgressState.Error => true,
-        _ => false
-    };
 }

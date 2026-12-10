@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
@@ -22,6 +22,7 @@ import {
   type UserPreferencesUpdatedEvent
 } from '@contexts/SignalRContext/types';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
+import { useActiveExpiry } from '@hooks/useActiveExpiry';
 import { useDefaultGuestPreferences } from '@hooks/useDefaultGuestPreferences';
 import { getErrorMessage } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
@@ -122,8 +123,8 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
     {}
   );
 
-  // Each write reads the whole preferences object and PUTs it back, so two overlapping writes
-  // would let the later PUT restore the field the earlier one changed: writes run one at a time.
+  // Serializes preference writes for this session so two rapid changes to the same row land in
+  // click order and never race each other on the wire.
   const writeChainRef = useRef<Promise<void>>(Promise.resolve());
   // Last value the server confirmed per row (set on load, on a push reload and on each successful
   // write). A failed write restores it only when no later write for that row is waiting, so a
@@ -229,10 +230,9 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
             throw new Error(t('management.sections.displayPreferences.saveFailed'));
           }
         } else {
-          // Read the stored object first so the PUT never writes back a value the guest changed
-          // meanwhile or a field the broadcast left out.
-          const fresh = await ApiService.getSessionPreferences<UserPreferences>(session.id);
-          await ApiService.saveSessionPreferences<void>(session.id, { ...fresh, [key]: value });
+          // Send only the changed key so a change the session's own browser saved meanwhile is
+          // never overwritten by a stale whole-object PUT.
+          await ApiService.updateSessionPreference(session.id, key, value);
         }
         confirmedRef.current = { ...confirmedRef.current, [key]: value };
         // Put the saved value back on screen unless a later change to this row is queued, so a
@@ -393,14 +393,56 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
     });
   }, [prefs, saving]);
 
+  // Wake when the earliest active guest prefill grant expires so the toggle flips off without
+  // waiting for a list reload. Account-holder sessions carry null expiries (no time limit).
+  const now = Date.now();
+  let nextPrefillExpiry: string | null = null;
+  let nextPrefillExpiryMs = Number.POSITIVE_INFINITY;
+  if (guest) {
+    for (const service of PREFILL_SERVICES) {
+      if (!session[service.sessionEnabledField]) continue;
+      const expiresAt = session[service.sessionExpiresAtField];
+      if (expiresAt == null) continue;
+      const expiresAtMs = Date.parse(expiresAt);
+      if (expiresAtMs > now && expiresAtMs < nextPrefillExpiryMs) {
+        nextPrefillExpiryMs = expiresAtMs;
+        nextPrefillExpiry = expiresAt;
+      }
+    }
+  }
+  useActiveExpiry(nextPrefillExpiry, guest && nextPrefillExpiry !== null);
+
+  const isGrantActive = (enabled: boolean, expiresAt: string | null | undefined): boolean =>
+    enabled && (expiresAt == null || Date.parse(expiresAt) > now);
+  const steamGrantActive = isGrantActive(
+    session.steamPrefillEnabled,
+    session.steamPrefillExpiresAt
+  );
+  const epicGrantActive = isGrantActive(session.epicPrefillEnabled, session.epicPrefillExpiresAt);
+  const battlenetGrantActive = isGrantActive(
+    session.battlenetPrefillEnabled,
+    session.battlenetPrefillExpiresAt
+  );
+  const riotGrantActive = isGrantActive(session.riotPrefillEnabled, session.riotPrefillExpiresAt);
+  const xboxGrantActive = isGrantActive(session.xboxPrefillEnabled, session.xboxPrefillExpiresAt);
+  const grantActive = useMemo<Record<GameServiceId, boolean>>(
+    () => ({
+      steam: steamGrantActive,
+      epic: epicGrantActive,
+      battlenet: battlenetGrantActive,
+      riot: riotGrantActive,
+      xbox: xboxGrantActive
+    }),
+    [steamGrantActive, epicGrantActive, battlenetGrantActive, riotGrantActive, xboxGrantActive]
+  );
+
   // A requested access is let go once the pushed session shows it, so a later change made
   // elsewhere is drawn as it arrives; any drafted access that now matches the shown session
   // without an active request is also cleared.
   useEffect(() => {
     setRequestedAccess((previous: Partial<Record<GameServiceId, boolean>>) => {
       const shown = PREFILL_SERVICES.filter(
-        (service: PrefillServiceConfig) =>
-          previous[service.id] === session[service.sessionEnabledField]
+        (service: PrefillServiceConfig) => previous[service.id] === grantActive[service.id]
       );
       if (shown.length === 0) return previous;
       const rest = { ...previous };
@@ -411,26 +453,18 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
       const matched = PREFILL_SERVICES.filter(
         (service: PrefillServiceConfig) =>
           requestedAccess[service.id] === undefined &&
-          previous[service.id] === session[service.sessionEnabledField]
+          previous[service.id] === grantActive[service.id]
       );
       if (matched.length === 0) return previous;
       const rest = { ...previous };
       for (const service of matched) delete rest[service.id];
       return rest;
     });
-  }, [
-    session,
-    session.steamPrefillEnabled,
-    session.epicPrefillEnabled,
-    session.battlenetPrefillEnabled,
-    session.riotPrefillEnabled,
-    session.xboxPrefillEnabled,
-    requestedAccess
-  ]);
+  }, [grantActive, requestedAccess]);
 
   // A change back to the value the row shows without it is no change, so it leaves the draft.
   const editAccess = (service: PrefillServiceConfig, enabled: boolean): void => {
-    const shown = requestedAccess[service.id] ?? session[service.sessionEnabledField];
+    const shown = requestedAccess[service.id] ?? grantActive[service.id];
     setDraftAccess((previous: Partial<Record<GameServiceId, boolean>>) => {
       const rest = { ...previous };
       if (enabled === shown) delete rest[service.id];
@@ -599,7 +633,7 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
                   value={
                     (draftAccess[service.id] ??
                     requestedAccess[service.id] ??
-                    session[service.sessionEnabledField])
+                    grantActive[service.id])
                       ? 'on'
                       : 'off'
                   }

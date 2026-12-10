@@ -11,7 +11,6 @@ import React, {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { HardDrive, Download } from 'lucide-react';
-import { useVirtualizer } from '@tanstack/react-virtual';
 
 import './VirtualizedList.css';
 import type {
@@ -21,6 +20,7 @@ import type {
   HitMissFilter
 } from './RetroView.types';
 import { useIsDesktop } from '@hooks/useMediaQuery';
+import { useListVirtualizer } from '@hooks/useListVirtualizer';
 import { useAvailableGameImages } from '@hooks/useAvailableGameImages';
 import { useImageErrors } from '@hooks/useImageErrors';
 import { formatBytes, formatPercent, formatSpeed } from '@utils/formatters';
@@ -810,9 +810,9 @@ const RetroView = memo(
 
       const shouldVirtualize = rowsWithEvents.length > RETRO_VIRTUALIZATION_THRESHOLD;
       const virtualParentRef = useRef<HTMLDivElement | null>(null);
-      const rowVirtualizer = useVirtualizer({
+      const { virtualizer: rowVirtualizer, scrollMargin } = useListVirtualizer({
         count: shouldVirtualize ? rowsWithEvents.length : 0,
-        getScrollElement: () => virtualParentRef.current,
+        scrollElementRef: virtualParentRef,
         estimateSize: () => (isDesktop ? 90 : 200),
         overscan: 5,
         measureElement: (el) => el?.getBoundingClientRect().height ?? (isDesktop ? 90 : 200)
@@ -958,7 +958,9 @@ const RetroView = memo(
                   shouldVirtualize ? (
                     <div
                       ref={virtualParentRef}
-                      className="virtual-list-parent virtual-list-parent-retro"
+                      className={
+                        isDesktop ? 'virtual-list-parent virtual-list-parent-retro' : undefined
+                      }
                     >
                       <div
                         className="virtual-list-inner"
@@ -968,7 +970,7 @@ const RetroView = memo(
                           renderRow(rowsWithEvents[virtualRow.index], virtualRow.index, {
                             dataIndex: virtualRow.index,
                             measureRef: rowVirtualizer.measureElement,
-                            translateY: virtualRow.start
+                            translateY: virtualRow.start - scrollMargin
                           })
                         )}
                       </div>

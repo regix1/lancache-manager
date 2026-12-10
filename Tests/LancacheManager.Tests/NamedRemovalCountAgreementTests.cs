@@ -162,7 +162,7 @@ public sealed class NamedRemovalCountAgreementTests
             + "    --count-only) count=1 ;;\n"
             + "    --keyless-name=*) names=$((names + 1)) ;;\n"
             + "    --keyless-name) names=$((names + 1)); shift ;;\n"
-            + "    --key-scheme|--slice-size|--datasource|--operation-id|--game-key|--sweep-file) shift ;;\n"
+            + "    --key-scheme|--slice-size|--datasource|--operation-id|--game-key|--removal-mode|--key-index) shift ;;\n"
             + "    -*) ;;\n"
             + "    *) values+=(\"$1\") ;;\n"
             + "  esac\n"
@@ -296,11 +296,22 @@ public sealed class NamedRemovalCountAgreementTests
     /// <summary>Stops the operation store when the test ends, as the app does at shutdown.</summary>
     private sealed class StoreStopper(OperationStateService operationState) : IAsyncDisposable
     {
-        public async ValueTask DisposeAsync()
-        {
-            await operationState.StopAsync(CancellationToken.None);
-            operationState.Dispose();
-        }
+        public async ValueTask DisposeAsync() => await StopStoreAsync(operationState);
+    }
+
+    /// <summary>
+    /// Stops a store from <see cref="Removal"/> as the app does at shutdown: the application stops first, which ends
+    /// the store's running repairs, and the test waits for them before it deletes the folder they write into.
+    /// </summary>
+    internal static async Task StopStoreAsync(OperationStateService operationState)
+    {
+        var lifetime = (IHostApplicationLifetime)typeof(OperationStateService)
+            .GetField("_applicationLifetime", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(operationState)!;
+        lifetime.StopApplication();
+        await operationState.StopAsync(CancellationToken.None);
+        await OperationRepairTests.WaitForRepairTasksAsync(operationState);
+        operationState.Dispose();
     }
 
     /// <summary>
@@ -322,16 +333,16 @@ public sealed class NamedRemovalCountAgreementTests
             => Task.FromResult(true);
     }
 
-    /// <summary>An application that keeps running for the whole test.</summary>
+    /// <summary>An application that runs until the test stops it.</summary>
     private sealed class RunningApplication : IHostApplicationLifetime
     {
+        private readonly CancellationTokenSource _stopping = new();
+
         public CancellationToken ApplicationStarted => CancellationToken.None;
-        public CancellationToken ApplicationStopping => CancellationToken.None;
+        public CancellationToken ApplicationStopping => _stopping.Token;
         public CancellationToken ApplicationStopped => CancellationToken.None;
 
-        public void StopApplication()
-        {
-        }
+        public void StopApplication() => _stopping.Cancel();
     }
 }
 

@@ -171,6 +171,17 @@ public sealed class DatasourceRemovalTests
         await using var harness = await RemovalRepairHarness.CreateProducerAsync(
             root,
             OperationType.ServiceRemoval);
+        await using (var seed = harness.Rust.Contexts.CreateDbContext())
+        {
+            seed.LogEntries.Add(new LogEntryRecord
+            {
+                Service = "steam",
+                Url = "/depot/570/chunk/producer",
+                ClientIp = "10.0.0.1",
+                Timestamp = DateTime.UtcNow
+            });
+            await seed.SaveChangesAsync();
+        }
         var metrics = new RemovalMetrics
         {
             EntityKey = "steam",
@@ -291,6 +302,17 @@ public sealed class DatasourceRemovalTests
         await using var harness = await RemovalRepairHarness.CreateProducerAsync(
             root,
             OperationType.ServiceRemoval);
+        await using (var seed = harness.Rust.Contexts.CreateDbContext())
+        {
+            seed.LogEntries.Add(new LogEntryRecord
+            {
+                Service = "steam",
+                Url = "/depot/570/chunk/producer",
+                ClientIp = "10.0.0.1",
+                Timestamp = DateTime.UtcNow
+            });
+            await seed.SaveChangesAsync();
+        }
         var metrics = new RemovalMetrics
         {
             EntityKey = "steam",

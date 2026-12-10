@@ -4,6 +4,8 @@ import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import ApiService from '@services/api.service';
 import { useErrorHandler } from './useErrorHandler';
 import { useReconnectRefetch } from './useReconnectRefetch';
+import { ENDING_STATUS_RETRIES, ENDING_STATUS_RETRY_MS } from './useSignInEndingWait';
+import { useTimeoutCallback } from './useTimeoutCallback';
 import { useAuth } from '@contexts/useAuth';
 import { getErrorMessage } from '@utils/error';
 import { createUuid } from '@utils/uuid';
@@ -51,6 +53,11 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
   // say the server no longer knows it.
   const statusAttemptRef = useRef<string | null>(null);
   const busyRef = useRef(false);
+  const wasSignedInRef = useRef(false);
+  const uncertainEndingRef = useRef(false);
+  // Failed status reads tried again since the last undecided ending.
+  const statusRetriesRef = useRef(0);
+  const scheduleStatusRetry = useTimeoutCallback(ENDING_STATUS_RETRY_MS);
   const [attemptId, setAttemptId] = useState<string | null>(null);
   const [loginDeadline, setLoginDeadline] = useState<number | null>(null);
   const [status, setStatus] = useState<XboxMappingAuthStatus | null>(null);
@@ -76,18 +83,38 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
       setStatus(next);
       setStatusIdentity(identity);
       setStatusError(null);
+      const signedIn =
+        next.isAuthenticated &&
+        (next.canManage === true || next.ownershipReason === 'login-in-progress');
+      if (signedIn) {
+        if (!wasSignedInRef.current || uncertainEndingRef.current) {
+          setError(null);
+          uncertainEndingRef.current = false;
+        }
+        wasSignedInRef.current = true;
+      } else {
+        wasSignedInRef.current = false;
+      }
       return next;
     } catch (error: unknown) {
       if (identityRef.current !== identity || statusRequestRef.current !== request) return null;
       setStatus(null);
       setStatusError(getErrorMessage(error));
       notifyError('Xbox integration status unavailable', error, { silent: true });
+      // An undecided ending keeps its failure on screen until a read answers, so a failed read is tried again.
+      if (uncertainEndingRef.current && statusRetriesRef.current < ENDING_STATUS_RETRIES) {
+        statusRetriesRef.current += 1;
+        scheduleStatusRetry(() => {
+          if (!uncertainEndingRef.current) return;
+          void refreshStatus();
+        });
+      }
       return null;
     } finally {
       if (identityRef.current === identity && statusRequestRef.current === request)
         setStatusLoading(false);
     }
-  }, [identity, hasAccess, notifyError]);
+  }, [identity, hasAccess, notifyError, scheduleStatusRetry]);
   const [loading, setLoading] = useState(false);
   const [needsDeviceCode, setNeedsDeviceCode] = useState(false);
   const [deviceUserCode, setDeviceUserCode] = useState('');
@@ -102,6 +129,7 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
   const resetAuthForm = useCallback(() => {
     requestRef.current += 1;
     busyRef.current = false;
+    uncertainEndingRef.current = false;
     if (attemptRef.current) canceledAttemptRef.current = attemptRef.current;
     attemptRef.current = null;
     setAttemptId(null);
@@ -121,6 +149,8 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
 
   useEffect(() => {
     formIdentityRef.current = identity;
+    wasSignedInRef.current = false;
+    uncertainEndingRef.current = false;
     resetAuthForm();
     setError(null);
     canceledAttemptRef.current = null;
@@ -147,6 +177,8 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
     setNeedsDeviceCode(false);
     setLoginDeadline(null);
     setLoading(false);
+    uncertainEndingRef.current = false;
+    setError(null);
     onSuccess?.();
   }, [onSuccess]);
 
@@ -160,6 +192,7 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
       // The attempt is over, so its countdown is too.
       setLoginDeadline(null);
       setLoading(false);
+      uncertainEndingRef.current = false;
       setError(message);
       onError?.(message);
     },
@@ -208,14 +241,25 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
             next?.loginEnding?.attemptId !== waitingAttempt &&
             // Still this caller's pending sign-in: its own window ends it and the server announces that.
             next?.attemptId !== waitingAttempt
-          )
+          ) {
             failLogin(t('errors.integration.attemptExpired'));
+            uncertainEndingRef.current = true;
+            statusRetriesRef.current = 0;
+            // This read failed before the ending was marked undecided, so its retry starts here.
+            if (next === null) {
+              statusRetriesRef.current += 1;
+              scheduleStatusRetry(() => {
+                if (!uncertainEndingRef.current) return;
+                void refreshStatus();
+              });
+            }
+          }
         });
       },
       Math.max(0, loginDeadline - Date.now())
     );
     return () => clearTimeout(expire);
-  }, [needsDeviceCode, loginDeadline, refreshStatus, failLogin, t]);
+  }, [needsDeviceCode, loginDeadline, refreshStatus, failLogin, t, scheduleStatusRetry]);
 
   useEffect(() => {
     const handleAuthStateChanged = () => {

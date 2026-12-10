@@ -35,7 +35,7 @@ import {
  * fixed text is left out.
  */
 
-/** Is `node` the shared `Alert` drawn in an error color (`color="error"`, `color={'red'}`)? */
+/** Is `node` the shared `Alert` drawn in an error color (`color="error"`, `color={'error'}`)? */
 const isErrorAlert = (sourceFile, node) => {
   if (elementOpening(node).tagName.getText(sourceFile) !== 'Alert') return false;
   const color = attributeOf(sourceFile, node, 'color')?.initializer;

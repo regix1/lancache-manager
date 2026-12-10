@@ -679,7 +679,7 @@ function CustomScheduleModal({
     >
       <div className="modal-body-layout custom-schedule">
         {errorMessage && (
-          <Alert color="red" className="custom-schedule-alert">
+          <Alert color="error" className="custom-schedule-alert">
             {errorMessage}
           </Alert>
         )}

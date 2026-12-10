@@ -171,7 +171,7 @@ public sealed class KeptRemovalCachedRecordTests
             + "while (($#)); do\n"
             + "  case \"$1\" in\n"
             + "    --) shift; values+=(\"$@\"); break ;;\n"
-            + "    --key-scheme|--slice-size|--datasource|--operation-id) shift ;;\n"
+            + "    --key-scheme|--slice-size|--datasource|--operation-id|--removal-mode|--key-index) shift ;;\n"
             + "    -*) ;;\n"
             + "    *) values+=(\"$1\") ;;\n"
             + "  esac\n"

@@ -311,15 +311,7 @@ public sealed class DatabaseResetFullWipeTablesTests
             var generation = sessions.MarkingResetGeneration;
 
             await using var harness = await OperationRepairTests.RepairHarness.CreateAsync(root);
-            var configuration = new ConfigurationBuilder()
-                .AddInMemoryCollection(new Dictionary<string, string?>
-                {
-                    ["LanCache:DataSources:0:Name"] = "alpha",
-                    ["LanCache:DataSources:0:CachePath"] = Path.Combine(root, "cache"),
-                    ["LanCache:DataSources:0:LogPath"] = Path.Combine(root, "logs"),
-                    ["LanCache:DataSources:0:Enabled"] = "false"
-                })
-                .Build();
+            var configuration = DatabaseResetPreCommitFilesTests.BuildConfiguration(root);
             var paths = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
             ((PathResolverProxy)(object)paths).Root = root;
             var datasources = new DatasourceService(configuration, paths, NullLogger<DatasourceService>.Instance);

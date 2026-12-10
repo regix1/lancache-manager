@@ -213,6 +213,10 @@ public interface IStateService
     long? GetCacheSliceSizeBytes();
     void SetCacheSliceSizeBytes(long? bytes);
 
+    // Cache removal mode; defaults to Thorough
+    CacheRemovalMode GetCacheRemovalMode();
+    void SetCacheRemovalMode(CacheRemovalMode mode);
+
     /// <summary>The DNS server an admin named for client hostname lookups, or null to discover one.</summary>
     string? GetClientHostnameResolver();
     void SetClientHostnameResolver(string? resolverIp);
@@ -269,6 +273,12 @@ public interface IStateService
     string? GetCacheGeneration();
     Task BumpCacheGenerationAsync(CancellationToken cancellationToken = default);
     Task<T> RunWithCacheGenerationAsync<T>(Func<string?, Task<T>> operation, CancellationToken cancellationToken = default);
+
+    // Per-install prefill container and persistent login volume isolation
+    string? GetPrefillInstallId();
+    string GetOrCreatePrefillInstallId();
+    string? GetPersistentPrefillVolume(PrefillPlatform platform);
+    void SetPersistentPrefillVolume(PrefillPlatform platform, string volumeName);
 
     // Epic Guest Prefill Permission Methods
     bool GetEpicGuestPrefillEnabledByDefault();

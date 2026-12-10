@@ -63,7 +63,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             fixture.Daemon.AddSubscriber(fixture.Session.Id, tab);
         var run = await fixture.StartAsync("10");
 
-        fixture.Client.Set(run, "completed", 100, "success");
+        fixture.Client.Set(run, "completed", 100, "completed");
         await fixture.RefreshAsync();
 
         Assert.Equal(2, run.TerminalCompletedFlag);
@@ -123,7 +123,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         await using var fixture = await RunFixture.CreateAsync();
         fixture.Daemon.AddSubscriber(fixture.Session.Id, "page");
         var run = await fixture.StartAsync("10");
-        fixture.Client.Set(run, "completed", 100, "success");
+        fixture.Client.Set(run, "completed", 100, "completed");
 
         await DaemonTestMethods.InvokePrivateHandlerAsync(fixture.Daemon, "OnProgressChangeAsync", fixture.Session,
             new SocketPrefillProgress
@@ -155,7 +155,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         await using var fixture = await RunFixture.CreateAsync();
         var failing = await fixture.StartAsync("10");
         var finishing = await fixture.StartAsync("20");
-        fixture.Client.Set(finishing, "completed", 100, "success");
+        fixture.Client.Set(finishing, "completed", 100, "completed");
         fixture.Client.ReadPage = (runId, _) => runId == failing.PrefillRunId
             ? throw new JsonException("Operation page has a different run identity.")
             : fixture.Client.Pages[runId];

@@ -152,7 +152,7 @@ const AuthenticateTab: React.FC = () => {
           />
 
           {authError && (
-            <Alert color="red" key={authError.attempt}>
+            <Alert color="error" key={authError.attempt}>
               {authError.text}
             </Alert>
           )}

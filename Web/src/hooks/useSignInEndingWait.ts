@@ -8,6 +8,13 @@ interface SignInEndingWait {
 }
 
 /**
+ * After a sign-in's ending stayed undecided, a status read that fails is tried again this often, at most
+ * this many times, so a sign-in that saved shows once the server answers again.
+ */
+export const ENDING_STATUS_RETRY_MS = 5_000;
+export const ENDING_STATUS_RETRIES = 6;
+
+/**
  * Waits for the ending of a sign-in whose answer this page lost, without asking the server on a timer: `read` runs when
  * the server announces that attempt's ending, once right after it starts listening, when the hub connection comes back,
  * and once at the attempt's own deadline

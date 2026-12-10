@@ -110,8 +110,8 @@ function ScheduledPrefillServiceRow({
     ),
     loginError
   });
-  const containerFact = getScheduledPrefillStatusFact(status.container, container, t);
-  const accountFact = getScheduledPrefillStatusFact(status.account, container, t);
+  const containerFact = getScheduledPrefillStatusFact(status.container, container, t, 'container');
+  const accountFact = getScheduledPrefillStatusFact(status.account, container, t, 'account');
   // Start is the only action a row runs; Stop, Log out and Log in errors stay in the dialog.
   const startError =
     status.next === 'start' && containers.errorActions[serviceKey] === 'start'
@@ -139,10 +139,12 @@ function ScheduledPrefillServiceRow({
         className="scheduled-prefill-schedule-table__cell scheduled-prefill-schedule-table__cell--container"
       >
         <span className="scheduled-prefill-schedule-table__fact">
-          {containerFact.busy && <LoadingSpinner inline size="xs" />}
-          {containerFact.tone !== null && (
-            <StatusDot tone={containerFact.tone} label={containerFact.label} />
-          )}
+          <span className="inline-flex w-3 shrink-0 justify-center">
+            {containerFact.busy && <LoadingSpinner inline size="xs" />}
+            {containerFact.tone !== null && (
+              <StatusDot tone={containerFact.tone} label={containerFact.label} />
+            )}
+          </span>
           {containerFact.label}
         </span>
         {startError && (

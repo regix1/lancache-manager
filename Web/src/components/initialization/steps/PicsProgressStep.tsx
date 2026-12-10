@@ -9,6 +9,7 @@ import ApiService from '@services/api.service';
 import { ApiError } from '@services/apiError';
 import { getErrorMessage } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import { STATUS_SURFACE_CLASSES, VARIANT_BY_STATUS } from '@utils/statusVariant';
 
 interface PicsProgressStepProps {
   onComplete: () => void;
@@ -57,13 +58,10 @@ export const PicsProgressStep: React.FC<PicsProgressStepProps> = ({
     };
   }, []);
 
-  // A failed crawl reports `failed` on its completion event and `error` on the progress poll. A
-  // canceled one reports `canceled` on both, also when the cancel came from another window, and it
-  // offers the same way back as a failed one.
-  const isFailed =
-    !!progress &&
-    !progress.isProcessing &&
-    (progress.status === 'failed' || progress.status === 'error');
+  // A failed crawl reports `failed` on both its completion event and the progress poll. A canceled
+  // one reports `canceled` on both, also when the cancel came from another window, and it offers
+  // the same way back as a failed one.
+  const isFailed = !!progress && !progress.isProcessing && progress.status === 'failed';
   const isCanceled = !!progress && !progress.isProcessing && progress.status === 'canceled';
   const hasEnded = isFailed || isCanceled;
   const sameRun =
@@ -170,26 +168,30 @@ export const PicsProgressStep: React.FC<PicsProgressStepProps> = ({
   }, [progress, isComplete, onComplete]);
 
   const progressPercent = Math.min(100, Math.max(0, progress?.progressPercent || 0));
+  const headerSurface =
+    STATUS_SURFACE_CLASSES[
+      isComplete
+        ? VARIANT_BY_STATUS.completed
+        : isCanceled
+          ? VARIANT_BY_STATUS.canceled
+          : hasEnded
+            ? VARIANT_BY_STATUS.failed
+            : VARIANT_BY_STATUS.running
+    ];
 
   return (
     <div className="space-y-5">
       {/* Header */}
       <div className="flex flex-col items-center text-center">
         <div
-          className={`w-16 h-16 rounded-full flex items-center justify-center mb-4 ${
-            isComplete
-              ? 'bg-themed-success'
-              : hasEnded
-                ? 'bg-themed-error'
-                : 'bg-themed-primary-subtle'
-          }`}
+          className={`w-16 h-16 rounded-full flex items-center justify-center mb-4 ${headerSurface.bg}`}
         >
           {isComplete ? (
-            <CheckCircle className="w-8 h-8 icon-success" />
+            <CheckCircle className={`w-8 h-8 ${headerSurface.icon}`} />
           ) : hasEnded ? (
-            <Database className="w-8 h-8 icon-error" />
+            <Database className={`w-8 h-8 ${headerSurface.icon}`} />
           ) : (
-            <Database className="w-8 h-8 animate-pulse icon-primary" />
+            <Database className={`w-8 h-8 animate-pulse ${headerSurface.icon}`} />
           )}
         </div>
         <h3 className="text-xl font-semibold text-themed-primary mb-1">

@@ -8,6 +8,7 @@ import authService, {
 } from '@services/auth.service';
 import { useSignalR } from './SignalRContext/useSignalR';
 import { AuthContext } from './AuthContext.types';
+import { useActiveExpiry } from '@hooks/useActiveExpiry';
 import { APP_EVENTS } from '@utils/constants';
 import type { LoginKind, LoginService } from '@utils/loginService';
 
@@ -136,15 +137,15 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       setIsMainAdmin(data.isMainAdmin);
       setSessionExpiresAt(data.expiresAt);
       setSteamPrefillEnabled(data.steamPrefillEnabled ?? data.prefillEnabled);
-      setSteamPrefillExpiresAt(data.steamPrefillExpiresAt ?? data.prefillExpiresAt);
+      setSteamPrefillExpiresAt(data.steamPrefillExpiresAt);
       setEpicPrefillEnabled(data.epicPrefillEnabled);
-      setEpicPrefillExpiresAt(data.epicPrefillExpiresAt ?? null);
+      setEpicPrefillExpiresAt(data.epicPrefillExpiresAt);
       setBattlenetPrefillEnabled(data.battlenetPrefillEnabled);
-      setBattlenetPrefillExpiresAt(data.battlenetPrefillExpiresAt ?? null);
+      setBattlenetPrefillExpiresAt(data.battlenetPrefillExpiresAt);
       setRiotPrefillEnabled(data.riotPrefillEnabled);
-      setRiotPrefillExpiresAt(data.riotPrefillExpiresAt ?? null);
+      setRiotPrefillExpiresAt(data.riotPrefillExpiresAt);
       setXboxPrefillEnabled(data.xboxPrefillEnabled);
-      setXboxPrefillExpiresAt(data.xboxPrefillExpiresAt ?? null);
+      setXboxPrefillExpiresAt(data.xboxPrefillExpiresAt);
 
       if (data.isAuthenticated && isAccountHolder(data.sessionType)) {
         setAuthMode('authenticated');
@@ -350,12 +351,12 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     const handlePrefillPermissionChanged = (data: {
       sessionId?: string;
       enabled?: boolean;
-      prefillExpiresAt?: string;
       service?: string;
+      prefillExpiresAt: string | null;
     }) => {
       if (data.sessionId && data.sessionId === sessionIdRef.current) {
         const isEnabled = data.enabled ?? false;
-        const expiresAt = data.prefillExpiresAt ?? null;
+        const expiresAt = isEnabled ? data.prefillExpiresAt : null;
         if (data.service === 'epic') {
           setEpicPrefillEnabled(isEnabled);
           setEpicPrefillExpiresAt(expiresAt);
@@ -417,33 +418,44 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     riotPrefillEnabled ||
     xboxPrefillEnabled;
 
-  // Calculate time remaining - use the earliest expiring active service
-  const calcTimeRemaining = (expiresAt: string | null): number | null => {
-    if (!expiresAt) return null;
-    const normalized =
-      expiresAt.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(expiresAt) ? expiresAt : expiresAt + 'Z';
-    return Math.max(0, Math.floor((new Date(normalized).getTime() - Date.now()) / 1000 / 60));
-  };
+  // Clear each guest prefill grant as soon as its stored expiry passes, without waiting on a reload.
+  // These calls render the provider when an expiry passes; the effect below checks the stored pairs
+  // after every render, so a grant that arrives already past is cleared too.
+  useActiveExpiry(steamPrefillExpiresAt, steamPrefillEnabled);
+  useActiveExpiry(epicPrefillExpiresAt, epicPrefillEnabled);
+  useActiveExpiry(battlenetPrefillExpiresAt, battlenetPrefillEnabled);
+  useActiveExpiry(riotPrefillExpiresAt, riotPrefillEnabled);
+  useActiveExpiry(xboxPrefillExpiresAt, xboxPrefillEnabled);
 
-  const steamTimeRemaining = steamPrefillEnabled ? calcTimeRemaining(steamPrefillExpiresAt) : null;
-  const epicTimeRemaining = epicPrefillEnabled ? calcTimeRemaining(epicPrefillExpiresAt) : null;
-  const battlenetTimeRemaining = battlenetPrefillEnabled
-    ? calcTimeRemaining(battlenetPrefillExpiresAt)
-    : null;
-  const riotTimeRemaining = riotPrefillEnabled ? calcTimeRemaining(riotPrefillExpiresAt) : null;
-  const xboxTimeRemaining = xboxPrefillEnabled ? calcTimeRemaining(xboxPrefillExpiresAt) : null;
-
-  // prefillTimeRemaining: minimum non-null remaining time across active services
-  const prefillTimeRemaining = (() => {
-    const values = [
-      steamTimeRemaining,
-      epicTimeRemaining,
-      battlenetTimeRemaining,
-      riotTimeRemaining,
-      xboxTimeRemaining
-    ].filter((v): v is number => v !== null);
-    return values.length > 0 ? Math.min(...values) : null;
-  })();
+  // Runs after every render on purpose; each clear sets its own flag false, so it settles in one pass.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const now = Date.now();
+    if (steamPrefillEnabled && steamPrefillExpiresAt && Date.parse(steamPrefillExpiresAt) <= now) {
+      setSteamPrefillEnabled(false);
+      setSteamPrefillExpiresAt(null);
+    }
+    if (epicPrefillEnabled && epicPrefillExpiresAt && Date.parse(epicPrefillExpiresAt) <= now) {
+      setEpicPrefillEnabled(false);
+      setEpicPrefillExpiresAt(null);
+    }
+    if (
+      battlenetPrefillEnabled &&
+      battlenetPrefillExpiresAt &&
+      Date.parse(battlenetPrefillExpiresAt) <= now
+    ) {
+      setBattlenetPrefillEnabled(false);
+      setBattlenetPrefillExpiresAt(null);
+    }
+    if (riotPrefillEnabled && riotPrefillExpiresAt && Date.parse(riotPrefillExpiresAt) <= now) {
+      setRiotPrefillEnabled(false);
+      setRiotPrefillExpiresAt(null);
+    }
+    if (xboxPrefillEnabled && xboxPrefillExpiresAt && Date.parse(xboxPrefillExpiresAt) <= now) {
+      setXboxPrefillEnabled(false);
+      setXboxPrefillExpiresAt(null);
+    }
+  });
 
   return (
     <AuthContext.Provider
@@ -476,7 +488,6 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         refreshAuth,
         setAuthMode,
         prefillEnabled,
-        prefillTimeRemaining,
         steamPrefillEnabled,
         epicPrefillEnabled,
         battlenetPrefillEnabled,

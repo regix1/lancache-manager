@@ -28,7 +28,7 @@ const CorruptionRemovalWarning: React.FC<CorruptionRemovalWarningProps> = ({
   const { t } = useTranslation();
 
   return (
-    <Alert color="red">
+    <Alert color="error">
       <p className="text-sm">
         {t(
           detectionMethod === 'repeated_miss'

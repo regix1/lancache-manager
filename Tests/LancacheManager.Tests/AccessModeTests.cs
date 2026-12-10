@@ -259,7 +259,7 @@ public sealed class AccessModeTests : IDisposable
     [Fact]
     public void OidcChallengeIsShortLivedAndSingleUse()
     {
-        var time = new TestTime(new DateTimeOffset(2026, 9, 4, 12, 0, 0, TimeSpan.Zero));
+        var time = new CacheStatusClock(new DateTimeOffset(2026, 9, 4, 12, 0, 0, TimeSpan.Zero));
         var challenges = new OidcChallengeStore(time);
 
         var first = challenges.Create(12, setup: true);
@@ -498,14 +498,5 @@ public sealed class AccessModeTests : IDisposable
             .UseNpgsql("Host=127.0.0.1;Database=unused;Username=unused;Password=unused")
             .Options;
         return new AccessService(stateService, configuration, new TestDbContextFactory(options));
-    }
-
-    private sealed class TestTime(DateTimeOffset utcNow) : TimeProvider
-    {
-        private DateTimeOffset _utcNow = utcNow;
-
-        public override DateTimeOffset GetUtcNow() => _utcNow;
-
-        public void Advance(TimeSpan elapsed) => _utcNow += elapsed;
     }
 }

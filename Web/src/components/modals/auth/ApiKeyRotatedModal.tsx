@@ -11,11 +11,14 @@ interface ApiKeyRotatedModalProps {
   opened: boolean;
   /**
    * Held by the caller from the rotation's answer and shown straight from there. Nothing can ask for
-   * it again: the request that produced it ended every session, the caller's own included, so this
-   * dialog is the only place the new key ever appears.
+   * it again: the request that produced it ended every session it could, the caller's own included,
+   * so this dialog is the only place the new key ever appears.
    */
   apiKey: string;
-  /** i18n key from the rotation's answer when saved logins or other accounts were kept, else null. */
+  /**
+   * i18n key from the rotation's answer when saved logins, other accounts or sessions were kept,
+   * else null.
+   */
   stageKey: string | null;
   onClose: () => void;
 }
@@ -57,13 +60,19 @@ export const ApiKeyRotatedModal: React.FC<ApiKeyRotatedModalProps> = ({
       }
     >
       <div className="space-y-4">
-        <Alert color="yellow">{t('management.auth.rotatedModal.message')}</Alert>
+        <Alert color="warning">
+          {t(
+            stageKey === 'management.auth.rotatedModal.sessionsKept'
+              ? 'management.auth.rotatedModal.messageSessionsKept'
+              : 'management.auth.rotatedModal.message'
+          )}
+        </Alert>
 
-        {stageKey && <Alert color="red">{t(stageKey)}</Alert>}
+        {stageKey && <Alert color="error">{t(stageKey)}</Alert>}
 
         <code className="well-surface rotated-api-key">{apiKey}</code>
 
-        {copyFailed && <Alert color="red">{t('management.auth.rotatedModal.copyFailed')}</Alert>}
+        {copyFailed && <Alert color="error">{t('management.auth.rotatedModal.copyFailed')}</Alert>}
 
         <div className="flex flex-col-reverse sm:flex-row justify-end gap-3 pt-2">
           <Button variant="default" onClick={onClose} className="w-full sm:w-auto">

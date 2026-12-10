@@ -148,7 +148,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             var parked = notice.OperationId is Guid parkedId
                 ? _operationTracker.GetOperation(parkedId)
                 : null;
-            var continueWaiting = parked?.Status == OperationStatus.Waiting
+            var continueWaiting = parked?.Status == OperationStatus.Queued
                 && parked.Type == OperationType.EvictionScan
                 && parked.CancellationTokenSource != null;
             if (continueWaiting)
@@ -385,14 +385,14 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 OperationRequestKey.Plain,
                 notice: notice);
 
-            if (outcome.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+            if (outcome.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
             {
                 // Preserve the old startup dependency behavior when another heavy operation is
                 // already active: let GameDetectionService continue while this scan remains waiting
                 // or an identical scan is already represented by the queue/tracker.
                 _logger.LogInformation(
                     "[EvictionScan] Startup scan {Disposition} (operation: {OperationId})",
-                    outcome.Status == OperationStartStatus.Waiting ? "waiting" : "already requested",
+                    outcome.Status == OperationStartStatus.Queued ? "waiting" : "already requested",
                     outcome.OperationId);
                 return;
             }
@@ -445,7 +445,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             OperationRequestKey.Plain,
             notice: notice);
 
-        if (outcome.Status == OperationStartStatus.Waiting)
+        if (outcome.Status == OperationStartStatus.Queued)
         {
             _logger.LogInformation(
                 "[EvictionScan] Scheduled scan waiting (waiting operation: {OperationId})",
@@ -1553,7 +1553,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     private Guid RegisterEvictionScanOperation(string name, CancellationTokenSource cts, RunNotice notice)
     {
         var parked = notice.OperationId is Guid parkedId ? _operationTracker.GetOperation(parkedId) : null;
-        var continueWaiting = parked?.Status == OperationStatus.Waiting
+        var continueWaiting = parked?.Status == OperationStatus.Queued
             && parked.Type == OperationType.EvictionScan
             && parked.CancellationTokenSource == cts;
         var terminalState = new EvictionScanTerminalState();
@@ -2473,7 +2473,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     }
                     catch
                     {
-                        await transaction.RollbackAsync(CancellationToken.None);
+                        await DatabaseService.TryRollbackAsync(transaction);
                         throw;
                     }
                     finally
@@ -2641,7 +2641,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     }
                     catch
                     {
-                        await transaction.RollbackAsync(CancellationToken.None);
+                        await DatabaseService.TryRollbackAsync(transaction);
                         throw;
                     }
                 });

@@ -1295,12 +1295,13 @@ public sealed class SignInEnvironmentTests : IDisposable
                 State,
                 signalR: null!,
                 _configuration);
+            using var processes = new SignedOutProcesses(contexts);
             var controller = new ApiKeysController(
                 contexts,
                 _apiKey,
-                steamKit2Service: null!,
-                xboxCatalogMappingService: null!,
-                epicMappingService: null!,
+                steamKit2Service: processes.Steam,
+                xboxCatalogMappingService: processes.Xbox,
+                epicMappingService: processes.Epic,
                 _steam,
                 _xbox,
                 _epic,

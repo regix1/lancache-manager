@@ -126,7 +126,7 @@ public sealed class CacheClearRestoredWordingTests : IDisposable
         Assert.Equal(0, context.GetProperty("activeCount").GetInt32());
     }
 
-    private sealed class ClearRun : IAsyncDisposable
+    internal sealed class ClearRun : IAsyncDisposable
     {
         private ClearRun(
             OperationRepairTests.RepairHarness repairs,

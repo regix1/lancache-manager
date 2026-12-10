@@ -30,7 +30,7 @@ public sealed class PrefillRun
     public DateTime StartedAtUtc { get; set; }
     public DateTime? CompletedAtUtc { get; set; }
     [MaxLength(32)]
-    public string State { get; set; } = "started";
+    public string State { get; set; } = "running";
     [MaxLength(500)]
     public string? Reason { get; set; }
     public long Sequence { get; set; }

@@ -3,7 +3,11 @@ import { eventHub, hookStore } from './component-hooks.mjs';
 import { buttonLabeled, elementsIn, ERROR_COLORS, withStubs } from './component-tree.mjs';
 import { ApiError, failedAttempt } from './failure-attempt.mjs';
 import { deferred } from './login-hook-drivers.mjs';
-import { make } from './transpile-module.mjs';
+import { compileToUrl, make } from './transpile-module.mjs';
+
+const { STATUS_SURFACE_CLASSES, VARIANT_BY_STATUS } = await import(
+  await compileToUrl('../src/utils/statusVariant.ts')
+);
 
 /**
  * The setup wizard's depot step drawn on a hook store with every import standing in. Its props and
@@ -67,7 +71,9 @@ export const mountStep = (progress) => {
       }),
       ApiService: recorder('api'),
       getErrorMessage: (error) => String(error),
-      failedAttempt: (text) => ({ attempt: 1, text })
+      failedAttempt: (text) => ({ attempt: 1, text }),
+      STATUS_SURFACE_CLASSES,
+      VARIANT_BY_STATUS
     })
   );
   const props = recorder('props');
@@ -103,7 +109,9 @@ export const mountRetryStep = (
       usePicsProgress,
       ApiService: { triggerSteamKitRebuild: () => rebuild.promise },
       getErrorMessage: (error) => String(error),
-      failedAttempt: (text) => ({ attempt: 1, text })
+      failedAttempt: (text) => ({ attempt: 1, text }),
+      STATUS_SURFACE_CLASSES,
+      VARIANT_BY_STATUS
     })
   );
   const shown = () => draw(() => Step({}));
@@ -145,6 +153,8 @@ export const mountCancelStep = (initialProgress, bindings = {}) => {
       },
       getErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
       ApiError,
+      STATUS_SURFACE_CLASSES,
+      VARIANT_BY_STATUS,
       ...bindings
     })
   );

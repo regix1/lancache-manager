@@ -627,7 +627,7 @@ public class StatsController : ControllerBase
         var result = await _operationQueue.EnqueueAsync(
             OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
             StartManualScanAsync, cancellationToken, OperationRequestKey.Plain, notice: notice);
-        if (result.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+        if (result.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(result);
         }

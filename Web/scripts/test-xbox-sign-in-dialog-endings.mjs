@@ -159,6 +159,8 @@ const mountSignIn = async () => {
     useReconnectRefetch: () => undefined,
     ApiService: api,
     useXboxMappingAuth,
+    useActiveExpiry: () => null,
+    parseUtcDate: (value) => new Date(value),
     useHeldValue: make(HELD_VALUE, 'useHeldValue', host.hooks),
     getIntegrationReasonKey,
     DaemonStatusCard: inert('DaemonStatusCard'),

@@ -18,7 +18,7 @@ const CONTAINER_WATCH_BASE_EVENTS = [
   'PrefillStateChanged'
 ] as const;
 
-const persistentPrefillServiceToEventKey = (serviceId: PersistentPrefillServiceId): string =>
+export const persistentPrefillServiceToEventKey = (serviceId: PersistentPrefillServiceId): string =>
   PERSISTENT_PREFILL_EVENT_KEY[serviceId];
 
 /** Resolves the platform-specific CredentialChallenge event name. */

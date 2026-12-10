@@ -97,6 +97,9 @@ test('a failed refresh for an admin keeps the events on screen and the selected 
     liftHookCallback('src/contexts/EventContext.tsx', 'useCallback', 'getActiveEvents'),
     {
       refreshRequestIdRef: { current: 0 },
+      boundaryRequestIdRef: { current: 0 },
+      storedBoundaryIdRef: { current: 0 },
+      setListReadFailed: () => undefined,
       hasLoadedRef: { current: true },
       setLoading: () => undefined,
       setError: (next) => {

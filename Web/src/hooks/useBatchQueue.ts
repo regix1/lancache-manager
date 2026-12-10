@@ -66,8 +66,10 @@ interface BatchQueueRunArgs<TItem> {
   /**
    * Performs the per-item API call. MUST call `ctx.setOperationId(opId)` as
    * soon as the opId is known so the cascade effect can cancel it server-side.
+   * Resolves true when the item's run completed, so an item that finished after X
+   * is still counted.
    */
-  processItem: (item: TItem, ctx: BatchQueueItemContext) => Promise<void>;
+  processItem: (item: TItem, ctx: BatchQueueItemContext) => Promise<boolean>;
   /**
    * Called exactly once after all items settle (success, cancel, or error).
    * The caller is responsible for transitioning the notification to a
@@ -318,12 +320,12 @@ export function useBatchQueue<TItem>(options?: UseBatchQueueOptions): UseBatchQu
 
           let failedWithoutRun = false;
           try {
-            await processItem(item, ctx);
+            // An item whose run completed removed its files, so it counts even when X landed meanwhile.
+            if (await processItem(item, ctx)) succeeded += 1;
             if (wasCanceled()) {
               canceled = true;
               break;
             }
-            succeeded += 1;
           } catch (err) {
             failed += 1;
             lastError = err instanceof Error ? err : new Error(String(err));

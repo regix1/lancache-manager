@@ -30,13 +30,13 @@ public static class PersistentSingletonGates
 {
     /// <summary>
     /// True when the service's existing persistent session has crashed (socket disconnect flips it
-    /// to <see cref="DaemonSessionStatus.Error"/> without tearing down its container - leak M2) and
+    /// to <see cref="DaemonSessionStatus.Failed"/> without tearing down its container - leak M2) and
     /// must be replaced rather than left to shadow every future start attempt. An <c>Active</c>
-    /// session is left alone (current behavior: reused). A non-persistent or already-terminated
+    /// session is left alone (current behavior: reused). A non-persistent or already-canceled
     /// session is never a replace target.
     /// </summary>
-    public static bool ShouldReplaceErroredSession(DaemonSession? existingPersistentSession)
-        => existingPersistentSession is { IsPersistent: true, Status: DaemonSessionStatus.Error };
+    public static bool ShouldReplaceFailedSession(DaemonSession? existingPersistentSession)
+        => existingPersistentSession is { IsPersistent: true, Status: DaemonSessionStatus.Failed };
 
     /// <summary>
     /// Decides what to do about the set of Docker containers already matching this service's
@@ -89,7 +89,7 @@ public static class PersistentSingletonGates
             if (adoptedContainerIds.Contains(newest.ID))
             {
                 // Defensive: the newest running match is already registered in-memory. The caller's
-                // in-memory Active/Error checks should have short-circuited before this ever runs;
+                // in-memory Active/Failed checks should have short-circuited before this ever runs;
                 // treat it as nothing-to-do for adoption - but any OTHER matching container is still a
                 // leaked duplicate that must be reaped, same as the Adopt branch below. The create and the
                 // startup re-adopt process ExtrasToRemove before switching on Action, so this still gets
@@ -121,8 +121,8 @@ public static class PersistentSingletonGates
     /// and the status of its most recent persistent DB session row
     /// (<paramref name="latestPersistentSessionStatus"/>; null = the service never had one). Recreate only
     /// when the service is FullPersistence + enabled AND the last life ended INVOLUNTARILY (a row exists
-    /// and is not <see cref="PrefillSessionStatus.Terminated"/>): an explicit admin stop leaves a
-    /// Terminated row and must never auto-resurrect a login, and a service that never ran (no row) is
+    /// and is not <see cref="PrefillSessionStatus.Canceled"/>): an explicit admin stop leaves a
+    /// Canceled row and must never auto-resurrect a login, and a service that never ran (no row) is
     /// never fabricated. Pure so both the stopped-container and the zero-container retry paths in
     /// <c>PrefillDaemonServiceBase.ReadoptPersistentContainersAsync</c> share one tested rule.
     /// </summary>
@@ -133,5 +133,5 @@ public static class PersistentSingletonGates
         => effectiveMode == PersistenceMode.FullPersistence
            && serviceEnabled
            && latestPersistentSessionStatus is { } status
-           && status != PrefillSessionStatus.Terminated;
+           && status != PrefillSessionStatus.Canceled;
 }

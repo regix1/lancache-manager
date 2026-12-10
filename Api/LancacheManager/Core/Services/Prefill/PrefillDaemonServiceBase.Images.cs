@@ -581,7 +581,8 @@ public abstract partial class PrefillDaemonServiceBase
                 reason,
                 terminatedBy: "system");
             // The owner's tabs get SessionEnded just below, so only the account holders need this copy.
-            await _notifications.NotifyAdminAsync(
+            await NotifySessionAdminsAsync(
+                change.Session,
                 EventSessionTerminated,
                 new { sessionId = change.Session.Id, reason });
             string[] subscribers;
@@ -672,7 +673,8 @@ public abstract partial class PrefillDaemonServiceBase
 
         if (!change.OldSessionRetired)
         {
-            await _notifications.NotifyAdminAsync(
+            await NotifySessionAdminsAsync(
+                change.Session,
                 EventSessionTerminated,
                 new { sessionId = change.Session.Id, reason = "Persistent session stopped" });
             change.OldSessionRetired = true;

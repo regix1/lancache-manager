@@ -20,7 +20,7 @@
 //!     every integer-percent advance only).
 
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -87,53 +87,60 @@ const SWEEP_TICK: std::time::Duration = if cfg!(test) {
     std::time::Duration::from_millis(500)
 };
 
-const SAVED_SWEEP_VERSION: u32 = 2;
+const KEY_INDEX_VERSION: u32 = 1;
+const KEY_INDEX_TTL_SECS: u64 = 3600;
 
-/// Saved KEY-header sweep residue written by a count run and re-checked by the delete run that
-/// follows it so a quiet cache does not read every file header twice.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SavedSweep {
-    pub version: u32,
-    pub datasource: String,
-    pub cache_dir: String,
-    pub key_scheme: String,
-    pub slice_sizes: Vec<u64>,
-    pub objects: String,
-    pub claimed: String,
-    pub log_boundary: i64,
-    pub sweep_started_secs: u64,
-    pub residue: Vec<(String, String)>,
+/// How a cache removal finds slices sitting behind a partial-eviction hole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum RemovalMode {
+    /// Walk the cache root's KEY headers (or reuse a per-datasource key index) so
+    /// every slice of every logged URL is found regardless of eviction holes or slice size.
+    Thorough,
+    /// Never walk the whole cache; probe direct slice keys using slice 0's `Content-Range` total
+    /// or logged `HttpRange` values.
+    Fast,
 }
 
-/// Destination and metadata for saving a count run's KEY-header sweep.
-pub struct SweepSave<'a> {
-    pub path: &'a Path,
-    pub datasource: &'a str,
-    pub log_boundary: i64,
-}
-
-/// Whether the forward slice walk already reaches every slice of this removal's objects, or
-/// the KEY-header pass has to look for the ones it cannot.
+/// How [`collect_cache_digests`] reaches slices behind a partial-eviction hole.
 ///
-/// A range-served object (a wsus payload, a Blizzard TACT archive, a Riot bundle) spans many
-/// 1 MiB slices, and partial eviction can hide some behind a hole wider than the walk's miss
-/// tolerance. A Steam depot chunk or an Epic chunk is at most two slices, which a walk from
-/// slice 0 always reaches, so those removals skip the pass rather than pay a header read per
-/// unclaimed cache file. This is the same split detection makes when it decides which buckets
-/// to register for late attribution.
+/// Controlled by [`RemovalMode`] through [`slice_reach`]: Fast probes direct slice keys covered by
+/// slice 0's `Content-Range` total or logged `HttpRange` values without walking the whole cache;
+/// Thorough sweeps KEY headers across the cache root (or reads a valid per-datasource `key_index`)
+/// so every slice of every logged URL is found.
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
 pub enum SliceReach<'a> {
-    /// Steam / Epic: every slice is reachable by walking forward from slice 0.
-    ForwardWalkIsComplete,
-    /// Services and named games: sweep KEY headers for slices behind eviction holes, reporting the
-    /// sweep's progress under `stage_key`.
+    /// Fast mode: walk forward from slice 0, then probe direct slice keys covered by slice 0's
+    /// `Content-Range` total or `logged_ranges`. Never runs a whole-cache KEY-header walk.
+    ForwardWalkIsComplete {
+        logged_ranges: &'a HashMap<String, Vec<String>>,
+    },
+    /// Thorough mode: sweep KEY headers for slices behind eviction holes (or read a valid
+    /// `key_index`), reporting sweep progress under `stage_key`.
     SweepKeyHeaders {
         stage_key: &'static str,
         one_slice_size: bool,
-        saved_sweep: Option<&'a SavedSweep>,
+        key_index: Option<(&'a Path, &'a str)>,
     },
+}
+
+/// Turn a CLI [`RemovalMode`] into the [`SliceReach`] passed to [`collect_cache_digests`],
+/// [`count_cache_files`], and [`remove_cache_files`].
+pub fn slice_reach<'a>(
+    mode: RemovalMode,
+    logged_ranges: &'a HashMap<String, Vec<String>>,
+    stage_key: &'static str,
+    one_slice_size: bool,
+    key_index: Option<(&'a Path, &'a str)>,
+) -> SliceReach<'a> {
+    match mode {
+        RemovalMode::Fast => SliceReach::ForwardWalkIsComplete { logged_ranges },
+        RemovalMode::Thorough => SliceReach::SweepKeyHeaders {
+            stage_key,
+            one_slice_size,
+            key_index,
+        },
+    }
 }
 
 /// Outcome of the cache-file deletion phase.
@@ -180,133 +187,332 @@ pub async fn late_holder_urls(
     Ok(urls.into_iter().collect())
 }
 
-/// Object key bases logged for `datasource` after `after_id` (any row with a URL, whether or
-/// not linked to a download). Used to invalidate a saved sweep when a newer row arrived for one
-/// of this removal's objects.
-pub async fn object_bases_logged_since(
-    pool: &sqlx::PgPool,
+#[allow(clippy::too_many_arguments)]
+fn saved_file_header_matches(
+    kind: &str,
+    path: &Path,
+    version: u32,
+    expected_version: u32,
+    saved_datasource: &str,
     datasource: &str,
-    after_id: i64,
-) -> Result<HashSet<u128>> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT DISTINCT \"Service\", \"Url\" FROM \"LogEntries\"
-         WHERE \"Id\" > $1
-           AND LOWER(\"Datasource\") = LOWER($2)
-           AND \"Url\" IS NOT NULL",
-    )
-    .persistent(false)
-    .bind(after_id)
-    .bind(datasource)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .iter()
-        .filter_map(|(service, url)| cache_utils::object_key_base(service, url))
-        .map(|base| cache_utils::calculate_md5_digest(&base))
-        .collect())
-}
-
-fn digest_set_hash<'d>(digests: impl IntoIterator<Item = &'d u128>) -> String {
-    let mut sorted: Vec<u128> = digests.into_iter().copied().collect();
-    sorted.sort_unstable();
-    sorted.dedup();
-    let mut ctx = md5::Context::new();
-    for digest in sorted {
-        ctx.consume(digest.to_be_bytes());
+    saved_cache_dir: &str,
+    cache_dir: &Path,
+    saved_scheme: &str,
+    scheme: cache_utils::CacheKeyScheme,
+    saved_slice_sizes: &[u64],
+    slice_sizes: &[u64],
+) -> bool {
+    if version != expected_version {
+        eprintln!(
+            "Ignoring {kind} {}: version {} does not match {}",
+            path.display(),
+            version,
+            expected_version
+        );
+        return false;
     }
-    format!("{:x}", ctx.compute())
+    if saved_datasource != datasource {
+        eprintln!(
+            "Ignoring {kind} {}: datasource '{}' does not match '{}'",
+            path.display(),
+            saved_datasource,
+            datasource
+        );
+        return false;
+    }
+    let expected_cache_dir = cache_dir.to_string_lossy();
+    if saved_cache_dir != expected_cache_dir.as_ref() {
+        eprintln!(
+            "Ignoring {kind} {}: cache_dir '{}' does not match '{}'",
+            path.display(),
+            saved_cache_dir,
+            expected_cache_dir
+        );
+        return false;
+    }
+    let expected_scheme = scheme.as_str();
+    if saved_scheme != expected_scheme {
+        eprintln!(
+            "Ignoring {kind} {}: key_scheme '{}' does not match '{}'",
+            path.display(),
+            saved_scheme,
+            expected_scheme
+        );
+        return false;
+    }
+    if saved_slice_sizes != slice_sizes {
+        eprintln!(
+            "Ignoring {kind} {}: slice_sizes {:?} do not match {:?}",
+            path.display(),
+            saved_slice_sizes,
+            slice_sizes
+        );
+        return false;
+    }
+    true
 }
 
-/// Load a saved KEY-header sweep and verify it matches this run's version, datasource, cache root,
-/// key scheme, slice sizes, and object set. Returns `None` (with one diagnostic line) on any
-/// missing, unreadable, malformed, or mismatched file so the caller sweeps as usual.
-pub fn load_saved_sweep(
+fn read_key_index(
     path: &Path,
     datasource: &str,
     cache_dir: &Path,
     scheme: cache_utils::CacheKeyScheme,
     slice_sizes: &[u64],
     bases: &HashSet<u128>,
-) -> Option<SavedSweep> {
+    claimed: &HashSet<u128>,
+) -> Option<(u64, Vec<u128>)> {
+    use std::io::BufRead;
+
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) => {
-            eprintln!("Ignoring saved sweep {}: {}", path.display(), error);
+            if error.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("Ignoring key index {}: {}", path.display(), error);
+            }
             return None;
         }
     };
-    let saved: SavedSweep = match serde_json::from_reader(file) {
-        Ok(saved) => saved,
+    let mut lines = std::io::BufReader::new(file).lines();
+    let version_line = match lines.next()? {
+        Ok(line) => line,
         Err(error) => {
+            eprintln!("Ignoring key index {}: {}", path.display(), error);
+            return None;
+        }
+    };
+    let version = match version_line.strip_prefix('v').and_then(|v| v.parse::<u32>().ok()) {
+        Some(v) => v,
+        None => {
             eprintln!(
-                "Ignoring saved sweep {}: invalid JSON ({})",
+                "Ignoring key index {}: invalid version line '{}'",
                 path.display(),
-                error
+                version_line
             );
             return None;
         }
     };
-    if saved.version != SAVED_SWEEP_VERSION {
-        eprintln!(
-            "Ignoring saved sweep {}: version {} does not match {}",
-            path.display(),
-            saved.version,
-            SAVED_SWEEP_VERSION
-        );
-        return None;
+
+    let mut saved_datasource: Option<String> = None;
+    let mut saved_cache_dir: Option<String> = None;
+    let mut saved_scheme: Option<String> = None;
+    let mut saved_slice_sizes: Option<Vec<u64>> = None;
+    let mut sweep_started_secs: Option<u64> = None;
+    let mut expires_at_secs: Option<u64> = None;
+
+    for _ in 0..6 {
+        let line = match lines.next() {
+            Some(Ok(line)) => line,
+            Some(Err(error)) => {
+                eprintln!("Ignoring key index {}: {}", path.display(), error);
+                return None;
+            }
+            None => {
+                eprintln!("Ignoring key index {}: truncated header", path.display());
+                return None;
+            }
+        };
+        let Some((key, value)) = line.split_once('=') else {
+            eprintln!(
+                "Ignoring key index {}: malformed header line '{}'",
+                path.display(),
+                line
+            );
+            return None;
+        };
+        match key {
+            "datasource" => saved_datasource = Some(value.to_string()),
+            "cache_dir" => saved_cache_dir = Some(value.to_string()),
+            "key_scheme" => saved_scheme = Some(value.to_string()),
+            "slice_sizes" => {
+                let parsed: Result<Vec<u64>, _> = if value.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    value.split(',').map(|s| s.parse::<u64>()).collect()
+                };
+                match parsed {
+                    Ok(sizes) => saved_slice_sizes = Some(sizes),
+                    Err(_) => {
+                        eprintln!(
+                            "Ignoring key index {}: invalid slice_sizes '{}'",
+                            path.display(),
+                            value
+                        );
+                        return None;
+                    }
+                }
+            }
+            "sweep_started_secs" => match value.parse::<u64>() {
+                Ok(secs) => sweep_started_secs = Some(secs),
+                Err(_) => {
+                    eprintln!(
+                        "Ignoring key index {}: invalid sweep_started_secs '{}'",
+                        path.display(),
+                        value
+                    );
+                    return None;
+                }
+            },
+            "expires_at_secs" => match value.parse::<u64>() {
+                Ok(secs) => expires_at_secs = Some(secs),
+                Err(_) => {
+                    eprintln!(
+                        "Ignoring key index {}: invalid expires_at_secs '{}'",
+                        path.display(),
+                        value
+                    );
+                    return None;
+                }
+            },
+            _ => {
+                eprintln!(
+                    "Ignoring key index {}: unknown header field '{}'",
+                    path.display(),
+                    key
+                );
+                return None;
+            }
+        }
     }
-    if saved.datasource != datasource {
-        eprintln!(
-            "Ignoring saved sweep {}: datasource '{}' does not match '{}'",
-            path.display(),
-            saved.datasource,
-            datasource
-        );
+
+    let (
+        Some(saved_datasource),
+        Some(saved_cache_dir),
+        Some(saved_scheme),
+        Some(saved_slice_sizes),
+        Some(sweep_started_secs),
+        Some(expires_at_secs),
+    ) = (
+        saved_datasource,
+        saved_cache_dir,
+        saved_scheme,
+        saved_slice_sizes,
+        sweep_started_secs,
+        expires_at_secs,
+    )
+    else {
+        eprintln!("Ignoring key index {}: missing header fields", path.display());
         return None;
-    }
-    let expected_cache_dir = cache_dir.to_string_lossy();
-    if saved.cache_dir != expected_cache_dir.as_ref() {
-        eprintln!(
-            "Ignoring saved sweep {}: cache_dir '{}' does not match '{}'",
-            path.display(),
-            saved.cache_dir,
-            expected_cache_dir
-        );
-        return None;
-    }
-    let expected_scheme = match scheme {
-        cache_utils::CacheKeyScheme::Monolithic => "monolithic",
-        cache_utils::CacheKeyScheme::BareMetal => "bare_metal",
     };
-    if saved.key_scheme != expected_scheme {
+
+    if !saved_file_header_matches(
+        "key index",
+        path,
+        version,
+        KEY_INDEX_VERSION,
+        &saved_datasource,
+        datasource,
+        &saved_cache_dir,
+        cache_dir,
+        &saved_scheme,
+        scheme,
+        &saved_slice_sizes,
+        slice_sizes,
+    ) {
+        return None;
+    }
+
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    if now_secs >= expires_at_secs {
         eprintln!(
-            "Ignoring saved sweep {}: key_scheme '{}' does not match '{}'",
+            "Ignoring key index {}: expired at {} (now {})",
             path.display(),
-            saved.key_scheme,
-            expected_scheme
+            expires_at_secs,
+            now_secs
         );
         return None;
     }
-    if saved.slice_sizes != slice_sizes {
+
+    let mut matched_digests = Vec::new();
+    let mut saw_end = false;
+    for line in lines {
+        let line = match line {
+            Ok(line) => line,
+            Err(error) => {
+                eprintln!("Ignoring key index {}: {}", path.display(), error);
+                return None;
+            }
+        };
+        if saw_end {
+            eprintln!(
+                "Ignoring key index {}: trailing content after end marker",
+                path.display()
+            );
+            return None;
+        }
+        if line == "end" {
+            saw_end = true;
+            continue;
+        }
+        let mut parts = line.splitn(3, ' ');
+        let (Some(file_hex), Some(base_hex), Some(_prefix)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            eprintln!(
+                "Ignoring key index {}: malformed entry line",
+                path.display()
+            );
+            return None;
+        };
+        let (Some(digest), Some(base)) = (
+            cache_utils::parse_cache_file_digest(file_hex),
+            cache_utils::parse_cache_file_digest(base_hex),
+        ) else {
+            eprintln!(
+                "Ignoring key index {}: invalid digest in entry line",
+                path.display()
+            );
+            return None;
+        };
+        if !claimed.contains(&digest) && bases.contains(&base) {
+            matched_digests.push(digest);
+        }
+    }
+
+    if !saw_end {
         eprintln!(
-            "Ignoring saved sweep {}: slice_sizes {:?} do not match {:?}",
-            path.display(),
-            saved.slice_sizes,
-            slice_sizes
+            "Ignoring key index {}: missing end marker",
+            path.display()
         );
         return None;
     }
-    let expected_objects = digest_set_hash(bases);
-    if saved.objects != expected_objects {
-        eprintln!(
-            "Ignoring saved sweep {}: object set {} does not match {}",
-            path.display(),
-            saved.objects,
-            expected_objects
-        );
-        return None;
+
+    Some((sweep_started_secs, matched_digests))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_key_index(
+    path: &Path,
+    datasource: &str,
+    cache_dir: &Path,
+    scheme: cache_utils::CacheKeyScheme,
+    slice_sizes: &[u64],
+    sweep_started_secs: u64,
+    expires_at_secs: u64,
+    entries: &[(u128, u128, String)],
+) -> Result<()> {
+    use std::fmt::Write;
+
+    let sizes = slice_sizes
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut buf = String::with_capacity(entries.len() * 80 + 256);
+    writeln!(buf, "v{KEY_INDEX_VERSION}")?;
+    writeln!(buf, "datasource={datasource}")?;
+    writeln!(buf, "cache_dir={}", cache_dir.to_string_lossy())?;
+    writeln!(buf, "key_scheme={}", scheme.as_str())?;
+    writeln!(buf, "slice_sizes={sizes}")?;
+    writeln!(buf, "sweep_started_secs={sweep_started_secs}")?;
+    writeln!(buf, "expires_at_secs={expires_at_secs}")?;
+    for (digest, base, prefix) in entries {
+        writeln!(buf, "{digest:032x} {base:032x} {prefix}")?;
     }
-    Some(saved)
+    writeln!(buf, "end")?;
+    progress_utils::write_file_atomic(path, buf.as_bytes())
 }
 
 /// The log row id the keep set is read against: the host's cut when it passed one, so the remover
@@ -389,13 +595,10 @@ pub fn report_sweep_progress(
 }
 
 /// Result of [`collect_cache_digests`]: every on-disk digest (with its bare-metal expected key
-/// when needed) paired with the URL it belongs to, any fresh KEY-header residue found by a sweep
-/// in this process, the hash of the forward walk's claimed digest set, and the count of unclaimed
-/// cache files whose KEY header could not be read during the sweep.
+/// when needed) paired with the URL it belongs to, and the count of unclaimed cache files whose
+/// KEY header could not be read during the sweep.
 pub struct CollectedFiles<'a> {
     pub files: Vec<(u128, Option<String>, &'a str)>,
-    pub fresh_residue: Option<Vec<(u128, String)>>,
-    pub claimed_hash: String,
     pub unreadable_keys: usize,
 }
 
@@ -431,10 +634,33 @@ pub fn collect_cache_digests<'a>(
     progress: Option<&CollectionProgress<'_>>,
     on_sweep: &(dyn Fn(&str, SweepProgress) + Sync),
 ) -> Result<CollectedFiles<'a>> {
+    collect_cache_digests_with_clock(
+        cache_dir,
+        url_data,
+        scheme,
+        slice_sizes,
+        reach,
+        progress,
+        on_sweep,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn collect_cache_digests_with_clock<'a>(
+    cache_dir: &Path,
+    url_data: &'a HashMap<String, (String, i64)>,
+    scheme: cache_utils::CacheKeyScheme,
+    slice_sizes: &[u64],
+    reach: SliceReach<'_>,
+    progress: Option<&CollectionProgress<'_>>,
+    on_sweep: &(dyn Fn(&str, SweepProgress) + Sync),
+    fs_now: Option<std::time::SystemTime>,
+) -> Result<CollectedFiles<'a>> {
     use rayon::prelude::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let walk_percent_to = if matches!(reach, SliceReach::ForwardWalkIsComplete) {
+    let walk_percent_to = if matches!(reach, SliceReach::ForwardWalkIsComplete { .. }) {
         95.0
     } else {
         30.0
@@ -496,74 +722,177 @@ pub fn collect_cache_digests<'a>(
     let SliceReach::SweepKeyHeaders {
         stage_key,
         one_slice_size,
-        saved_sweep,
+        key_index,
     } = reach
     else {
+        let SliceReach::ForwardWalkIsComplete { logged_ranges } = reach else {
+            unreachable!()
+        };
+        let mut seen: HashSet<u128> = walked.iter().map(|(digest, _, _)| *digest).collect();
+        for (url, (service, _)) in url_data {
+            if scheme == cache_utils::CacheKeyScheme::BareMetal
+                && !cache_utils::bare_metal_service_slices(service)
+            {
+                continue;
+            }
+            let Some(base) = (match scheme {
+                cache_utils::CacheKeyScheme::BareMetal => {
+                    cache_utils::bare_metal_object_key_base(service, url)
+                }
+                cache_utils::CacheKeyScheme::Monolithic => {
+                    cache_utils::object_key_base(service, url)
+                }
+            }) else {
+                continue;
+            };
+            let probe_slice =
+                |start: u64,
+                 end: u64,
+                 seen: &mut HashSet<u128>,
+                 walked: &mut Vec<(u128, Option<String>, &'a str)>|
+                 -> Result<()> {
+                    let key = format!("{base}bytes={start}-{end}");
+                    let digest = cache_utils::calculate_md5_digest(&key);
+                    if seen.contains(&digest) {
+                        return Ok(());
+                    }
+                    let path = cache_utils::cache_path_for_digest(cache_dir, digest);
+                    let present = cache_utils::cache_file_presence(cache_dir, &path).map_err(|error| {
+                        anyhow::anyhow!(
+                            "a cache file under {} could not be checked, so this removal cannot tell which slices exist: {}",
+                            cache_dir.display(),
+                            error
+                        )
+                    })?;
+                    if present {
+                        seen.insert(digest);
+                        let expected_key =
+                            (scheme == cache_utils::CacheKeyScheme::BareMetal).then_some(key);
+                        walked.push((digest, expected_key, url.as_str()));
+                    }
+                    Ok(())
+                };
+            for &slice_size in slice_sizes {
+                let slice_zero = cache_utils::calculate_md5_digest(&format!(
+                    "{base}bytes=0-{}",
+                    slice_size - 1
+                ));
+                if seen.contains(&slice_zero) {
+                    if let Some(total) = content_range_total(cache_dir, slice_zero) {
+                        for index in 1..total.div_ceil(slice_size) {
+                            let start = index * slice_size;
+                            probe_slice(start, start + slice_size - 1, &mut seen, &mut walked)?;
+                        }
+                        continue;
+                    }
+                }
+                if let Some(ranges) = logged_ranges.get(url) {
+                    for raw_range in ranges {
+                        let Some(parsed) = cache_utils::parse_http_byte_range(raw_range) else {
+                            continue;
+                        };
+                        let Some(slices) = cache_utils::aligned_slice_ranges(&parsed, slice_size)
+                        else {
+                            continue;
+                        };
+                        for (start, end) in slices {
+                            probe_slice(start, end, &mut seen, &mut walked)?;
+                        }
+                    }
+                }
+            }
+        }
+        walked.sort_unstable_by(|a, b| a.2.cmp(b.2));
         return Ok(CollectedFiles {
             files: walked,
-            fresh_residue: None,
-            claimed_hash: String::new(),
             unreadable_keys: 0,
         });
     };
 
     let claimed: HashSet<u128> = walked.iter().map(|(digest, _, _)| *digest).collect();
-    let claimed_hash = digest_set_hash(&claimed);
 
     // Each object key base back to its URL, so a slice the sweep finds keeps the URL it belongs to.
     let base_urls: HashMap<u128, &str> = url_data
         .iter()
         .filter_map(|(url, (service, _))| {
-            cache_utils::object_key_base(service, url)
-                .map(|base| (cache_utils::calculate_md5_digest(&base), url.as_str()))
+            let base = match scheme {
+                cache_utils::CacheKeyScheme::BareMetal => {
+                    cache_utils::bare_metal_object_key_base(service, url)
+                }
+                cache_utils::CacheKeyScheme::Monolithic => {
+                    cache_utils::object_key_base(service, url)
+                }
+            }?;
+            Some((cache_utils::calculate_md5_digest(&base), url.as_str()))
         })
         .collect();
     let bases: HashSet<u128> = base_urls.keys().copied().collect();
 
-    if every_slice_claimed(
-        cache_dir,
-        url_data.iter().map(|(url, (service, _))| (service, url)),
-        &claimed,
-        slice_sizes,
-        one_slice_size,
-    ) {
+    if bases.is_empty()
+        || every_slice_claimed(
+            cache_dir,
+            url_data.iter().map(|(url, (service, _))| (service, url)),
+            &claimed,
+            slice_sizes,
+            one_slice_size,
+        )
+    {
         return Ok(CollectedFiles {
             files: walked,
-            fresh_residue: None,
-            claimed_hash,
             unreadable_keys: 0,
         });
     }
 
-    if let Some(saved) = saved_sweep {
-        if claimed_hash == saved.claimed {
+    if let Some((index_path, datasource)) = key_index {
+        if let Some((index_started_secs, matched_digests)) = read_key_index(
+            index_path,
+            datasource,
+            cache_dir,
+            scheme,
+            slice_sizes,
+            &bases,
+            &claimed,
+        ) {
             let mut files = walked;
             let mut seen = claimed.clone();
-            for (digest_hex, key) in &saved.residue {
-                let Some(digest) = cache_utils::parse_cache_file_digest(digest_hex) else {
-                    continue;
-                };
+            let mut unreadable_keys = 0usize;
+            for digest in matched_digests {
                 if seen.contains(&digest) {
                     continue;
                 }
+                let path = cache_utils::cache_path_for_digest(cache_dir, digest);
+                let key = match cache_utils::try_read_cache_file_key(&path) {
+                    Ok(Some(key)) => key,
+                    Ok(None) => continue,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => {
+                        unreadable_keys += 1;
+                        if unreadable_keys <= 5 {
+                            eprintln!(
+                                "  cannot read KEY header from {}: {}",
+                                path.display(),
+                                error
+                            );
+                        }
+                        continue;
+                    }
+                };
                 let base =
-                    cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(key));
+                    cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(&key));
                 let Some(&url) = base_urls.get(&base) else {
                     continue;
                 };
                 seen.insert(digest);
-                files.push((digest, Some(key.clone()), url));
+                files.push((digest, Some(key), url));
             }
-            // Re-check files modified at or after the count started (with a 2 s margin for coarse
-            // filesystem timestamps) so slices written by an in-flight request after the count are
-            // deleted even before an access-log line is flushed.
             let cutoff = std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(
-                saved.sweep_started_secs.saturating_sub(2),
+                index_started_secs.saturating_sub(2),
             ));
             let recent_sweep =
                 key_header_residue(cache_dir, &bases, &seen, cutoff, &|sweep| {
                     on_sweep(stage_key, sweep)
                 })?;
+            unreadable_keys += recent_sweep.unreadable_keys;
             for (digest, key) in recent_sweep.residue {
                 if !seen.insert(digest) {
                     continue;
@@ -577,15 +906,76 @@ pub fn collect_cache_digests<'a>(
             files.sort_unstable_by(|a, b| a.2.cmp(b.2));
             return Ok(CollectedFiles {
                 files,
-                fresh_residue: None,
-                claimed_hash,
-                unreadable_keys: recent_sweep.unreadable_keys,
+                unreadable_keys,
             });
         }
-        eprintln!(
-            "Saved sweep claimed set changed (saved {} vs current {}); sweeping cache again.",
-            saved.claimed, claimed_hash
-        );
+
+        let walk_started_secs = match fs_now {
+            Some(now) => Some(
+                now.duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
+            ),
+            None => match cache_utils::FilesystemClock::probe(cache_dir) {
+                Ok(clock) => Some(
+                    clock
+                        .now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs(),
+                ),
+                Err(error) => {
+                    eprintln!(
+                        "Warning: could not probe cache filesystem clock in {}; skipping key index write: {}",
+                        cache_dir.display(),
+                        error
+                    );
+                    None
+                }
+            },
+        };
+        // TTL stays on the host clock because read_key_index compares expires_at_secs against SystemTime::now().
+        let expires_at_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            .saturating_add(KEY_INDEX_TTL_SECS);
+        let (index_entries, residue, unreadable_keys) =
+            walk_key_index(cache_dir, &bases, &claimed, &|sweep| {
+                on_sweep(stage_key, sweep)
+            })?;
+        if !cancel::is_canceled() && unreadable_keys == 0 {
+            if let Some(walk_started_secs) = walk_started_secs {
+                if let Err(error) = write_key_index(
+                    index_path,
+                    datasource,
+                    cache_dir,
+                    scheme,
+                    slice_sizes,
+                    walk_started_secs,
+                    expires_at_secs,
+                    &index_entries,
+                ) {
+                    eprintln!(
+                        "Warning: could not save key index to {}: {}",
+                        index_path.display(),
+                        error
+                    );
+                }
+            }
+        }
+        let mut files = walked;
+        files.extend(residue.iter().filter_map(|(digest, key)| {
+            let base = cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(key));
+            base_urls
+                .get(&base)
+                .map(|&url| (*digest, Some(key.clone()), url))
+        }));
+        files.sort_unstable_by(|a, b| a.2.cmp(b.2));
+        return Ok(CollectedFiles {
+            files,
+            unreadable_keys,
+        });
     }
 
     let sweep = key_header_residue(cache_dir, &bases, &claimed, None, &|sweep| {
@@ -601,8 +991,6 @@ pub fn collect_cache_digests<'a>(
     files.sort_unstable_by(|a, b| a.2.cmp(b.2));
     Ok(CollectedFiles {
         files,
-        fresh_residue: Some(sweep.residue),
-        claimed_hash,
         unreadable_keys: sweep.unreadable_keys,
     })
 }
@@ -618,6 +1006,24 @@ pub fn object_key_bases<'a>(
         .collect()
 }
 
+fn content_range_total(cache_dir: &Path, slice_zero_digest: u128) -> Option<u64> {
+    use std::io::Read;
+
+    // The cached response's headers follow the KEY line inside the same first 8 KiB the KEY read covers.
+    let mut head = Vec::new();
+    let file =
+        fs::File::open(cache_utils::cache_path_for_digest(cache_dir, slice_zero_digest)).ok()?;
+    file.take(8192).read_to_end(&mut head).ok()?;
+    head.split(|byte| *byte == b'\n').find_map(|line| {
+        let colon = line.iter().position(|byte| *byte == b':')?;
+        if !line[..colon].eq_ignore_ascii_case(b"content-range") {
+            return None;
+        }
+        let (_, text) = crate::cache_structural_scanner::parse_content_range(&line[colon + 1..])?;
+        text.rsplit_once('/')?.1.parse::<u64>().ok()
+    })
+}
+
 /// Whether the forward walk already claimed every slice of every object, so no slice can sit behind an
 /// eviction hole and the KEY-header sweep has nothing to find. Returns false unless `one_slice_size`
 /// holds (a mixed-size cache can hold another size's slice behind a hole even when one size is complete).
@@ -630,8 +1036,6 @@ pub fn every_slice_claimed<'a>(
     slice_sizes: &[u64],
     one_slice_size: bool,
 ) -> bool {
-    use std::io::Read;
-
     if !one_slice_size {
         return false;
     }
@@ -654,24 +1058,7 @@ pub fn every_slice_claimed<'a>(
                 continue;
             }
             claimed_any = true;
-            // The cached response's headers follow the KEY line inside the same first 8 KiB the KEY read covers.
-            let mut head = Vec::new();
-            let Ok(file) = fs::File::open(cache_utils::cache_path_for_digest(cache_dir, first)) else {
-                return false;
-            };
-            if file.take(8192).read_to_end(&mut head).is_err() {
-                return false;
-            }
-            let size = head.split(|byte| *byte == b'\n').find_map(|line| {
-                let colon = line.iter().position(|byte| *byte == b':')?;
-                if !line[..colon].eq_ignore_ascii_case(b"content-range") {
-                    return None;
-                }
-                let (_, text) =
-                    crate::cache_structural_scanner::parse_content_range(&line[colon + 1..])?;
-                text.rsplit_once('/')?.1.parse::<u64>().ok()
-            });
-            let Some(size) = size else {
+            let Some(size) = content_range_total(cache_dir, first) else {
                 return false;
             };
             if !(1..size.div_ceil(slice_size))
@@ -707,28 +1094,59 @@ pub struct KeyHeaderSweep {
 /// being opened. A 2-hex folder linked to another disk is read like the eviction index reads it; a
 /// folder of the layout it cannot read is an error.
 /// Reports folder and file progress through `on_progress`.
-pub fn key_header_residue(
+fn walk_cache_key_headers<T, F>(
     cache_dir: &Path,
-    bases: &HashSet<u128>,
-    claimed: &HashSet<u128>,
     modified_since: Option<std::time::SystemTime>,
     on_progress: &(dyn Fn(SweepProgress) + Sync),
-) -> Result<KeyHeaderSweep> {
+    visit: F,
+) -> Result<(Vec<T>, usize)>
+where
+    T: Send,
+    F: Fn(u128, &Path, &(dyn Fn(&Path) -> Option<String> + Sync)) -> Option<T> + Sync,
+{
     use rayon::prelude::*;
-
-    if bases.is_empty() {
-        return Ok(KeyHeaderSweep {
-            residue: Vec::new(),
-            unreadable_keys: 0,
-        });
-    }
 
     let hidden = std::sync::atomic::AtomicBool::new(false);
     let folders_started = std::sync::atomic::AtomicUsize::new(0);
     let files_checked = std::sync::atomic::AtomicUsize::new(0);
     let unreadable_keys = std::sync::atomic::AtomicUsize::new(0);
     let last_tick = std::sync::Mutex::new(std::time::Instant::now());
-    let residue: Vec<(u128, String)> = cache_utils::cache_root_walk(cache_dir, |_| {})
+    let track_reads_only = modified_since.is_some();
+
+    let read_key = |path: &Path| -> Option<String> {
+        if track_reads_only {
+            let mut last = last_tick.lock().unwrap_or_else(|e| e.into_inner());
+            let checked = files_checked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if last.elapsed() >= SWEEP_TICK {
+                *last = std::time::Instant::now();
+                on_progress(SweepProgress {
+                    files_checked: checked,
+                    folders_started: folders_started
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        .min(TOP_LEVEL_CACHE_FOLDERS),
+                });
+            }
+        }
+        match cache_utils::try_read_cache_file_key(path) {
+            Ok(Some(key)) => Some(key),
+            Ok(None) => None,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                let count =
+                    unreadable_keys.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if count <= 5 {
+                    eprintln!(
+                        "  cannot read KEY header from {}: {}",
+                        path.display(),
+                        error
+                    );
+                }
+                None
+            }
+        }
+    };
+
+    let items: Vec<T> = cache_utils::cache_root_walk(cache_dir, |_| {})
         .parallelism(jwalk::Parallelism::RayonNewPool(num_cpus::get()))
         .into_iter()
         .inspect(|item| {
@@ -741,7 +1159,7 @@ pub fn key_header_residue(
             let new_folder = entry.depth == 1;
             if new_folder {
                 folders_started.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            } else if entry.file_type().is_file() {
+            } else if !track_reads_only && entry.file_type().is_file() {
                 files_checked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             } else {
                 return;
@@ -773,9 +1191,6 @@ pub fn key_header_residue(
                 .file_name()
                 .to_str()
                 .and_then(cache_utils::parse_cache_file_digest)?;
-            if claimed.contains(&digest) {
-                return None;
-            }
             if let Some(cutoff) = modified_since {
                 if let Ok(meta) = entry.metadata() {
                     if let Ok(mtime) = meta.modified() {
@@ -785,27 +1200,7 @@ pub fn key_header_residue(
                     }
                 }
             }
-
-            let path = entry.path();
-            let key = match cache_utils::try_read_cache_file_key(&path) {
-                Ok(Some(key)) => key,
-                Ok(None) => return None,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-                Err(error) => {
-                    let count =
-                        unreadable_keys.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                    if count <= 5 {
-                        eprintln!(
-                            "  cannot read KEY header from {}: {}",
-                            path.display(),
-                            error
-                        );
-                    }
-                    return None;
-                }
-            };
-            let base = cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(&key));
-            bases.contains(&base).then_some((digest, key))
+            visit(digest, &entry.path(), &read_key)
         })
         .collect();
     // A folder the walk could not read may hold slices behind an eviction hole, so the removal cannot
@@ -823,9 +1218,69 @@ pub fn key_header_residue(
             final_unreadable_keys - 5
         );
     }
+    Ok((items, final_unreadable_keys))
+}
+
+fn walk_key_index(
+    cache_dir: &Path,
+    bases: &HashSet<u128>,
+    claimed: &HashSet<u128>,
+    on_progress: &(dyn Fn(SweepProgress) + Sync),
+) -> Result<(Vec<(u128, u128, String)>, Vec<(u128, String)>, usize)> {
+    let (rows, unreadable_keys) =
+        walk_cache_key_headers(cache_dir, None, on_progress, |digest, path, read_key| {
+            let key = read_key(path)?;
+            let base = cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(&key));
+            let prefix = key
+                .split('/')
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches('\r')
+                .to_string();
+            let matched = (!claimed.contains(&digest) && bases.contains(&base)).then_some(key);
+            Some((digest, base, prefix, matched))
+        })?;
+    let mut index_entries = Vec::with_capacity(rows.len());
+    let mut residue = Vec::new();
+    for (digest, base, prefix, matched) in rows {
+        index_entries.push((digest, base, prefix));
+        if let Some(key) = matched {
+            residue.push((digest, key));
+        }
+    }
+    Ok((index_entries, residue, unreadable_keys))
+}
+
+pub fn key_header_residue(
+    cache_dir: &Path,
+    bases: &HashSet<u128>,
+    claimed: &HashSet<u128>,
+    modified_since: Option<std::time::SystemTime>,
+    on_progress: &(dyn Fn(SweepProgress) + Sync),
+) -> Result<KeyHeaderSweep> {
+    if bases.is_empty() {
+        return Ok(KeyHeaderSweep {
+            residue: Vec::new(),
+            unreadable_keys: 0,
+        });
+    }
+
+    let (residue, unreadable_keys) = walk_cache_key_headers(
+        cache_dir,
+        modified_since,
+        on_progress,
+        |digest, path, read_key| {
+            if claimed.contains(&digest) {
+                return None;
+            }
+            let key = read_key(path)?;
+            let base = cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(&key));
+            bases.contains(&base).then_some((digest, key))
+        },
+    )?;
     Ok(KeyHeaderSweep {
         residue,
-        unreadable_keys: final_unreadable_keys,
+        unreadable_keys,
     })
 }
 
@@ -853,12 +1308,7 @@ pub fn count_cache_files(
     slice_sizes: &[u64],
     reach: SliceReach<'_>,
     progress: &CollectionProgress<'_>,
-    save_sweep: Option<SweepSave<'_>>,
 ) -> Result<usize> {
-    let sweep_started_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
     let collected = collect_cache_digests(
         cache_dir,
         url_data,
@@ -873,38 +1323,6 @@ pub fn count_cache_files(
             "{} cache file(s) had unreadable KEY headers during the cache sweep; count aborted so incomplete results are not published",
             collected.unreadable_keys
         );
-    }
-    if !cancel::is_canceled() {
-        if let (Some(save), Some(residue)) = (save_sweep, collected.fresh_residue) {
-            let bases =
-                object_key_bases(url_data.iter().map(|(url, (service, _))| (service, url)));
-            let key_scheme = match scheme {
-                cache_utils::CacheKeyScheme::Monolithic => "monolithic",
-                cache_utils::CacheKeyScheme::BareMetal => "bare_metal",
-            };
-            let saved_sweep = SavedSweep {
-                version: SAVED_SWEEP_VERSION,
-                datasource: save.datasource.to_string(),
-                cache_dir: cache_dir.to_string_lossy().into_owned(),
-                key_scheme: key_scheme.to_string(),
-                slice_sizes: slice_sizes.to_vec(),
-                objects: digest_set_hash(&bases),
-                claimed: collected.claimed_hash,
-                log_boundary: save.log_boundary,
-                sweep_started_secs,
-                residue: residue
-                    .into_iter()
-                    .map(|(digest, key)| (format!("{digest:032x}"), key))
-                    .collect(),
-            };
-            if let Err(error) = progress_utils::write_progress_json(save.path, &saved_sweep) {
-                eprintln!(
-                    "Warning: could not save sweep to {}: {}",
-                    save.path.display(),
-                    error
-                );
-            }
-        }
     }
     let cache_files_found = collected.files.len();
     let bytes_found = cache_utils::total_size_from_filesystem(
@@ -1512,7 +1930,7 @@ mod tests {
             SliceReach::SweepKeyHeaders {
                 stage_key: "test.cache.sweeping",
                 one_slice_size: true,
-                saved_sweep: None,
+                key_index: None,
             },
             None,
         )
@@ -1544,14 +1962,13 @@ mod tests {
             SliceReach::SweepKeyHeaders {
                 stage_key: "test.cache.sweeping",
                 one_slice_size: true,
-                saved_sweep: None,
+                key_index: None,
             },
             &CollectionProgress {
                 progress_path: &progress_path,
                 reporter: &reporter,
                 stage_key: "test.cache.counting",
             },
-            None,
         )
         .unwrap();
 
@@ -1610,14 +2027,13 @@ mod tests {
             SliceReach::SweepKeyHeaders {
                 stage_key: "test.cache.sweeping",
                 one_slice_size: true,
-                saved_sweep: None,
+                key_index: None,
             },
             &CollectionProgress {
                 progress_path: &progress_path,
                 reporter: &reporter,
                 stage_key: "test.cache.counting",
             },
-            None,
         )
         .unwrap();
         assert_eq!(counted, 5);
@@ -1667,14 +2083,13 @@ mod tests {
             SliceReach::SweepKeyHeaders {
                 stage_key: "test.cache.sweeping",
                 one_slice_size: true,
-                saved_sweep: None,
+                key_index: None,
             },
             &CollectionProgress {
                 progress_path: &progress_path,
                 reporter: &reporter,
                 stage_key: "test.cache.counting",
             },
-            None,
         )
         .unwrap();
 
@@ -1699,14 +2114,13 @@ mod tests {
             SliceReach::SweepKeyHeaders {
                 stage_key: "test.cache.sweeping",
                 one_slice_size: true,
-                saved_sweep: None,
+                key_index: None,
             },
             &CollectionProgress {
                 progress_path: &progress_path,
                 reporter: &reporter,
                 stage_key: "test.cache.counting",
             },
-            None,
         )
         .unwrap();
 
@@ -1770,7 +2184,9 @@ mod tests {
             },
             ProgressCadence::OnPercentAdvance,
             &[cache_utils::DEFAULT_SLICE_SIZE],
-            SliceReach::ForwardWalkIsComplete,
+            SliceReach::ForwardWalkIsComplete {
+                logged_ranges: &HashMap::new(),
+            },
             None,
             &|_| panic!("a clean removal writes no failure report"),
         )
@@ -1802,7 +2218,9 @@ mod tests {
             },
             ProgressCadence::OnPercentAdvance,
             &[cache_utils::DEFAULT_SLICE_SIZE],
-            SliceReach::ForwardWalkIsComplete,
+            SliceReach::ForwardWalkIsComplete {
+                logged_ranges: &HashMap::new(),
+            },
             None,
             &|tail| {
                 assert_eq!(tail.bytes_freed, 0);
@@ -1881,7 +2299,9 @@ mod tests {
             },
             ProgressCadence::OnPercentAdvance,
             &[cache_utils::DEFAULT_SLICE_SIZE],
-            SliceReach::ForwardWalkIsComplete,
+            SliceReach::ForwardWalkIsComplete {
+                logged_ranges: &HashMap::new(),
+            },
             None,
             &|_| panic!("a removal through a linked cache folder writes no failure report"),
         )
@@ -1929,7 +2349,9 @@ mod tests {
             },
             ProgressCadence::OnPercentAdvance,
             &[cache_utils::DEFAULT_SLICE_SIZE],
-            SliceReach::ForwardWalkIsComplete,
+            SliceReach::ForwardWalkIsComplete {
+                logged_ranges: &HashMap::new(),
+            },
             None,
             &|_| panic!("a removal that deleted nothing writes no failure report"),
         )
@@ -2042,7 +2464,9 @@ mod tests {
             ProgressCadence::OnPercentAdvance,
             cache_utils::CacheKeyScheme::Monolithic,
             &[cache_utils::DEFAULT_SLICE_SIZE],
-            SliceReach::ForwardWalkIsComplete,
+            SliceReach::ForwardWalkIsComplete {
+                logged_ranges: &HashMap::new(),
+            },
             Some(&late_holders),
         )
         .unwrap();
@@ -2104,14 +2528,13 @@ mod tests {
             SliceReach::SweepKeyHeaders {
                 stage_key: "test.cache.sweeping",
                 one_slice_size: true,
-                saved_sweep: None,
+                key_index: None,
             },
             &CollectionProgress {
                 progress_path,
                 reporter: &reporter,
                 stage_key: "test.cache.counting",
             },
-            None,
         )
         .unwrap()
     }
@@ -2241,12 +2664,7 @@ mod tests {
         );
         let old_path = cache_utils::cache_path_for_digest(&root, old_slice);
         let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&old_path)
-            .unwrap()
-            .set_modified(old_time)
-            .unwrap();
+        set_file_modified(&old_path, old_time);
 
         let bases: HashSet<u128> = [cache_utils::calculate_md5_digest(base)]
             .into_iter()
@@ -2463,14 +2881,13 @@ mod tests {
             SliceReach::SweepKeyHeaders {
                 stage_key: "test.cache.sweeping",
                 one_slice_size: false,
-                saved_sweep: None,
+                key_index: None,
             },
             &CollectionProgress {
                 progress_path: &progress_path,
                 reporter: &reporter,
                 stage_key: "test.cache.counting",
             },
-            None,
         )
         .unwrap();
         assert_eq!(counted, 3);
@@ -2487,7 +2904,7 @@ mod tests {
             SliceReach::SweepKeyHeaders {
                 stage_key: "test.cache.sweeping",
                 one_slice_size: false,
-                saved_sweep: None,
+                key_index: None,
             },
             None,
         )
@@ -2520,13 +2937,14 @@ mod tests {
             "Steam Mixed",
             cache_utils::CacheKeyScheme::Monolithic,
             &slice_sizes,
-            SliceReach::ForwardWalkIsComplete,
+            SliceReach::ForwardWalkIsComplete {
+                logged_ranges: &HashMap::new(),
+            },
             &CollectionProgress {
                 progress_path: &progress_path,
                 reporter: &reporter,
                 stage_key: "test.cache.counting",
             },
-            None,
         )
         .unwrap();
         assert_eq!(counted, 2);
@@ -2540,7 +2958,9 @@ mod tests {
             ProgressCadence::OnPercentAdvance,
             cache_utils::CacheKeyScheme::Monolithic,
             &slice_sizes,
-            SliceReach::ForwardWalkIsComplete,
+            SliceReach::ForwardWalkIsComplete {
+                logged_ranges: &HashMap::new(),
+            },
             None,
         )
         .unwrap();
@@ -2626,7 +3046,6 @@ mod tests {
         )]);
         let output_json = temp.path().join("count.json");
         let progress_path = temp.path().join("progress.json");
-        let sweep_path = temp.path().join("saved-sweep.json");
         let reporter = ProgressReporter::new(false);
 
         let count_result = count_cache_files(
@@ -2639,26 +3058,17 @@ mod tests {
             SliceReach::SweepKeyHeaders {
                 stage_key: "test.cache.sweeping",
                 one_slice_size: true,
-                saved_sweep: None,
+                key_index: None,
             },
             &CollectionProgress {
                 progress_path: &progress_path,
                 reporter: &reporter,
                 stage_key: "test.cache.counting",
             },
-            Some(SweepSave {
-                path: &sweep_path,
-                datasource: "default",
-                log_boundary: 10,
-            }),
         );
         assert!(
             count_result.is_err(),
             "count_cache_files must fail when an unclaimed cache file has an unreadable KEY header"
-        );
-        assert!(
-            !sweep_path.exists(),
-            "count_cache_files must not write a saved sweep file when KEY headers were unreadable"
         );
         assert!(
             !output_json.exists(),
@@ -2684,7 +3094,7 @@ mod tests {
             SliceReach::SweepKeyHeaders {
                 stage_key: "test.cache.sweeping",
                 one_slice_size: true,
-                saved_sweep: None,
+                key_index: None,
             },
             None,
         )
@@ -2717,7 +3127,7 @@ mod tests {
             SliceReach::SweepKeyHeaders {
                 stage_key: "test.cache.sweeping",
                 one_slice_size: true,
-                saved_sweep: None,
+                key_index: None,
             },
             None,
             &|tail| {
@@ -2819,5 +3229,961 @@ mod tests {
     fn assert_single<T>(mut items: Vec<T>) -> T {
         assert_eq!(items.len(), 1);
         items.pop().unwrap()
+    }
+
+    fn set_file_modified(path: &Path, modified: std::time::SystemTime) {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+    }
+
+    fn write_key_index_fixture(
+        index_path: &Path,
+        datasource: &str,
+        cache_dir: &Path,
+        scheme: cache_utils::CacheKeyScheme,
+        slice_sizes: &[u64],
+        sweep_started_secs: u64,
+        expires_at_secs: u64,
+        entries: &[(u128, u128, &str)],
+        include_end: bool,
+    ) {
+        let sizes = slice_sizes
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut text = format!(
+            "v1\ndatasource={datasource}\ncache_dir={}\nkey_scheme={}\nslice_sizes={sizes}\nsweep_started_secs={sweep_started_secs}\nexpires_at_secs={expires_at_secs}\n",
+            cache_dir.to_string_lossy(),
+            scheme.as_str(),
+        );
+        for (digest, base, prefix) in entries {
+            text.push_str(&format!("{digest:032x} {base:032x} {prefix}\n"));
+        }
+        if include_end {
+            text.push_str("end\n");
+        }
+        fs::write(index_path, text).unwrap();
+    }
+
+    #[test]
+    fn fast_steam_and_epic_probe_slices_behind_gap_via_content_range() {
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let empty_ranges = HashMap::new();
+        for (service, url) in [
+            ("steam", "/depot/100/chunk/fastgap"),
+            ("epicgames", "/Builds/Org/o-fast/chunk.chunk"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("cache");
+            let base = cache_utils::object_key_base(service, url).unwrap();
+            write_slice_zero(&root, &slice_key(&base, 0), 12 * one_mib);
+            // Slices 1..=8 are evicted (an 8+ gap beyond forward walk miss limit); 9..=11 exist.
+            for idx in 9..12 {
+                write_keyed_cache_file(&root, &slice_key(&base, idx));
+            }
+            let urls = HashMap::from([(url.to_string(), (service.to_string(), 0_i64))]);
+            let sweep_calls = std::sync::atomic::AtomicUsize::new(0);
+            let collected = collect_cache_digests(
+                &root,
+                &urls,
+                cache_utils::CacheKeyScheme::Monolithic,
+                &[one_mib],
+                slice_reach(
+                    RemovalMode::Fast,
+                    &empty_ranges,
+                    "test.cache.sweeping",
+                    true,
+                    None,
+                ),
+                None,
+                &|_, _| {
+                    sweep_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                },
+            )
+            .unwrap();
+            assert_eq!(collected.files.len(), 4, "service={service}");
+            assert_eq!(
+                sweep_calls.load(std::sync::atomic::Ordering::Relaxed),
+                0,
+                "Fast must never trigger the whole-cache sweep"
+            );
+        }
+    }
+
+    #[test]
+    fn fast_misses_slices_when_slice_zero_evicted_with_no_logged_range() {
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let empty_ranges = HashMap::new();
+        for (service, url) in [
+            ("steam", "/depot/100/chunk/noslicezero"),
+            ("epicgames", "/Builds/Org/o-fast/noslicezero.chunk"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("cache");
+            let base = cache_utils::object_key_base(service, url).unwrap();
+            for idx in 9..12 {
+                write_keyed_cache_file(&root, &slice_key(&base, idx));
+            }
+            let urls = HashMap::from([(url.to_string(), (service.to_string(), 0_i64))]);
+            let fast = collect_cache_digests(
+                &root,
+                &urls,
+                cache_utils::CacheKeyScheme::Monolithic,
+                &[one_mib],
+                slice_reach(
+                    RemovalMode::Fast,
+                    &empty_ranges,
+                    "test.cache.sweeping",
+                    true,
+                    None,
+                ),
+                None,
+                &|_, _| {},
+            )
+            .unwrap();
+            assert_eq!(fast.files.len(), 0, "Fast misses when slice 0 is gone and no range is logged ({service})");
+
+            let thorough = collect_cache_digests(
+                &root,
+                &urls,
+                cache_utils::CacheKeyScheme::Monolithic,
+                &[one_mib],
+                slice_reach(
+                    RemovalMode::Thorough,
+                    &empty_ranges,
+                    "test.cache.sweeping",
+                    true,
+                    None,
+                ),
+                None,
+                &|_, _| {},
+            )
+            .unwrap();
+            assert_eq!(thorough.files.len(), 3, "Thorough finds all 3 slices ({service})");
+        }
+    }
+
+    #[test]
+    fn fast_riot_probes_slices_behind_gap_via_logged_range_without_walking_cache() {
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let url = "/channels/public/bundles/A1B2C3.bundle";
+        let base = cache_utils::object_key_base("riot", url).unwrap();
+        // Slice 0 without Content-Range + slices 12 and 13 behind an 11-slice gap.
+        write_keyed_cache_file(&root, &slice_key(&base, 0));
+        write_keyed_cache_file(&root, &slice_key(&base, 12));
+        write_keyed_cache_file(&root, &slice_key(&base, 13));
+
+        let urls = HashMap::from([(url.to_string(), ("riot".to_string(), 0_i64))]);
+        let logged_ranges = HashMap::from([(
+            url.to_string(),
+            vec![format!("bytes={}-{}", 12 * one_mib + 10, 13 * one_mib + 500)],
+        )]);
+        let sweep_calls = std::sync::atomic::AtomicUsize::new(0);
+        let collected = collect_cache_digests(
+            &root,
+            &urls,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            slice_reach(
+                RemovalMode::Fast,
+                &logged_ranges,
+                "test.cache.sweeping",
+                true,
+                None,
+            ),
+            None,
+            &|_, _| {
+                sweep_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            },
+        )
+        .unwrap();
+        assert_eq!(collected.files.len(), 3);
+        assert_eq!(sweep_calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn fast_finds_last_partial_slice_from_content_range_div_ceil() {
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let url = "/depot/200/chunk/partial";
+        let base = cache_utils::object_key_base("steam", url).unwrap();
+        // 10.5 slices => div_ceil(10.5) = 11 slices (indices 0..=10); integer division gives 10 and drops index 10.
+        write_slice_zero(&root, &slice_key(&base, 0), 10 * one_mib + one_mib / 2);
+        write_keyed_cache_file(&root, &slice_key(&base, 10));
+
+        let urls = HashMap::from([(url.to_string(), ("steam".to_string(), 0_i64))]);
+        let empty_ranges = HashMap::new();
+        let collected = collect_cache_digests(
+            &root,
+            &urls,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            slice_reach(
+                RemovalMode::Fast,
+                &empty_ranges,
+                "test.cache.sweeping",
+                true,
+                None,
+            ),
+            None,
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(collected.files.len(), 2);
+    }
+
+    #[test]
+    fn fast_bare_metal_probes_sliced_blizzard_and_skips_unsliced_vhost() {
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+
+        // Sliced bare-metal vhost (blizzard): slice 0 evicted, slice 12 present, logged range covers slice 12.
+        let blizz_url = "/tpr/wow/data/aa/bb/archive";
+        let blizz_base = cache_utils::bare_metal_object_key_base("blizzard", blizz_url).unwrap();
+        let blizz_slice_12_key = slice_key(&blizz_base, 12);
+        let blizz_slice_12_digest = write_keyed_cache_file(&root, &blizz_slice_12_key);
+        let blizz_slice_12_path = cache_utils::cache_path_for_digest(&root, blizz_slice_12_digest);
+
+        let blizz_urls = HashMap::from([(blizz_url.to_string(), ("blizzard".to_string(), 0_i64))]);
+        let blizz_ranges = HashMap::from([(
+            blizz_url.to_string(),
+            vec![format!("bytes={}-{}", 12 * one_mib, 13 * one_mib - 1)],
+        )]);
+        let outcome = remove_cache_files(
+            &root,
+            &blizz_urls,
+            &temp.path().join("progress-blizz.json"),
+            &ProgressReporter::new(false),
+            &TEST_STAGE_KEYS,
+            ProgressCadence::OnPercentAdvance,
+            cache_utils::CacheKeyScheme::BareMetal,
+            &[one_mib],
+            slice_reach(
+                RemovalMode::Fast,
+                &blizz_ranges,
+                "test.cache.sweeping",
+                true,
+                None,
+            ),
+            None,
+        )
+        .unwrap();
+        assert_eq!(outcome.deleted_files, 1);
+        assert_eq!(outcome.verification_skips, 0);
+        assert!(!blizz_slice_12_path.exists());
+
+        // Unsliced bare-metal vhost (riot): unsliced file + stray ranged file; Fast must probe nothing extra.
+        let riot_url = "/channels/public/bundles/UNSLICED.bundle";
+        let riot_base = cache_utils::bare_metal_object_key_base("riot", riot_url).unwrap();
+        let unsliced_digest = write_keyed_cache_file(&root, &riot_base);
+        let stray_ranged_digest = write_keyed_cache_file(&root, &slice_key(&riot_base, 12));
+        let riot_urls = HashMap::from([(riot_url.to_string(), ("riot".to_string(), 0_i64))]);
+        let riot_ranges = HashMap::from([(
+            riot_url.to_string(),
+            vec![format!("bytes={}-{}", 12 * one_mib, 13 * one_mib - 1)],
+        )]);
+        let collected = collect_cache_digests(
+            &root,
+            &riot_urls,
+            cache_utils::CacheKeyScheme::BareMetal,
+            &[one_mib],
+            slice_reach(
+                RemovalMode::Fast,
+                &riot_ranges,
+                "test.cache.sweeping",
+                true,
+                None,
+            ),
+            None,
+            &|_, _| {},
+        )
+        .unwrap();
+        let found: Vec<u128> = collected.files.iter().map(|(d, _, _)| *d).collect();
+        assert_eq!(found, vec![unsliced_digest]);
+        assert!(!found.contains(&stray_ranged_digest));
+    }
+
+    #[test]
+    fn thorough_finds_slices_behind_gap_for_all_five_game_kinds() {
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let empty_ranges = HashMap::new();
+        for (service, url) in [
+            ("steam", "/depot/1/chunk/gap"),
+            ("epicgames", "/Builds/Org/o-1/gap.chunk"),
+            ("blizzard", "/tpr/osi/data/11/22/gap"),
+            ("riot", "/channels/public/bundles/GAP.bundle"),
+            ("wsus", "/filestreamingservice/files/xbox-gap"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("cache");
+            let base = cache_utils::object_key_base(service, url).unwrap();
+            write_keyed_cache_file(&root, &slice_key(&base, 0));
+            write_keyed_cache_file(&root, &slice_key(&base, 12));
+            let urls = HashMap::from([(url.to_string(), (service.to_string(), 0_i64))]);
+
+            let thorough = collect_cache_digests(
+                &root,
+                &urls,
+                cache_utils::CacheKeyScheme::Monolithic,
+                &[one_mib],
+                slice_reach(
+                    RemovalMode::Thorough,
+                    &empty_ranges,
+                    "test.cache.sweeping",
+                    true,
+                    None,
+                ),
+                None,
+                &|_, _| {},
+            )
+            .unwrap();
+            assert_eq!(thorough.files.len(), 2, "Thorough must find both slices for {service}");
+
+            let fast = collect_cache_digests(
+                &root,
+                &urls,
+                cache_utils::CacheKeyScheme::Monolithic,
+                &[one_mib],
+                slice_reach(
+                    RemovalMode::Fast,
+                    &empty_ranges,
+                    "test.cache.sweeping",
+                    true,
+                    None,
+                ),
+                None,
+                &|_, _| {},
+            )
+            .unwrap();
+            assert_eq!(fast.files.len(), 1, "Fast without Content-Range or logged range finds only slice 0 for {service}");
+        }
+    }
+
+    #[test]
+    fn fast_misses_non_standard_slice_size_when_slice_zero_evicted() {
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let three_mib = 3 * one_mib;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let url = "/channels/public/bundles/NONSTD.bundle";
+        let base = cache_utils::object_key_base("riot", url).unwrap();
+        // Slice 10 cached under a 3 MiB slice size (not in standard slice_sizes), slice 0 evicted.
+        let start = 10 * three_mib;
+        let end = start + three_mib - 1;
+        write_keyed_cache_file(&root, &format!("{base}bytes={start}-{end}"));
+
+        let urls = HashMap::from([(url.to_string(), ("riot".to_string(), 0_i64))]);
+        let logged_ranges = HashMap::from([(url.to_string(), vec![format!("bytes={start}-{end}")])]);
+
+        let fast = collect_cache_digests(
+            &root,
+            &urls,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            slice_reach(
+                RemovalMode::Fast,
+                &logged_ranges,
+                "test.cache.sweeping",
+                true,
+                None,
+            ),
+            None,
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(fast.files.len(), 0);
+
+        let thorough = collect_cache_digests(
+            &root,
+            &urls,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            slice_reach(
+                RemovalMode::Thorough,
+                &logged_ranges,
+                "test.cache.sweeping",
+                false,
+                None,
+            ),
+            None,
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(thorough.files.len(), 1);
+    }
+
+    #[test]
+    fn fast_and_thorough_miss_file_when_stored_key_host_differs_from_logged_service() {
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let url = "/depot/300/chunk/mismatched";
+        // Stored on disk under a different host/service prefix than the logged service ("steam").
+        write_keyed_cache_file(&root, &format!("otherhost{url}bytes=0-{}", one_mib - 1));
+
+        let urls = HashMap::from([(url.to_string(), ("steam".to_string(), 0_i64))]);
+        let logged_ranges = HashMap::from([(url.to_string(), vec![format!("bytes=0-{}", one_mib - 1)])]);
+
+        let fast = collect_cache_digests(
+            &root,
+            &urls,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            slice_reach(
+                RemovalMode::Fast,
+                &logged_ranges,
+                "test.cache.sweeping",
+                true,
+                None,
+            ),
+            None,
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(fast.files.len(), 0);
+
+        let thorough = collect_cache_digests(
+            &root,
+            &urls,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            slice_reach(
+                RemovalMode::Thorough,
+                &logged_ranges,
+                "test.cache.sweeping",
+                true,
+                None,
+            ),
+            None,
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(thorough.files.len(), 0);
+    }
+
+    #[test]
+    fn key_index_reused_across_three_targets_and_mixed_selection() {
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let index_path = temp.path().join("cache-key-index-abc.txt");
+        let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+
+        // Mixed selection on one datasource: Target 1 = Steam, Target 2 = Blizzard, Target 3 = Riot.
+        let targets = [
+            ("steam", "/depot/1/chunk/target1"),
+            ("blizzard", "/tpr/osi/data/aa/bb/target2"),
+            ("riot", "/channels/public/bundles/TARGET3.bundle"),
+        ];
+        let mut all_digests = Vec::new();
+        for (service, url) in targets {
+            let base = cache_utils::object_key_base(service, url).unwrap();
+            let d0 = write_keyed_cache_file(&root, &slice_key(&base, 0));
+            let d12 = write_keyed_cache_file(&root, &slice_key(&base, 12));
+            all_digests.push(d0);
+            all_digests.push(d12);
+        }
+        for d in &all_digests {
+            set_file_modified(&cache_utils::cache_path_for_digest(&root, *d), old_time);
+        }
+
+        let empty_ranges = HashMap::new();
+        let key_index = Some((index_path.as_path(), "default"));
+
+        // Target 1 (Steam): walks the whole cache (6 files) and writes the key index.
+        let t1_max = std::sync::atomic::AtomicUsize::new(0);
+        let t1_urls = HashMap::from([(targets[0].1.to_string(), (targets[0].0.to_string(), 0_i64))]);
+        let t1 = collect_cache_digests(
+            &root,
+            &t1_urls,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            slice_reach(RemovalMode::Thorough, &empty_ranges, "test.sweep", true, key_index),
+            None,
+            &|_, sweep| {
+                t1_max.fetch_max(sweep.files_checked, std::sync::atomic::Ordering::Relaxed);
+            },
+        )
+        .unwrap();
+        assert_eq!(t1.files.len(), 2);
+        assert_eq!(t1_max.load(std::sync::atomic::Ordering::Relaxed), 6);
+        assert!(index_path.exists());
+
+        // Target 2 (Blizzard): reuses the index written by Steam; zero header reads in follow-up sweep.
+        let t2_max = std::sync::atomic::AtomicUsize::new(0);
+        let t2_urls = HashMap::from([(targets[1].1.to_string(), (targets[1].0.to_string(), 0_i64))]);
+        let t2 = collect_cache_digests(
+            &root,
+            &t2_urls,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            slice_reach(RemovalMode::Thorough, &empty_ranges, "test.sweep", true, key_index),
+            None,
+            &|_, sweep| {
+                t2_max.fetch_max(sweep.files_checked, std::sync::atomic::Ordering::Relaxed);
+            },
+        )
+        .unwrap();
+        assert_eq!(t2.files.len(), 2);
+        assert_eq!(t2_max.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+        // Write one fresh slice for Target 3 after the first walk.
+        let riot_base = cache_utils::object_key_base(targets[2].0, targets[2].1).unwrap();
+        write_keyed_cache_file(&root, &slice_key(&riot_base, 20));
+
+        // Target 3 (Riot): reuses the index and reads only the 1 file newer than the walk.
+        let t3_max = std::sync::atomic::AtomicUsize::new(0);
+        let t3_urls = HashMap::from([(targets[2].1.to_string(), (targets[2].0.to_string(), 0_i64))]);
+        let t3 = collect_cache_digests(
+            &root,
+            &t3_urls,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            slice_reach(RemovalMode::Thorough, &empty_ranges, "test.sweep", true, key_index),
+            None,
+            &|_, sweep| {
+                t3_max.fetch_max(sweep.files_checked, std::sync::atomic::Ordering::Relaxed);
+            },
+        )
+        .unwrap();
+        assert_eq!(t3.files.len(), 3);
+        assert_eq!(t3_max.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn key_index_skips_rewritten_foreign_key_and_finds_late_nginx_file() {
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let index_path = temp.path().join("cache-key-index.txt");
+        let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+
+        let t1_url = "/depot/1/chunk/first";
+        let t2_url = "/channels/public/bundles/SECOND.bundle";
+        let t1_base = cache_utils::object_key_base("steam", t1_url).unwrap();
+        let t2_base = cache_utils::object_key_base("riot", t2_url).unwrap();
+
+        let t1_d12 = write_keyed_cache_file(&root, &slice_key(&t1_base, 12));
+        let t2_d12 = write_keyed_cache_file(&root, &slice_key(&t2_base, 12));
+        set_file_modified(&cache_utils::cache_path_for_digest(&root, t1_d12), old_time);
+        set_file_modified(&cache_utils::cache_path_for_digest(&root, t2_d12), old_time);
+
+        let empty_ranges = HashMap::new();
+        let key_index = Some((index_path.as_path(), "default"));
+        let t1_urls = HashMap::from([(t1_url.to_string(), ("steam".to_string(), 0_i64))]);
+        collect_cache_digests(
+            &root,
+            &t1_urls,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            slice_reach(RemovalMode::Thorough, &empty_ranges, "test.sweep", true, key_index),
+            None,
+            &|_, _| {},
+        )
+        .unwrap();
+        assert!(index_path.exists());
+
+        // Overwrite t2_d12 on disk so it now holds another object's KEY header.
+        let rewritten_path = cache_utils::cache_path_for_digest(&root, t2_d12);
+        fs::write(&rewritten_path, "KEY: other/object/differentbytes=0-1048575\nbody").unwrap();
+
+        // Also write a brand-new slice for target 2 after the index walk.
+        let late_d20 = write_keyed_cache_file(&root, &slice_key(&t2_base, 20));
+        let late_path = cache_utils::cache_path_for_digest(&root, late_d20);
+
+        let t2_urls = HashMap::from([(t2_url.to_string(), ("riot".to_string(), 0_i64))]);
+        let outcome = remove_cache_files(
+            &root,
+            &t2_urls,
+            &temp.path().join("progress.json"),
+            &ProgressReporter::new(false),
+            &TEST_STAGE_KEYS,
+            ProgressCadence::OnPercentAdvance,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            slice_reach(RemovalMode::Thorough, &empty_ranges, "test.sweep", true, key_index),
+            None,
+        )
+        .unwrap();
+
+        assert!(rewritten_path.exists(), "file rewritten with another object's key must never be deleted");
+        assert!(!late_path.exists(), "file written by nginx after the walk must be found and deleted");
+        assert_eq!(outcome.deleted_files, 1);
+    }
+
+    #[test]
+    fn key_index_followup_sweep_finds_file_written_in_walk_first_second() {
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let index_path = temp.path().join("cache-key-index.txt");
+        let url = "/channels/public/bundles/MARGIN.bundle";
+        let base = cache_utils::object_key_base("riot", url).unwrap();
+
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let walk_started = now_secs - 5;
+
+        // Omitted from the index: one file written in the walk's first second (within the 2 s margin),
+        // and one older file outside the 2 s margin.
+        let in_margin = write_keyed_cache_file(&root, &slice_key(&base, 12));
+        let outside_margin = write_keyed_cache_file(&root, &slice_key(&base, 15));
+        set_file_modified(
+            &cache_utils::cache_path_for_digest(&root, in_margin),
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(walk_started - 1),
+        );
+        set_file_modified(
+            &cache_utils::cache_path_for_digest(&root, outside_margin),
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(walk_started - 30),
+        );
+
+        write_key_index_fixture(
+            &index_path,
+            "default",
+            &root,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            walk_started,
+            now_secs + 3600,
+            &[],
+            true,
+        );
+
+        let urls = HashMap::from([(url.to_string(), ("riot".to_string(), 0_i64))]);
+        let empty_ranges = HashMap::new();
+        let collected = collect_cache_digests(
+            &root,
+            &urls,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            slice_reach(
+                RemovalMode::Thorough,
+                &empty_ranges,
+                "test.sweep",
+                true,
+                Some((index_path.as_path(), "default")),
+            ),
+            None,
+            &|_, _| {},
+        )
+        .unwrap();
+
+        let found: HashSet<u128> = collected.files.iter().map(|(d, _, _)| *d).collect();
+        assert!(found.contains(&in_margin), "file within the 2 s margin must be found");
+        assert!(!found.contains(&outside_margin), "older omitted file stays skipped when index is valid");
+    }
+
+    #[test]
+    fn key_index_expired_is_ignored_and_rewritten() {
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let index_path = temp.path().join("cache-key-index.txt");
+        let url = "/channels/public/bundles/EXPIRED.bundle";
+        let base = cache_utils::object_key_base("riot", url).unwrap();
+        let stranded = write_keyed_cache_file(&root, &slice_key(&base, 12));
+        set_file_modified(
+            &cache_utils::cache_path_for_digest(&root, stranded),
+            std::time::SystemTime::now() - std::time::Duration::from_secs(60),
+        );
+
+        // Expired index missing the stranded file.
+        write_key_index_fixture(
+            &index_path,
+            "default",
+            &root,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            100,
+            1000,
+            &[],
+            true,
+        );
+
+        let urls = HashMap::from([(url.to_string(), ("riot".to_string(), 0_i64))]);
+        let empty_ranges = HashMap::new();
+        let collected = collect_cache_digests(
+            &root,
+            &urls,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            slice_reach(
+                RemovalMode::Thorough,
+                &empty_ranges,
+                "test.sweep",
+                true,
+                Some((index_path.as_path(), "default")),
+            ),
+            None,
+            &|_, _| {},
+        )
+        .unwrap();
+
+        assert_eq!(collected.files.len(), 1);
+        let rewritten = fs::read_to_string(&index_path).unwrap();
+        assert_eq!(rewritten.lines().last(), Some("end"));
+        let expires_line = rewritten
+            .lines()
+            .find_map(|l| l.strip_prefix("expires_at_secs="))
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!(expires_line > now_secs);
+        assert!(rewritten.contains(&format!("{stranded:032x}")));
+    }
+
+    #[test]
+    fn key_index_truncated_without_end_marker_is_ignored_and_rewritten() {
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let index_path = temp.path().join("cache-key-index.txt");
+        let url = "/channels/public/bundles/TRUNCATED.bundle";
+        let base = cache_utils::object_key_base("riot", url).unwrap();
+        let d12 = write_keyed_cache_file(&root, &slice_key(&base, 12));
+        let d15 = write_keyed_cache_file(&root, &slice_key(&base, 15));
+        let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        set_file_modified(&cache_utils::cache_path_for_digest(&root, d12), old_time);
+        set_file_modified(&cache_utils::cache_path_for_digest(&root, d15), old_time);
+
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        // Cut off after the first entry with no `end` line (missing d15).
+        write_key_index_fixture(
+            &index_path,
+            "default",
+            &root,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            now_secs,
+            now_secs + 3600,
+            &[(d12, cache_utils::calculate_md5_digest(&base), "riot")],
+            false,
+        );
+
+        let urls = HashMap::from([(url.to_string(), ("riot".to_string(), 0_i64))]);
+        let empty_ranges = HashMap::new();
+        let reporter = ProgressReporter::new(false);
+        let progress_path = temp.path().join("progress.json");
+        let counted = count_cache_files(
+            &root,
+            &urls,
+            &temp.path().join("count.json"),
+            "Truncated",
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            slice_reach(
+                RemovalMode::Thorough,
+                &empty_ranges,
+                "test.sweep",
+                true,
+                Some((index_path.as_path(), "default")),
+            ),
+            &CollectionProgress {
+                progress_path: &progress_path,
+                reporter: &reporter,
+                stage_key: "test.count",
+            },
+        )
+        .unwrap();
+
+        assert_eq!(counted, 2);
+        let rewritten = fs::read_to_string(&index_path).unwrap();
+        assert_eq!(rewritten.lines().last(), Some("end"));
+        assert!(rewritten.contains(&format!("{d12:032x}")));
+        assert!(rewritten.contains(&format!("{d15:032x}")));
+    }
+
+    #[test]
+    fn key_index_count_dedupes_new_and_touched_files_matching_fresh_walk() {
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let index_path = temp.path().join("cache-key-index.txt");
+        let url = "/channels/public/bundles/DEDUPE.bundle";
+        let base = cache_utils::object_key_base("riot", url).unwrap();
+        let base_digest = cache_utils::calculate_md5_digest(&base);
+
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let walk_started = now_secs - 2;
+
+        // d12: present in index with mtime == walk_started (written during walk).
+        // d13: present in index and touched after walk (mtime == now).
+        // d14: written after walk (not in index, mtime == now).
+        let d12 = write_keyed_cache_file(&root, &slice_key(&base, 12));
+        let d13 = write_keyed_cache_file(&root, &slice_key(&base, 13));
+        let d14 = write_keyed_cache_file(&root, &slice_key(&base, 14));
+        set_file_modified(
+            &cache_utils::cache_path_for_digest(&root, d12),
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(walk_started),
+        );
+        set_file_modified(
+            &cache_utils::cache_path_for_digest(&root, d13),
+            std::time::SystemTime::now(),
+        );
+        set_file_modified(
+            &cache_utils::cache_path_for_digest(&root, d14),
+            std::time::SystemTime::now(),
+        );
+
+        write_key_index_fixture(
+            &index_path,
+            "default",
+            &root,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            walk_started,
+            now_secs + 3600,
+            &[(d12, base_digest, "riot"), (d13, base_digest, "riot")],
+            true,
+        );
+
+        let urls = HashMap::from([(url.to_string(), ("riot".to_string(), 0_i64))]);
+        let empty_ranges = HashMap::new();
+        let reporter = ProgressReporter::new(false);
+        let progress_path = temp.path().join("progress.json");
+        let indexed_json = temp.path().join("count-indexed.json");
+        let fresh_json = temp.path().join("count-fresh.json");
+
+        let indexed_count = count_cache_files(
+            &root,
+            &urls,
+            &indexed_json,
+            "Dedupe",
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            slice_reach(
+                RemovalMode::Thorough,
+                &empty_ranges,
+                "test.sweep",
+                true,
+                Some((index_path.as_path(), "default")),
+            ),
+            &CollectionProgress {
+                progress_path: &progress_path,
+                reporter: &reporter,
+                stage_key: "test.count",
+            },
+        )
+        .unwrap();
+
+        let fresh_count = count_cache_files(
+            &root,
+            &urls,
+            &fresh_json,
+            "Dedupe",
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            slice_reach(
+                RemovalMode::Thorough,
+                &empty_ranges,
+                "test.sweep",
+                true,
+                None,
+            ),
+            &CollectionProgress {
+                progress_path: &progress_path,
+                reporter: &reporter,
+                stage_key: "test.count",
+            },
+        )
+        .unwrap();
+
+        let indexed_report: serde_json::Value =
+            serde_json::from_slice(&fs::read(&indexed_json).unwrap()).unwrap();
+        let fresh_report: serde_json::Value =
+            serde_json::from_slice(&fs::read(&fresh_json).unwrap()).unwrap();
+        assert_eq!(indexed_count, 3);
+        assert_eq!(indexed_count, fresh_count);
+        assert_eq!(indexed_report["bytes_found"], fresh_report["bytes_found"]);
+    }
+
+    #[test]
+    fn key_index_canceled_walk_writes_no_index_file() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        if std::env::var_os("LANCACHE_TEST_CANCELED_INDEX_CHILD").is_some() {
+            cancel::install();
+            for _ in 0..200 {
+                if cancel::is_canceled() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(cancel::is_canceled(), "child did not observe CANCEL on stdin");
+
+            let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("cache");
+            let index_path = temp.path().join("cache-key-index.txt");
+            let url = "/channels/public/bundles/CANCELED.bundle";
+            let base = cache_utils::object_key_base("riot", url).unwrap();
+            write_keyed_cache_file(&root, &slice_key(&base, 12));
+
+            let urls = HashMap::from([(url.to_string(), ("riot".to_string(), 0_i64))]);
+            let empty_ranges = HashMap::new();
+            collect_cache_digests(
+                &root,
+                &urls,
+                cache_utils::CacheKeyScheme::Monolithic,
+                &[one_mib],
+                slice_reach(
+                    RemovalMode::Thorough,
+                    &empty_ranges,
+                    "test.sweep",
+                    true,
+                    Some((index_path.as_path(), "default")),
+                ),
+                None,
+                &|_, _| {},
+            )
+            .unwrap();
+            assert!(!index_path.exists(), "canceled walk must not write a key index file");
+            return;
+        }
+
+        let exe = std::env::current_exe().unwrap();
+        let mut child = Command::new(exe)
+            .args([
+                "--exact",
+                "removal_core::tests::key_index_canceled_walk_writes_no_index_file",
+                "--nocapture",
+            ])
+            .env("LANCACHE_TEST_CANCELED_INDEX_CHILD", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.as_mut().unwrap().write_all(b"CANCEL\n").unwrap();
+        drop(child.stdin.take());
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "canceled walk child test failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

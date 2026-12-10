@@ -1,4 +1,7 @@
+using LancacheManager.Core.Services;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 
 namespace LancacheManager.Tests;
@@ -28,6 +31,17 @@ public sealed class SteamPrefillStartDuringServiceRemovalTests
         {
             var root = Path.Combine(Path.GetTempPath(), "lm-prefill-start-during-removal-" + Guid.NewGuid().ToString("N"));
             await using var harness = await RemovalRepairHarness.CreateProducerAsync(root, OperationType.ServiceRemoval);
+            await using (var db = harness.Rust.Contexts.CreateDbContext())
+            {
+                db.LogEntries.Add(new LogEntryRecord
+                {
+                    Service = "steam",
+                    Url = "/depot/730/chunk/prefill",
+                    ClientIp = "10.0.0.1",
+                    Timestamp = DateTime.UtcNow
+                });
+                await db.SaveChangesAsync();
+            }
             await using var prefill = await RunFixture.CreateAsync();
             PrefillRunTests.SetField(prefill.Daemon, "_operationTracker", harness.Tracker);
             var rust = harness.Rust;
@@ -94,5 +108,70 @@ public sealed class SteamPrefillStartDuringServiceRemovalTests
         }
 
         Assert.True(wrong.Count == 0, string.Join("; ", wrong));
+    }
+
+    [Fact]
+    public async Task ASteamPrefillStartIsRefusedDuringScopedSteamUnmappedRemovalAndAllowedDuringUnscopedAsync()
+    {
+        // Scoped "steam" unmapped removal must refuse a Steam prefill start with overlappingEntity.
+        await using (var run = await NoLogServiceRemovalTests.ScopedRunFixture.CreateAsync())
+        await using (var prefill = await RunFixture.CreateAsync())
+        {
+            PrefillRunTests.SetField(prefill.Daemon, "_operationTracker", run.Repairs.Tracker);
+            var inChild = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            run.Rust.OnRun = async (process, _, _, _) =>
+            {
+                inChild.TrySetResult();
+                await release.Task;
+                await UnmappedFileRemovalTests.Run.WriteReportAsync(process, UnmappedFileRemovalTests.Run.RemoveReport());
+                return new ProcessExecutionResult { ExitCode = 0 };
+            };
+
+            var operationId = (await run.Service.StartUnmappedFileRemovalAsync(
+                new UnmappedFilesLimits(10, 1_000_000),
+                service: "steam"))!.Value;
+            await inChild.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            var refusal = await Assert.ThrowsAsync<ConflictException>(() =>
+                prefill.Daemon.PrefillAsync(prefill.Session.Id, appIds: ["730"]));
+            Assert.Equal("errors.conflict.overlappingEntity", refusal.StageKey);
+            Assert.Equal(0, prefill.Client.StartCount);
+
+            release.TrySetResult();
+            await run.Notifications.WhenEventAsync(LancacheManager.Hubs.SignalREvents.UnmappedFileRemovalComplete)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            var terminal = run.Repairs.Tracker.GetOperation(operationId)!;
+            Assert.Equal(OperationStatus.Completed, terminal.Status);
+        }
+
+        // Unscoped unmapped removal has no target platform and must not refuse a Steam prefill start.
+        await using (var run = await NoLogServiceRemovalTests.ScopedRunFixture.CreateAsync())
+        await using (var prefill = await RunFixture.CreateAsync())
+        {
+            PrefillRunTests.SetField(prefill.Daemon, "_operationTracker", run.Repairs.Tracker);
+            var inChild = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            run.Rust.OnRun = async (process, _, _, _) =>
+            {
+                inChild.TrySetResult();
+                await release.Task;
+                await UnmappedFileRemovalTests.Run.WriteReportAsync(process, UnmappedFileRemovalTests.Run.RemoveReport());
+                return new ProcessExecutionResult { ExitCode = 0 };
+            };
+
+            var operationId = (await run.Service.StartUnmappedFileRemovalAsync(
+                new UnmappedFilesLimits(10, 1_000_000)))!.Value;
+            await inChild.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            await prefill.Daemon.PrefillAsync(prefill.Session.Id, appIds: ["730"]).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(1, prefill.Client.StartCount);
+
+            release.TrySetResult();
+            await run.Notifications.WhenEventAsync(LancacheManager.Hubs.SignalREvents.UnmappedFileRemovalComplete)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            var terminal = run.Repairs.Tracker.GetOperation(operationId)!;
+            Assert.Equal(OperationStatus.Completed, terminal.Status);
+        }
     }
 }

@@ -103,6 +103,9 @@ const hookAliases = {
   '@contexts/SignalRContext/useSignalR': hubUrl,
   './useReconnectRefetch': await compileToUrl('../src/hooks/useReconnectRefetch.ts', {
     react: reactUrl
+  }),
+  './useTimeoutCallback': await compileToUrl('../src/hooks/useTimeoutCallback.ts', {
+    react: reactUrl
   })
 };
 // The mapping progress hook has its own reads; these tests cover the sign-in itself.
@@ -116,7 +119,7 @@ hookAliases['./useSignInEndingWait'] = await compileToUrl(
 
 /**
  * Holds timers of a minute or more: a sign-in's own deadline. A test runs it when it chooses, and none keeps the
- * process alive. A 5 second timer would be a retry loop, which the dialog does not have.
+ * process alive. A 5 second timer is the bounded status read again after an undecided ending, also run by the test.
  */
 const heldTimers = { retries: [], deadlines: [] };
 const realSetTimeout = globalThis.setTimeout;
@@ -644,7 +647,15 @@ test('a failed read after the server announces the ending ends the wait', async 
 
   assert.equal(epic.failed.message, 'errors.integration.attemptExpired');
   assert.equal(ended.state.loading, false);
+  // The undecided ending reads the status again after a failed read, a bounded number of times.
+  let retries = 0;
+  while (heldTimers.retries.length > 0 && retries < 20) {
+    heldTimers.retries.shift()();
+    await settle();
+    retries += 1;
+  }
   assert.equal(heldTimers.retries.length, 0);
+  assert.equal(retries, 6);
 });
 
 test('the Epic status is read again when a wait ends', async () => {

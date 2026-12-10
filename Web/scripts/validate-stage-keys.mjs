@@ -15,6 +15,7 @@ import { existsSync, readFileSync, readdirSync } from 'fs';
 import { join, resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import ts from 'typescript';
+import { collectLeafPaths } from './source-contracts.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const strict = process.argv.includes('--strict');
@@ -86,20 +87,6 @@ function* walkAllFiles(dir) {
     if (entry.isDirectory()) yield* walkAllFiles(full);
     else if (entry.isFile()) yield full;
   }
-}
-
-/** Walk a JSON object recursively, collecting all leaf-node dot-paths. */
-function collectLeafPaths(obj, prefix = '') {
-  const result = new Set();
-  for (const [key, value] of Object.entries(obj)) {
-    const path = prefix ? `${prefix}.${key}` : key;
-    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-      for (const sub of collectLeafPaths(value, path)) result.add(sub);
-    } else {
-      result.add(path);
-    }
-  }
-  return result;
 }
 
 function collectLeafStrings(obj, prefix = '', result = new Map()) {

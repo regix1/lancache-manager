@@ -46,7 +46,6 @@ public sealed class StalledLogMountRouteTests
         "GetCapabilities",
         "RefreshPermissions",
         "RefreshLogSources",
-        "GetDatasourceInfos",
         "IsLogsWritable",
         "IsDirectoryWritable"
     ];

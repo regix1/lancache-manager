@@ -127,16 +127,16 @@ public sealed partial class CacheFileCountContractTests
         var source = ReadWebSource(
             "components", "features", "management", "game-detection", "GameCacheDetector.tsx");
 
-        // The confirm button must stay unreachable while the count is still running, and closing the
-        // dialog must stop a walk that runs for minutes. A count that FAILED is a different state:
-        // it leaves no number, and refusing on that alone left the dialog saying the count failed
-        // with a Remove button that could never be pressed.
-        AssertMatches(ConfirmDisabledRegex(), source, "a confirm button disabled only while the count runs");
+        // The confirm button stays disabled whenever no count exists (including after a failed
+        // count), spins only while the count is running, and closing the dialog stops the walk.
+        AssertMatches(ConfirmDisabledRegex(), source, "a confirm button disabled until a count exists");
+        AssertMatches(ConfirmBusyRegex(), source, "a confirm button spinning only while the count runs");
         Assert.Contains("ApiService.stopCacheFileCount(", source, StringComparison.Ordinal);
 
         // Both confirmations are counted, not only the service one: a game removal reaches the
         // same stale number through the same modal.
         Assert.Equal(2, ConfirmDisabledRegex().Count(source));
+        Assert.Equal(2, ConfirmBusyRegex().Count(source));
     }
 
     [Fact]
@@ -628,6 +628,9 @@ public sealed partial class CacheFileCountContractTests
     [GeneratedRegex(@"/cache/count/\$\{\s*encodeURIComponent\(\s*operationId\s*\)\s*\}/status")]
     private static partial Regex CountStatusRouteRegex();
 
-    [GeneratedRegex(@"confirmDisabled=\{\s*cacheFileCount\s*===\s*null\s*&&\s*!countFailed\s*\}")]
+    [GeneratedRegex(@"confirmDisabled=\{\s*cacheFileCount\s*===\s*null\s*\}")]
     private static partial Regex ConfirmDisabledRegex();
+
+    [GeneratedRegex(@"confirmBusy=\{\s*cacheFileCount\s*===\s*null\s*&&\s*!countFailed\s*\}")]
+    private static partial Regex ConfirmBusyRegex();
 }

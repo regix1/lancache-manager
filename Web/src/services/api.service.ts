@@ -10,6 +10,7 @@ import type {
   OperationStatus,
   PrefillSessionStatus,
   DaemonSessionStatus,
+  DaemonSessionHealth,
   DaemonAuthState
 } from '../types/operations';
 import {
@@ -176,15 +177,13 @@ interface OperationResponse {
   message?: string;
   success?: boolean;
   /**
-   * Canonical operation lifecycle status from the backend `OperationStatus` enum
-   * (serialized lowercase via `OperationStatusJsonConverter`). Typing this as the
-   * union instead of `string` gives TypeScript the power to reject typos like
-   * `'started'` - which were historically possible and caused at least one "Unexpected response" bug.
+   * Canonical operation lifecycle or enqueue-start status from the backend (`OperationStatus` or
+   * `OperationStartResponse['status']`).
    */
-  status?: OperationStatus;
+  status?: OperationStatus | OperationStartResponse['status'];
   operationId?: string;
-  // Wait-queue model (OperationStartResponse): `status` is 'waiting' when the request was
-  // parked behind a conflicting op or joined a waiting identical one, and 'alreadyRunning'
+  // Wait-queue model (OperationStartResponse): `status` is 'queued' when the request was
+  // parked behind a conflicting op or joined a queued identical one, and 'alreadyRunning'
   // when it joined a running identical one. Callers must NOT seed a running card in either case.
   // Log processing specific
   logSizeMB?: number;
@@ -361,6 +360,8 @@ interface CacheFileCountStatus {
   cacheFilesFound?: number;
   bytesFound?: number;
   unmappedServices?: UnmappedService[];
+  expiresAt?: string;
+  removalPath?: 'logged' | 'noLog';
 }
 
 function normalizeScheduledPrefillConfig(
@@ -1416,6 +1417,22 @@ class ApiService {
     await this.handleResponse<void>(res);
   }
 
+  // Get the cache removal mode; defaults to thorough on a fresh install.
+  static async getCacheRemovalMode(): Promise<'thorough' | 'fast'> {
+    const res = await fetch(`${API_BASE}/system/cache-removal-mode`, this.getFetchOptions());
+    const body = await this.handleResponse<{ mode: 'thorough' | 'fast' }>(res);
+    return body.mode;
+  }
+
+  // Set the cache removal mode (requires auth)
+  static async setCacheRemovalMode(mode: 'thorough' | 'fast'): Promise<void> {
+    const res = await fetch(
+      `${API_BASE}/system/cache-removal-mode`,
+      this.getJsonFetchOptions({ mode }, { method: 'PATCH' })
+    );
+    await this.handleResponse<void>(res);
+  }
+
   // Check if rsync is available on the system
   static async isRsyncAvailable(): Promise<{ available: boolean }> {
     try {
@@ -1531,7 +1548,7 @@ class ApiService {
     message: string;
     service: string;
     operationId?: string;
-    status?: OperationStatus;
+    status?: OperationStartResponse['status'];
   }> {
     try {
       const params = new URLSearchParams();
@@ -1544,7 +1561,12 @@ class ApiService {
           // No timeout - Rust corruption remover handles large operations efficiently
         })
       );
-      return await this.handleResponse<{ message: string; service: string }>(res);
+      return await this.handleResponse<{
+        message: string;
+        service: string;
+        operationId?: string;
+        status?: OperationStartResponse['status'];
+      }>(res);
     } catch (error: unknown) {
       console.error('removeCorruptedChunks error:', error);
       throw error;
@@ -1733,7 +1755,7 @@ class ApiService {
     operationId: string;
     appId: string;
     gameName: string;
-    status: OperationStatus;
+    status: OperationStartResponse['status'];
   }> {
     try {
       const res = await fetch(
@@ -1748,7 +1770,7 @@ class ApiService {
         operationId: string;
         appId: string;
         gameName: string;
-        status: OperationStatus;
+        status: OperationStartResponse['status'];
       }>(res);
     } catch (error: unknown) {
       console.error('removeGameFromCache error:', error);
@@ -1766,7 +1788,7 @@ class ApiService {
     operationId: string;
     appId: string;
     gameName: string;
-    status: OperationStatus;
+    status: OperationStartResponse['status'];
   }> {
     try {
       const res = await fetch(
@@ -1781,7 +1803,7 @@ class ApiService {
         operationId: string;
         appId: string;
         gameName: string;
-        status: OperationStatus;
+        status: OperationStartResponse['status'];
       }>(res);
     } catch (error: unknown) {
       console.error('removeEpicGameFromCache error:', error);
@@ -1800,7 +1822,7 @@ class ApiService {
     operationId: string;
     appId: string;
     gameName: string;
-    status: OperationStatus;
+    status: OperationStartResponse['status'];
   }> {
     const keyQuery = gameKey !== null ? `&gameKey=${encodeURIComponent(gameKey)}` : '';
     try {
@@ -1816,7 +1838,7 @@ class ApiService {
         operationId: string;
         appId: string;
         gameName: string;
-        status: OperationStatus;
+        status: OperationStartResponse['status'];
       }>(res);
     } catch (error: unknown) {
       console.error('removeNamedGameFromCache error:', error);
@@ -1824,16 +1846,41 @@ class ApiService {
     }
   }
 
-  // Remove all cache files for a specific service (fire-and-forget, requires auth)
-  static async removeServiceFromCache(serviceName: string): Promise<{
-    message: string;
-    serviceName: string;
-    status: OperationStatus;
-    operationId: string;
-  }> {
+  // Check which of the given services require the no-log removal path under the current mode.
+  static async getNoLogServices(names: string[], signal?: AbortSignal): Promise<string[]> {
+    if (names.length === 0) return [];
+    const params = new URLSearchParams();
+    for (const name of names) {
+      params.append('names', name);
+    }
     try {
       const res = await fetch(
-        `${API_BASE}/cache/services/${encodeURIComponent(serviceName)}?${CACHE_FILE_REMOVAL_SCOPE}`,
+        `${API_BASE}/cache/services/no-log?${params.toString()}`,
+        this.getFetchOptions({ method: 'GET', signal })
+      );
+      const response = await this.handleResponse<{ services: string[] }>(res);
+      return response.services;
+    } catch (error: unknown) {
+      console.error('getNoLogServices error:', error);
+      throw error;
+    }
+  }
+
+  // Remove all cache files for a specific service (fire-and-forget, requires auth)
+  static async removeServiceFromCache(
+    serviceName: string,
+    limits?: { maxFiles: number; maxBytes: number }
+  ): Promise<{
+    message: string;
+    serviceName: string;
+    status: OperationStartResponse['status'];
+    operationId: string;
+  }> {
+    const limitsQuery =
+      limits !== undefined ? `&maxFiles=${limits.maxFiles}&maxBytes=${limits.maxBytes}` : '';
+    try {
+      const res = await fetch(
+        `${API_BASE}/cache/services/${encodeURIComponent(serviceName)}?${CACHE_FILE_REMOVAL_SCOPE}${limitsQuery}`,
         this.getFetchOptions({
           method: 'DELETE'
           // Returns immediately with 202 Accepted - removal happens in background
@@ -1842,7 +1889,7 @@ class ApiService {
       return await this.handleResponse<{
         message: string;
         serviceName: string;
-        status: OperationStatus;
+        status: OperationStartResponse['status'];
         operationId: string;
       }>(res);
     } catch (error: unknown) {
@@ -2011,9 +2058,12 @@ class ApiService {
   }
 
   // Remove only the evicted downloads (and their log entries) for a Steam game (fire-and-forget, requires auth)
-  static async removeEvictedForGame(
-    steamAppId: number
-  ): Promise<{ operationId: string; scope: string; key: string; status?: OperationStatus }> {
+  static async removeEvictedForGame(steamAppId: number): Promise<{
+    operationId: string;
+    scope: string;
+    key: string;
+    status?: OperationStartResponse['status'];
+  }> {
     try {
       const res = await fetch(
         `${API_BASE}/cache/evicted/steam?key=${steamAppId}`,
@@ -2023,7 +2073,7 @@ class ApiService {
         operationId: string;
         scope: string;
         key: string;
-        status?: OperationStatus;
+        status?: OperationStartResponse['status'];
       }>(res);
     } catch (error: unknown) {
       console.error('removeEvictedForGame error:', error);
@@ -2032,9 +2082,12 @@ class ApiService {
   }
 
   // Remove only the evicted downloads (and their log entries) for an Epic game (fire-and-forget, requires auth)
-  static async removeEvictedForEpicGame(
-    epicAppId: string
-  ): Promise<{ operationId: string; scope: string; key: string; status?: OperationStatus }> {
+  static async removeEvictedForEpicGame(epicAppId: string): Promise<{
+    operationId: string;
+    scope: string;
+    key: string;
+    status?: OperationStartResponse['status'];
+  }> {
     try {
       const res = await fetch(
         `${API_BASE}/cache/evicted/epic?key=${encodeURIComponent(epicAppId)}`,
@@ -2044,7 +2097,7 @@ class ApiService {
         operationId: string;
         scope: string;
         key: string;
-        status?: OperationStatus;
+        status?: OperationStartResponse['status'];
       }>(res);
     } catch (error: unknown) {
       console.error('removeEvictedForEpicGame error:', error);
@@ -2053,9 +2106,12 @@ class ApiService {
   }
 
   // Remove only the evicted downloads (and their log entries) for a non-game service (fire-and-forget, requires auth)
-  static async removeEvictedForService(
-    serviceName: string
-  ): Promise<{ operationId: string; scope: string; key: string; status?: OperationStatus }> {
+  static async removeEvictedForService(serviceName: string): Promise<{
+    operationId: string;
+    scope: string;
+    key: string;
+    status?: OperationStartResponse['status'];
+  }> {
     try {
       const res = await fetch(
         `${API_BASE}/cache/evicted/service?key=${encodeURIComponent(serviceName)}`,
@@ -2065,7 +2121,7 @@ class ApiService {
         operationId: string;
         scope: string;
         key: string;
-        status?: OperationStatus;
+        status?: OperationStartResponse['status'];
       }>(res);
     } catch (error: unknown) {
       console.error('removeEvictedForService error:', error);
@@ -2086,7 +2142,7 @@ class ApiService {
     scope: string;
     service: string;
     gameName: string;
-    status?: OperationStatus;
+    status?: OperationStartResponse['status'];
   }> {
     const keyQuery = gameKey !== null ? `?gameKey=${encodeURIComponent(gameKey)}` : '';
     try {
@@ -2099,7 +2155,7 @@ class ApiService {
         scope: string;
         service: string;
         gameName: string;
-        status?: OperationStatus;
+        status?: OperationStartResponse['status'];
       }>(res);
     } catch (error: unknown) {
       console.error('removeEvictedForNamedGame error:', error);
@@ -3073,12 +3129,16 @@ class ApiService {
     return ApiService.handleResponse<T>(response);
   }
 
-  static async saveSessionPreferences<T>(sessionId: string, preferences: unknown): Promise<T> {
+  static async updateSessionPreference(
+    sessionId: string,
+    key: string,
+    value: unknown
+  ): Promise<void> {
     const response = await fetch(
-      `${API_BASE}/user-preferences/session/${encodeURIComponent(sessionId)}`,
-      this.getJsonFetchOptions(preferences, { method: 'PUT' })
+      `${API_BASE}/user-preferences/session/${encodeURIComponent(sessionId)}/${encodeURIComponent(key)}`,
+      this.getJsonFetchOptions(value, { method: 'PATCH' })
     );
-    return ApiService.handleResponse<T>(response);
+    await ApiService.handleResponse(response);
   }
 
   static async setSessionRefreshRate(sessionId: string, refreshRate: string): Promise<void> {
@@ -4539,6 +4599,7 @@ export interface DaemonSessionDto {
   isPersistent?: boolean;
   isTemporary?: boolean;
   needsRelogin?: boolean;
+  health?: DaemonSessionHealth;
   // Left out of the JSON when the Log in waits for nothing.
   loginWaitKey?: PersistentLoginWaitKey;
 }

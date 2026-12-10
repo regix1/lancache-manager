@@ -18,6 +18,7 @@ import { ApiError, type OperationConflictBody } from '@services/apiError';
 import { isAbortError, getErrorMessage } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { formatCount, formatPercent } from '@utils/formatters';
+import { STATUS_SURFACE_CLASSES, VARIANT_BY_STATUS } from '@utils/statusVariant';
 import type { PicsStatus } from '@/types';
 
 interface DepotInitStepProps {
@@ -316,25 +317,28 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
 
   // GitHub-only mode - auto-download view
   if (hideOptions) {
+    const headerSurface =
+      STATUS_SURFACE_CLASSES[
+        progress === 100
+          ? VARIANT_BY_STATUS.completed
+          : initializing
+            ? VARIANT_BY_STATUS.running
+            : VARIANT_BY_STATUS.queued
+      ];
+
     return (
       <div className="space-y-5">
         {/* Header */}
         <div className="flex flex-col items-center text-center">
           <div
-            className={`w-16 h-16 rounded-full flex items-center justify-center mb-4 ${
-              progress === 100
-                ? 'bg-themed-success'
-                : initializing
-                  ? 'bg-themed-primary-subtle'
-                  : 'bg-themed-info'
-            }`}
+            className={`w-16 h-16 rounded-full flex items-center justify-center mb-4 ${headerSurface.bg}`}
           >
             {progress === 100 ? (
-              <CheckCircle className="w-8 h-8 icon-success" />
+              <CheckCircle className={`w-8 h-8 ${headerSurface.icon}`} />
             ) : initializing ? (
-              <LoadingSpinner inline size="xl" className="icon-primary" />
+              <LoadingSpinner inline size="xl" className={headerSurface.icon} />
             ) : (
-              <Cloud className="w-8 h-8 icon-info" />
+              <Cloud className={`w-8 h-8 ${headerSurface.icon}`} />
             )}
           </div>
           <h3 className="text-xl font-semibold text-themed-primary mb-1">
@@ -424,27 +428,28 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
       )}
 
       {/* Status Display */}
-      {downloadStatus && (
-        <div
-          className={`p-3 rounded-lg ${progress === 100 ? 'bg-themed-success' : 'bg-themed-info'}`}
-        >
-          <div className="flex items-center gap-2 mb-2">
-            {progress === 100 ? (
-              <CheckCircle className="w-4 h-4 icon-success" />
-            ) : (
-              <LoadingSpinner inline size="sm" className="icon-info" />
-            )}
-            <p
-              className={`text-sm font-medium ${progress === 100 ? 'text-themed-success' : 'text-themed-info'}`}
-            >
-              {downloadStatus}
-            </p>
-          </div>
-          {progress > 0 && progress < 100 && (
-            <ProgressBar value={progress} height="md" label={t('aria.progressLabel')} />
-          )}
-        </div>
-      )}
+      {downloadStatus &&
+        (() => {
+          const statusSurface =
+            STATUS_SURFACE_CLASSES[
+              progress === 100 ? VARIANT_BY_STATUS.completed : VARIANT_BY_STATUS.running
+            ];
+          return (
+            <div className={`p-3 rounded-lg ${statusSurface.bg}`}>
+              <div className="flex items-center gap-2 mb-2">
+                {progress === 100 ? (
+                  <CheckCircle className={`w-4 h-4 ${statusSurface.icon}`} />
+                ) : (
+                  <LoadingSpinner inline size="sm" className={statusSurface.icon} />
+                )}
+                <p className={`text-sm font-medium ${statusSurface.text}`}>{downloadStatus}</p>
+              </div>
+              {progress > 0 && progress < 100 && (
+                <ProgressBar value={progress} height="md" label={t('aria.progressLabel')} />
+              )}
+            </div>
+          );
+        })()}
 
       {/* Error */}
       {error && (

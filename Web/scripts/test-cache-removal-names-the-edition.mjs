@@ -47,7 +47,8 @@ const dialogText = async (game) => {
     useTranslation: () => ({ t: translate }),
     useHeldValue: (value) => value,
     formatBytes: (bytes) => `${bytes} B`,
-    formatCount: (count) => String(count)
+    formatCount: (count) => String(count),
+    formatPercent: (value) => `${value}%`
   });
   const tree = draw(() =>
     drawTree(

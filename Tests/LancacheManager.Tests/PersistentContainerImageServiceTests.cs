@@ -182,7 +182,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.True(gateway.IsAvailable);
         var successor = Assert.Single(SessionsOf(daemon).Values, current => current.IsPersistent);
         Assert.Equal("sha256:image-b", successor.ImageId);
-        Assert.Equal(2, gateway.CountOf($"Create:{SteamPersistentContainerName}"));
+        Assert.Equal(2, gateway.CountOf($"Create:{ScopedSteamContainerName}"));
         Assert.Single(gateway.Removals, removal => removal.Id == oldContainer.Id);
     }
 

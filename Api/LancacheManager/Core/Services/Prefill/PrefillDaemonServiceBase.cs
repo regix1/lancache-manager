@@ -3,6 +3,7 @@ using System.Text.Json;
 using LancacheManager.Models;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Middleware;
 using Microsoft.Extensions.Options;
 
 
@@ -145,6 +146,7 @@ public abstract partial class PrefillDaemonServiceBase : IHostedService, IDispos
     private const string ServiceLabelKey = "lancache.prefill.service";
     private const string SessionIdLabelKey = "lancache.prefill.sessionId";
     private const string UserIdLabelKey = "lancache.prefill.userId";
+    private const string InstallLabelKey = "lancache.prefill.install";
 
     /// <summary>
     /// Indicates whether Docker is available and connected.
@@ -195,10 +197,31 @@ public abstract partial class PrefillDaemonServiceBase : IHostedService, IDispos
 
     /// <summary>
     /// Stable, per-service named-volume identifier used to persist a persistent session's auth dir
-    /// across container teardown/start. Keyed by service so each platform keeps its own auth.
+    /// across container teardown/start. Keyed by service and, when <paramref name="installId"/> is
+    /// provided, scoped to this install so two installs on one Docker host never share a login volume.
     /// </summary>
-    protected string GetPersistentConfigVolumeName()
-        => $"lancache-prefill-persistent-{ServiceName.ToLowerInvariant()}";
+    protected string GetPersistentConfigVolumeName(string? installId = null)
+        => string.IsNullOrEmpty(installId)
+            ? $"lancache-prefill-persistent-{ServiceName.ToLowerInvariant()}"
+            : $"lancache-prefill-persistent-{ServiceName.ToLowerInvariant()}-{installId}";
+
+    private string GetLegacyPersistentContainerName()
+        => $"{ContainerPrefix}persistent";
+
+    private string GetPersistentContainerName(string installId)
+        => $"{ContainerPrefix}{installId}-persistent";
+
+    private bool IsPersistentContainerNameForThisInstall(string containerName)
+    {
+        if (string.Equals(containerName, GetLegacyPersistentContainerName(), StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var installId = _stateService.GetPrefillInstallId();
+        return !string.IsNullOrWhiteSpace(installId)
+            && string.Equals(containerName, GetPersistentContainerName(installId), StringComparison.Ordinal);
+    }
 
     // SignalR event name properties - one for each event
     protected abstract string EventSessionCreated { get; }
@@ -375,6 +398,58 @@ public abstract partial class PrefillDaemonServiceBase : IHostedService, IDispos
     }
 
     /// <summary>
+    /// Runs a prefill cancel action and turns non-API failures into <see cref="DaemonCommandException"/>.
+    /// </summary>
+    internal static async Task RunCancelPrefillAsync(
+        Func<Task> cancelAsync,
+        string sessionId,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await cancelAsync();
+        }
+        catch (Exception ex) when (ex is not ApiException
+            && (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested))
+        {
+            // A cancel failure from the daemon or its session state is a failed daemon request, not
+            // the caller's own cancel or an unhandled server error.
+            logger.LogWarning(ex, "Cancel-prefill failed for session {SessionId}", sessionId);
+            throw new DaemonCommandException();
+        }
+    }
+
+    protected async Task<bool> IsOwnedByMainAdminAsync(DaemonSession session)
+    {
+        if (session.OwnedByMainAdmin is { } cached)
+        {
+            return cached;
+        }
+
+        try
+        {
+            var owned = await _sessionService.IsAuthSessionOwnedByMainAdminAsync(session.UserId);
+            session.OwnedByMainAdmin = owned;
+            return owned;
+        }
+        catch (Exception ex)
+        {
+            // Fail closed on a database read failure so teardown never aborts and an owner session
+            // is never broadcast to other account holders; leave OwnedByMainAdmin unset so a later
+            // healthy lookup can still cache the real owner.
+            _logger.LogWarning(ex, "Could not resolve main-admin ownership for prefill session {SessionId}; restricting update to main admin", session.Id);
+            return true;
+        }
+    }
+
+    protected async Task NotifySessionAdminsAsync(DaemonSession session, string eventName, object? body = null)
+    {
+        var ownedByMainAdmin = await IsOwnedByMainAdminAsync(session);
+        await _notifications.NotifyAdminAsync(eventName, body, ownedByMainAdmin);
+    }
+
+    /// <summary>
     /// Sends a session event to that session's own subscribed connections and to the account holders'
     /// management pages. No other browser receives it: a session's events carry its sign-in challenges.
     /// A session update sends the session as it is when its turn to send comes, not the caller's copy, so the
@@ -382,10 +457,11 @@ public abstract partial class PrefillDaemonServiceBase : IHostedService, IDispos
     /// </summary>
     protected async Task NotifyHubAsync(DaemonSession session, string eventName, object body)
     {
+        var ownedByMainAdmin = await IsOwnedByMainAdminAsync(session);
         if (eventName != EventSessionUpdated)
         {
             await BroadcastToSubscribersAsync(session, eventName, body);
-            await _notifications.NotifyAdminAsync(eventName, body);
+            await _notifications.NotifyAdminAsync(eventName, body, ownedByMainAdmin);
             return;
         }
         await session.SessionUpdateSend.WaitAsync();
@@ -398,7 +474,7 @@ public abstract partial class PrefillDaemonServiceBase : IHostedService, IDispos
                 recoveringChanges = session.RecoveringChanges;
             }
             await BroadcastToSubscribersAsync(session, eventName, body);
-            await _notifications.NotifyAdminAsync(eventName, body);
+            await _notifications.NotifyAdminAsync(eventName, body, ownedByMainAdmin);
             // The recovery pass sends only what differs from the last session update the pages received, from
             // whichever path sent it. A change written while this update was on its way, even one changed back,
             // may be what a page that opened meanwhile read, so the update is not recorded and the next pass sends.

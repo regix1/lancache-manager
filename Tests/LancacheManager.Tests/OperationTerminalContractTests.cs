@@ -277,7 +277,7 @@ public sealed partial class OperationTerminalContractTests
             Messages = (TerminalMessages)(object)notifications;
             Messages.Tracker = Tracker;
             var sources = new DatasourceService(configuration, paths, Logger<DatasourceService>());
-            foreach (var source in sources.GetDatasources()) source.CacheWritable = true;
+            foreach (var source in sources.GetDatasources()) source.CacheWriteAccess = DirectoryWriteAccess.Writable;
             var capability = new DatasourceCapabilityService(sources);
             State = new StateService(Logger<StateService>(), paths, null!, null!);
             typeof(StateService).GetField("_cachedState", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(State, new AppState { SteamAuth = null });

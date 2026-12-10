@@ -49,7 +49,7 @@ export const LoginAttemptStatus: React.FC<LoginAttemptStatusProps> = ({
         <PersistentLoginCountdown deadline={deadline} />
       </div>
       {error ? (
-        <Alert key={attempt} color="red" title={errorTitle}>
+        <Alert key={attempt} color="error" title={errorTitle}>
           {error}
         </Alert>
       ) : null}

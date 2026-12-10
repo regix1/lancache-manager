@@ -325,8 +325,16 @@ test(
         );
         await context.close();
         for (const { card, measured } of lists) {
-          if (card === DOWNLOADS_CARD) {
-            assert.ok(measured.length > 0, `${width}: ${card} has a list that scrolls`);
+          if (width >= 1024) {
+            if (card === DOWNLOADS_CARD) {
+              assert.ok(measured.length > 0, `${width}: ${card} has a list that scrolls`);
+            }
+          } else {
+            assert.equal(
+              measured.length,
+              0,
+              `${width}: ${card} draws an inner scrollbar below 1024 px`
+            );
           }
           for (const { rowCount, railLeft, rowRight, textRight } of measured) {
             assert.ok(rowCount > 0, `${width}: ${card} scrolls a list with no named rows`);

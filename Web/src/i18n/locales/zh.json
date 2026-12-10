@@ -439,6 +439,10 @@
         "nginxReopenFailed": "更改已完成，但无法通知 nginx 重新打开其日志：{{error}}。在此之前，新的日志行可能不会写入日志文件。",
         "logReopenPartlyFailed": "部分 nginx 写入进程已重新打开日志，但以下进程无法收到信号：{{errors}}。在它们重新打开之前，其新的日志行可能不会写入日志文件。",
         "resetLeftovers": "数据表已清除，但以下项目无法重置：{{items}}。",
+        "logPositionsNotReset": "数据表已清除，但无法重置已保存的日志位置，因此在重置之前不会重新导入已清除的日志。",
+        "prefillMarkingNotReset": "无法重置已保存的预填充标记游标，因此在重启后重新导入的日志可能会跳过较早的预填充运行。",
+        "logFilePositionsNotSaved": "日志文件已删除，但无法更新已保存的日志位置，因此在重置位置之前可能会跳过新的日志行。",
+        "logFileTotalLinesNotSaved": "日志文件已删除，已保存的日志位置也已更新，但无法更新已保存的日志总行数，因此在下次导入日志之前显示的总行数可能不正确。",
         "signInsNotReset": "以下平台的登录无法重置：{{platforms}}。",
         "prefillSignInsNotReset": "以下平台的预填充登录无法重置：{{platforms}}。",
         "depotBatchesFailed": "{{total}} 个 Steam 应用信息批次中有 {{failed}} 个失败，因此本次未映射其仓库。",
@@ -457,8 +461,8 @@
       "canceling": "取消中...",
       "operationWaiting": "正在等待其他进程完成...",
       "operationWaitingNamed": "{{name}}：正在等待其他进程完成...",
-      "operationWaitingOn": "正在等待 {{blocker}} 完成...",
-      "operationWaitingOnNamed": "{{name}}：正在等待 {{blocker}} 完成...",
+      "operationWaitingOn": "正在等待{{blocker}}完成...",
+      "operationWaitingOnNamed": "{{name}}：正在等待{{blocker}}完成...",
       "blockerDownloads": "下载",
       "runNameWithTarget": "{{title}}（{{target}}）",
       "runQualifiers": {
@@ -480,19 +484,15 @@
       "logEntriesRemoved_other": "已移除 {{formattedCount}} 条日志条目",
       "progressComplete": "已完成 {{value}}%",
       "remaining": "剩余 {{value}}",
+      "bulkQueuedLeft": "剩余 {{count}} 项",
+      "bulkQueuedLeft_other": "剩余 {{count}} 项",
       "condensedStripToggle": "{{count}} 条紧凑通知。选择以展开。",
       "condensedStripToggle_other": "{{count}} 条紧凑通知。选择以展开。",
       "condensedStripCollapse": "{{count}} 条紧凑通知。选择以收起。",
       "condensedStripCollapse_other": "{{count}} 条紧凑通知。选择以收起。",
       "condensedLive": "{{title}}，{{status}}",
+      "backgroundTaskQueuedDetail": "{{status}}：{{message}}",
       "condensedStatus": {
-        "running": "运行中",
-        "waiting": "等待中",
-        "completed": "已完成",
-        "failed": "失败",
-        "canceled": "已取消",
-        "canceling": "取消中",
-        "pending": "待处理",
         "skipped": "已跳过",
         "repairing": "修复中"
       },
@@ -549,8 +549,8 @@
     "statCard": {
       "noDataInRange": "此范围内无数据",
       "notEnoughToChart": "数据不足，无法绘制图表",
-      "sparklineAria": "{{title}} 在过去 {{count}} 个数据点的趋势",
-      "sparklineAria_other": "{{title}} 在过去 {{count}} 个数据点的趋势"
+      "sparklineAria": "{{title}}在过去 {{count}} 个数据点的趋势",
+      "sparklineAria_other": "{{title}}在过去 {{count}} 个数据点的趋势"
     },
     "timeFilter": {
       "filterByEvents": "按事件筛选",
@@ -684,7 +684,23 @@
     "connectedTooltip": "API 状态：已连接 - 所有后端服务正常运行",
     "disconnectedTooltip": "API 状态：已断开 - 无法连接到后端服务",
     "reconnectingTooltip": "API 状态：重新连接中 - 正在尝试恢复与后端服务的连接",
-    "staleDataTooltip": "部分仪表盘数据无法刷新，正在显示最近的有效数据。"
+    "staleDataTooltip": "部分仪表盘数据无法刷新，正在显示最近的有效数据。",
+    "prefillHealth": {
+      "stalled": "{{service}} 预填充：已停滞",
+      "needsSignIn": "{{service}} 预填充：需要登录",
+      "failed": "{{service}} 预填充：失败",
+      "unknown": "预填充会话状态未知：会话列表未能加载。"
+    },
+    "words": {
+      "queued": "已排队",
+      "running": "运行中",
+      "completed": "已完成",
+      "failed": "失败",
+      "canceled": "已取消",
+      "canceling": "取消中",
+      "stalled": "已停滞",
+      "unknown": "未知"
+    }
   },
   "guest": {
     "guestMode": "访客模式",
@@ -893,7 +909,7 @@
         "noActive": "没有活跃下载",
         "noActiveDesc": "下载将实时显示在此处",
         "noDownloads": "没有下载",
-        "noDownloadsInPeriod": "{{period}} 内没有下载",
+        "noDownloadsInPeriod": "{{period}}内没有下载",
         "noDownloadsToShow": "没有可显示的下载",
         "loading": "加载下载中..."
       },
@@ -1337,7 +1353,7 @@
       "errors": {
         "loadDefaults": "加载访客默认设置失败",
         "loadPreferences": "加载默认访客偏好设置失败",
-        "updateDefault": "更新默认 {{label}} 失败",
+        "updateDefault": "更新默认{{label}}失败",
         "updateAllowedTimeFormats": "更新允许的时间格式失败",
         "updateDefaultTimeFormat": "更新默认时间格式失败"
       }
@@ -1575,13 +1591,13 @@
     },
     "revokeModal": {
       "title": "撤销会话",
-      "message": "您确定要撤销此 {{type}} 吗？",
+      "message": "您确定要撤销此{{type}}吗？",
       "summary": "该会话将立即被登出。它会被标记为已撤销而不是删除，因此仍保留在“已结束”列表中。",
       "confirm": "撤销会话"
     },
     "deleteModal": {
       "title": "删除会话",
-      "message": "您确定要永久删除此 {{type}} 吗？",
+      "message": "您确定要永久删除此{{type}}吗？",
       "summary": "该会话将立即被登出并被永久删除。此操作无法撤销。",
       "endedSummary": "该会话将从“已结束”列表中永久删除。此操作无法撤销。",
       "confirm": "删除会话"
@@ -1938,6 +1954,22 @@
       "manual": "手动指定大小",
       "loadFailed": "无法加载缓存切片大小"
     },
+    "cacheRemovalMode": {
+      "label": "缓存移除模式",
+      "description": "彻底模式会读取每个缓存文件；快速模式仅检查已记录的地址。",
+      "helpAriaLabel": "缓存移除模式说明",
+      "helpThorough": "彻底模式会读取每个缓存文件，因此速度较慢，Steam 和 Epic 也是如此。单个游戏的移除仍只匹配已记录的地址。",
+      "helpNoLog": "移除没有已记录地址的整个服务会使用未映射文件列表，需先在移除对话框中计数，耗时可能与完整扫描相当。",
+      "thorough": "彻底",
+      "fast": "快速",
+      "loadFailed": "无法加载缓存移除模式",
+      "saveFailed": "无法更新缓存移除模式",
+      "fastConfirmTitle": "切换到快速移除模式？",
+      "fastConfirmLead": "快速模式跳过遍历缓存头，可能会遗漏以下文件：",
+      "fastBulletNoLog": "快速模式不会移除没有已记录地址的服务文件；彻底模式会在计数后从未映射文件列表中移除它们。",
+      "fastBulletFirstSliceEvicted": "首个切片已被逐出且没有已记录字节范围的后续切片（普通请求同样不会记录字节范围）。",
+      "fastBulletNonStandardSlice": "以非 1 至 64 MiB 之间 2 的幂次切片大小缓存的文件，或首个切片已被逐出的其他切片大小的文件。"
+    },
     "nginxReopen": {
       "alertTitle": "更改后无法重新打开 nginx 日志",
       "windowsDockerUnsupported": "此实现不支持原生 Windows Manager 修改由 Docker 写入进程占用的日志。请在挂载相同日志路径的 Linux 环境中运行 Manager，或使用静态日志源。",
@@ -1954,7 +1986,11 @@
       "readOnlySuffix": "选项。",
       "cacheMissingTitle": "缓存目录不存在",
       "logsMissingTitle": "日志目录不存在",
-      "missingDescription": "未找到该目录。请检查它是否已在 docker-compose 中正确挂载。"
+      "missingDescription": "未找到该目录。请检查它是否已在 docker-compose 中正确挂载。",
+      "cacheDiskFullTitle": "缓存磁盘已满",
+      "logsDiskFullTitle": "日志磁盘已满",
+      "cacheDiskFullDescription": "清除缓存和删除游戏仍可使用，并且会释放空间。",
+      "logsDiskFullDescription": "在释放一些空间之前，需要改写日志的删除操作不可用。无需更改所有权（PUID/PGID）。"
     },
     "nav": {
       "settings": "设置",
@@ -2302,6 +2338,8 @@
         "gameCacheRemoveAllCompleteWithFailures": "已移除 {{count}} 个缓存项目，但有 {{failed}} 个失败",
         "gameCacheRemoveAllCanceled": "批量移除在 {{count}} 个项目后被取消",
         "gameCacheRemoveAllCanceledWithFailures": "批量移除在 {{count}} 个项目后被取消，其中 {{failed}} 个失败",
+        "gameCacheRemoveAllNeedsCount": "有 {{count}} 项需要先统计：请打开各自的移除对话框。",
+        "gameCacheRemoveAllNoLogRefused": "有 {{count}} 项无法移除：没有日志地址可将其文件与其他流量区分。",
         "evictionRemoveSelectedStarting": "正在移除 0 / {{total}} 个已淘汰项目...",
         "evictionRemoveSelectedProgress": "正在移除 {{current}} / {{total}} - {{label}}",
         "evictionRemoveSelectedComplete": "已移除 {{count}} 个已淘汰项目",
@@ -2643,6 +2681,7 @@
           "loginButton": "使用 Xbox 登录",
           "loginExpiresInDays": "登录还有约 {{count}} 天有效（运行期间会自动续期）",
           "loginExpiresInDays_other": "登录还有约 {{count}} 天有效（运行期间会自动续期）",
+          "loginEstimatePassed": "此登录已有 90 天未进行收集，可能已失效。如果收集失败，请注销后重新登录。",
           "logout": "登出",
           "loadError": "加载 Xbox 状态失败",
           "help": {
@@ -2856,6 +2895,7 @@
       "cacheSizeError": "加载缓存大小失败",
       "clearCache": "清除缓存",
       "clearDatasourceCache": "清除 {{datasource}} 缓存",
+      "clearFreesSpace": "磁盘已满。清除此缓存会释放空间。",
       "clearingCacheDeletes": "清除缓存将删除磁盘上的所有缓存游戏文件",
       "confirmClear": "清除 {{datasource}} 缓存",
       "confirmClearAll": "清除所有缓存",
@@ -3930,9 +3970,6 @@
           "server": "服务器"
         },
         "status": {
-          "completed": "已完成",
-          "failed": "失败",
-          "canceled": "已取消",
           "skipped": "已跳过"
         },
         "triggers": {
@@ -4382,8 +4419,6 @@
             "statusColumn": "状态",
             "serviceStatus": {
               "checking": "正在检查",
-              "starting": "正在启动",
-              "stopping": "正在停止",
               "runCount_one": "{{count}} 个运行",
               "runCount_other": "{{count}} 个运行",
               "checkedAfterStart": "启动后检查",
@@ -4429,8 +4464,6 @@
               "gameOf": "第 {{current}}/{{total}} 个游戏",
               "sizeOf": "{{done}} / {{total}}",
               "timeLeft": "此游戏约剩 {{time}}",
-              "canceling": "正在取消",
-              "canceled": "已取消",
               "finishedWithFailures_one": "已完成，{{count}} 个失败",
               "finishedWithFailures_other": "已完成，{{count}} 个失败",
               "downloaded_one": "已下载 {{count}} 个",
@@ -4561,6 +4594,10 @@
         }
       }
     },
+    "access": {
+      "accountsKept": "登录现已关闭，但更改期间保存的一个用户账户无法删除，因此它仍被保存。",
+      "sessionsKept": "登录现已关闭，但无法结束所有已登录的会话，因此之前登录的用户可能仍保持登录。"
+    },
     "auth": {
       "status": {
         "authenticated": "已验证",
@@ -4600,11 +4637,16 @@
       "rotatedModal": {
         "title": "您的新 API 密钥",
         "message": "应用只显示这一次此密钥（它还会在服务器日志中打印一次）。请立即复制，因为所有人都已被登出，重新登录需要它。",
+        "messageSessionsKept": "应用只显示这一次此密钥（它还会在服务器日志中打印一次）。请立即复制，因为再次登录需要它。",
         "copied": "已复制！",
         "copyFailed": "此浏览器不允许页面代为复制。请在关闭前手动选中上方的密钥并复制。",
         "accountsKept": "无法删除其他用户账户，因此它们仍然可以登录。请在“用户”页面删除它们，或再次重新生成密钥。",
         "loginsKept": "已保存的 Steam、Epic 或 Xbox 登录未能全部清除，因此仍被保存。请在“管理”页面退出这些登录，或再次重新生成密钥。",
-        "loginsAndAccountsKept": "已保存的 Steam、Epic 或 Xbox 登录未能全部清除，因此仍被保存；其他用户账户也无法删除，因此它们仍然可以登录。请在“管理”页面退出这些登录并在“用户”页面删除这些账户，或再次重新生成密钥。"
+        "loginsAndAccountsKept": "已保存的 Steam、Epic 或 Xbox 登录未能全部清除，因此仍被保存；其他用户账户也无法删除，因此它们仍然可以登录。请在“管理”页面退出这些登录并在“用户”页面删除这些账户，或再次重新生成密钥。",
+        "sessionsKept": "无法结束所有已登录的会话，因此在更改前登录的用户可能仍保持登录。请再次重新生成密钥。"
+      },
+      "wipe": {
+        "sessionsKept": "所有账户均已删除，但无法结束所有已登录的会话，因此之前登录的访客在 LANCache Manager 重启前可能仍保持登录。请立即重启以结束这些会话。"
       },
       "notifications": {
         "sessionRevoked": "您的会话已过期或被撤销。请重新认证。",
@@ -4647,7 +4689,6 @@
       "statusFilters": {
         "all": "所有状态",
         "active": "活跃",
-        "terminated": "已终止",
         "orphaned": "孤儿",
         "cleaned": "已清理"
       },
@@ -4670,22 +4711,10 @@
       },
       "statusBadges": {
         "active": "活跃",
-        "authenticated": "已验证",
-        "pendingAuth": "待验证",
-        "awaitingCredential": "等待凭证",
-        "terminated": "已终止",
-        "expired": "已过期",
         "orphaned": "孤儿",
-        "cleaned": "已清理",
-        "canceled": "已取消",
-        "error": "错误"
+        "cleaned": "已清理"
       },
       "historyStatusBadges": {
-        "completed": "已完成",
-        "inProgress": "进行中",
-        "failed": "失败",
-        "error": "错误",
-        "canceled": "已取消",
         "cached": "已缓存"
       },
       "labels": {
@@ -4713,8 +4742,6 @@
           "load": "加载持久化容器失败"
         },
         "status": {
-          "running": "运行中",
-          "stopped": "已停止",
           "authenticated": "已验证",
           "needsRelogin": "需要重新登录",
           "notLoggedIn": "未登录"
@@ -4974,9 +5001,6 @@
       "gameProgress": "{{name}} 的当前游戏进度",
       "overallProgress": "{{name}} 的总体进度",
       "progressLine": "{{done}} / {{total}} · {{speed}} · {{percent}}",
-      "completed": "已完成",
-      "failed": "失败",
-      "canceled": "已取消",
       "items": "已处理 {{count}} / {{total}} 项",
       "processedLabel": "处理进度",
       "skipped": "已跳过",
@@ -5037,10 +5061,6 @@
         "xbox": "Xbox",
         "battleNet": "Battle.net",
         "riot": "Riot"
-      },
-      "states": {
-        "running": "运行中",
-        "stopped": "已停止"
       },
       "status": {
         "running": "容器运行中",
@@ -5363,6 +5383,10 @@
       "message": "此预填充会话已过期。开始新会话以继续使用 {{service}} 预填充。",
       "startNew": "开始新会话"
     },
+    "sessionCanceled": {
+      "title": "会话已取消",
+      "message": "管理员已结束此预填充会话。开始新会话以继续使用 {{service}} 预填充。"
+    },
     "sessionErrored": {
       "title": "会话出错",
       "message": "此预填充会话遇到问题，无法再运行预填充。开始新会话以继续使用 {{service}} 预填充。"
@@ -5551,13 +5575,11 @@
         "password": "密码"
       },
       "placeholders": {
-        "waitForReset": "请等待重置完成...",
         "enterApiKey": "在此输入您的 API 密钥...",
         "enterUsername": "输入您的用户名",
         "enterPassword": "输入您的密码"
       },
       "actions": {
-        "pleaseWait": "请稍候...",
         "authenticate": "登录"
       },
       "guestMode": {
@@ -5572,12 +5594,6 @@
         "noDataButton": "访客模式（无可用数据）",
         "continueButton": "以访客身份继续（{{count}} 小时）",
         "continueButton_other": "以访客身份继续（{{count}} 小时）"
-      },
-      "databaseReset": {
-        "canceled": "数据库重置已取消",
-        "complete": "数据库重置完成",
-        "inProgress": "数据库重置进行中",
-        "notFinished": "数据库重置未完成"
       },
       "help": {
         "title": "如何找到您的 API 密钥：",
@@ -5737,11 +5753,17 @@
       "summaryGameCounted": "将删除 {{formattedCount}} 个缓存文件（{{size}}），即此游戏当前在磁盘上的全部文件，同时删除其日志条目和下载记录。此操作无法撤销。",
       "summaryServiceCounted": "将删除 {{formattedCount}} 个缓存文件（{{size}}），即此服务当前在磁盘上的全部文件，同时删除此服务的所有日志条目和下载记录。此操作无法撤销。",
       "counting": "正在统计将要删除的缓存文件。对于较大的服务，这需要几分钟。",
+      "checkingNoLogServices": "正在检查哪些服务需要统计缓存文件...",
+      "bulkNoLogHeading": "按未映射缓存文件统计的服务：",
       "countFailed": "无法统计缓存文件，因此没有可供确认的数字。请重试统计，或关闭此窗口稍后再试。",
       "summaryEvicted": "将移除 {{count}} 条下载记录及其日志条目，涉及约 {{size}} 的历史下载。不会删除任何缓存文件，也不会检查这些文件是否仍在磁盘上。此操作无法撤销。",
       "depotScope": "涉及 {{count}} 个仓库。",
       "depotScope_other": "涉及 {{count}} 个仓库。",
       "removeButton": "从缓存中移除",
+      "keptUntil": "统计结果保留至 {{time}}。",
+      "countExpired": "之前的统计结果已过期。请等待新的统计完成。",
+      "countOutOfDate": "此统计结果已过期，可能已不准确。",
+      "backgroundKeptHint": "后台统计的结果会保留一小时。",
       "keepCountingInBackground": "后台统计",
       "removeEvictedButton": "移除已淘汰的数据",
       "titleEvicted": "移除已淘汰的数据",
@@ -7124,6 +7146,7 @@
       "cancel": "取消处理",
       "canceled": "处理已取消",
       "cancelFailed": "取消处理失败",
+      "outcomeUnknown": "此页面离开期间日志处理已结束，因此状态未知。您可以暂时跳过或重新处理日志。",
       "formatHint": "没有从日志中读取到任何下载记录。日志格式可能无法识别。请在“管理”中打开数据源详情查看具体情况。"
     },
     "importHistorical": {
@@ -7436,7 +7459,7 @@
     },
     "cacheFileCount": {
       "running": "正在统计此次移除将要删除的缓存文件",
-      "ready": "统计完成。再次打开移除窗口以确认"
+      "ready": "统计完成"
     },
     "downloadHistoryUpgrade": {
       "indexing": "正在重建重复检查索引",
@@ -7976,6 +7999,10 @@
         "byName": "开始移除 {{name}}..."
       },
       "noUrls": "未找到此服务的URL",
+      "noLogRefused": "此服务的文件无法与其他流量区分，因此在没有日志地址的情况下无法移除。",
+      "noLogNeedsCount": "此服务没有日志地址。请打开其移除对话框，待统计完成后再移除。",
+      "countChanged": "此服务自统计后已发生变化。请关闭此对话框并重新打开移除窗口以重新统计。",
+      "loggedWhileQueued": "此服务在移除等待期间产生了日志记录。请重新打开移除窗口以按其日志地址重新统计。",
       "complete": "已为服务 '{{service}}' 移除 {{files}} 个缓存文件 ({{gb}} GB)、{{logEntries}} 条日志条目、{{dbRecords}} 条数据库记录",
       "finalizing": "正在完成移除...",
       "success": "已成功从缓存移除 {{name}} 服务",
@@ -8146,6 +8173,7 @@
     },
     "cache": {
       "readOnly": "无法清除缓存：缓存目录为只读。这通常是 docker-compose.yml 中 PUID/PGID 设置不正确导致的。LANCache 容器被配置为以 UID/GID {{uidGid}} 运行（通过 PUID/PGID 环境变量配置）。",
+      "diskFull": "磁盘已没有可用空间。请释放一些空间后重试；无需更改所有权（PUID/PGID）。",
       "countFailed": "统计因错误而停止，因此没有可供确认的数字。请重试；详情请查看服务器日志。",
       "countStopped": "统计在完成前被停止，因此没有可供确认的数字。请重试统计。",
       "countNotRunning": "此统计已结束，无法移至后台",
@@ -8184,6 +8212,9 @@
       "candidatesNotFound": "找不到损坏候选项",
       "keySchemeUnavailable": "只有每个已启用的数据源都具有明确的缓存键方案时，才能执行磁盘级游戏和服务操作。清除整个缓存仍然可用。",
       "datasourceNotWritable": "无法删除这些文件：缓存或日志文件夹为只读。这通常是 docker-compose.yml 中的 PUID/PGID 设置不正确造成的。",
+      "datasourceReadOnlyMount": "无法删除这些文件：缓存或日志文件夹以只读方式挂载。请在 docker-compose.yml 中移除该卷的只读标记（:ro）以允许删除。",
+      "datasourceUnchecked": "无法删除这些文件：应用无法检查缓存或日志文件夹是否可写入。请稍后重试。",
+      "datasourceFolderMissing": "无法删除这些文件：缓存或日志文件夹不存在。请检查 docker-compose.yml 中的卷挂载和路径。",
       "scanChanged": "损坏扫描已变更。请重新加载结果后重试",
       "scanChangedOnDelete": "损坏扫描在删除前已变更",
       "scanStale": "损坏扫描已过期。请重新加载结果后重试",
@@ -8245,6 +8276,7 @@
       "startFailedForDatasource": "启动数据源 '{{datasource}}' 的日志处理失败",
       "fileNotFound": "找不到日志文件：{{path}}",
       "directoryReadOnly": "数据源 '{{datasource}}' 的日志目录为只读。请在 docker-compose.yml 中从其卷挂载移除 :ro，然后重试。",
+      "directoryMissing": "数据源 '{{datasource}}' 的日志目录不存在。请检查 docker-compose.yml 中的卷挂载和路径，然后重试。",
       "processingActive": "日志处理正在运行。请在其完成后重试。",
       "resetRunning": "另一个日志位置重置正在运行，因此未做任何更改。请在其完成后重试。",
       "unmappedRemovalRunning": "正在移除未映射文件，因此未做任何更改。请在其完成后重试。",

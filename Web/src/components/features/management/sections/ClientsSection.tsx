@@ -474,7 +474,7 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
     if (!isAdmin) {
       return (
         <div className="pane-body">
-          <Alert color="yellow">
+          <Alert color="warning">
             <span className="text-sm">{t('management.sections.clients.authenticateToManage')}</span>
           </Alert>
         </div>
@@ -702,7 +702,7 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
           })}
         </p>
 
-        <Alert color="yellow" icon={null}>
+        <Alert color="warning" icon={null}>
           <p className="text-sm">{t('management.sections.clients.deleteNicknameWarning')}</p>
         </Alert>
       </ConfirmationModal>

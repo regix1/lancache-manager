@@ -11,13 +11,19 @@ import {
   type IntegrationLoginEnding
 } from '../types';
 import { STEAM_DEVICE_CONFIRMATION_TIMEOUT_MS } from './loginAttemptTimeout';
-import { useSignInEndingWait } from './useSignInEndingWait';
+import {
+  ENDING_STATUS_RETRIES,
+  ENDING_STATUS_RETRY_MS,
+  useSignInEndingWait
+} from './useSignInEndingWait';
 import type { SteamAuthActions, SteamLoginFlowState } from './steamAuthTypes';
 
 interface SteamLoginFlowOptions {
   integration?: {
     identity: string;
     access: IntegrationAccess | null;
+    isAuthenticated?: boolean;
+    statusError?: string | null;
     refresh: () => Promise<void>;
   };
   loginUrl: string;
@@ -80,6 +86,35 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
   const attemptRef = useRef<string | null>(null);
   const canceledAttemptRef = useRef<string | null>(null);
   const busyRef = useRef(false);
+  const integrationIdentity = integration?.identity;
+  const integrationAccess = integration?.access ?? null;
+  const integrationAuthenticated = integration?.isAuthenticated;
+  const integrationStatusError = integration?.statusError ?? null;
+  const initialSignedIn =
+    integrationStatusError === null &&
+    integrationAccess !== null &&
+    integrationAuthenticated === true &&
+    (integrationAccess.canManage === true ||
+      integrationAccess.ownershipReason === 'login-in-progress');
+  const wasSignedInRef = useRef(initialSignedIn);
+  const uncertainEndingRef = useRef(false);
+  const uncertainRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Each clear of the follow-up timer ends its run of reads, a read still in flight included.
+  const uncertainRefreshRunRef = useRef(0);
+  const integrationRefreshRef = useRef(integration?.refresh);
+  integrationRefreshRef.current = integration?.refresh;
+  const integrationAccessRef = useRef<IntegrationAccess | null>(integrationAccess);
+  integrationAccessRef.current = integrationAccess;
+  const integrationStatusErrorRef = useRef(integrationStatusError);
+  integrationStatusErrorRef.current = integrationStatusError;
+  const errorAccessRef = useRef<IntegrationAccess | null>(null);
+  const clearUncertainRefreshTimer = () => {
+    uncertainRefreshRunRef.current += 1;
+    if (uncertainRefreshTimerRef.current !== null) {
+      clearTimeout(uncertainRefreshTimerRef.current);
+      uncertainRefreshTimerRef.current = null;
+    }
+  };
   const [attemptId, setAttemptId] = useState<string | null>(null);
   // The attempt whose answer this page lost and whose ending it is waiting to be told about.
   const [endingWait, setEndingWait] = useState<{
@@ -144,6 +179,9 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     attemptRef.current = null;
     setAttemptId(null);
     cancelPendingRequest();
+    uncertainEndingRef.current = false;
+    clearUncertainRefreshTimer();
+    errorAccessRef.current = null;
     setError(null);
     // The account name survives, because it was almost never the thing that was wrong. Every path
     // that lands here - a refused password, a timeout, a cancel, a close - leaves the person
@@ -192,7 +230,13 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
       onError?.(message);
       return false;
     };
-    if (status === null) return final ? endWithError(t('errors.integration.attemptExpired')) : null;
+    if (status === null) {
+      if (!final) return null;
+      const result = endWithError(t('errors.integration.attemptExpired'));
+      uncertainEndingRef.current = true;
+      errorAccessRef.current = integrationAccessRef.current;
+      return result;
+    }
     const ending = status.loginEnding?.attemptId === askedAttempt ? status.loginEnding : null;
     if (ending?.status === 'completed') {
       if (
@@ -226,7 +270,12 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     }
     // A final read (at the attempt's deadline) decides even while the server still names the attempt: a browser clock
     // that runs ahead must not leave the dialog waiting with nothing left to come.
-    if (final) return endWithError(t('errors.integration.attemptExpired'));
+    if (final) {
+      const result = endWithError(t('errors.integration.attemptExpired'));
+      uncertainEndingRef.current = true;
+      errorAccessRef.current = integrationAccessRef.current;
+      return result;
+    }
     // Still this caller's pending sign-in: wait until the server's own window for it ends, which the server announces.
     if (status.loginExpiresAtUtc) {
       const deadline = Date.parse(status.loginExpiresAtUtc);
@@ -239,25 +288,59 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     return null;
   };
 
+  // While the ending stays undecided, a follow-up read that failed is tried again, a bounded number of
+  // times. Each try is armed only once the read before it has settled, so a read that takes longer than
+  // the wait to fail still shows its failure when the next try checks for it.
+  const retryFailedRead = (left: number) => {
+    const run = uncertainRefreshRunRef.current;
+    void integrationRefreshRef.current?.().then(() => {
+      if (left === 0 || uncertainRefreshRunRef.current !== run) return;
+      uncertainRefreshTimerRef.current = setTimeout(() => {
+        uncertainRefreshTimerRef.current = null;
+        if (!uncertainEndingRef.current || integrationStatusErrorRef.current === null) return;
+        retryFailedRead(left - 1);
+      }, ENDING_STATUS_RETRY_MS);
+    });
+  };
+
+  const refreshAfterEnding = (waitedDeadline: number) => {
+    // When the ending was decided by a server answer, refresh access so controls reflect it.
+    // An undecided ending keeps its failure visible until a later read settles, and schedules one
+    // follow-up read at the attempt's stored window end so controls recover if no push arrives.
+    if (!uncertainEndingRef.current) {
+      void integrationRefreshRef.current?.();
+      return;
+    }
+    clearUncertainRefreshTimer();
+    uncertainRefreshTimerRef.current = setTimeout(
+      () => {
+        uncertainRefreshTimerRef.current = null;
+        retryFailedRead(ENDING_STATUS_RETRIES);
+      },
+      Math.max(0, waitedDeadline - Date.now())
+    );
+  };
+
   useSignInEndingWait(endingWait, (final) => {
     if (!endingWait) return;
     const waited = endingWait.attemptId;
+    const waitedDeadline = endingWait.deadline;
     void readLoginEnding(waited, endingWait.username, final).then((decided) => {
       if (decided === null) return;
       // A slow read for an attempt the form already left must not end the wait of a newer one.
       setEndingWait((wait) => (wait?.attemptId === waited ? null : wait));
-      // The access read while the answer was lost still names this attempt as running, so read it again now it ended.
-      void integration?.refresh();
+      refreshAfterEnding(waitedDeadline);
     });
   });
 
   useSignInEndingWait(phoneWait, (final) => {
     if (!phoneWait) return;
     const waited = phoneWait.attemptId;
+    const waitedDeadline = phoneWait.deadline;
     void readLoginEnding(waited, phoneWait.username, final).then((decided) => {
       if (decided === null) return;
       setPhoneWait((wait) => (wait?.attemptId === waited ? null : wait));
-      void integration?.refresh();
+      refreshAfterEnding(waitedDeadline);
     });
   });
 
@@ -288,6 +371,10 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     formIdentityRef.current = integration?.identity;
     requestRef.current += 1;
     busyRef.current = false;
+    wasSignedInRef.current = initialSignedIn;
+    uncertainEndingRef.current = false;
+    clearUncertainRefreshTimer();
+    errorAccessRef.current = null;
     attemptRef.current = null;
     canceledAttemptRef.current = null;
     setAttemptId(null);
@@ -295,10 +382,33 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     resetAuthForm();
     return () => {
       requestRef.current += 1;
+      clearUncertainRefreshTimer();
     };
     // The identity, not an authority refresh during this attempt, owns the form lifetime.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [integration?.identity]);
+
+  useEffect(() => {
+    if (integrationAccess === null || integrationStatusError !== null) return;
+    const nowSignedIn =
+      integrationAuthenticated === true &&
+      (integrationAccess.canManage === true ||
+        integrationAccess.ownershipReason === 'login-in-progress');
+    if (nowSignedIn) {
+      if (
+        !wasSignedInRef.current ||
+        (uncertainEndingRef.current && integrationAccess !== errorAccessRef.current)
+      ) {
+        setError(null);
+        uncertainEndingRef.current = false;
+        clearUncertainRefreshTimer();
+        errorAccessRef.current = null;
+      }
+      wasSignedInRef.current = true;
+    } else {
+      wasSignedInRef.current = false;
+    }
+  }, [integrationIdentity, integrationAccess, integrationAuthenticated, integrationStatusError]);
 
   const handleAuthenticate = async (): Promise<boolean> => {
     if (
@@ -535,6 +645,17 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     }
   };
 
+  const nowSignedIn =
+    integrationAccess !== null &&
+    integrationStatusError === null &&
+    integrationAuthenticated === true &&
+    (integrationAccess.canManage === true ||
+      integrationAccess.ownershipReason === 'login-in-progress');
+  const staleErrorCleared =
+    nowSignedIn &&
+    (!wasSignedInRef.current ||
+      (uncertainEndingRef.current && integrationAccess !== errorAccessRef.current));
+
   const state = buildSteamOnlyState(
     formCurrent && (loading || endingWait !== null),
     formCurrent && needsTwoFactor,
@@ -545,7 +666,7 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     formCurrent ? password : '',
     formCurrent ? twoFactorCode : '',
     formCurrent ? emailCode : '',
-    formCurrent ? error : null
+    formCurrent && !staleErrorCleared ? error : null
   );
 
   const actions: SteamAuthActions = {

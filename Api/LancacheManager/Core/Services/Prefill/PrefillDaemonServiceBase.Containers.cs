@@ -30,7 +30,7 @@ public abstract partial class PrefillDaemonServiceBase
             // daemon's startup cannot re-orphan a row an earlier daemon just reactivated.
             await _sessionService.MarkOrphansAsync(Platform);
 
-            var containers = await _containerGateway.ListContainersAsync(
+            var listedContainers = await _containerGateway.ListContainersAsync(
                 new ContainersListParameters
                 {
                     All = true,
@@ -43,6 +43,8 @@ public abstract partial class PrefillDaemonServiceBase
                     }
                 },
                 cancellationToken);
+
+            var containers = await FilterOwnedContainersAsync(listedContainers, cancellationToken);
 
             if (containers.Count == 0)
             {
@@ -122,7 +124,7 @@ public abstract partial class PrefillDaemonServiceBase
 
     /// <summary>
     /// True when the container's labeled session is meant to go: its teardown is still running or is stored
-    /// after Docker failed it, or its row reads Terminated because a teardown Docker could not finish left it
+    /// after Docker failed it, or its row reads Canceled because a teardown Docker could not finish left it
     /// running. Such a container is never adopted. A stored teardown finishes it on the next Stop or Start;
     /// with no teardown left, whoever finds it removes it.
     /// </summary>
@@ -138,7 +140,7 @@ public abstract partial class PrefillDaemonServiceBase
             return true;
         }
 
-        return (await _sessionService.GetSessionAsync(sessionId))?.Status == PrefillSessionStatus.Terminated;
+        return (await _sessionService.GetSessionAsync(sessionId))?.Status == PrefillSessionStatus.Canceled;
     }
 
     /// <summary>
@@ -167,6 +169,43 @@ public abstract partial class PrefillDaemonServiceBase
            && string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
+    /// True when <paramref name="container"/> belongs to this install: labeled containers match only
+    /// when <c>lancache.prefill.install</c> equals this install's stored id (read-only, never minting
+    /// or saving state); unlabeled older containers match only when this install's database holds a
+    /// session row with that container id.
+    /// </summary>
+    private async Task<bool> IsOwnedContainerAsync(ContainerListResponse container, CancellationToken cancellationToken)
+    {
+        var labels = container.Labels;
+        if (labels is not null
+            && labels.TryGetValue(InstallLabelKey, out var containerInstallId)
+            && !string.IsNullOrWhiteSpace(containerInstallId))
+        {
+            var installId = _stateService.GetPrefillInstallId();
+            return !string.IsNullOrWhiteSpace(installId)
+                && string.Equals(containerInstallId, installId, StringComparison.Ordinal);
+        }
+
+        return await _sessionService.HasContainerAsync(container.ID, cancellationToken);
+    }
+
+    private async Task<List<ContainerListResponse>> FilterOwnedContainersAsync(
+        IList<ContainerListResponse> containers,
+        CancellationToken cancellationToken)
+    {
+        var owned = new List<ContainerListResponse>(containers.Count);
+        foreach (var container in containers)
+        {
+            if (await IsOwnedContainerAsync(container, cancellationToken))
+            {
+                owned.Add(container);
+            }
+        }
+
+        return owned;
+    }
+
+    /// <summary>
     /// Re-adopts persistent prefill daemon containers that survived a manager restart. These containers
     /// are LEFT RUNNING by <see cref="CleanupOrphanedContainersAsync"/> (which only removes
     /// non-persistent / stopped containers). For each still-running container carrying THIS service's
@@ -189,7 +228,7 @@ public abstract partial class PrefillDaemonServiceBase
             // Prefix-based (not exact-name) filter deliberately: this also catches leftover
             // random-suffix persistent containers from before deterministic naming shipped, so the
             // migration below cleans those up too, not just future exact-name duplicates.
-            var containers = await _containerGateway.ListContainersAsync(
+            var listedContainers = await _containerGateway.ListContainersAsync(
                 new ContainersListParameters
                 {
                     All = true,
@@ -200,6 +239,8 @@ public abstract partial class PrefillDaemonServiceBase
                     }
                 },
                 cancellationToken);
+
+            var containers = await FilterOwnedContainersAsync(listedContainers, cancellationToken);
 
             // A listed container may be downloading even when its re-adopt fails, so it stays listed unless a
             // removal here confirmed it gone; a removal still in flight keeps it.
@@ -227,9 +268,9 @@ public abstract partial class PrefillDaemonServiceBase
             {
                 // Retry arm: a prior FullPersistence recreate may have removed the dead
                 // container then failed to create the replacement, leaving zero containers but a
-                // non-Terminated DB row. Recreate now so a transient failure does not degrade into a
+                // non-Canceled DB row. Recreate now so a transient failure does not degrade into a
                 // manual-start-only state. No container ever existed for a never-started service, so a
-                // null / Terminated latest row (shouldRecreate == false) correctly creates nothing.
+                // null / Canceled latest row (shouldRecreate == false) correctly creates nothing.
                 if (shouldRecreate)
                 {
                     _logger.LogInformation(
@@ -363,7 +404,7 @@ public abstract partial class PrefillDaemonServiceBase
     /// (<paramref name="latestRow"/>). Reads config for the effective mode + enabled flag and delegates
     /// the pure rule to <see cref="PersistentSingletonGates.ShouldRecreatePersistentContainer"/>: recreate
     /// only for a FullPersistence, enabled service whose last life ended involuntarily (row not
-    /// Terminated). A null config, disabled/unknown service, admin-terminated row, or no row → false.
+    /// Canceled). A null config, disabled/unknown service, admin-canceled row, or no row → false.
     /// </summary>
     private bool ShouldRecreatePersistentContainer(PrefillSession? latestRow)
     {
@@ -394,7 +435,7 @@ public abstract partial class PrefillDaemonServiceBase
     /// auth volume. Carries the prior life's last sign-in and re-login date (from <paramref name="latestRow"/>),
     /// past or not, and marks the create involuntary so the fresh-login guard
     /// preserves the login. A create failure is logged but never aborts startup - the dead session's DB
-    /// row stays non-Terminated, so the next startup's retry arm attempts the recreate again.
+    /// row stays non-Canceled, so the next startup's retry arm attempts the recreate again.
     /// </summary>
     private async Task RecreatePersistentContainerAsync(
         PrefillSession? latestRow,
@@ -420,7 +461,8 @@ public abstract partial class PrefillDaemonServiceBase
             if (latestRow is not null)
             {
                 await _sessionService.InterruptRunsAsync(latestRow.SessionId, "instance-changed", cancellationToken);
-                await BroadcastHistoryUpdatedAsync(latestRow.SessionId);
+                var latestOwnedByMainAdmin = await _sessionService.IsAuthSessionOwnedByMainAdminAsync(latestRow.CreatedBySessionId);
+                await BroadcastHistoryUpdatedAsync(latestRow.SessionId, latestOwnedByMainAdmin);
             }
             if (string.IsNullOrWhiteSpace(startupImageId))
             {
@@ -459,7 +501,7 @@ public abstract partial class PrefillDaemonServiceBase
         catch (Exception ex)
         {
             // Must not abort startup for the other services. The dead session's DB row stays
-            // non-Terminated, so the next startup's zero-container retry arm attempts the recreate again.
+            // non-Canceled, so the next startup's zero-container retry arm attempts the recreate again.
             _logger.LogError(ex,
                 "Failed to recreate persistent {ServiceName} container after outage; will retry on the next startup",
                 ServiceName);
@@ -540,7 +582,11 @@ public abstract partial class PrefillDaemonServiceBase
         // and the persistent create/adopt path), so the fallback (used only when Docker returned no Names,
         // which should not happen in practice) must match the deterministic persistent name, not a
         // sessionId-based guest-shaped name.
-        var containerName = container.Names?.FirstOrDefault()?.TrimStart('/') ?? $"{ContainerPrefix}persistent";
+        var storedInstallId = _stateService.GetPrefillInstallId();
+        var fallbackContainerName = !string.IsNullOrWhiteSpace(storedInstallId)
+            ? GetPersistentContainerName(storedInstallId)
+            : GetLegacyPersistentContainerName();
+        var containerName = container.Names?.FirstOrDefault()?.TrimStart('/') ?? fallbackContainerName;
 
         // The stored re-login date, the last sign-in plus the validity days, is kept whenever the container has
         // a record, even when it is already past: the expiry pass then asks for a new sign-in. The sign-in time
@@ -609,24 +655,28 @@ public abstract partial class PrefillDaemonServiceBase
     /// </summary>
     private async Task<PersistentContainerDecision> ResolvePersistentContainerDecisionAsync(CancellationToken cancellationToken)
     {
-        var deterministicName = $"{ContainerPrefix}persistent";
         const int maxRetryLaterAttempts = 3;
 
         for (var attempt = 0; ; attempt++)
         {
-            var containers = await _containerGateway.ListContainersAsync(
+            var listed = await _containerGateway.ListContainersAsync(
                 new ContainersListParameters
                 {
                     All = true,
                     Filters = new Dictionary<string, IDictionary<string, bool>>
                     {
-                        ["name"] = new Dictionary<string, bool> { [deterministicName] = true },
+                        ["name"] = new Dictionary<string, bool> { [ContainerPrefix] = true },
                         ["label"] = new Dictionary<string, bool> { [$"{PersistentLabelKey}=true"] = true }
                     }
                 },
                 cancellationToken);
 
-            var decision = PersistentSingletonGates.DecideExistingContainerAction(containers.ToList(), GetAdoptedPersistentContainerIds());
+            var matching = listed
+                .Where(c => (c.Names ?? new List<string>()).Any(n => IsPersistentContainerNameForThisInstall(n.TrimStart('/'))))
+                .ToList();
+            var containers = await FilterOwnedContainersAsync(matching, cancellationToken);
+
+            var decision = PersistentSingletonGates.DecideExistingContainerAction(containers, GetAdoptedPersistentContainerIds());
 
             if (decision.Action != PersistentContainerAction.RetryLater || attempt >= maxRetryLaterAttempts)
             {
@@ -691,6 +741,11 @@ public abstract partial class PrefillDaemonServiceBase
 
         foreach (var match in matches.Where(c => (c.Names ?? new List<string>()).Any(n => n.TrimStart('/') == containerName)))
         {
+            if (!await IsOwnedContainerAsync(match, cancellationToken))
+            {
+                continue;
+            }
+
             // A removal still in progress leaves the name taken, so the create after this would conflict.
             if (await RemoveContainerForceAsync(match.ID, cancellationToken, removeVolumes) == ContainerRemovalOutcome.RemovalInProgress)
             {

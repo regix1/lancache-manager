@@ -1,5 +1,4 @@
-import React, { useEffect, useRef } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import React, { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import './VirtualizedList.css';
 import { ChevronRight, ExternalLink, HardDrive } from 'lucide-react';
@@ -29,6 +28,7 @@ import { useIpExpansion } from './useIpExpansion';
 import { cacheHitPercent, toGroup } from './downloadGrouping';
 import type { Download, DownloadGroup, GameDetectionSummary } from '../../../types';
 import { useFlatRows } from '@hooks/useFlatRows';
+import { useListVirtualizer } from '@hooks/useListVirtualizer';
 import type { HeaderRowKind } from './types';
 
 interface CompactViewSectionLabels {
@@ -408,7 +408,7 @@ const GroupRow: React.FC<GroupRowProps> = ({
                     target="_blank"
                     rel="noopener noreferrer"
                     onClick={(event) => event.stopPropagation()}
-                    className="inline-flex items-center gap-1 text-[var(--theme-primary)] hover:underline transition-colors"
+                    className="inline-flex items-center gap-1 text-[var(--theme-text-accent)] hover:underline transition-colors"
                   >
                     <ExternalLink size={10} />
                     <span>{t('downloads.tab.compact.labels.store')}</span>
@@ -684,23 +684,18 @@ const CompactView = React.memo(function CompactView({
 
   const shouldVirtualize = flatRows.length > VIRTUALIZATION_THRESHOLD;
   const virtualParentRef = useRef<HTMLDivElement | null>(null);
-  const rowVirtualizer = useVirtualizer({
+  const {
+    virtualizer: rowVirtualizer,
+    isDesktop,
+    scrollMargin
+  } = useListVirtualizer({
     count: shouldVirtualize ? flatRows.length : 0,
-    getScrollElement: () => virtualParentRef.current,
+    scrollElementRef: virtualParentRef,
     estimateSize: (index) => (flatRows[index]?.kind === 'header' ? 36 : 48),
     overscan: 5,
-    measureElement: (el) => el?.getBoundingClientRect().height ?? 48
+    measureElement: (el) => el?.getBoundingClientRect().height ?? 48,
+    scrollResetKey
   });
-
-  // Reset virtualized scroll to top when the reader changes what they are looking at, preventing a
-  // stale offset. Deliberately keyed on their choice rather than on the rows that came back: the
-  // rows are rebuilt by every background refetch and by opening a group, and while a download runs
-  // the server reorders them, which used to send the reader back to the top mid-read.
-  useEffect(() => {
-    if (virtualParentRef.current) {
-      virtualParentRef.current.scrollTop = 0;
-    }
-  }, [scrollResetKey]);
 
   const renderSectionHeader = (variant: HeaderRowKind): React.ReactNode => {
     const text =
@@ -723,7 +718,10 @@ const CompactView = React.memo(function CompactView({
         <div className="px-3 py-2 text-sm font-semibold text-themed-primary">
           {t('downloads.tab.compact.sections.overview')}
         </div>
-        <div ref={virtualParentRef} className="virtual-list-parent virtual-list-parent-compact">
+        <div
+          ref={virtualParentRef}
+          className={isDesktop ? 'virtual-list-parent virtual-list-parent-compact' : undefined}
+        >
           <div
             className="virtual-list-inner"
             style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
@@ -737,7 +735,7 @@ const CompactView = React.memo(function CompactView({
                   data-index={virtualRow.index}
                   ref={rowVirtualizer.measureElement}
                   className="virtual-row"
-                  style={{ transform: `translateY(${virtualRow.start}px)` }}
+                  style={{ transform: `translateY(${virtualRow.start - scrollMargin}px)` }}
                 >
                   {row.kind === 'header'
                     ? renderSectionHeader(row.variant)
@@ -756,7 +754,7 @@ const CompactView = React.memo(function CompactView({
       <div className="px-3 py-2 text-sm font-semibold text-themed-primary">
         {t('downloads.tab.compact.sections.overview')}
       </div>
-      <div>
+      <div ref={virtualParentRef}>
         {flatRows.map((row) => (
           <React.Fragment key={row.id}>
             {row.kind === 'header'

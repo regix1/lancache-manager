@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readApi } from './live-refetch-harness.mjs';
+import { readApi, wireOf, wireStrings } from './live-refetch-harness.mjs';
 import { compileToUrl } from './transpile-module.mjs';
 
 /**
@@ -10,23 +10,8 @@ import { compileToUrl } from './transpile-module.mjs';
  * hidden that the server still holds. So the lists are read from both sides here and compared.
  */
 
-/** OperationType member -> the camelCase wire string `ToWireString` sends. */
-const wireStrings = new Map(
-  [
-    ...readApi('Models/Operations/OperationType.cs').matchAll(
-      /OperationType\.(\w+)\s*=>\s*"(\w+)"/g
-    )
-  ].map(([, member, wire]) => [member, wire])
-);
-
 const { OPERATION_WIRE_TYPE_TO_NOTIFICATION_TYPE, SCHEDULED_NOTIFICATION_TYPE_TO_SERVICE_KEY } =
   await import(await compileToUrl('../src/contexts/notifications/constants.ts'));
-
-const wireOf = (member) => {
-  const wire = wireStrings.get(member);
-  assert.ok(wire, `OperationType.${member} has no wire string in ToWireString`);
-  return wire;
-};
 
 test('every server operation type either maps to a card or is listed as having none', () => {
   const initializer = readApi('Core/Services/Operations/UnifiedOperationTracker.cs').match(

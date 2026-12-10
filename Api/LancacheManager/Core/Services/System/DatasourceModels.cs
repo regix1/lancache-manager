@@ -1,4 +1,5 @@
 using LancacheManager.Configuration;
+using LancacheManager.Infrastructure.Platform;
 
 namespace LancacheManager.Core.Services;
 
@@ -7,24 +8,6 @@ internal enum DatasourceOrigin
     Legacy,
     Explicit,
     Discovery
-}
-
-/// <summary>
-/// Datasource information for API responses.
-/// </summary>
-public class DatasourceInfo
-{
-    public string Name { get; set; } = string.Empty;
-    public string CachePath { get; set; } = string.Empty;
-    public string LogsPath { get; set; } = string.Empty;
-    public bool CacheWritable { get; set; }
-    public bool LogsWritable { get; set; }
-    public bool Enabled { get; set; }
-    public string SchemeOverride { get; set; } = DatasourceSchemeOverrideValues.Auto;
-    /// <summary>Presentation-only source layout: monolithic | bare_metal | mixed.</summary>
-    public string Layout { get; set; } = LogSourceLayout.LayoutMonolithic;
-    /// <summary>Number of logical access-log sources currently on disk.</summary>
-    public int SourceCount { get; set; }
 }
 
 /// <summary>
@@ -71,14 +54,47 @@ public class ResolvedDatasource
     public DatasourceSchemeOverride SchemeOverride { get; set; } = DatasourceSchemeOverride.Auto;
 
     /// <summary>
-    /// Whether the cache directory is writable.
+    /// Whether the cache directory is writable, derived from <see cref="CacheWriteAccess"/> so the two never disagree.
     /// </summary>
-    public bool CacheWritable { get; set; }
+    public bool CacheWritable => CacheWriteAccess == DirectoryWriteAccess.Writable;
 
     /// <summary>
-    /// Whether the logs directory is writable.
+    /// Whether the logs directory is writable, derived from <see cref="LogsWriteAccess"/> so the two never disagree.
     /// </summary>
-    public bool LogsWritable { get; set; }
+    public bool LogsWritable => LogsWriteAccess == DirectoryWriteAccess.Writable;
+
+    /// <summary>
+    /// Why the cache directory is or is not writable, as the last probe stored it. <see cref="CacheWritable"/> derives
+    /// from it, so a refusal can tell a full disk from a permission denial.
+    /// </summary>
+    public DirectoryWriteAccess CacheWriteAccess { get; set; }
+
+    /// <summary>
+    /// Why the logs directory is or is not writable, as the last probe stored it. <see cref="LogsWritable"/> derives
+    /// from it.
+    /// </summary>
+    public DirectoryWriteAccess LogsWriteAccess { get; set; }
+
+    /// <summary>
+    /// Whether cache files can be deleted here: the cache directory is writable, or its disk is full. A delete needs
+    /// no free space and is how a full disk gets space back, so a clear or a removal runs on a full disk.
+    /// </summary>
+    public bool CacheFilesRemovable
+    {
+        get
+        {
+            // One read: a refresh that stores a new access between two reads would mix two states.
+            var access = CacheWriteAccess;
+            return FilesRemovable(access == DirectoryWriteAccess.Writable, access);
+        }
+    }
+
+    /// <summary>
+    /// The rule behind <see cref="CacheFilesRemovable"/>, for the removal routes' check that probes the cache folder
+    /// without a datasource.
+    /// </summary>
+    internal static bool FilesRemovable(bool writable, DirectoryWriteAccess access) =>
+        writable || access == DirectoryWriteAccess.DiskFull;
 
     /// <summary>
     /// Presentation-only source layout: monolithic | bare_metal | mixed. Derived from the

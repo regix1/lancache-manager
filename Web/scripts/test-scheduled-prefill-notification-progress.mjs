@@ -237,7 +237,9 @@ test('scheduled announcements throttle ordinary text and announce lifecycle tran
       assert.equal(announced.length, 0, 'ordinary same-text progress remains silent');
       runHook({ ...running, status });
       assert.equal(announced.length, 1, 'same-text terminal announces once');
-      assert.equal(announced[0], `prefill.runs.${status} Everything was already cached`);
+      const expectedStatusKey =
+        status === 'skipped' ? 'prefill.runs.skipped' : `status.words.${status}`;
+      assert.equal(announced[0], `${expectedStatusKey} Everything was already cached`);
       for (let index = 0; index < 25; index++) {
         now += 5000;
         runHook({ ...running, status });

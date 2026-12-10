@@ -3,7 +3,12 @@ import { useNotifications } from '../contexts/notifications/useNotifications';
 import type { NotificationType } from '../contexts/notifications/types';
 import type { EntityIdentifier } from '@components/features/management/game-detection/gameRemovalEntity';
 
-const DEFAULT_KINDS: NotificationType[] = ['game_removal', 'service_removal', 'eviction_removal'];
+const DEFAULT_KINDS: NotificationType[] = [
+  'game_removal',
+  'service_removal',
+  'eviction_removal',
+  'unmapped_file_removal'
+];
 
 export function useIsEntityBusy(
   identifier: EntityIdentifier,

@@ -22,27 +22,27 @@
   }
 }
 
-.status-check-glyph--success {
+.status-check-glyph.status-check-glyph--success {
   background-color: var(--theme-success-bg);
   color: var(--theme-success);
 }
 
-.status-check-glyph--warning {
+.status-check-glyph.status-check-glyph--warning {
   background-color: var(--theme-warning-bg);
   color: var(--theme-warning);
 }
 
-.status-check-glyph--error {
+.status-check-glyph.status-check-glyph--error {
   background-color: var(--theme-error-bg);
   color: var(--theme-error);
 }
 
-.status-check-glyph--info {
+.status-check-glyph.status-check-glyph--info {
   background-color: var(--theme-info-bg);
   color: var(--theme-info);
 }
 
-.status-check-glyph--neutral {
+.status-check-glyph.status-check-glyph--neutral {
   background-color: var(--theme-bg-tertiary);
   color: var(--theme-text-secondary);
 }
@@ -94,23 +94,23 @@
   flex-shrink: 0;
 }
 
-.status-check-tag--wrong {
+.status-check-tag.status-check-tag--warning {
   background-color: var(--theme-warning-bg);
   color: var(--theme-warning-text);
 }
 
-.status-check-tag--none {
+.status-check-tag.status-check-tag--error {
   background-color: var(--theme-error-bg);
   color: var(--theme-error-text);
 }
 
-.status-check-tag--unverified {
+.status-check-tag.status-check-tag--info {
   background-color: var(--theme-info-bg);
   color: var(--theme-info-text);
 }
 
-/* Deliberately black-holed answer (0.0.0.0/::) - benign and quiet, never alarm-colored. */
-.status-check-tag--blocked {
+/* Deliberately black-holed answer (0.0.0.0/::) - neutral, benign and quiet, never alarm-colored. */
+.status-check-tag.status-check-tag--neutral {
   background-color: transparent;
   border: 1px solid var(--theme-border-primary);
   color: var(--theme-text-secondary);
@@ -193,37 +193,27 @@
   }
 }
 
-.status-check-ribbon-segment--resolved {
+.status-check-ribbon-segment.status-check-ribbon-segment--success {
   background-color: var(--theme-success);
 }
 
-.status-check-ribbon-segment--partial {
+.status-check-ribbon-segment.status-check-ribbon-segment--warning {
   background-color: var(--theme-warning);
 }
 
-.status-check-ribbon-segment--unresolved {
+.status-check-ribbon-segment.status-check-ribbon-segment--error {
   background-color: var(--theme-error);
 }
 
-.status-check-ribbon-segment--pending {
-  background-color: var(--theme-bg-tertiary);
-}
-
-.status-check-ribbon-segment--disabled {
-  background-color: var(--theme-bg-tertiary);
-}
-
-/* Resolving but nothing to verify against (v1.3) - info tone, never error red. */
-.status-check-ribbon-segment--unverified {
+.status-check-ribbon-segment.status-check-ribbon-segment--info {
   background-color: var(--theme-info);
 }
 
-.status-check-ribbon-segment--scanned {
-  background-color: var(--theme-accent);
+.status-check-ribbon-segment.status-check-ribbon-segment--neutral {
+  background-color: var(--theme-bg-tertiary);
 }
 
-.status-check-ribbon-segment--scanning {
-  background-color: var(--theme-accent-subtle);
+.status-check-ribbon-segment.status-check-ribbon-segment--pulsing {
   animation: opacityPulse 1.2s ease-in-out infinite;
 }
 
@@ -257,7 +247,7 @@
     transition: none;
   }
 
-  .status-check-ribbon-segment--scanning {
+  .status-check-ribbon-segment.status-check-ribbon-segment--pulsing {
     animation: none;
   }
 }

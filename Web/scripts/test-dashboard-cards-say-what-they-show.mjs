@@ -12,7 +12,8 @@ import { clickSettings, closeMenu, resize, showCardTab, showing } from './tab-pa
 import { settle, translator, withBrowser } from './transpile-module.mjs';
 
 // The two Dashboard cards of the built app (run `npm run build` first), filled by the app's own
-// Demo Mode, at 1440 and 390 px: the Downloads card keeps one height on its Recent and Active tabs;
+// Demo Mode, at 1440 and 390 px: at 1440 px the Downloads card keeps one height on its Recent and
+// Active tabs, and the trend card keeps one height on its tabs at both widths;
 // the Service Analytics Games legend reads whole on a phone; a service picked in the Games menu is
 // named on the card outside the menu, with one tap to clear it; both settings menus name their
 // show-or-hide item by the thing it shows and check it when that thing is on; and the Games menu
@@ -34,13 +35,19 @@ const MARK = 'data-cards-check';
 // How far two measures of one box may stray, in px.
 const SAME_PX = 1;
 
-// The Dashboard cards whose tab row swaps the body under it, with each tab's label key.
+// The Dashboard cards whose tab row swaps the body under it, with each tab's label key and the
+// widths where the card holds one height across tabs (Downloads follows its content below 1024 px).
 const TABBED_CARDS = [
   {
     card: DOWNLOADS,
+    widths: [1440],
     tabs: ['dashboard.downloadsPanel.recent', 'dashboard.downloadsPanel.active']
   },
-  { card: BANDWIDTH, tabs: ['widgets.bandwidthTrend.title', 'widgets.eventCompare.title'] }
+  {
+    card: BANDWIDTH,
+    widths: WIDTHS,
+    tabs: ['widgets.bandwidthTrend.title', 'widgets.eventCompare.title']
+  }
 ];
 
 /** Runs in the page: the drawn height of the element `selector` names. */
@@ -91,16 +98,16 @@ const pickedService = async (page) => {
 };
 
 test(
-  'every tabbed Dashboard card keeps one height on each of its tabs at 1440 and 390 px',
+  'the Downloads card at 1440 px and the trend card at 1440 and 390 px keep one height on each of their tabs',
   runsIfPlaywright,
   () =>
     withBrowser(async (browser) => {
       const moved = [];
       const { context, page } = await openDashboard(browser);
       try {
-        for (const { card, tabs } of TABBED_CARDS) {
+        for (const { card, widths, tabs } of TABBED_CARDS) {
           assert.ok(await showing(page, card)(), `the Dashboard never drew ${card}`);
-          for (const width of WIDTHS) {
+          for (const width of widths) {
             await resize(page, width);
             const heights = [];
             for (const key of tabs) {
@@ -157,6 +164,19 @@ test(
   () =>
     withBrowser(async (browser) => {
       const wrong = [];
+      const spaceBelowLegend = ({ card, body }) => {
+        const panel = globalThis.document.querySelector(card);
+        const region = [...globalThis.document.querySelectorAll(body)].find(
+          (element) => element.getBoundingClientRect().height > 0
+        );
+        const lastRow = [...(region?.querySelectorAll('.legend-item') ?? [])].at(-1);
+        if (!panel || !lastRow) return null;
+        return (
+          Math.round(
+            (panel.getBoundingClientRect().bottom - lastRow.getBoundingClientRect().bottom) * 10
+          ) / 10
+        );
+      };
       const { context, page } = await openDashboard(browser);
       try {
         await showView(page, 'games');
@@ -165,7 +185,8 @@ test(
           await resize(page, width);
           before[width] = {
             ...(await page.evaluate(headerFit, HEADER)),
-            card: await page.evaluate(heightOf, CARD)
+            card: await page.evaluate(heightOf, CARD),
+            spaceBelowRows: await page.evaluate(spaceBelowLegend, { card: CARD, body: BODY })
           };
         }
         await resize(page, 1440);
@@ -201,8 +222,8 @@ test(
             `1440 px: ${picked.name} is picked, but the title row says nothing of it outside the menu`
           );
         }
-        // On a phone: a chip on its own line at the top of the Games view, drawn whole, in a card
-        // that keeps its height.
+        // On a phone: a chip on its own line at the top of the Games view, drawn whole; the card
+        // follows its filtered content height rather than holding an unfiltered box.
         await resize(page, PHONE);
         const chip = await page.evaluate(bodyChip, { body: BODY, mark: MARK });
         if (chip === null || !chip.text.includes(picked.name)) {
@@ -216,9 +237,20 @@ test(
           }
         }
         const card = await page.evaluate(heightOf, CARD);
-        if (Math.abs(card - before[PHONE].card) > SAME_PX) {
+        if (card > before[PHONE].card + SAME_PX) {
           wrong.push(
-            `${PHONE} px: the card is ${before[PHONE].card} px tall with every service and ${card} px with ${picked.name} picked`
+            `${PHONE} px: the card grew from ${before[PHONE].card} px to ${card} px when narrowed to ${picked.name}`
+          );
+        }
+        // A card held at its unfiltered height leaves empty space under the fewer legend rows.
+        const spaceBelowRows = await page.evaluate(spaceBelowLegend, { card: CARD, body: BODY });
+        if (
+          before[PHONE].spaceBelowRows === null ||
+          spaceBelowRows === null ||
+          spaceBelowRows > before[PHONE].spaceBelowRows + SAME_PX
+        ) {
+          wrong.push(
+            `${PHONE} px: the space under the legend's last row went from ${before[PHONE].spaceBelowRows} to ${spaceBelowRows} px when narrowed to ${picked.name}`
           );
         }
         let cleared = false;

@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.EpicMapping;
+using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
@@ -92,6 +93,24 @@ public sealed class EpicIntegrationOwnershipTests
         Assert.Equal("original", fixture.Storage.GetAuthData().RefreshToken);
         await Assert.ThrowsAsync<ConflictException>(() => fixture.Service.CancelRefreshAsync(fixture.Owner, first.AttemptId));
         await fixture.Service.CancelRefreshAsync(fixture.Owner, next.AttemptId);
+    }
+
+    // An attempt waiting for its code has no running sign-in to announce the cancel, so other browsers would keep
+    // showing it as in progress until its window ran out.
+    [Fact]
+    public async Task CancelingAnAttemptThatWaitsForItsCodeAnnouncesItsEndAsync()
+    {
+        using var fixture = new Fixture();
+        var start = await fixture.Service.GetAuthorizationUrl(fixture.Owner);
+        var notifications = DispatchProxy.Create<ISignalRNotificationService, ForceStoppedOwnerHost.HeldNotifications>();
+        CacheScanGateHarness.SetField(fixture.Service, "_notifications", notifications);
+        var ended = ((ForceStoppedOwnerHost.HeldNotifications)(object)notifications).WhenSent(SignalREvents.IntegrationLoginEnded);
+
+        Assert.True(await fixture.Service.CancelRefreshAsync(fixture.Owner, start.AttemptId));
+
+        Assert.True(await Record.ExceptionAsync(() => ended.WaitAsync(TimeSpan.FromSeconds(5))) is null,
+            "canceling an Epic sign-in that waited for its code sent no IntegrationLoginEnded, so other browsers keep "
+            + "showing the sign-in as in progress until its window runs out");
     }
 
     [Theory]

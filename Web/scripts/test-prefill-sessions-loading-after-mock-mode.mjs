@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bindLifted, liftHookCallback } from './transpile-module.mjs';
+import { bindLifted, liftHookCallback, make } from './transpile-module.mjs';
+
+const pushOrder = {
+  snapshotSessionPushes: make(
+    'src/components/features/prefill/hooks/sessionPushOrder.ts',
+    'snapshotSessionPushes',
+    {}
+  ),
+  pushedSessionsSince: make(
+    'src/components/features/prefill/hooks/sessionPushOrder.ts',
+    'pushedSessionsSince',
+    {}
+  ),
+  overlayPushedSessions: make(
+    'src/components/features/prefill/hooks/sessionPushOrder.ts',
+    'overlayPushedSessions',
+    {}
+  )
+};
 
 /**
  * Mock mode empties the Prefill Sessions list, since no prefill container stands behind it. Turning
@@ -28,6 +46,7 @@ test('turning mock mode off shows the loading rows until the real sessions land'
         mockMode,
         sessionsRequestRef,
         sessionPushesRef: { current: new Map() },
+        ...pushOrder,
         page: 1,
         pageSize: 20,
         statusFilter: '',

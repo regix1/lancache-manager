@@ -7,7 +7,7 @@ namespace LancacheManager.Core.Services;
 /// </summary>
 internal class EvictionScanProgressData
 {
-    public OperationStatus Status { get; set; } = OperationStatus.Pending;
+    public OperationStatus Status { get; set; } = OperationStatus.Running;
 
     [System.Text.Json.Serialization.JsonPropertyName("stageKey")]
     public string StageKey { get; set; } = string.Empty;

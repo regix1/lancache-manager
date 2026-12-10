@@ -112,6 +112,14 @@ const { useXboxMappingAuth } = await import(
     '@contexts/notifications': notificationsStubUrl,
     './useErrorHandler': errorHandlerStubUrl,
     './useReconnectRefetch': reconnectUrl,
+    './useSignInEndingWait': await compileToUrl('../src/hooks/useSignInEndingWait.ts', {
+      react: reactUrl,
+      '@contexts/SignalRContext/useSignalR': signalRStubUrl,
+      './useReconnectRefetch': reconnectUrl
+    }),
+    './useTimeoutCallback': await compileToUrl('../src/hooks/useTimeoutCallback.ts', {
+      react: reactUrl
+    }),
     '@contexts/useAuth': moduleUrl(
       "export const useAuth = () => ({authenticationEnabled:true,authMode:'authenticated',accountId:'a',sessionId:'a',isLoading:false});"
     ),
@@ -237,7 +245,7 @@ const waitForApproval = async (xbox) => {
   // The run's id is still empty here: it exists only once the account is approved.
   globalThis.__emit('XboxMappingAuthStateChanged', {
     operationId: '00000000-0000-0000-0000-000000000000',
-    status: 'waiting'
+    status: 'queued'
   });
   await settle();
   xbox.render(true);
@@ -690,7 +698,7 @@ test('a sign-in no longer the caller pending one reads ended while another sign-
   server.loginInProgress = true;
   globalThis.__emit('XboxMappingAuthStateChanged', {
     operationId: 'op-run',
-    status: 'waiting'
+    status: 'queued'
   });
   await settle();
   xbox.render(true);

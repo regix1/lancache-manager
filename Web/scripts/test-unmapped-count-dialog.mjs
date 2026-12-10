@@ -73,18 +73,24 @@ const runCount = async (answers) => {
     gameToRemove: null,
     serviceToRemove: null,
     unmappedRemovalOpen: true,
+    bulkNeedsUnmappedCount: false,
     ApiService: api,
     classifyGameFromCacheInfo: () => {
       throw new Error('only the unmapped count runs here');
     },
     setCacheFileCount: () => undefined,
     setCountStage: (stage) => stages.push(stage),
+    setCountPercent: () => undefined,
     setCountFailed: (next) => {
       failed = next;
     },
     setCountFailures: () => undefined,
     setCountStarting: () => undefined,
     setCacheFileBytes: () => undefined,
+    setCountRemovalPath: () => undefined,
+    setCountExpiryByTarget: () => undefined,
+    setBulkCountExpiresAt: () => undefined,
+    targetScopeOf: () => null,
     setCountedUnmappedServices: () => undefined,
     setUnmappedRemovalError: () => undefined,
     setBackgroundableCountId: () => undefined,
@@ -213,9 +219,11 @@ test('a game or service dialog whose count failed offers Retry, and pressing it 
         "export const Alert = ({ action, children }) => React.createElement('div', null, children, action);"
       ),
       '@components/ui/Button': buttonUrl,
+      '@components/ui/ProgressBar': element('export const ProgressBar = () => null;'),
       '@utils/formatters': moduleUrl(
         'export const formatBytes = (value) => `${value} B`;\n' +
-          'export const formatCount = (value) => `${value}`;'
+          'export const formatCount = (value) => `${value}`;\n' +
+          'export const formatPercent = (value) => `${value}%`;'
       ),
       '@utils/gameDetection': moduleUrl('export const detectionGameKey = () => null;'),
       '@hooks/useHeldValue': moduleUrl('export const useHeldValue = (value) => value;')

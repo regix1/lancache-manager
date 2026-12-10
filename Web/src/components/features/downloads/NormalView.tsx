@@ -1,5 +1,4 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
 import './VirtualizedList.css';
 import Drawer from '@components/ui/Drawer';
@@ -38,6 +37,7 @@ import { downloadGameKey, resolveGameDetection } from '@utils/gameDetection';
 import type { DownloadAssociations } from '@contexts/DownloadAssociationsContext.types';
 import type { Download, DownloadGroup, EventSummary, GameDetectionSummary } from '../../../types';
 import { useFlatRows } from '@hooks/useFlatRows';
+import { useListVirtualizer } from '@hooks/useListVirtualizer';
 import type { HeaderRowKind } from './types';
 import { cacheHitPercent, toGroup } from './downloadGrouping';
 
@@ -380,7 +380,7 @@ const GroupCard: React.FC<GroupCardProps> = ({
                     href={storeLink}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--theme-primary)] hover:text-[var(--theme-primary-hover)] transition-colors"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--theme-text-accent)] hover:underline transition-colors"
                   >
                     <span>{t('downloads.tab.normal.store.label')}</span>
                     <ExternalLink size={12} />
@@ -933,7 +933,7 @@ const GridCardDrawerContent: React.FC<GridCardDrawerContentProps> = ({
             href={storeLink}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--theme-primary)] hover:text-[var(--theme-primary-hover)] transition-colors ml-auto"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--theme-text-accent)] hover:underline transition-colors ml-auto"
           >
             <span>{t('downloads.tab.normal.store.label')}</span>
             <ExternalLink size={12} />
@@ -1189,26 +1189,22 @@ const NormalView: React.FC<NormalViewProps> = ({
   const flatRows = useFlatRows({ items, groupByFrequency });
 
   // List-mode virtualization (with or without groupByFrequency).
+  // Scroll resets stay keyed on `scrollResetKey` (the reader's choice, not the
+  // rows) so background refetches and group expansion never jump mid-read.
   const shouldVirtualizeList = !cardGridLayout && flatRows.length > VIRTUALIZATION_THRESHOLD;
   const virtualParentRef = useRef<HTMLDivElement | null>(null);
-  const rowVirtualizer = useVirtualizer({
+  const {
+    virtualizer: rowVirtualizer,
+    isDesktop,
+    scrollMargin: listScrollMargin
+  } = useListVirtualizer({
     count: shouldVirtualizeList ? flatRows.length : 0,
-    getScrollElement: () => virtualParentRef.current,
+    scrollElementRef: virtualParentRef,
     estimateSize: (index) => (flatRows[index]?.kind === 'header' ? 88 : 240),
     overscan: 5,
-    measureElement: (el) => el?.getBoundingClientRect().height ?? 240
+    measureElement: (el) => el?.getBoundingClientRect().height ?? 240,
+    scrollResetKey
   });
-
-  // Reset virtualized scroll to top when the reader changes what they are looking at, preventing a
-  // stale offset. Deliberately keyed on their choice rather than on the rows that came back: the
-  // rows are rebuilt by every background refetch and by opening a group, and while a download runs
-  // the server reorders them, which used to send the reader back to the top mid-read. The card grid
-  // chunks the same items, so its own reset below shares this key.
-  useEffect(() => {
-    if (virtualParentRef.current) {
-      virtualParentRef.current.scrollTop = 0;
-    }
-  }, [scrollResetKey]);
 
   // The card grid's drawer reads its group back out of the page rows every time they change rather
   // than snapshotting it at click time, so the sessions fetched after the click reach the drawer
@@ -1280,12 +1276,13 @@ const NormalView: React.FC<NormalViewProps> = ({
     return rows;
   }, [items, gridCols, shouldVirtualizeGrid]);
 
-  const gridVirtualizer = useVirtualizer({
+  const { virtualizer: gridVirtualizer, scrollMargin: gridScrollMargin } = useListVirtualizer({
     count: shouldVirtualizeGrid ? gridRowGroups.length : 0,
-    getScrollElement: () => gridParentRef.current,
+    scrollElementRef: gridParentRef,
     estimateSize: () => 320,
     overscan: 4,
-    measureElement: (el) => el?.getBoundingClientRect().height ?? 320
+    measureElement: (el) => el?.getBoundingClientRect().height ?? 320,
+    scrollResetKey
   });
 
   // Column count changes → re-measure every row so previously cached sizes are invalidated.
@@ -1294,13 +1291,6 @@ const NormalView: React.FC<NormalViewProps> = ({
       gridVirtualizer.measure();
     }
   }, [gridCols, shouldVirtualizeGrid, gridVirtualizer]);
-
-  // Reset grid scroll on the same reader-driven changes as the list above, and for the same reason.
-  useEffect(() => {
-    if (gridParentRef.current) {
-      gridParentRef.current.scrollTop = 0;
-    }
-  }, [scrollResetKey]);
 
   const renderSectionHeader = (variant: HeaderRowKind): React.ReactNode => {
     if (variant === 'multiple') {
@@ -1471,7 +1461,10 @@ const NormalView: React.FC<NormalViewProps> = ({
       };
       return (
         <>
-          <div ref={gridParentRef} className="virtual-list-parent virtual-list-parent-cardgrid">
+          <div
+            ref={gridParentRef}
+            className={isDesktop ? 'virtual-list-parent virtual-list-parent-cardgrid' : undefined}
+          >
             <div
               className="virtual-list-inner"
               style={{ height: `${gridVirtualizer.getTotalSize()}px` }}
@@ -1486,7 +1479,7 @@ const NormalView: React.FC<NormalViewProps> = ({
                     ref={gridVirtualizer.measureElement}
                     className={`virtual-row virtual-grid-row ${gridSizeClass}`}
                     style={{
-                      transform: `translateY(${virtualRow.start}px)`,
+                      transform: `translateY(${virtualRow.start - gridScrollMargin}px)`,
                       ...gridTemplateStyle
                     }}
                   >
@@ -1518,7 +1511,10 @@ const NormalView: React.FC<NormalViewProps> = ({
   if (shouldVirtualizeList) {
     const virtualItems = rowVirtualizer.getVirtualItems();
     return (
-      <div ref={virtualParentRef} className="virtual-list-parent virtual-list-parent-normal">
+      <div
+        ref={virtualParentRef}
+        className={isDesktop ? 'virtual-list-parent virtual-list-parent-normal' : undefined}
+      >
         <div
           className="virtual-list-inner"
           style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
@@ -1532,7 +1528,7 @@ const NormalView: React.FC<NormalViewProps> = ({
                 data-index={virtualRow.index}
                 ref={rowVirtualizer.measureElement}
                 className="virtual-row virtual-row-normal"
-                style={{ transform: `translateY(${virtualRow.start}px)` }}
+                style={{ transform: `translateY(${virtualRow.start - listScrollMargin}px)` }}
               >
                 {row.kind === 'header'
                   ? renderSectionHeader(row.variant)
@@ -1546,7 +1542,7 @@ const NormalView: React.FC<NormalViewProps> = ({
   }
 
   return (
-    <div className="space-y-4">
+    <div ref={virtualParentRef} className="space-y-4">
       {flatRows.map((row) => (
         <React.Fragment key={row.id}>
           {row.kind === 'header'

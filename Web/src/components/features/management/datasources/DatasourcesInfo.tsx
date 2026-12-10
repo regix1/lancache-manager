@@ -244,10 +244,11 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
   const logResetRunningPollRef = useRef(0);
   const logResetRunningAppliedRef = useRef(0);
 
-  // Check if processing is running or waiting behind another operation
+  // Check if processing is running, waiting behind another operation, or still stopping: the
+  // server refuses a log position reset until a stopped pass has ended
   const isProcessing = useOperationBusy({
     types: ['log_processing'],
-    status: ['running', 'waiting']
+    status: ['running', 'queued', 'canceling']
   });
   // A Start from End count holds the processing gate as a hidden log processing run, so this
   // reason covers it as well as a processing pass.
@@ -871,7 +872,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
                   </div>
 
                   {ds.capabilityDenialReason && (
-                    <Alert color="yellow" className="mt-3">
+                    <Alert color="warning" className="mt-3">
                       <p>
                         <strong>{t('management.datasources.scheme.unavailable')}:</strong>{' '}
                         {ds.capabilityDenialReason}
@@ -880,7 +881,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
                   )}
 
                   {hasDiagnostics && (
-                    <Alert color="yellow" className="mt-3">
+                    <Alert color="warning" className="mt-3">
                       <div className="space-y-1">
                         {position?.missingSourcesMessage && <p>{position.missingSourcesMessage}</p>}
                         {hintless > 0 && (
@@ -942,7 +943,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
 
           {/* A removal that starts while the dialog is already open. */}
           {isUnmappedRemovalRunning && (
-            <Alert color="yellow">
+            <Alert color="warning">
               <p className="text-sm">{unmappedRemovalReason}</p>
             </Alert>
           )}

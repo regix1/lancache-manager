@@ -1218,9 +1218,9 @@ const DownloadsTab: React.FC = () => {
         <Card padding="sm">
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap gap-2">
-              <div className="h-10 rounded w-full sm:w-40 skeleton-shimmer" />
-              <div className="h-10 rounded flex-1 sm:flex-initial sm:w-32 min-w-0 skeleton-shimmer" />
-              <div className="h-10 rounded flex-1 sm:flex-initial sm:w-40 min-w-0 skeleton-shimmer" />
+              <div className="h-10 max-sm:h-11 rounded w-full sm:w-40 skeleton-shimmer" />
+              <div className="h-10 max-sm:h-11 rounded flex-1 sm:flex-initial sm:w-32 min-w-0 skeleton-shimmer" />
+              <div className="h-10 max-sm:h-11 rounded flex-1 sm:flex-initial sm:w-40 min-w-0 skeleton-shimmer" />
             </div>
           </div>
         </Card>
@@ -1290,7 +1290,7 @@ const DownloadsTab: React.FC = () => {
             retrying={serverPage.isRequesting}
           />
         ) : (
-          <Alert color="blue" icon={<Database className="w-5 h-5" />}>
+          <Alert color="info" icon={<Database className="w-5 h-5" />}>
             {t('downloads.tab.emptyRecorded')}
           </Alert>
         )}
@@ -1906,7 +1906,7 @@ const DownloadsTab: React.FC = () => {
           {/* Help message for empty time ranges. A failed load leaves only a placeholder count, so
               its own box below speaks instead. */}
           {visibleTotalItems === 0 && timeRange !== 'live' && !serverPage.error && (
-            <Alert color="yellow" title={t('downloads.tab.emptyRange.title')}>
+            <Alert color="warning" title={t('downloads.tab.emptyRange.title')}>
               {t('downloads.tab.emptyRange.description')}
             </Alert>
           )}

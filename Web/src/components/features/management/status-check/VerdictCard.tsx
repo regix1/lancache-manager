@@ -6,6 +6,7 @@ import { Activity, AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
 import { Card } from '@components/ui/Card';
 import { Button } from '@components/ui/Button';
 import { Alert } from '@components/ui/Alert';
+import type { StatusLevel } from '@components/ui/Badge.types';
 import { Tooltip } from '@components/ui/Tooltip';
 import { HelpPopover } from '@components/ui/HelpPopover';
 import { useFormattedDateTime } from '@hooks/useFormattedDateTime';
@@ -20,7 +21,17 @@ import { splitExamples } from './helpers';
 import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { translateStageKeyMessage } from '@utils/stageKeyMessage';
 import { getErrorMessage } from '@utils/error';
-import type { RibbonSegment, StatusCheckProgressEvent, StatusCheckRunError } from './types';
+import {
+  DOMAIN_STATUS_LEVEL,
+  RIBBON_SEGMENT_LEVEL,
+  VERDICT_KIND_LEVEL
+} from '@utils/statusVariant';
+import type {
+  RibbonSegment,
+  StatusCheckProgressEvent,
+  StatusCheckRunError,
+  VerdictKind
+} from './types';
 
 interface VerdictCardProps {
   lastResult: StatusCheckResult | null;
@@ -42,16 +53,19 @@ interface VerdictBreakdownRow {
   // Every service status that needs a look, plus the domain status that names the worst case, so
   // a new status on the wire shows up here as a type error.
   id: Exclude<StatusCheckServiceResult['status'], 'resolved'> | 'mismatched';
-  /** The shared `.status-dot` tone class. */
-  tone: 'warning' | 'error' | 'info' | 'idle';
+  /** The shared `.status-dot` level class. */
+  tone: StatusLevel;
   services: StatusCheckServiceResult[];
   label: string;
 }
 
-// The non-running verdict category - drives both the headline text and the glyph so the two
-// can never drift (allDisabled deliberately keeps its own text but folds to the neutral glyph,
-// same as everything else with nothing to report on).
-type VerdictKind = 'cantVerify' | 'allDisabled' | 'all' | 'none' | 'partial';
+const VERDICT_ICON_BY_KIND: Record<VerdictKind, React.ComponentType<{ className?: string }>> = {
+  cantVerify: AlertTriangle,
+  allDisabled: Activity,
+  all: CheckCircle2,
+  none: XCircle,
+  partial: AlertTriangle
+};
 
 const resolveVerdictKind = (
   summary: StatusCheckSummary,
@@ -92,7 +106,7 @@ const VerdictCard: React.FC<VerdictCardProps> = ({
         )
     : null;
   // A canceled sweep is not an error, so its sentence sits in the gray box.
-  const runErrorColor = runError && 'canceled' in runError ? 'neutral' : 'red';
+  const runErrorColor = runError && 'canceled' in runError ? 'neutral' : 'error';
 
   // The picker steers the next run, so in every state it sits beside Run Check.
   const resolverChoice = resolverControl ? (
@@ -172,58 +186,39 @@ const VerdictCard: React.FC<VerdictCardProps> = ({
     );
   }
 
-  const verdictKind: 'running' | VerdictKind | null = isRunning
-    ? 'running'
-    : summary
-      ? resolveVerdictKind(summary, activeTotal, cantVerify)
-      : null;
+  const verdictKind: VerdictKind | null =
+    !isRunning && summary ? resolveVerdictKind(summary, activeTotal, cantVerify) : null;
 
-  const verdictLine =
-    verdictKind === 'running'
-      ? progress && progress.totalDomains > 0
-        ? t(`${keys}.sweepProgress`, {
-            completed: progress.completedDomains,
-            total: progress.totalDomains
-          })
-        : t(`${keys}.sweepStarting`)
-      : verdictKind === 'cantVerify'
-        ? t(`${keys}.verdictUnverified`)
-        : verdictKind === 'allDisabled'
-          ? t(`${keys}.verdictAllDisabled`)
-          : verdictKind === 'all'
-            ? t(`${keys}.verdictAll`, { count: activeTotal })
-            : verdictKind === 'none'
-              ? t(`${keys}.verdictNone`, { count: activeTotal })
-              : verdictKind === 'partial'
-                ? t(`${keys}.verdictPartial`, {
-                    resolved: summary?.resolvedServices ?? 0,
-                    count: activeTotal
-                  })
-                : '';
+  const verdictLine = isRunning
+    ? progress && progress.totalDomains > 0
+      ? t(`${keys}.sweepProgress`, {
+          completed: progress.completedDomains,
+          total: progress.totalDomains
+        })
+      : t(`${keys}.sweepStarting`)
+    : verdictKind === 'cantVerify'
+      ? t(`${keys}.verdictUnverified`)
+      : verdictKind === 'allDisabled'
+        ? t(`${keys}.verdictAllDisabled`)
+        : verdictKind === 'all'
+          ? t(`${keys}.verdictAll`, { count: activeTotal })
+          : verdictKind === 'none'
+            ? t(`${keys}.verdictNone`, { count: activeTotal })
+            : verdictKind === 'partial'
+              ? t(`${keys}.verdictPartial`, {
+                  resolved: summary?.resolvedServices ?? 0,
+                  count: activeTotal
+                })
+              : '';
 
   // running/allDisabled/no-summary all render the same neutral glyph - nothing to report on yet.
-  const glyph =
-    verdictKind === 'cantVerify' ? (
-      <div className="status-check-glyph status-check-glyph--warning">
-        <AlertTriangle className="w-5 h-5" />
-      </div>
-    ) : verdictKind === 'running' || verdictKind === 'allDisabled' || verdictKind === null ? (
-      <div className="status-check-glyph status-check-glyph--neutral">
-        <Activity className="w-5 h-5" />
-      </div>
-    ) : verdictKind === 'all' ? (
-      <div className="status-check-glyph status-check-glyph--success">
-        <CheckCircle2 className="w-5 h-5" />
-      </div>
-    ) : verdictKind === 'none' ? (
-      <div className="status-check-glyph status-check-glyph--error">
-        <XCircle className="w-5 h-5" />
-      </div>
-    ) : (
-      <div className="status-check-glyph status-check-glyph--warning">
-        <AlertTriangle className="w-5 h-5" />
-      </div>
-    );
+  const glyphLevel: StatusLevel = verdictKind ? VERDICT_KIND_LEVEL[verdictKind] : 'neutral';
+  const GlyphIcon = verdictKind ? VERDICT_ICON_BY_KIND[verdictKind] : Activity;
+  const glyph = (
+    <div className={`status-check-glyph status-check-glyph--${glyphLevel}`}>
+      <GlyphIcon className="w-5 h-5" />
+    </div>
+  );
 
   const heartbeat = lastResult?.heartbeat ?? null;
   const cacheNodes = lastResult?.cacheNodes ?? [];
@@ -238,32 +233,32 @@ const VerdictCard: React.FC<VerdictCardProps> = ({
         [
           {
             id: 'mismatched',
-            tone: 'warning',
+            tone: DOMAIN_STATUS_LEVEL.mismatched,
             services: mismatchedServices,
             label: t(`${keys}.breakdownMismatched`, { count: mismatchedServices.length })
           },
           {
             id: 'unresolved',
-            tone: 'error',
+            tone: RIBBON_SEGMENT_LEVEL.unresolved,
             services: unresolvedOnlyServices,
             label: t(`${keys}.breakdownUnresolved`, { count: unresolvedOnlyServices.length })
           },
           {
             id: 'partial',
-            tone: 'warning',
+            tone: RIBBON_SEGMENT_LEVEL.partial,
             services: partialOnlyServices,
             label: t(`${keys}.breakdownPartial`, { count: partialOnlyServices.length })
           },
           {
             id: 'unverified',
-            tone: 'info',
+            tone: RIBBON_SEGMENT_LEVEL.unverified,
             services:
               lastResult?.services.filter((service) => service.status === 'unverified') ?? [],
             label: t(`${keys}.breakdownUnverified`, { count: summary?.unverifiedServices ?? 0 })
           },
           {
             id: 'disabled',
-            tone: 'idle',
+            tone: RIBBON_SEGMENT_LEVEL.disabled,
             services: lastResult?.services.filter((service) => service.status === 'disabled') ?? [],
             label: t(`${keys}.breakdownDisabled`, { count: summary?.disabledServices ?? 0 })
           }

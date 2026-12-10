@@ -49,6 +49,7 @@ const passThroughUrl = moduleUrl(`
   export const Button = Box;
   export const CustomScrollbar = ({ className, children }) =>
     React.createElement('div', { className }, children);
+  export const ProgressBar = Box;
   export default Box;
 `);
 
@@ -66,6 +67,7 @@ const i18nUrl = moduleUrl(`
 const formattersUrl = moduleUrl(`
   export const formatBytes = (bytes) => bytes + ' bytes';
   export const formatCount = (count) => String(count);
+  export const formatPercent = (value) => value + '%';
 `);
 
 const displayNameUrl = moduleUrl(`export const formatServiceLabel = (service) => service;`);
@@ -76,6 +78,17 @@ const compileSource = (relativePath, aliasUrls) =>
   compileToUrl(relativePath, aliasUrls, { jsx: typescript.JsxEmit.React });
 
 const heldValueUrl = await compileSource('../src/hooks/useHeldValue.ts', { react: reactStubUrl });
+const unmappedServicesListUrl = await compileSource(
+  '../src/components/modals/cache/UnmappedCountServicesList.tsx',
+  {
+    react: reactStubUrl,
+    'react-i18next': i18nUrl,
+    '@components/ui/Badge': passThroughUrl,
+    '@components/ui/CustomScrollbar': passThroughUrl,
+    '@utils/formatters': formattersUrl,
+    '@utils/serviceDisplayName': displayNameUrl
+  }
+);
 const { default: UnmappedRemovalModal } = await import(
   await compileSource('../src/components/modals/cache/UnmappedRemovalModal.tsx', {
     react: reactStubUrl,
@@ -86,9 +99,11 @@ const { default: UnmappedRemovalModal } = await import(
     '@components/ui/Badge': passThroughUrl,
     '@components/ui/Button': passThroughUrl,
     '@components/ui/CustomScrollbar': passThroughUrl,
+    '@components/ui/ProgressBar': passThroughUrl,
     '@hooks/useHeldValue': heldValueUrl,
     '@utils/formatters': formattersUrl,
-    '@utils/serviceDisplayName': displayNameUrl
+    '@utils/serviceDisplayName': displayNameUrl,
+    './UnmappedCountServicesList': unmappedServicesListUrl
   })
 );
 
@@ -99,6 +114,7 @@ const { default: CacheRemovalModal } = await import(
     '@components/common/ConfirmationModal': passThroughUrl,
     '@components/ui/Alert': passThroughUrl,
     '@components/ui/Button': passThroughUrl,
+    '@components/ui/ProgressBar': passThroughUrl,
     '@hooks/useHeldValue': heldValueUrl,
     '@utils/formatters': formattersUrl,
     '@utils/gameDetection': gameDetectionUrl
@@ -272,7 +288,7 @@ test('every count state sits in the box that reserves the counted figures room, 
   // A fixed height, not a floor: a floor holds 2 service rows and grows by a row from the third.
   const rule = css.match(/\.unmapped-removal-count\s*\{([^}]*)\}/);
   assert.ok(rule, 'modals.css defines .unmapped-removal-count');
-  assert.match(rule[1], /(^|[\s;])height:\s*8rem/);
+  assert.match(rule[1], /(^|[\s;])height:\s*11rem/);
   assert.doesNotMatch(rule[1], /(min|max)-height/);
   // The box lays out its own column rather than borrowing the dialog's content class.
   assert.match(rule[1], /display:\s*flex/);
@@ -301,12 +317,12 @@ test('every count state sits in the box that reserves the counted figures room, 
     render({ opened: true, files: 6, bytes: 6, services: six, failed: false }),
     /<div class="unmapped-removal-count"><p[^>]*>[^<]*<\/p><div class="unmapped-removal-count__list"><ul>/
   );
-  const modal = await readFile(
-    new URL('../src/components/modals/cache/UnmappedRemovalModal.tsx', import.meta.url),
+  const listComponent = await readFile(
+    new URL('../src/components/modals/cache/UnmappedCountServicesList.tsx', import.meta.url),
     'utf8'
   );
   assert.match(
-    modal,
+    listComponent,
     /<CustomScrollbar\s+maxHeight="none"\s+paddingMode="none"\s+radius="none"\s+className="unmapped-removal-count__list"\s*>/
   );
 });

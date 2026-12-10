@@ -337,7 +337,7 @@ public abstract partial class PrefillDaemonServiceBase
     /// RUNNING with its login so the next start re-adopts it (see
     /// <see cref="ReadoptPersistentContainersAsync"/>). Releases ONLY the manager PROCESS's local handle:
     /// it drops the in-memory session and disposes the daemon client + CTS. It deliberately does NOT run
-    /// <see cref="TerminateSessionAsync"/>, so it skips the daemon logout, the DB Active-&gt;Terminated
+    /// <see cref="TerminateSessionAsync"/>, so it skips the daemon logout, the DB Active-&gt;Canceled
     /// flip (the row self-heals Active-&gt;Orphaned-&gt;Active on the next start), both SignalR
     /// termination broadcasts, the container stop/kill/remove, and the session command/response directory
     /// delete (re-adopt recomputes and reuses those exact paths from the session id).
@@ -414,7 +414,7 @@ public abstract partial class PrefillDaemonServiceBase
     /// before that snapshot, shutdown's teardown claims it, yet the create would still leave a fresh Active
     /// row and broadcast a creation, resurrecting a session after termination completed. Returns true when the
     /// create must be rejected (the caller aborts before broadcasting). For terminate modes (guest /
-    /// KillOnRestart) the container is being removed, so the just-inserted row is rolled back to Terminated;
+    /// KillOnRestart) the container is being removed, so the just-inserted row is rolled back to Canceled;
     /// for detach modes (KeepAcrossRestart / FullPersistence) the container is intentionally left running for
     /// re-adoption, so the row is left Active exactly as a normal shutdown detach leaves it. A re-adopt
     /// (<paramref name="isReconnect"/>) is exempt: the startup re-adopt runs before StopAsync, and the Start,
@@ -770,29 +770,29 @@ public abstract partial class PrefillDaemonServiceBase
                 await TerminateSessionAsync(failedTeardownId);
             }
 
-            // Error-state replacement (kills leak M2): a socket-disconnect flips a persistent session
-            // to Error without tearing its container down; the reuse-check above only matches Active,
+            // Failed-state replacement (kills leak M2): a socket-disconnect flips a persistent session
+            // to Failed without tearing its container down; the reuse-check above only matches Active,
             // so left alone every future Start would try to create a duplicate alongside it. Replace
             // it in place instead.
-            var existingErrorSession = _sessions.Values.FirstOrDefault(s => PersistentSingletonGates.ShouldReplaceErroredSession(s));
-            if (existingErrorSession != null)
+            var existingFailedSession = _sessions.Values.FirstOrDefault(s => PersistentSingletonGates.ShouldReplaceFailedSession(s));
+            if (existingFailedSession != null)
             {
                 _logger.LogInformation(
-                    "Existing persistent {ServiceName} session {SessionId} is in Error state; replacing it",
-                    ServiceName, existingErrorSession.Id);
+                    "Existing persistent {ServiceName} session {SessionId} is in Failed state; replacing it",
+                    ServiceName, existingFailedSession.Id);
                 // The session errored without a person's stop (a lost socket, or a sign-in or download cancel
                 // the daemon never confirmed), so under FullPersistence a later Start that finds this row
                 // keeps the login, also when the removal below fails.
                 try
                 {
-                    await TerminateSessionAsync(existingErrorSession.Id, "Replacing errored persistent session", force: true, keepLogin: true);
+                    await TerminateSessionAsync(existingFailedSession.Id, "Replacing errored persistent session", force: true, keepLogin: true);
                 }
                 finally
                 {
-                    await _sessionService.MarkOrphanedAsync(existingErrorSession.Id);
+                    await _sessionService.MarkOrphanedAsync(existingFailedSession.Id);
                 }
                 involuntaryReplacement = true;
-                replacedSession = existingErrorSession;
+                replacedSession = existingFailedSession;
             }
 
             // Docker-level adopt-or-replace pre-create check (kills leak M1's leftover/409 path):
@@ -880,7 +880,7 @@ public abstract partial class PrefillDaemonServiceBase
         }
 
         // An image update's earlier attempt is over once its container is gone or was removed above. It ended
-        // without a person's Stop, so its row reads Orphaned, never Terminated, and FullPersistence keeps the login.
+        // without a person's Stop, so its row reads Orphaned, never Canceled, and FullPersistence keeps the login.
         // The next attempt takes the earlier attempt's id, so one update keeps one row, unless a teardown still
         // holds that id.
         string? reusedAttemptId = null;
@@ -938,11 +938,12 @@ public abstract partial class PrefillDaemonServiceBase
         _logger.LogDebug("Container paths: commands={CommandsDir}, responses={ResponsesDir}", commandsDir, responsesDir);
         _logger.LogDebug("Host paths: commands={HostCommandsDir}, responses={HostResponsesDir}", hostCommandsDir, hostResponsesDir);
 
-        // Create and start container. Persistent containers get a deterministic name (one per
-        // service) so Docker itself enforces the singleton via a 409 name conflict if this fix's
-        // pre-create adopt-or-replace check above somehow missed a concurrent creator; guest/temporary
-        // containers keep the unique sessionId-based name so many can run at once.
-        var containerName = isPersistent ? $"{ContainerPrefix}persistent" : $"{ContainerPrefix}{sessionId}";
+        // Create and start container. Persistent containers get a deterministic install-scoped name
+        // (one per service per install) so Docker itself enforces the singleton via a 409 name conflict
+        // without colliding with another install on the same Docker host; guest/temporary containers
+        // keep the unique sessionId-based name so many can run at once.
+        var installId = _stateService.GetOrCreatePrefillInstallId();
+        var containerName = isPersistent ? GetPersistentContainerName(installId) : $"{ContainerPrefix}{sessionId}";
         var imageName = ResolveImageName();
 
         // Get network configuration for prefill container
@@ -966,10 +967,11 @@ public abstract partial class PrefillDaemonServiceBase
         // interactively. Temporary/guest containers keep the default anonymous volume and are wiped.
         if (isPersistent)
         {
-            binds.Add($"{GetPersistentConfigVolumeName()}:{PersistentConfigContainerPath}");
+            var volumeName = await ResolvePersistentConfigVolumeNameAsync(cancellationToken);
+            binds.Add($"{volumeName}:{PersistentConfigContainerPath}");
             _logger.LogInformation(
                 "Persistent session {SessionId}: mounting named auth volume {Volume} at {Path}",
-                sessionId, GetPersistentConfigVolumeName(), PersistentConfigContainerPath);
+                sessionId, volumeName, PersistentConfigContainerPath);
         }
 
         var hostConfig = new HostConfig
@@ -1122,20 +1124,19 @@ public abstract partial class PrefillDaemonServiceBase
             };
         }
 
-        // Label PERSISTENT containers so a manager restart can re-adopt them (re-attach to the still
-        // running daemon socket and rebuild the in-memory session) instead of force-removing them in
-        // CleanupOrphanedContainersAsync. Temporary/guest containers are intentionally left unlabeled so
-        // they keep being reaped as orphans.
-        Dictionary<string, string>? containerLabels = null;
+        // Stamp every prefill container with this install's id so another install on the same Docker
+        // host never adopts, stops, or removes it. Persistent containers also carry the persistent
+        // labels so a manager restart re-adopts them instead of reaping them as orphans.
+        var containerLabels = new Dictionary<string, string>
+        {
+            [InstallLabelKey] = installId
+        };
         if (isPersistent)
         {
-            containerLabels = new Dictionary<string, string>
-            {
-                [PersistentLabelKey] = "true",
-                [ServiceLabelKey] = ServiceName,
-                [SessionIdLabelKey] = sessionId,
-                [UserIdLabelKey] = userId.ToString()
-            };
+            containerLabels[PersistentLabelKey] = "true";
+            containerLabels[ServiceLabelKey] = ServiceName;
+            containerLabels[SessionIdLabelKey] = sessionId;
+            containerLabels[UserIdLabelKey] = userId.ToString();
         }
 
         var createParameters = new CreateContainerParameters
@@ -1275,7 +1276,7 @@ public abstract partial class PrefillDaemonServiceBase
             // has not ended. A create with none of these is its own first sign-in.
             var carriedLastLoginAtUtc = persistentLastLoginAtUtc ?? replacedSession?.LastLoginAt;
             if (carriedLastLoginAtUtc is null && isPersistent
-                && await _sessionService.GetLatestPersistentSessionAsync(Platform) is { Status: not PrefillSessionStatus.Terminated } latestRow)
+                && await _sessionService.GetLatestPersistentSessionAsync(Platform) is { Status: not PrefillSessionStatus.Canceled } latestRow)
             {
                 carriedLastLoginAtUtc = latestRow.LastLoginAtUtc;
             }
@@ -1481,7 +1482,8 @@ public abstract partial class PrefillDaemonServiceBase
         if (isReconnect)
         {
             (_, restoredWithoutAddress) = await LoadRunsAsync(session, cancellationToken);
-            session.Recovering = session.Runs.Values.Any(run => run.TerminalCompletedFlag == 0);
+            if (session.Runs.Values.Any(run => run.TerminalCompletedFlag == 0))
+                MarkSessionRecovering(session);
         }
         if (guestStart != null)
         {
@@ -1511,6 +1513,10 @@ public abstract partial class PrefillDaemonServiceBase
         {
             await OnDisconnectedAsync(session, daemonClient);
         };
+        if (daemonClient is DaemonClientBase transportClient)
+        {
+            transportClient.OnConnected += () => OnConnectedAsync(session, daemonClient);
+        }
 
         // Connect to daemon (socket or TCP) with retry
         const int maxRetries = 3;
@@ -1528,7 +1534,7 @@ public abstract partial class PrefillDaemonServiceBase
             {
                 if (isReconnect && session.Runs.Values.Any(run => run.TerminalCompletedFlag == 0))
                 {
-                    session.Recovering = true;
+                    MarkSessionRecovering(session);
                     _logger.LogWarning(ex, "Daemon socket is unavailable for retained runs on session {SessionId}", sessionId);
                     break;
                 }
@@ -1564,7 +1570,7 @@ public abstract partial class PrefillDaemonServiceBase
 
                 if (isReconnect && session.Runs.Values.Any(run => run.TerminalCompletedFlag == 0))
                 {
-                    session.Recovering = true;
+                    MarkSessionRecovering(session);
                     break;
                 }
 
@@ -1653,6 +1659,7 @@ public abstract partial class PrefillDaemonServiceBase
             };
         }
 
+        await IsOwnedByMainAdminAsync(session);
         if (guestStart != null)
         {
             GuestGate.Check(guestStart);
@@ -1748,17 +1755,33 @@ public abstract partial class PrefillDaemonServiceBase
         // a still-logged-in container immediately reads as Authenticated (and broadcasts
         // AuthStateChanged) unless a person's cancel is still stored, in which case it stays signed out.
         // Best-effort: an unresponsive daemon leaves the conservative NotAuthenticated default.
+        var liveStatusLoggedIn = false;
         if (isPersistent || !isReconnect)
         {
             try
             {
-                var signOutCount = session.SignOutCount;
+                int signInCount;
+                int signOutCount;
+                lock (session.PrefillLock)
+                {
+                    signInCount = session.SignInCount;
+                    signOutCount = session.SignOutCount;
+                }
                 var liveStatus = await daemonClient.GetStatusAsync(cancellationToken);
                 if (liveStatus is not null)
                 {
                     // A person's cancel keeps a logged-in report from signing the container in. The
                     // status is still applied so that report can arm the next connection drop.
-                    await ApplyStatusAsync(session, liveStatus, signOutCount);
+                    if (session.LoginOperationId is null || liveStatus.Status == "logged-in")
+                    {
+                        await ApplyStatusAsync(session, liveStatus, signOutCount, signInCount);
+                    }
+                    bool signedInDuringRead;
+                    lock (session.PrefillLock)
+                    {
+                        signedInDuringRead = session.SignInCount != signInCount && session.SignOutCount == signOutCount;
+                    }
+                    liveStatusLoggedIn = liveStatus.Status == "logged-in" || signedInDuringRead;
                     await RecoverRunsAsync(session, liveStatus, cancellationToken);
                 }
             }
@@ -1777,7 +1800,7 @@ public abstract partial class PrefillDaemonServiceBase
         // Final ownership re-check AFTER the DB insert (and any reconnect reconciliation), before the
         // creation broadcast: shutdown may have flipped _stopping and taken its one-time snapshot between the
         // post-registration re-check above and here. If so, roll the create back (mode-aware: terminate modes
-        // flip the just-inserted row to Terminated, detach modes leave it Active for re-adoption) and abort,
+        // flip the just-inserted row to Canceled, detach modes leave it Active for re-adoption) and abort,
         // so a fresh Active row / EventSessionCreated can never materialize after termination completed.
         if (await RollBackCreateIfShuttingDownAsync(session, involuntaryRecreate, isReconnect, cancellationToken))
         {
@@ -1811,7 +1834,7 @@ public abstract partial class PrefillDaemonServiceBase
         {
             lock (session.PrefillLock) signInAgainRunning = session.SignInAgainAfterDrop is not null;
         }
-        if (volumeLoginPreserved && !signInAgainRunning)
+        if (volumeLoginPreserved && !signInAgainRunning && !(isReconnect && liveStatusLoggedIn))
         {
             var startupSignIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             LastHeadlessSelfAuthAttempt = InvokeSafeAsync(async () =>
@@ -1875,7 +1898,7 @@ public abstract partial class PrefillDaemonServiceBase
     /// exactly as the normal teardown does, and deliberately WITHOUT a daemon logout so a FullPersistence
     /// volume login survives - deletes the session's command/response bind-mount directory, and disposes
     /// the client + CTS. A plain create has no DB row at this point (it inserts it only after registration),
-    /// so there is nothing to flip to Terminated; an image update's create already wrote its row, and
+    /// so there is nothing to flip to Canceled; an image update's create already wrote its row, and
     /// StopAsync's cancel of the pending change closes it (KillOnRestart) or the startup re-adopt
     /// reactivates it (the other modes). Reuses the same container-removal primitive and
     /// directory cleanup as <see cref="TerminateSessionAsync"/>. Internal so it can be unit-tested for the
@@ -2095,8 +2118,8 @@ public abstract partial class PrefillDaemonServiceBase
     /// Whether a persistent session's saved named-volume login should be PRESERVED (not erased) - true
     /// only for FullPersistence across a VERIFIED involuntary death: an explicit involuntary-recreate flag
     /// (startup outage-recreate or error-state replacement), or the most recent persistent DB row for this
-    /// service ending NON-Terminated. An explicit admin Stop leaves a Terminated row (and its best-effort
-    /// logout can silently fail), so a Terminated / absent row - or any non-FullPersistence mode - returns
+    /// service ending NON-Canceled. An explicit admin Stop leaves a Canceled row (and its best-effort
+    /// logout can silently fail), so a Canceled / absent row - or any non-FullPersistence mode - returns
     /// false so the caller erases as a backstop. Shared by the fresh-login guard and the rejected-create
     /// teardown so both make the identical erase-vs-preserve decision.
     /// </summary>
@@ -2121,7 +2144,7 @@ public abstract partial class PrefillDaemonServiceBase
         }
 
         var latest = await _sessionService.GetLatestPersistentSessionAsync(Platform);
-        return latest is { Status: not PrefillSessionStatus.Terminated };
+        return latest is { Status: not PrefillSessionStatus.Canceled };
     }
 
     /// <summary>
@@ -2137,11 +2160,14 @@ public abstract partial class PrefillDaemonServiceBase
             return;
         }
 
+        var ownedByMainAdmin = await IsOwnedByMainAdminAsync(session);
         await _activityRegistry.ReportAsync(
-            ActivityDomains.PrefillSession, session.Id, ActivityAspects.Present, present);
+            ActivityDomains.PrefillSession, session.Id, ActivityAspects.Present, present,
+            mainAdminOnly: ownedByMainAdmin);
         await _activityRegistry.ReportAsync(
             ActivityDomains.PrefillSession, session.Id, ActivityAspects.Downloading,
-            present && session.Runs.Values.Any(run => run.TerminalCompletedFlag == 0));
+            present && session.Runs.Values.Any(run => run.TerminalCompletedFlag == 0),
+            mainAdminOnly: ownedByMainAdmin);
 
         await ReportPlatformActivityAsync();
     }

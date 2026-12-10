@@ -12,8 +12,9 @@ namespace LancacheManager.Tests;
 ///   - Downloads rows have <c>SteamAppId == null</c> and <c>EpicAppId == null</c>.
 ///   - CachedGameDetection rows have <c>SteamAppId == 0</c> (never null) and <c>EpicAppId == null</c>.
 /// <c>ToQueryString()</c> compiles each predicate through the Npgsql provider without opening a
-/// connection, so a translation regression (e.g. an in-memory-only <c>string.Equals</c> overload)
-/// fails here instead of at runtime when a user removes a single named game's evicted records.
+/// connection. The tests build their own copies of these predicates and never run the production
+/// methods, so they show that these shapes translate (an in-memory-only <c>string.Equals</c> overload
+/// would not); a change to the production arms does not reach them.
 /// </summary>
 public class NamedEvictionRemovalQueryTranslationTests
 {

@@ -71,7 +71,7 @@ public sealed class GamesControllerDetectionNoticeTests
             var response = new OperationStartResponse
             {
                 OperationId = operationId,
-                Status = waiting ? OperationStartStatus.Waiting : OperationStartStatus.Started
+                Status = waiting ? OperationStartStatus.Queued : OperationStartStatus.Started
             };
             var queue = new RecordingOperationWaitlist { Response = response };
             var tracker = new UnifiedOperationTracker(
@@ -207,7 +207,7 @@ public sealed class GamesControllerDetectionNoticeTests
         public OperationStartResponse Response { get; init; } = new()
         {
             OperationId = Guid.NewGuid(),
-            Status = OperationStartStatus.Waiting
+            Status = OperationStartStatus.Queued
         };
 
         public Task<OperationStartResponse> EnqueueAsync(

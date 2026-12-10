@@ -12,6 +12,7 @@ namespace LancacheManager.Tests;
 /// (appId, NULL) rows are distinct to PostgreSQL), so the writers that check for a row and then insert
 /// one must not interleave, and a pair that is already stored must not make every later detection fail.
 /// </summary>
+[Collection(nameof(DetectionRowLockCollection))]
 public class GameDetectionDuplicateRowTests
 {
     /// <summary>Runs an evicted-row recovery the first time a save begins, waiting for it a bounded time.</summary>

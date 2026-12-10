@@ -32,6 +32,9 @@ import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useRefreshRate } from '@contexts/useRefreshRate';
 import { useRefreshThrottle } from '@hooks/useRefreshThrottle';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
+import { useActiveExpiry } from '@hooks/useActiveExpiry';
+import { nextFutureTimestamp } from '@utils/eventUtils';
+import { parseUtcDate } from '@utils/timezone';
 import type { SignalREventName } from '@contexts/SignalRContext/types';
 import { rowToggleHandlers } from '@utils/rowToggle';
 import type { Event, Download } from '../../../types';
@@ -327,20 +330,27 @@ const EventList: React.FC<EventListProps> = ({ events, onEventClick }) => {
   const { getRefreshInterval } = useRefreshRate();
   const scheduleRefetch = useRefreshThrottle(getRefreshInterval);
 
+  const nextEventBoundaryUtc = nextFutureTimestamp(
+    events.flatMap((event) => [event.startTimeUtc, event.endTimeUtc])
+  );
+  useActiveExpiry(nextEventBoundaryUtc, events.length > 0);
+
   // Group events by status: active, upcoming, past
   const groupedEvents = useMemo(() => {
-    const now = new Date();
+    const boundaryMs = nextEventBoundaryUtc
+      ? Date.parse(nextEventBoundaryUtc)
+      : Number.POSITIVE_INFINITY;
     const active: Event[] = [];
     const upcoming: Event[] = [];
     const past: Event[] = [];
 
     events.forEach((event) => {
-      const start = new Date(event.startTimeUtc);
-      const end = new Date(event.endTimeUtc);
+      const start = parseUtcDate(event.startTimeUtc).getTime();
+      const end = parseUtcDate(event.endTimeUtc).getTime();
 
-      if (now >= start && now <= end) {
+      if (start < boundaryMs && boundaryMs <= end) {
         active.push(event);
-      } else if (now < start) {
+      } else if (boundaryMs <= start) {
         upcoming.push(event);
       } else {
         past.push(event);
@@ -349,13 +359,15 @@ const EventList: React.FC<EventListProps> = ({ events, onEventClick }) => {
 
     // Sort upcoming by start date (soonest first)
     upcoming.sort(
-      (a, b) => new Date(a.startTimeUtc).getTime() - new Date(b.startTimeUtc).getTime()
+      (a, b) => parseUtcDate(a.startTimeUtc).getTime() - parseUtcDate(b.startTimeUtc).getTime()
     );
     // Sort past by end date (most recent first)
-    past.sort((a, b) => new Date(b.endTimeUtc).getTime() - new Date(a.endTimeUtc).getTime());
+    past.sort(
+      (a, b) => parseUtcDate(b.endTimeUtc).getTime() - parseUtcDate(a.endTimeUtc).getTime()
+    );
 
     return { active, upcoming, past };
-  }, [events]);
+  }, [events, nextEventBoundaryUtc]);
 
   const formatDateTime = useCallback(
     (dateStr: string) => formatTimestamp(dateStr, { ...clock, forceYear: false }),

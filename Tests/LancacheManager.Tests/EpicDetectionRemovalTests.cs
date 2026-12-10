@@ -168,8 +168,7 @@ public class EpicDetectionRemovalTests
             }
             finally
             {
-                await operationState.StopAsync(CancellationToken.None);
-                operationState.Dispose();
+                await NamedRemovalCountAgreementTests.StopStoreAsync(operationState);
             }
         }
         finally
@@ -293,7 +292,7 @@ public class EpicDetectionRemovalTests
     /// Without an app id it takes every file, as the remover that selected by title did.
     /// </summary>
     [SupportedOSPlatform("linux")]
-    private static (CacheManagementService Manager, GamesController Controller, OperationStateService OperationState) Removal(
+    internal static (CacheManagementService Manager, GamesController Controller, OperationStateService OperationState) Removal(
         TestDatabase database, string root, ProcessManager processManager, ISignalRNotificationService notifications)
     {
         var built = typeof(NamedRemovalCountAgreementTests)
@@ -315,7 +314,7 @@ public class EpicDetectionRemovalTests
             + "    --) shift; values+=(\"$@\"); break ;;\n"
             + "    --count-only) count=1 ;;\n"
             + "    --epic-app-id=*) appid=\"${1#--epic-app-id=}\" ;;\n"
-            + "    --key-scheme|--slice-size|--datasource|--operation-id) shift ;;\n"
+            + "    --key-scheme|--slice-size|--datasource|--operation-id|--removal-mode|--key-index) shift ;;\n"
             + "    -*) ;;\n"
             + "    *) values+=(\"$1\") ;;\n"
             + "  esac\n"
@@ -336,7 +335,7 @@ public class EpicDetectionRemovalTests
         return (manager, controller, operationState);
     }
 
-    private static CachedGameDetection EpicDetectionRow(string epicAppId) => new()
+    internal static CachedGameDetection EpicDetectionRow(string epicAppId) => new()
     {
         SteamAppId = 0,
         EpicAppId = epicAppId,
@@ -348,7 +347,7 @@ public class EpicDetectionRemovalTests
         CreatedAtUtc = DateTime.UtcNow
     };
 
-    private static Download EpicDownload(string epicAppId) => new()
+    internal static Download EpicDownload(string epicAppId) => new()
     {
         Service = "epicgames",
         GameName = "Fortnite",

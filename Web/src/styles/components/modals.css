@@ -313,13 +313,14 @@
 
 /* The unmapped removal count has one height in every state, so the dialog does not grow and
    re-center when the count returns. The per-service list scrolls inside it, since a cache can
-   hold any number of services. Two service rows fit; a third shows only in part, which is the
-   cue that the list scrolls. */
+   hold any number of services. The height leaves room for the summary or heading and the line
+   saying how long the count is kept, wrapped on a 320 px phone, and still fits two service rows;
+   a third shows only in part, which is the cue that the list scrolls. */
 .unmapped-removal-count {
   display: flex;
   flex-direction: column;
   gap: 1rem;
-  height: 8rem;
+  height: 11rem;
 }
 
 .unmapped-removal-count__list {

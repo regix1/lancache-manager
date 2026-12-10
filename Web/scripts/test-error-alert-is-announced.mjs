@@ -62,7 +62,7 @@ test('an error Alert is announced to a screen reader, once', () => {
         sourceFile,
         (candidate) => tagNameOf(candidate) === 'Alert'
       )) {
-        // Every color the call site can pick (`color="red"`, `color={valid ? 'success' : 'error'}`).
+        // Every color the call site can pick (`color="error"`, `color={valid ? 'success' : 'error'}`).
         const color = attributeOf(sourceFile, node, 'color')?.initializer;
         const colors =
           color === undefined

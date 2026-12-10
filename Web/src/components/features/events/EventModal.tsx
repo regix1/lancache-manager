@@ -3,6 +3,7 @@ import React, { useState, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CalendarDays, Trash2, Calendar, Check } from 'lucide-react';
 import { Modal } from '@components/ui/Modal';
+import { ModalScrollLayout } from '@components/ui/ModalScrollLayout';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import { Button } from '@components/ui/Button';
 import { Alert } from '@components/ui/Alert';
@@ -228,6 +229,7 @@ const EventModal: React.FC<EventModalProps> = ({
       <Modal
         opened={opened}
         onClose={handleClose}
+        bodyFlexLayout
         title={
           <div className="flex items-center gap-2">
             <CalendarDays className="w-5 h-5 text-[var(--theme-primary)]" />
@@ -244,7 +246,7 @@ const EventModal: React.FC<EventModalProps> = ({
                 variant="transparent"
                 size="sm"
                 onClick={handleViewOnDashboard}
-                className="text-sm font-normal text-[var(--theme-primary)] hover:underline"
+                className="text-sm font-normal text-[var(--theme-text-accent)] hover:underline"
               >
                 {t('events.modal.actions.viewStats')}
               </Button>
@@ -253,155 +255,164 @@ const EventModal: React.FC<EventModalProps> = ({
         }
         size="lg"
       >
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {error && (
-            <Alert key={error.attempt} color="error" title={errorTitle}>
-              {error.text}
-            </Alert>
-          )}
-
-          {/* Name */}
-          <div>
-            <FormField label={t('events.modal.labels.name')} required>
-              {(field) => (
-                <input
-                  {...noAutofill}
-                  {...field}
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder={t('events.modal.placeholders.name')}
-                  className="themed-input w-full px-3 py-2"
-                  disabled={readOnly}
-                  autoFocus
-                />
-              )}
-            </FormField>
-          </div>
-
-          {/* Description */}
-          <div>
-            <FormField label={t('events.modal.labels.description')}>
-              {(field) => (
-                <textarea
-                  {...noAutofill}
-                  {...field}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder={t('events.modal.placeholders.description')}
-                  disabled={readOnly}
-                  rows={3}
-                  className="themed-input w-full px-3 py-2 resize-none"
-                />
-              )}
-            </FormField>
-          </div>
-
-          {/* Date/Time */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <FormField label={t('events.modal.labels.startDateTime')} required>
-                {(field) => (
+        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+          <ModalScrollLayout
+            contentClassName="space-y-4"
+            actions={
+              /* Actions */
+              <div className="event-modal-actions flex flex-row items-center justify-between gap-3 pt-4 border-t border-[var(--theme-border-primary)]">
+                {event && !readOnly ? (
                   <Button
-                    {...field}
                     type="button"
-                    variant="transparent"
-                    disabled={readOnly}
-                    onClick={() => {
-                      setPickerKey((key) => key + 1);
-                      setShowStartPicker(true);
-                    }}
-                    className="w-full min-w-0 px-3 py-2 rounded-lg bg-[var(--theme-bg-tertiary)] border border-[var(--theme-border-primary)] text-[var(--theme-text-primary)] text-left hover:border-[var(--theme-primary)] focus:outline-none focus:border-[var(--theme-primary)] transition-colors justify-start gap-2 font-normal"
+                    color="destructive"
+                    variant="filled"
+                    onClick={handleDeleteClick}
                   >
-                    <Calendar className="w-4 h-4 text-[var(--theme-text-secondary)] flex-shrink-0" />
-                    <span className="truncate text-sm min-w-0 flex-1">
-                      {formatDateTime(startDateTime)}
-                    </span>
+                    {t('events.modal.actions.delete')}
                   </Button>
+                ) : (
+                  <div />
                 )}
-              </FormField>
-            </div>
-            <div>
-              <FormField label={t('events.modal.labels.endDateTime')} required>
-                {(field) => (
+                <div className="flex items-center gap-2">
                   <Button
-                    {...field}
                     type="button"
-                    variant="transparent"
-                    disabled={readOnly}
-                    onClick={() => {
-                      setPickerKey((key) => key + 1);
-                      setShowEndPicker(true);
-                    }}
-                    className="w-full min-w-0 px-3 py-2 rounded-lg bg-[var(--theme-bg-tertiary)] border border-[var(--theme-border-primary)] text-[var(--theme-text-primary)] text-left hover:border-[var(--theme-primary)] focus:outline-none focus:border-[var(--theme-primary)] transition-colors justify-start gap-2 font-normal"
+                    variant="default"
+                    className="event-modal-cancel"
+                    onClick={handleClose}
                   >
-                    <Calendar className="w-4 h-4 text-[var(--theme-text-secondary)] flex-shrink-0" />
-                    <span className="truncate text-sm min-w-0 flex-1">
-                      {formatDateTime(endDateTime)}
-                    </span>
+                    {t('actions.cancel')}
                   </Button>
-                )}
-              </FormField>
-            </div>
-          </div>
-
-          {/* Color */}
-          <div>
-            <label className="form-field-label">{t('events.modal.labels.color')}</label>
-            <div className="flex flex-wrap gap-2">
-              {COLOR_INDEXES.map((idx) => {
-                const isSelected = colorIndex === idx;
-                return (
-                  <button
-                    key={idx}
-                    type="button"
-                    disabled={readOnly}
-                    onClick={() => setColorIndex(idx)}
-                    aria-pressed={isSelected}
-                    className={`event-color-swatch w-7 h-7 themed-border-radius-sm transition flex items-center justify-center ${
-                      isSelected ? 'scale-110' : 'hover:scale-105'
-                    }`}
-                    style={{ '--event-swatch-color': getEventColorVar(idx) } as React.CSSProperties}
-                  >
-                    {isSelected && (
-                      <Check className="w-4 h-4 text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Actions */}
-          <div className="event-modal-actions flex flex-row items-center justify-between gap-3 pt-4 border-t border-[var(--theme-border-primary)]">
-            {event && !readOnly ? (
-              <Button
-                type="button"
-                color="destructive"
-                variant="filled"
-                onClick={handleDeleteClick}
-              >
-                {t('events.modal.actions.delete')}
-              </Button>
-            ) : (
-              <div />
+                  {!readOnly && (
+                    <Button type="submit" variant="filled" color="primary" loading={saving}>
+                      {event
+                        ? t('events.modal.actions.saveChanges')
+                        : t('events.modal.actions.create')}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            }
+          >
+            {error && (
+              <Alert key={error.attempt} color="error" title={errorTitle}>
+                {error.text}
+              </Alert>
             )}
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="default"
-                className="event-modal-cancel"
-                onClick={handleClose}
-              >
-                {t('actions.cancel')}
-              </Button>
-              {!readOnly && (
-                <Button type="submit" variant="filled" color="primary" loading={saving}>
-                  {event ? t('events.modal.actions.saveChanges') : t('events.modal.actions.create')}
-                </Button>
-              )}
+
+            {/* Name */}
+            <div>
+              <FormField label={t('events.modal.labels.name')} required>
+                {(field) => (
+                  <input
+                    {...noAutofill}
+                    {...field}
+                    type="text"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder={t('events.modal.placeholders.name')}
+                    className="themed-input w-full px-3 py-2"
+                    disabled={readOnly}
+                    autoFocus
+                  />
+                )}
+              </FormField>
             </div>
-          </div>
+
+            {/* Description */}
+            <div>
+              <FormField label={t('events.modal.labels.description')}>
+                {(field) => (
+                  <textarea
+                    {...noAutofill}
+                    {...field}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder={t('events.modal.placeholders.description')}
+                    disabled={readOnly}
+                    rows={3}
+                    className="themed-input w-full px-3 py-2 resize-none"
+                  />
+                )}
+              </FormField>
+            </div>
+
+            {/* Date/Time */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <FormField label={t('events.modal.labels.startDateTime')} required>
+                  {(field) => (
+                    <Button
+                      {...field}
+                      type="button"
+                      variant="transparent"
+                      disabled={readOnly}
+                      onClick={() => {
+                        setPickerKey((key) => key + 1);
+                        setShowStartPicker(true);
+                      }}
+                      className="w-full min-w-0 px-3 py-2 rounded-lg bg-[var(--theme-bg-tertiary)] border border-[var(--theme-border-primary)] text-[var(--theme-text-primary)] text-left hover:border-[var(--theme-primary)] focus:outline-none focus:border-[var(--theme-primary)] transition-colors justify-start gap-2 font-normal"
+                    >
+                      <Calendar className="w-4 h-4 text-[var(--theme-text-secondary)] flex-shrink-0" />
+                      <span className="truncate text-sm min-w-0 flex-1">
+                        {formatDateTime(startDateTime)}
+                      </span>
+                    </Button>
+                  )}
+                </FormField>
+              </div>
+              <div>
+                <FormField label={t('events.modal.labels.endDateTime')} required>
+                  {(field) => (
+                    <Button
+                      {...field}
+                      type="button"
+                      variant="transparent"
+                      disabled={readOnly}
+                      onClick={() => {
+                        setPickerKey((key) => key + 1);
+                        setShowEndPicker(true);
+                      }}
+                      className="w-full min-w-0 px-3 py-2 rounded-lg bg-[var(--theme-bg-tertiary)] border border-[var(--theme-border-primary)] text-[var(--theme-text-primary)] text-left hover:border-[var(--theme-primary)] focus:outline-none focus:border-[var(--theme-primary)] transition-colors justify-start gap-2 font-normal"
+                    >
+                      <Calendar className="w-4 h-4 text-[var(--theme-text-secondary)] flex-shrink-0" />
+                      <span className="truncate text-sm min-w-0 flex-1">
+                        {formatDateTime(endDateTime)}
+                      </span>
+                    </Button>
+                  )}
+                </FormField>
+              </div>
+            </div>
+
+            {/* Color */}
+            <div>
+              <label className="form-field-label">{t('events.modal.labels.color')}</label>
+              <div className="flex flex-wrap gap-2">
+                {COLOR_INDEXES.map((idx) => {
+                  const isSelected = colorIndex === idx;
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      disabled={readOnly}
+                      onClick={() => setColorIndex(idx)}
+                      aria-pressed={isSelected}
+                      className={`event-color-swatch w-7 h-7 themed-border-radius-sm transition flex items-center justify-center ${
+                        isSelected ? 'scale-110' : 'hover:scale-105'
+                      }`}
+                      style={
+                        { '--event-swatch-color': getEventColorVar(idx) } as React.CSSProperties
+                      }
+                    >
+                      {isSelected && (
+                        <Check className="w-4 h-4 text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </ModalScrollLayout>
         </form>
 
         {/* Start DateTime Picker */}

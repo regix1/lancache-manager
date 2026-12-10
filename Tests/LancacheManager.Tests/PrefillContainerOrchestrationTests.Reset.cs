@@ -31,7 +31,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             await context.SaveChangesAsync();
         }
         var finished = await fixture.StartAsync("10");
-        fixture.Client.Set(finished, "completed", 100, "success");
+        fixture.Client.Set(finished, "completed", 100, "completed");
         await fixture.RefreshAsync();
         await finished.Completion.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var running = await fixture.StartAsync("20");
@@ -114,7 +114,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         await fixture.RefreshAsync();
         await failed.Completion.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var completed = await fixture.StartAsync("20");
-        fixture.Client.Set(completed, "completed", 100, "success");
+        fixture.Client.Set(completed, "completed", 100, "completed");
         await fixture.RefreshAsync();
         await completed.Completion.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var daemonNotifications = (RecordingNotificationProxy)typeof(PrefillDaemonServiceBase)
@@ -172,7 +172,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             await context.SaveChangesAsync();
         }
         var finished = await fixture.StartAsync("10");
-        fixture.Client.Set(finished, "completed", 100, "success");
+        fixture.Client.Set(finished, "completed", 100, "completed");
         await fixture.RefreshAsync();
         await finished.Completion.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var running = await fixture.StartAsync("20");
@@ -194,7 +194,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         hold.OnClearedTable = () =>
         {
             request.Dispose();
-            fixture.Client.Set(running, "completed", 100, "success");
+            fixture.Client.Set(running, "completed", 100, "completed");
             finish = Task.Run(fixture.RefreshAsync);
             if (historyToo)
             {
@@ -252,7 +252,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     }
 
     // True once another connection to the test database waits on a row lock, within five seconds.
-    private static async Task<bool> WaitForALockWaitAsync(DbContextOptions<AppDbContext> options)
+    internal static async Task<bool> WaitForALockWaitAsync(DbContextOptions<AppDbContext> options)
     {
         await using var context = new AppDbContext(options);
         for (var attempt = 0; attempt < 100; attempt++)

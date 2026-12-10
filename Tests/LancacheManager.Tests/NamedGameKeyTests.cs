@@ -441,7 +441,7 @@ public class NamedGameKeyTests
     }
 
     [Fact]
-    public async Task KeyedConflictScope_MeetsTheSameGameAndItsServiceButNotTheOtherEditionAsync()
+    public async Task KeyedConflictScope_MeetsSameGameAndServiceAndOtherEditionAsOverlapAsync()
     {
         var root = Path.Combine(Path.GetTempPath(), "lm-named-key-conflict-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -490,7 +490,8 @@ public class NamedGameKeyTests
             // One assert, so a failure shows every case.
             Assert.Equal((true, true, true), (evictedBehindRemoval, removalBehindEvicted, serviceBehindEvicted));
 
-            // Two editions sharing a title never wait on each other.
+            // Two editions sharing a title keep separate scopes: another game removal waits on the
+            // cache lock as overlappingEntity (not duplicate), while evicted removal stays clear.
             var firstEdition = NewTracker();
             firstEdition.RegisterOperation(
                 OperationType.GameRemoval,
@@ -505,10 +506,12 @@ public class NamedGameKeyTests
                     GameKey = "9N1"
                 });
             RegisterNamedEviction(firstEdition, "xbox", "Halo", "9N1");
-            Assert.Null(await CheckerOver(firstEdition).CheckAsync(
+            var otherEditionGameConflict = await CheckerOver(firstEdition).CheckAsync(
                 OperationType.GameRemoval,
                 ConflictScope.NamedGame("xbox", "9N2"),
-                CancellationToken.None));
+                CancellationToken.None);
+            Assert.NotNull(otherEditionGameConflict);
+            Assert.Equal("errors.conflict.overlappingEntity", otherEditionGameConflict!.StageKey);
             Assert.Null(await CheckerOver(firstEdition).CheckAsync(
                 OperationType.EvictionRemoval,
                 ConflictScope.NamedGame("xbox", "9N2"),

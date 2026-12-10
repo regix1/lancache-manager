@@ -6,6 +6,7 @@ import { isTerminalNotificationStatus } from '@contexts/notifications/notificati
 import { NOTIFICATION_TITLE_KEYS } from '@contexts/notifications/notificationTitleKeys';
 import { useMediaQuery } from '@hooks/useMediaQuery';
 import { useExitPresence } from '@hooks/useExitPresence';
+import { CONDENSED_STATUS_LABEL_KEYS } from './notificationCancel';
 import './CondensedNotificationStrip.css';
 
 /**
@@ -419,7 +420,7 @@ export const CondensedNotificationStrip: React.FC<CondensedNotificationStripProp
       const spokenStatus = transitioned.notification.details?.canceled
         ? 'canceled'
         : transitioned.notification.status;
-      const statusLabel = t(`common.notifications.condensedStatus.${spokenStatus}`);
+      const statusLabel = t(CONDENSED_STATUS_LABEL_KEYS[spokenStatus]);
       const titleKey = NOTIFICATION_TITLE_KEYS[transitioned.notification.type];
       setLiveAssertive(transitioned.notification.status === 'failed');
       // A generic card reaches the strip through its schedule's condensed style or the mobile card cap, and its type has no title key.

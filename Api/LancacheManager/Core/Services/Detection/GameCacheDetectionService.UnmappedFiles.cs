@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
@@ -18,7 +19,8 @@ public partial class GameCacheDetectionService
         UnmappedFilesLimits? removeLimits,
         long? downloadWatchStart,
         Func<double, string, IReadOnlyDictionary<string, object?>?, Task> onProgress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? service = null)
     {
         var operationsDir = _pathResolver.GetOperationsDirectory();
         var rustBinaryPath = _pathResolver.GetRustGameDetectorPath();
@@ -95,10 +97,26 @@ public partial class GameCacheDetectionService
                     var keyScheme = _capabilityService.GetKeySchemeWireValue(datasource);
                     // Removed bytes are measured at delete time and can exceed the indexed sizes the cap
                     // was checked against; the binary refuses a negative limit.
-                    var modeFlags = removeLimits is { } limits
-                        ? $"--unmapped-files remove --max-files {Math.Max(0, limits.MaxFiles - removedFiles)} --max-bytes {Math.Max(0, limits.MaxBytes - removedBytes)}"
-                        : "--unmapped-files count";
-                    var arguments = $"\"{cachePath}\" \"{outputJson}\" --progress-file \"{progressFilePath}\" --progress --key-scheme {keyScheme}{RustProcessHelper.SliceSizeFlag(_stateService.GetCacheSliceSizeBytes())} {modeFlags}";
+                    List<string> arguments =
+                    [
+                        cachePath,
+                        outputJson,
+                        "--progress-file",
+                        progressFilePath,
+                        "--progress",
+                        "--key-scheme",
+                        keyScheme,
+                        .. RustProcessHelper.SliceSizeArguments(_stateService.GetCacheSliceSizeBytes()),
+                        .. removeLimits is { } limits
+                            ? new[]
+                            {
+                                "--unmapped-files", "remove",
+                                "--max-files", Math.Max(0, limits.MaxFiles - removedFiles).ToString(CultureInfo.InvariantCulture),
+                                "--max-bytes", Math.Max(0, limits.MaxBytes - removedBytes).ToString(CultureInfo.InvariantCulture)
+                            }
+                            : ["--unmapped-files", "count"],
+                        .. string.IsNullOrEmpty(service) ? [] : new[] { "--unmapped-service", service }
+                    ];
                     var detector = _rustProcessHelper.CreateProcessStartInfo(rustBinaryPath, arguments);
 
                     ProcessExecutionResult? result = null;
@@ -312,27 +330,13 @@ public partial class GameCacheDetectionService
 
     /// <summary>
     /// Saves the unmapped list a remove pass leaves behind, or clears it (null) when the pass ended
-    /// partway, then refreshes the Storage totals.
+    /// partway.
     /// </summary>
     private async Task SaveRemainingUnmappedAsync(IReadOnlyList<UnmappedService>? remaining)
     {
         // The deletes are done, so a Stop no longer applies: a cancel landing while the database
         // commits can surface after the commit and skip the cache clear below.
         await _detectionDataService.SaveUnmappedServicesAsync(remaining, CancellationToken.None);
-
-        // The saved list is the run's result. An unmapped removal changes no game or service
-        // total, so a failed refresh is logged rather than failing the removal.
-        try
-        {
-            await _detectionDataService.RefreshDiskSummaryAsync(CancellationToken.None);
-        }
-        catch (Exception error)
-        {
-            _logger.LogWarning(error, "[UnmappedFiles] Disk summary refresh after the removal failed");
-        }
-        finally
-        {
-            InvalidateDetectionCache();
-        }
+        InvalidateDetectionCache();
     }
 }

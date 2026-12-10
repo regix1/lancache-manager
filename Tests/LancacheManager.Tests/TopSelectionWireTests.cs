@@ -112,4 +112,87 @@ public sealed class TopSelectionWireTests
         Assert.Equal("prefill", command.GetProperty("type").GetString());
         return command.GetProperty("parameters");
     }
+
+    [Fact]
+    public async Task DaemonClientTranslatesOldItemWordsAcrossWireEndpointsAsync()
+    {
+        var runId = Guid.NewGuid();
+        var instanceId = Guid.NewGuid().ToString();
+        var now = DateTimeOffset.UtcNow;
+        var oldItem = new DaemonRunItem
+        {
+            AppId = "10",
+            Name = "Alpha",
+            State = "pending",
+            Result = "success",
+            Sequence = 2
+        };
+        var newItem = new DaemonRunItem
+        {
+            AppId = "20",
+            Name = "Bravo",
+            State = "queued",
+            Result = "completed",
+            Sequence = 3
+        };
+        var activeSnapshot = new DaemonRunSnapshot
+        {
+            OperationId = runId.ToString(),
+            DaemonInstanceId = instanceId,
+            Sequence = 2,
+            StartedAt = now,
+            UpdatedAt = now,
+            State = "downloading",
+            CurrentItem = oldItem,
+            TotalApps = 2
+        };
+        var recentSnapshot = activeSnapshot with
+        {
+            OperationId = Guid.NewGuid().ToString(),
+            State = "completed",
+            CurrentItem = oldItem with { AppId = "30" }
+        };
+        var capabilities = RunClient.Capabilities(instanceId);
+        capabilities.ActiveOperations = [activeSnapshot];
+        capabilities.RecentOperations = [recentSnapshot];
+        var statusJson = JsonSerializer.SerializeToElement(capabilities, JsonSerializerOptions.Web);
+        var pageJson = JsonSerializer.SerializeToElement(
+            new DaemonOperationPage(activeSnapshot, new DaemonRunOptions { AppIds = ["10", "20"], MaxConcurrency = 1 },
+                true, 2, [oldItem, newItem], null),
+            JsonSerializerOptions.Web);
+        var cancelJson = JsonSerializer.SerializeToElement(
+            activeSnapshot with { State = "canceling" },
+            JsonSerializerOptions.Web);
+
+        using var daemon = new DaemonClientConnectionLifecycleTests.ScriptedDaemon(type => type switch
+        {
+            "status" => new DaemonClientConnectionLifecycleTests.Reply(true, Result: statusJson),
+            "get-operation" => new DaemonClientConnectionLifecycleTests.Reply(true, Result: pageJson),
+            "cancel-prefill" => new DaemonClientConnectionLifecycleTests.Reply(true, Result: cancelJson),
+            _ => new DaemonClientConnectionLifecycleTests.Reply(false, ErrorCode: "unexpected")
+        });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+        var status = await daemon.Client.GetStatusAsync(timeout.Token);
+        Assert.NotNull(status);
+        var active = Assert.Single(status.ActiveOperations!);
+        Assert.Equal("queued", active.CurrentItem!.State);
+        Assert.Equal("completed", active.CurrentItem.Result);
+        var recent = Assert.Single(status.RecentOperations!);
+        Assert.Equal("queued", recent.CurrentItem!.State);
+        Assert.Equal("completed", recent.CurrentItem.Result);
+
+        var page = await daemon.Client.GetOperationAsync(runId, instanceId, cancellationToken: timeout.Token);
+        Assert.Equal("queued", page.Operation.CurrentItem!.State);
+        Assert.Equal("completed", page.Operation.CurrentItem.Result);
+        Assert.All(page.Items, item =>
+        {
+            Assert.Equal("queued", item.State);
+            Assert.Equal("completed", item.Result);
+        });
+
+        var canceled = await daemon.Client.CancelPrefillAsync(runId, instanceId, timeout.Token);
+        Assert.Equal("queued", canceled.CurrentItem!.State);
+        Assert.Equal("completed", canceled.CurrentItem.Result);
+    }
 }

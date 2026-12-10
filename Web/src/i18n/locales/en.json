@@ -439,6 +439,10 @@
         "nginxReopenFailed": "The change was made, but nginx could not be told to reopen its logs: {{error}}. Until it does, new lines may not reach the log file.",
         "logReopenPartlyFailed": "Some nginx writers reopened their logs, but these could not be signaled: {{errors}}. Until they reopen, their new lines may not reach the log file.",
         "resetLeftovers": "The tables were cleared, but these could not be reset: {{items}}.",
+        "logPositionsNotReset": "The tables were cleared, but saved log positions could not be reset, so cleared logs will not be re-imported until they are reset.",
+        "prefillMarkingNotReset": "Saved prefill marking cursors could not be reset, so re-imported logs may skip older prefill runs after a restart.",
+        "logFilePositionsNotSaved": "The log files were deleted, but saved log positions could not be updated, so new log lines may be skipped until positions are reset.",
+        "logFileTotalLinesNotSaved": "The log files were deleted and the saved log positions were updated, but the saved log line total could not be updated, so the shown line total may be wrong until the next log import.",
         "signInsNotReset": "These sign-ins could not be reset: {{platforms}}.",
         "prefillSignInsNotReset": "These prefill sign-ins could not be reset: {{platforms}}.",
         "depotBatchesFailed": "{{failed}} of {{total}} Steam app info batches failed, so their depots were not mapped this run.",
@@ -480,21 +484,17 @@
       "logEntriesRemoved_other": "{{formattedCount}} log entries removed",
       "progressComplete": "{{value}}% complete",
       "remaining": "{{value}} remaining",
+      "bulkQueuedLeft": "{{count}} item left",
+      "bulkQueuedLeft_other": "{{count}} items left",
       "condensedStripToggle": "{{count}} compact notification. Select to expand.",
       "condensedStripToggle_other": "{{count}} compact notifications. Select to expand.",
       "condensedStripCollapse": "{{count}} compact notification. Select to collapse.",
       "condensedStripCollapse_other": "{{count}} compact notifications. Select to collapse.",
       "condensedLive": "{{title}}, {{status}}",
+      "backgroundTaskQueuedDetail": "{{status}}: {{message}}",
       "condensedStatus": {
-        "running": "running",
-        "waiting": "waiting",
-        "completed": "completed",
-        "failed": "failed",
-        "canceled": "canceled",
-        "canceling": "canceling",
-        "pending": "pending",
-        "skipped": "skipped",
-        "repairing": "repairing"
+        "skipped": "Skipped",
+        "repairing": "Repairing"
       },
       "steamAnonymous": "Steam Anonymous",
       "steamAuthenticated": "Steam Authenticated",
@@ -684,7 +684,23 @@
     "connectedTooltip": "API Status: Connected - All backend services are responding normally",
     "disconnectedTooltip": "API Status: Disconnected - Unable to connect to backend services",
     "reconnectingTooltip": "API Status: Reconnecting - Attempting to restore connection to backend services",
-    "staleDataTooltip": "Some dashboard data could not be refreshed. Showing the last good values."
+    "staleDataTooltip": "Some dashboard data could not be refreshed. Showing the last good values.",
+    "prefillHealth": {
+      "stalled": "{{service}} prefill: stalled",
+      "needsSignIn": "{{service}} prefill: needs sign-in",
+      "failed": "{{service}} prefill: failed",
+      "unknown": "Prefill session health is unknown: the session list did not load."
+    },
+    "words": {
+      "queued": "Queued",
+      "running": "Running",
+      "completed": "Completed",
+      "failed": "Failed",
+      "canceled": "Canceled",
+      "canceling": "Canceling",
+      "stalled": "Stalled",
+      "unknown": "Unknown"
+    }
   },
   "guest": {
     "guestMode": "Guest Mode",
@@ -1938,6 +1954,22 @@
       "manual": "Manual size",
       "loadFailed": "The cache slice size could not be loaded"
     },
+    "cacheRemovalMode": {
+      "label": "Cache removal mode",
+      "description": "Thorough reads every cache file; Fast checks only logged addresses.",
+      "helpAriaLabel": "How cache removal modes work",
+      "helpThorough": "Thorough reads every cache file, so it is slower, including for Steam and Epic. Single-game removals still match only logged addresses.",
+      "helpNoLog": "Removing a whole service with no logged address uses the Unmapped files list, requires a count in Remove first, and can take as long as a full scan.",
+      "thorough": "Thorough",
+      "fast": "Fast",
+      "loadFailed": "The cache removal mode could not be loaded",
+      "saveFailed": "Failed to update cache removal mode",
+      "fastConfirmTitle": "Switch to Fast removal mode?",
+      "fastConfirmLead": "Fast mode skips walking cache headers and can miss these files:",
+      "fastBulletNoLog": "Fast does not remove the files of a service that has no logged address; Thorough removes them from the Unmapped files list after a count.",
+      "fastBulletFirstSliceEvicted": "Later slices whose first slice was evicted with no logged byte range (a plain request logs no byte range either).",
+      "fastBulletNonStandardSlice": "Files cached with a slice size that is not a power of two between 1 and 64 MiB, or another size whose first slice was evicted."
+    },
     "nginxReopen": {
       "alertTitle": "Cannot reopen nginx logs after changes",
       "windowsDockerUnsupported": "This manager cannot safely change logs held by a Docker writer while running natively on Windows. Run the manager in a Linux environment with the same log mounts, or use a static log source.",
@@ -1954,7 +1986,11 @@
       "readOnlySuffix": "from your docker-compose volume mounts.",
       "cacheMissingTitle": "Cache directory does not exist",
       "logsMissingTitle": "Logs directory does not exist",
-      "missingDescription": "The directory was not found. Check that it is mounted correctly in docker-compose."
+      "missingDescription": "The directory was not found. Check that it is mounted correctly in docker-compose.",
+      "cacheDiskFullTitle": "Cache disk is full",
+      "logsDiskFullTitle": "Logs disk is full",
+      "cacheDiskFullDescription": "Clearing the cache and removing games still work, and they free space.",
+      "logsDiskFullDescription": "Removals that rewrite the logs are off until some space is freed. No ownership (PUID/PGID) change is needed."
     },
     "nav": {
       "settings": "Settings",
@@ -2302,6 +2338,8 @@
         "gameCacheRemoveAllCompleteWithFailures": "Removed {{count}} cached items, but {{failed}} failed",
         "gameCacheRemoveAllCanceled": "Bulk removal canceled after {{count}} items",
         "gameCacheRemoveAllCanceledWithFailures": "Bulk removal canceled after {{count}} items, with {{failed}} failures",
+        "gameCacheRemoveAllNeedsCount": "{{count}} need a count first: open each one's Remove dialog.",
+        "gameCacheRemoveAllNoLogRefused": "{{count}} can't be removed: no logged address tells their files apart from other traffic.",
         "evictionRemoveSelectedStarting": "Removing 0 of {{total}} evicted items...",
         "evictionRemoveSelectedProgress": "Removing {{current}} of {{total}} - {{label}}",
         "evictionRemoveSelectedComplete": "Removed {{count}} evicted items",
@@ -2643,6 +2681,7 @@
           "loginButton": "Login with Xbox",
           "loginExpiresInDays": "Login valid for about {{count}} more day (auto-renews while running)",
           "loginExpiresInDays_other": "Login valid for about {{count}} more days (auto-renews while running)",
+          "loginEstimatePassed": "The sign-in has gone 90 days without a collection and may no longer work. If collection fails, log out and log in again.",
           "logout": "Logout",
           "loadError": "Failed to load Xbox status",
           "help": {
@@ -2860,6 +2899,7 @@
       "cacheSizeError": "Failed to load the cache size",
       "clearCache": "Clear Cache",
       "clearDatasourceCache": "Clear {{datasource}} cache",
+      "clearFreesSpace": "The disk is full. Clearing this cache frees space.",
       "clearingCacheDeletes": "Clearing cache deletes ALL cached game files from disk",
       "confirmClear": "Clear {{datasource}} Cache",
       "confirmClearAll": "Clear All Caches",
@@ -3934,9 +3974,6 @@
           "server": "Server"
         },
         "status": {
-          "completed": "Completed",
-          "failed": "Failed",
-          "canceled": "Canceled",
           "skipped": "Skipped"
         },
         "triggers": {
@@ -4386,8 +4423,6 @@
             "statusColumn": "Status",
             "serviceStatus": {
               "checking": "Checking",
-              "starting": "Starting",
-              "stopping": "Stopping",
               "runCount_one": "{{count}} run",
               "runCount_other": "{{count}} runs",
               "checkedAfterStart": "Checked after start",
@@ -4433,8 +4468,6 @@
               "gameOf": "game {{current}} of {{total}}",
               "sizeOf": "{{done}} of {{total}}",
               "timeLeft": "about {{time}} left on this game",
-              "canceling": "Canceling",
-              "canceled": "Canceled",
               "finishedWithFailures_one": "Finished, {{count}} failed",
               "finishedWithFailures_other": "Finished, {{count}} failed",
               "downloaded_one": "{{count}} downloaded",
@@ -4565,6 +4598,10 @@
         }
       }
     },
+    "access": {
+      "accountsKept": "Sign-in is now off, but a user account saved during the change could not be deleted, so it is still stored.",
+      "sessionsKept": "Sign-in is now off, but the signed-in sessions could not all be ended, so people who signed in before can stay signed in."
+    },
     "auth": {
       "status": {
         "authenticated": "Authenticated",
@@ -4604,11 +4641,16 @@
       "rotatedModal": {
         "title": "Your New API Key",
         "message": "This is the only time the app shows this key (it is also printed once to the server logs). Copy it now, because everyone has been signed out and signing back in needs it.",
+        "messageSessionsKept": "This is the only time the app shows this key (it is also printed once to the server logs). Copy it now, because signing in again needs it.",
         "copied": "Copied!",
         "copyFailed": "This browser would not let the page copy for you. Select the key above and copy it by hand before closing.",
         "accountsKept": "The other user accounts could not be removed, so they can still sign in. Delete them on the Users page, or regenerate the key again.",
         "loginsKept": "The saved Steam, Epic or Xbox logins could not all be cleared, so they are still stored. Sign out of them on the Management page, or regenerate the key again.",
-        "loginsAndAccountsKept": "The saved Steam, Epic or Xbox logins could not all be cleared, so they are still stored, and the other user accounts could not be removed, so they can still sign in. Sign out of the logins on the Management page and delete the accounts on the Users page, or regenerate the key again."
+        "loginsAndAccountsKept": "The saved Steam, Epic or Xbox logins could not all be cleared, so they are still stored, and the other user accounts could not be removed, so they can still sign in. Sign out of the logins on the Management page and delete the accounts on the Users page, or regenerate the key again.",
+        "sessionsKept": "The signed-in sessions could not all be ended, so people who signed in before the change can stay signed in. Regenerate the key again."
+      },
+      "wipe": {
+        "sessionsKept": "Every account was deleted, but the signed-in sessions could not all be ended, so guests who signed in before can stay signed in until LANCache Manager restarts. Restart it to end them now."
       },
       "notifications": {
         "sessionRevoked": "Your session has expired or been revoked. Please authenticate again.",
@@ -4651,7 +4693,6 @@
       "statusFilters": {
         "all": "All Statuses",
         "active": "Active",
-        "terminated": "Terminated",
         "orphaned": "Orphaned",
         "cleaned": "Cleaned"
       },
@@ -4674,22 +4715,10 @@
       },
       "statusBadges": {
         "active": "Active",
-        "authenticated": "Authenticated",
-        "pendingAuth": "PendingAuth",
-        "awaitingCredential": "AwaitingCredential",
-        "terminated": "Terminated",
-        "expired": "Expired",
         "orphaned": "Orphaned",
-        "cleaned": "Cleaned",
-        "canceled": "Canceled",
-        "error": "Error"
+        "cleaned": "Cleaned"
       },
       "historyStatusBadges": {
-        "completed": "Completed",
-        "inProgress": "In Progress",
-        "failed": "Failed",
-        "error": "Error",
-        "canceled": "Canceled",
         "cached": "Cached"
       },
       "labels": {
@@ -4717,8 +4746,6 @@
           "load": "Failed to load persistent containers"
         },
         "status": {
-          "running": "Running",
-          "stopped": "Stopped",
           "authenticated": "Authenticated",
           "needsRelogin": "Needs re-login",
           "notLoggedIn": "Not logged in"
@@ -4978,9 +5005,6 @@
       "gameProgress": "Current game progress for {{name}}",
       "overallProgress": "Overall progress for {{name}}",
       "progressLine": "{{done}} of {{total}} · {{speed}} · {{percent}}",
-      "completed": "Completed",
-      "failed": "Failed",
-      "canceled": "Canceled",
       "items": "{{count}} of {{total}} items processed",
       "processedLabel": "Processed",
       "skipped": "Skipped",
@@ -5041,10 +5065,6 @@
         "xbox": "Xbox",
         "battleNet": "Battle.net",
         "riot": "Riot"
-      },
-      "states": {
-        "running": "Running",
-        "stopped": "Stopped"
       },
       "status": {
         "running": "Container running",
@@ -5368,6 +5388,10 @@
       "message": "This prefill session has expired. Start a new session to continue using {{service}} prefill.",
       "startNew": "Start new session"
     },
+    "sessionCanceled": {
+      "title": "Session canceled",
+      "message": "An administrator ended this prefill session. Start a new session to continue using {{service}} prefill."
+    },
     "sessionErrored": {
       "title": "Session error",
       "message": "This prefill session ran into a problem and can no longer run prefills. Start a new session to continue using {{service}} prefill."
@@ -5556,13 +5580,11 @@
         "password": "Password"
       },
       "placeholders": {
-        "waitForReset": "Please wait for reset to complete...",
         "enterApiKey": "Enter your API key here...",
         "enterUsername": "Enter your username",
         "enterPassword": "Enter your password"
       },
       "actions": {
-        "pleaseWait": "Please Wait...",
         "authenticate": "Sign in"
       },
       "guestMode": {
@@ -5577,12 +5599,6 @@
         "noDataButton": "Guest Mode (No Data Available)",
         "continueButton": "Continue as Guest ({{count}} hour)",
         "continueButton_other": "Continue as Guest ({{count}} hours)"
-      },
-      "databaseReset": {
-        "canceled": "Database Reset Canceled",
-        "complete": "Database Reset Complete",
-        "inProgress": "Database Reset In Progress",
-        "notFinished": "Database Reset Did Not Finish"
       },
       "help": {
         "title": "Where to find your API key:",
@@ -5742,11 +5758,17 @@
       "summaryGameCounted": "Deletes {{formattedCount}} cache files ({{size}}), every one on disk for this game right now, along with its log entries and download records. This cannot be undone.",
       "summaryServiceCounted": "Deletes {{formattedCount}} cache files ({{size}}), every one on disk for this service right now, along with every log entry and download record for it. This cannot be undone.",
       "counting": "Counting the cache files this will delete. On a large service this takes several minutes.",
+      "checkingNoLogServices": "Checking which services require a cache file count...",
+      "bulkNoLogHeading": "Services counted against unmapped cache files:",
       "countFailed": "The cache files could not be counted, so there is no number to confirm against. Retry the count, or close this and try again later.",
       "summaryEvicted": "Removes {{count}} download records and their log entries, covering about {{size}} of past downloads. No cached files are deleted, and this does not check whether those files are still on disk. This cannot be undone.",
       "depotScope": "Covers {{count}} depot.",
       "depotScope_other": "Covers {{count}} depots.",
       "removeButton": "Remove from Cache",
+      "keptUntil": "Count kept until {{time}}.",
+      "countExpired": "The earlier count expired. Wait for the new count to finish.",
+      "countOutOfDate": "This count expired and may be out of date.",
+      "backgroundKeptHint": "Counting in the background keeps the result for one hour.",
       "keepCountingInBackground": "Count in background",
       "removeEvictedButton": "Remove Evicted Data",
       "titleEvicted": "Remove Evicted Data",
@@ -7163,6 +7185,7 @@
       "cancel": "Cancel processing",
       "canceled": "Processing canceled",
       "cancelFailed": "Failed to cancel processing",
+      "outcomeUnknown": "Processing ended while this page was away, so its status is unknown. You can skip for now or process logs again.",
       "formatHint": "No downloads were read from your logs. The log format may not be recognized. Open the datasource details in Management to see what happened."
     },
     "importHistorical": {
@@ -7475,7 +7498,7 @@
     },
     "cacheFileCount": {
       "running": "Counting the cache files this removal will delete",
-      "ready": "Count finished. Open the removal again to confirm it"
+      "ready": "Count finished"
     },
     "downloadHistoryUpgrade": {
       "indexing": "Rebuilding the duplicate check index",
@@ -8016,6 +8039,10 @@
         "byName": "Starting removal of {{name}}..."
       },
       "noUrls": "No URLs found for this service",
+      "noLogRefused": "This service's files can't be told apart from other traffic, so they can't be removed without a logged address.",
+      "noLogNeedsCount": "This service has no logged address. Open its Remove dialog, let the count finish, then remove.",
+      "countChanged": "This service changed since its count. Close this dialog and open Remove again to count it again.",
+      "loggedWhileQueued": "This service was logged while the removal waited. Open Remove again to count it with its logged addresses.",
       "complete": "Removed {{files}} cache files ({{gb}} GB), {{logEntries}} log entries, {{dbRecords}} database records for service '{{service}}'",
       "finalizing": "Finalizing removal...",
       "success": "Successfully removed {{name}} service from cache",
@@ -8187,6 +8214,7 @@
     },
     "cache": {
       "readOnly": "Cannot clear cache: cache directory is read-only. This is typically caused by incorrect PUID/PGID settings in your docker-compose.yml. The LANCache container is configured to run as UID/GID {{uidGid}} (configured via PUID/PGID environment variables).",
+      "diskFull": "The disk has no free space left. Free some space, then try again; no ownership (PUID/PGID) change is needed.",
       "countFailed": "The count stopped with an error, so there is no number to confirm against. Try again; the server log has the details.",
       "countStopped": "The count was stopped before it finished, so there is no number to confirm against. Try again to count.",
       "countNotRunning": "This count already ended, so it cannot move to the background",
@@ -8225,6 +8253,9 @@
       "candidatesNotFound": "Corruption candidates not found",
       "keySchemeUnavailable": "Disk-level game and service actions require a clear cache-key scheme for every enabled datasource. Clearing the whole cache still works.",
       "datasourceNotWritable": "Cannot remove these files: a cache or logs folder is read-only. This is usually caused by incorrect PUID/PGID settings in docker-compose.yml.",
+      "datasourceReadOnlyMount": "Cannot remove these files: a cache or logs folder is mounted read-only. Remove the read-only flag (:ro) from that volume in docker-compose.yml to allow removals.",
+      "datasourceUnchecked": "Cannot remove these files: the app could not check whether a cache or logs folder accepts writes. Try again in a moment.",
+      "datasourceFolderMissing": "Cannot remove these files: a cache or logs folder does not exist. Check the volume mount and the path in docker-compose.yml.",
       "scanChanged": "The corruption scan changed. Reload results and try again",
       "scanChangedOnDelete": "The corruption scan changed before it could be deleted",
       "scanStale": "The corruption scan is stale. Reload results and try again",
@@ -8286,6 +8317,7 @@
       "startFailedForDatasource": "Failed to start log processing for '{{datasource}}'",
       "fileNotFound": "Log file not found: {{path}}",
       "directoryReadOnly": "The logs directory is read-only for '{{datasource}}'. Remove :ro from its volume mount in docker-compose.yml, then try again.",
+      "directoryMissing": "The logs directory for '{{datasource}}' does not exist. Check its volume mount and path in docker-compose.yml, then try again.",
       "processingActive": "Log processing is running. Try again when it finishes.",
       "resetRunning": "Another log position reset is running, so nothing was changed. Try again once it finishes.",
       "unmappedRemovalRunning": "An unmapped file removal is running, so nothing was changed. Try again once it finishes.",

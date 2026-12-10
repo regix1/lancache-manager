@@ -36,6 +36,9 @@ public sealed class LogFileDeleteResponse : MessageResponse
 {
     /// <summary>The nginx reopen error after the file was deleted; null when nginx reopened its logs.</summary>
     public string? ReopenError { get; init; }
+
+    /// <summary>Warning i18n key when post-delete state persistence failed; null on a clean delete.</summary>
+    public string? WarningStageKey { get; init; }
 }
 
 /// <summary>

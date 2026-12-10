@@ -124,7 +124,7 @@ const EditThemeModal: React.FC<EditThemeModalProps> = ({
       >
         <div className="theme-editor-modal">
           {editingTheme?.meta.isCommunityTheme && (
-            <Alert color="blue" title={t('modals.theme.edit.communityNotice.title')}>
+            <Alert color="info" title={t('modals.theme.edit.communityNotice.title')}>
               {t('modals.theme.edit.communityNotice.description', { name: editedTheme.name })}
             </Alert>
           )}

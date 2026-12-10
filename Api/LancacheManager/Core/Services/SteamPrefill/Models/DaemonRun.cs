@@ -11,15 +11,24 @@ public sealed class DaemonRun
     public Guid? ParentOperationId { get; init; }
     public required DaemonRunOptions Options { get; init; }
     public required DaemonRunSnapshot Snapshot { get; set; }
-    public PrefillState PrefillState { get; set; } = PrefillState.Started;
+    public PrefillState PrefillState { get; set; } = PrefillState.Running;
     public PrefillProgress? LastProgress { get; set; }
     public SemaphoreSlim PrefillWork { get; } = new(1, 1);
     /// <summary>A reconcile found the run's work busy; the holder reads the run again when it releases.</summary>
     public bool ReconcileRequested { get; set; }
     public int TerminalCompletedFlag;
     public int TerminalSavePending;
-    public long LastProgressTicksUtc = DateTime.UtcNow.Ticks;
+    public long LastProgressTicksUtc;
     public long LastProgressBytes { get; set; }
+
+    /// <summary>
+    /// Time elapsed since this run last moved bytes, or null when no progress timestamp is set.
+    /// </summary>
+    public TimeSpan? SilentFor(DateTime nowUtc)
+    {
+        var ticks = Volatile.Read(ref LastProgressTicksUtc);
+        return ticks == 0 ? null : nowUtc - new DateTime(ticks, DateTimeKind.Utc);
+    }
     /// <summary>The snapshot the shown speed was last measured from.</summary>
     public DaemonRunSnapshot? SpeedSample { get; set; }
     public double BytesPerSecond { get; set; }

@@ -5,6 +5,7 @@ using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
@@ -265,7 +266,7 @@ public sealed class LogsControllerRustFileOperationsTests
     public async Task ReadOnlyLogs_AreRefusedWithTheirStageKeyAsync()
     {
         using var fixture = new ControllerFixture();
-        fixture.Datasources.GetDatasource("alpha")!.LogsWritable = false;
+        fixture.Datasources.GetDatasource("alpha")!.LogsWriteAccess = DirectoryWriteAccess.ReadOnlyMount;
 
         var removal = Assert.IsType<BadRequestObjectResult>(
             await fixture.Controller.RemoveServiceLogsFromDatasourceAsync("alpha", "steam"));
@@ -1133,7 +1134,13 @@ public sealed class LogsControllerRustFileOperationsTests
         await nginx!.ReopenReached.Task.WaitAsync(_wait);
         nginx.ReleaseReopen.SetResult();
 
-        await Assert.ThrowsAnyAsync<Exception>(() => delete);
+        var ok = Assert.IsType<OkObjectResult>(await delete);
+        var body = Assert.IsType<LogFileDeleteResponse>(ok.Value);
+        var json = JsonSerializer.SerializeToElement(
+            body,
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        Assert.True(json.TryGetProperty("warningStageKey", out var warningKey));
+        Assert.Equal("common.notifications.warnings.logFilePositionsNotSaved", warningKey.GetString());
         state.FailWrites = false;
     }
 
@@ -1766,7 +1773,7 @@ public sealed class LogsControllerRustFileOperationsTests
     [InlineData("alpha")]
     public async Task ProcessLogs_EntersTheQueueAndParksThereAsync(string? datasourceName)
     {
-        var waiting = new OperationStartResponse { OperationId = Guid.NewGuid(), Status = OperationStartStatus.Waiting };
+        var waiting = new OperationStartResponse { OperationId = Guid.NewGuid(), Status = OperationStartStatus.Queued };
         var queue = new RecordingOperationWaitlist(waiting);
         using var fixture = new ControllerFixture(operationQueue: queue);
 
@@ -2034,7 +2041,7 @@ public sealed class LogsControllerRustFileOperationsTests
         }
     }
 
-    private sealed class WriteFailingStateService : StateService
+    internal sealed class WriteFailingStateService : StateService
     {
         public WriteFailingStateService(
             ILogger<StateService> logger,
@@ -2047,9 +2054,12 @@ public sealed class LogsControllerRustFileOperationsTests
 
         public bool FailWrites { get; set; }
 
+        /// <summary>How many writes still succeed once <see cref="FailWrites"/> is set, before the writes fail.</summary>
+        public int WritesBeforeFailure { get; set; }
+
         protected override void WriteState(string contents)
         {
-            if (FailWrites)
+            if (FailWrites && WritesBeforeFailure-- <= 0)
             {
                 throw new IOException("Injected state write failure.");
             }

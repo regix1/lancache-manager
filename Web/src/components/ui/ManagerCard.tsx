@@ -50,7 +50,7 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
 
   if (selectedVariant === 'spinner') {
     return (
-      <div className="flex flex-col items-center justify-center py-8 gap-3">
+      <div className="flex flex-col items-center justify-center py-8 gap-3 text-center">
         <LoadingSpinner inline size="lg" className="text-themed-accent" />
         <p className="text-sm text-themed-secondary">{message || t('common.loading')}</p>
         {submessage && <p className="text-xs text-themed-muted">{submessage}</p>}
@@ -60,12 +60,13 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
 
   // Shared surface supplies the placeholder color; keep local radius and dimensions.
   const block = 'skeleton-shimmer rounded';
+  const control = `${block} h-10 max-sm:h-11`;
   const fieldRows =
     selectedShape === 'fields' || selectedShape === 'form'
       ? Array.from({ length: rows }, (_, i) => (
           <div key={i} className="space-y-2">
             <div className={`${block} h-3 w-1/3`} />
-            <div className={`${block} h-10 w-full`} />
+            <div className={`${control} w-full`} />
             {i % 2 === 0 && <div className={`${block} h-3 w-2/3`} />}
           </div>
         ))
@@ -86,9 +87,9 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
         {selectedShape === 'dashboard' ? (
           <>
             <div className="flex justify-end items-center gap-2">
-              <div className={`${block} hidden md:block h-10 w-32`} />
-              <div className={`${block} h-10 w-10`} />
-              <div className={`${block} h-10 w-28`} />
+              <div className={`${control} hidden md:block w-32`} />
+              <div className={`${control} w-10`} />
+              <div className={`${control} w-28`} />
             </div>
 
             <div className="stat-cards-4col">
@@ -115,7 +116,7 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
                 <div className="w-full h-full min-h-96 rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] p-4">
                   <div className="flex items-center justify-between gap-4 mb-6">
                     <div className={`${block} h-5 w-40`} />
-                    <div className={`${block} h-9 w-36`} />
+                    <div className={`${control} w-36`} />
                   </div>
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-center">
                     <div className={`${block} h-44 w-44 rounded-full mx-auto`} />
@@ -183,7 +184,7 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
             <div className="rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] p-4">
               <div className="flex items-center justify-between gap-4 mb-5">
                 <div className={`${block} h-5 w-32`} />
-                <div className={`${block} h-9 w-24`} />
+                <div className={`${control} w-24`} />
               </div>
               <div className="space-y-3">
                 {Array.from({ length: 5 }, (_, i) => (
@@ -201,10 +202,10 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
           <>
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div className="flex items-center gap-2">
-                <div className={`${block} h-10 w-28`} />
-                <div className={`${block} h-10 w-28`} />
+                <div className={`${control} w-28`} />
+                <div className={`${control} w-28`} />
               </div>
-              <div className={`${block} h-10 w-24`} />
+              <div className={`${control} w-24`} />
             </div>
             <div className="space-y-2">
               {Array.from({ length: rows }, (_, i) => (
@@ -236,10 +237,10 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
         ) : selectedShape === 'calendar' ? (
           <>
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-end gap-3">
-              <div className={`${block} h-10 w-48`} />
-              <div className={`${block} h-10 w-28`} />
+              <div className={`${control} w-48`} />
+              <div className={`${control} w-28`} />
             </div>
-            <div className="rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] p-4 space-y-4">
+            <div className="rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] p-6 space-y-4">
               <div className="flex items-center justify-between gap-4">
                 <div className={`${block} h-9 w-9`} />
                 <div className={`${block} h-5 w-36`} />
@@ -252,10 +253,9 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
                 {Array.from({ length: 35 }, (_, i) => (
                   <div
                     key={i}
-                    className="min-h-12 sm:min-h-16 rounded border border-[var(--theme-border-secondary)] p-1 sm:p-2"
+                    className="min-h-12 sm:min-h-24 rounded border border-[var(--theme-border-secondary)] p-[0.4375rem] sm:p-[0.8125rem]"
                   >
                     <div className={`${block} h-3 w-3 sm:w-5`} />
-                    {i % 6 === 0 && <div className={`${block} h-2 w-full mt-3`} />}
                   </div>
                 ))}
               </div>
@@ -269,8 +269,8 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
                 <div className={`${block} h-4 w-32`} />
               </div>
               <div className="flex items-center gap-2">
-                <div className={`${block} h-10 w-24`} />
-                <div className={`${block} h-10 w-36`} />
+                <div className={`${control} w-24`} />
+                <div className={`${control} w-36`} />
               </div>
             </div>
             <div className="overflow-hidden rounded-lg border border-[var(--theme-border-primary)] bg-[var(--theme-card-bg)]">
@@ -293,7 +293,7 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
                   <div className={`${block} hidden sm:block h-3.5 w-4/5`} />
                   <div className={`${block} hidden sm:block h-3.5 w-3/5`} />
                   <div className={`${block} hidden sm:block h-9 w-full`} />
-                  <div className={`${block} h-9 w-full`} />
+                  <div className={`${control} w-full`} />
                 </div>
               ))}
             </div>
@@ -303,7 +303,7 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
                   <div className={`${block} h-9 w-9 flex-shrink-0`} />
                   <div className={`${block} h-4 w-2/5`} />
                 </div>
-                <div className={`${block} h-9 w-24`} />
+                <div className={`${control} w-24`} />
               </div>
               <div className={`${block} h-3 w-3/5`} />
               <div className={`${block} h-3 w-2/5`} />
@@ -326,7 +326,7 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
                     <div className="flex-1 space-y-2">
                       <div className={`${block} h-4 w-2/5`} />
                       <div className={`${block} h-3 w-4/5`} />
-                      {i === 1 && <div className={`${block} h-10 w-full mt-3`} />}
+                      {i === 1 && <div className={`${control} w-full mt-3`} />}
                     </div>
                   </div>
                 </div>
@@ -348,7 +348,7 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
             <div className="min-h-64 rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] p-5 flex flex-col">
               <div className="flex items-center justify-between gap-4">
                 <div className={`${block} h-5 w-36`} />
-                <div className={`${block} h-9 w-48`} />
+                <div className={`${control} w-48`} />
               </div>
               <div className={`${block} h-16 w-16 rounded-full mx-auto mt-8`} />
               <div className={`${block} h-6 w-44 mx-auto mt-4`} />
@@ -374,7 +374,7 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
                   <div className="min-h-32 rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] p-4 space-y-3">
                     <div className={`${block} h-4 w-2/5`} />
                     <div className={`${block} h-3 w-4/5`} />
-                    <div className={`${block} h-9 w-28`} />
+                    <div className={`${block} h-8 w-28`} />
                   </div>
                 </div>
               ))}
@@ -446,7 +446,7 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
         ) : selectedShape === 'form' ? (
           <>
             <div className="grid grid-cols-1 gap-4">{fieldRows}</div>
-            <div className={`${block} h-9 w-28 self-end`} />
+            <div className={`${control} w-28 self-end`} />
           </>
         ) : selectedShape === 'rows' ? (
           Array.from({ length: rows }, (_, i) => (

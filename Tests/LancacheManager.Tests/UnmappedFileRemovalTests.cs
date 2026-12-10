@@ -471,7 +471,7 @@ public sealed partial class UnmappedFileRemovalTests
         {
             var result = await controller.RemoveUnmappedFilesAsync(maxFiles, maxBytes, CancellationToken.None, CacheRemovalScope.CacheFiles);
             var waitingRun = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(result).Value);
-            Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+            Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
             return waitingRun;
         }
 
@@ -843,6 +843,7 @@ public sealed partial class UnmappedFileRemovalTests
         Assert.Contains("--unmapped-files remove", arguments, StringComparison.Ordinal);
         Assert.Contains("--max-files 12", arguments, StringComparison.Ordinal);
         Assert.Contains("--max-bytes 3456", arguments, StringComparison.Ordinal);
+        Assert.DoesNotContain("--unmapped-service", arguments, StringComparison.Ordinal);
         Assert.DoesNotContain("--incremental", arguments, StringComparison.Ordinal);
         Assert.DoesNotContain("--skip-service-scan", arguments, StringComparison.Ordinal);
         Assert.DoesNotContain("excluded_game_ids", arguments, StringComparison.Ordinal);
@@ -1291,17 +1292,22 @@ public sealed partial class UnmappedFileRemovalTests
             return (await context.CachedDetectionSummaries.SingleOrDefaultAsync())?.UnmappedServicesJson;
         }
 
-        public static Dictionary<string, object?> RemoveReport(bool overLimit = false, long removedFiles = 3) => new()
+        public static Dictionary<string, object?> RemoveReport(
+            bool overLimit = false,
+            long removedFiles = 3,
+            long? removedBytes = null,
+            long removeFailures = 0,
+            UnmappedService[]? remaining = null) => new()
         {
             ["total_games_detected"] = 0,
             ["total_services_detected"] = 0,
             ["indexed_cache_files"] = 10,
             ["games"] = Array.Empty<GameCacheInfo>(),
             ["services"] = Array.Empty<ServiceCacheInfo>(),
-            ["unmapped_services"] = new[] { new UnmappedService { Service = "steam", FileCount = 5, TotalSizeBytes = 5000 } },
+            ["unmapped_services"] = remaining ?? new[] { new UnmappedService { Service = "steam", FileCount = 5, TotalSizeBytes = 5000 } },
             ["unmapped_removed_files"] = removedFiles,
-            ["unmapped_removed_bytes"] = removedFiles * 1000,
-            ["unmapped_remove_failures"] = 0,
+            ["unmapped_removed_bytes"] = removedBytes ?? removedFiles * 1000,
+            ["unmapped_remove_failures"] = removeFailures,
             ["unmapped_over_limit"] = overLimit
         };
 
@@ -1319,9 +1325,22 @@ public sealed partial class UnmappedFileRemovalTests
             ["unmapped_over_limit"] = false
         };
 
-        /// <summary>The quoted arguments of the detector are the cache root, the report and the progress file.</summary>
-        public static string QuotedArgument(ProcessStartInfo process, int index) =>
-            QuotedRegex().Matches(process.Arguments)[index].Groups[1].Value;
+        /// <summary>The detector's positional/flag arguments are the cache root (0), report (1), and progress file (2).</summary>
+        public static string QuotedArgument(ProcessStartInfo process, int index)
+        {
+            if (process.ArgumentList.Count > 0)
+            {
+                return index switch
+                {
+                    0 => process.ArgumentList[0],
+                    1 => process.ArgumentList[1],
+                    2 => process.ArgumentList[process.ArgumentList.IndexOf("--progress-file") + 1],
+                    _ => throw new ArgumentOutOfRangeException(nameof(index))
+                };
+            }
+
+            return QuotedRegex().Matches(process.Arguments)[index].Groups[1].Value;
+        }
 
         public static Task WriteReportAsync(ProcessStartInfo process, object report) =>
             File.WriteAllTextAsync(QuotedArgument(process, 1), JsonSerializer.Serialize(report));
@@ -1392,6 +1411,7 @@ public sealed partial class UnmappedFileRemovalTests
             tracker)
     {
         public List<string> Launches { get; } = [];
+        public List<IReadOnlyList<string>> LaunchArguments { get; } = [];
 
         public Dictionary<string, object?> Report { get; set; } = Run.RemoveReport();
 
@@ -1404,7 +1424,8 @@ public sealed partial class UnmappedFileRemovalTests
             Func<RustProgressEvent, Task>? onProgressEvent,
             string processLabel = "rust")
         {
-            Launches.Add(process.Arguments);
+            LaunchArguments.Add(process.ArgumentList.ToList());
+            Launches.Add(process.ArgumentList.Count > 0 ? string.Join(" ", process.ArgumentList) : process.Arguments);
             if (OnRun != null)
             {
                 return await OnRun(process, operationId, cancellationToken, onProgressEvent);

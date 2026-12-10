@@ -220,6 +220,7 @@ public sealed class ClientHostnameService : IClientHostnameService
         }
 
         var budgetElapsed = false;
+        var noResolver = false;
         var timedOutCount = 0;
         foreach (var (clientIp, resultTask) in lookups)
         {
@@ -237,6 +238,13 @@ public sealed class ClientHostnameService : IClientHostnameService
                 budgetElapsed = true;
                 continue;
             }
+            catch (NoResolverException)
+            {
+                // A settings save while this address waited left no server to ask, so the chain this
+                // lookup rebuilt is empty. That is the same answer as an empty chain before the batch.
+                noResolver = true;
+                continue;
+            }
 
             if (!result.Answered)
             {
@@ -252,6 +260,11 @@ public sealed class ClientHostnameService : IClientHostnameService
         // Every wait above is observed before this point. A caller that went away asked for nothing,
         // so it gets a cancellation rather than a short map that reads like a complete answer.
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (noResolver)
+        {
+            return new ClientHostnameLookupOutcome(resolved, ClientHostnamesReason.NoResolver);
+        }
 
         if (budgetElapsed)
         {
@@ -480,7 +493,7 @@ public sealed class ClientHostnameService : IClientHostnameService
         var resolvers = await GetLookupClientsAsync(address.ToString(), cancellationToken);
         if (resolvers.Count == 0)
         {
-            throw new InvalidOperationException("No LAN DNS resolver is configured for reverse lookups.");
+            throw new NoResolverException();
         }
 
         Exception? lastFailure = null;
@@ -881,6 +894,13 @@ public sealed class ClientHostnameService : IClientHostnameService
         options.FailedResultsCacheDuration = _failedResultsCacheDuration;
         return options;
     }
+
+    /// <summary>
+    /// Thrown by a lookup that found no DNS server to ask. A type of its own lets the batch recognize this
+    /// outcome from the fault itself, since the resolver chain may already have been rebuilt or dropped by a
+    /// settings save by the time the batch reads the fault.
+    /// </summary>
+    private sealed class NoResolverException() : Exception("No LAN DNS resolver is configured for reverse lookups.");
 }
 
 /// <summary>

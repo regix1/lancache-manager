@@ -83,7 +83,7 @@ public sealed class ScheduleRunQueueTests
             }
 
             var runs = tracker.GetRuns().Runs;
-            Assert.Single(runs, run => run.Status == OperationStatus.Waiting.ToWireString());
+            Assert.Single(runs, run => run.Status == OperationStatus.Queued.ToWireString());
             Assert.DoesNotContain(runs, run => run.Status == OperationStatus.Failed.ToWireString());
         }
         finally
@@ -128,7 +128,7 @@ public sealed class ScheduleRunQueueTests
         var held = await loop.TakeRequestAsync();
         Assert.NotNull(held);
         Assert.Equal(RunTrigger.Manual, held!.Trigger);
-        Assert.Equal(OperationStatus.Waiting, tracker.GetOperation(held.OperationId!.Value)!.Status);
+        Assert.Equal(OperationStatus.Queued, tracker.GetOperation(held.OperationId!.Value)!.Status);
     }
 
     // The detection schedule reports the scan type its Run Now would request (Full here, the default mode),
@@ -200,7 +200,7 @@ public sealed class ScheduleRunQueueTests
             OperationType.GameDetection, ConflictScope.Bulk(), "Game Detection",
             () => Task.FromResult<Guid?>(null), CancellationToken.None, new GameDetectionRequestKey(requested));
 
-        Assert.Equal(joins ? OperationStartStatus.AlreadyRunning : OperationStartStatus.Waiting, response.Status);
+        Assert.Equal(joins ? OperationStartStatus.AlreadyRunning : OperationStartStatus.Queued, response.Status);
     }
 
     // A Games-page scan held for a download runs as the scan type the person picked, even when the schedule's
@@ -402,8 +402,8 @@ public sealed class ScheduleRunQueueTests
             OperationType.GameDetection, ConflictScope.Bulk(), "Game Detection",
             () => Task.FromResult<Guid?>(null), CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full), notice: person);
 
-        Assert.Equal(OperationStartStatus.Waiting, parked.Status);
-        Assert.Equal(OperationStartStatus.Waiting, joined.Status);
+        Assert.Equal(OperationStartStatus.Queued, parked.Status);
+        Assert.Equal(OperationStartStatus.Queued, joined.Status);
         Assert.Equal(parked.OperationId, joined.OperationId);
         Assert.Equal(DetectionScanType.Full, scheduled.RequestedScanType);
     }
@@ -778,7 +778,7 @@ public sealed class ScheduleRunQueueTests
         var tracker = CreateTracker();
         using var schedules = Install([loop], CacheScanGateHarness.Idle(), tracker);
         tracker.RegisterOperation(OperationType.GameDetection, "Game Detection", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting, detectionScanType: waiting);
+            initialStatus: OperationStatus.Queued, detectionScanType: waiting);
 
         var result = await schedules.Service.TriggerAllAsync();
 
@@ -806,7 +806,7 @@ public sealed class ScheduleRunQueueTests
             () => Task.FromResult<Guid?>(null), CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
 
         Assert.NotEqual(OperationStartStatus.AlreadyRunning, response.Status);
-        Assert.Equal(OperationStartStatus.Waiting, response.Status);
+        Assert.Equal(OperationStartStatus.Queued, response.Status);
         var waiting = tracker.GetOperation(response.OperationId)!;
         Assert.Equal(OperationType.EvictionScan, waiting.BlockedByType);
     }
@@ -848,7 +848,7 @@ public sealed class ScheduleRunQueueTests
             NullLogger<OperationWaitlistService>.Instance);
         var notice = new RunNotice(NotificationMode.All, RunTrigger.Manual);
         var waitingCard = tracker.RegisterOperation(OperationType.GameDetection, "Game Detection", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting, notice: notice);
+            initialStatus: OperationStatus.Queued, notice: notice);
         notice.Attach(tracker, waitingCard);
         Task<Guid?> RefuseAsync() => throw new DownloadInProgressException(
             "A download is in progress", "errors.unmappedRemoval.downloadInProgress");
@@ -892,7 +892,7 @@ public sealed class ScheduleRunQueueTests
             // The card's token carries no dismissal callback, so the cancel stops at the card: the
             // moment between the card turning Canceling and its notice being canceled.
             card = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-                initialStatus: OperationStatus.Waiting, notice: notice);
+                initialStatus: OperationStatus.Queued, notice: notice);
             notice.Attach(tracker, card);
         });
         tracker.CancelOperation(card);
@@ -911,7 +911,7 @@ public sealed class ScheduleRunQueueTests
         var tracker = CreateTracker();
         var waiting = new RunNotice(NotificationMode.All, RunTrigger.Manual);
         var card = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting, notice: waiting);
+            initialStatus: OperationStatus.Queued, notice: waiting);
         waiting.Attach(tracker, card);
         tracker.CancelOperation(card);
 
@@ -943,11 +943,11 @@ public sealed class ScheduleRunQueueTests
         Assert.NotNull(followUp);
         await loop.RunAsync(RunTrigger.Manual, followUp);
 
-        Assert.NotEqual(OperationStatus.Waiting, tracker.GetOperation(followUpCard)!.Status);
+        Assert.NotEqual(OperationStatus.Queued, tracker.GetOperation(followUpCard)!.Status);
         var holdCard = Assert.Single(tracker.GetWaitingOperations()).Id;
         // The follow-up's card joined the hold's: dismissing it leaves the hold waiting.
         Assert.Equal(OperationCancelResult.AlreadyFinished, tracker.CancelOperation(followUpCard));
-        Assert.Equal(OperationStatus.Waiting, tracker.GetOperation(holdCard)!.Status);
+        Assert.Equal(OperationStatus.Queued, tracker.GetOperation(holdCard)!.Status);
         Assert.False(tracker.GetOperation(holdCard)!.Notice!.Canceled);
         CacheScanGateHarness.MakeIdle(snapshot);
         CacheScanGateHarness.RaiseDownloadsEnded();
@@ -983,7 +983,7 @@ public sealed class ScheduleRunQueueTests
         Assert.False(await loop.HasRequestAsync());
         Assert.Equal(1, loop.WorkRuns);
         Assert.Empty(tracker.GetWaitingOperations());
-        Assert.NotEqual(OperationStatus.Waiting, tracker.GetOperation(holdCard)!.Status);
+        Assert.NotEqual(OperationStatus.Queued, tracker.GetOperation(holdCard)!.Status);
     }
 
     // Holds left over from a downloads-ended edge the process missed: Run All gives every held
@@ -1030,7 +1030,7 @@ public sealed class ScheduleRunQueueTests
         CacheScanGateHarness.MakeIdle(snapshot);
         CacheScanGateHarness.RaiseDownloadsEnded();
         Assert.False(await loop.HasRequestAsync());
-        Assert.Equal(OperationStatus.Waiting, tracker.GetOperation(held.Id)!.Status);
+        Assert.Equal(OperationStatus.Queued, tracker.GetOperation(held.Id)!.Status);
         release.TrySetResult();
         await running;
 
@@ -1165,7 +1165,7 @@ public sealed class ScheduleRunQueueTests
             CacheScanGateHarness.RaiseDownloadsEnded();
         });
 
-        Assert.Equal(OperationStatus.Waiting, tracker.GetOperation(holdCard)!.Status);
+        Assert.Equal(OperationStatus.Queued, tracker.GetOperation(holdCard)!.Status);
         var owed = await loop.TakeOwedAsync();
         Assert.NotNull(owed);
         Assert.Same(run, owed);
@@ -1189,13 +1189,13 @@ public sealed class ScheduleRunQueueTests
             notice.Attach(tracker, scan);
             tracker.CompleteOperation(scan, success: true, skipped: true);
             holdCard = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-                initialStatus: OperationStatus.Waiting, notice: notice);
+                initialStatus: OperationStatus.Queued, notice: notice);
             notice.Attach(tracker, holdCard);
             return Task.FromResult<Guid?>(scan);
         }, CancellationToken.None, OperationRequestKey.Plain, notice: notice);
 
         Assert.Equal(holdCard, notice.OperationId);
-        Assert.Equal(OperationStatus.Waiting, tracker.GetOperation(holdCard)!.Status);
+        Assert.Equal(OperationStatus.Queued, tracker.GetOperation(holdCard)!.Status);
     }
 
     // A scheduled run held for a download and released while its loop is running is that run's own
@@ -1350,7 +1350,7 @@ public sealed class ScheduleRunQueueTests
             await loop.HoldRunAsync(held, notice =>
             {
                 var card = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-                    initialStatus: OperationStatus.Waiting, notice: notice);
+                    initialStatus: OperationStatus.Queued, notice: notice);
                 notice.PendingId = card;
                 notice.Attach(tracker, card);
             });
@@ -1360,7 +1360,7 @@ public sealed class ScheduleRunQueueTests
             loop.ReleaseHeldRun(_ => null);
             await loop.ReadRunStatusAsync();
 
-            Assert.Equal(OperationStatus.Waiting, tracker.GetOperation(heldCard)!.Status);
+            Assert.Equal(OperationStatus.Queued, tracker.GetOperation(heldCard)!.Status);
             Assert.Null(tracker.GetOperation(heldCard)!.NextOperationId);
             Assert.True(await loop.HasRequestAsync());
         }
@@ -1389,7 +1389,7 @@ public sealed class ScheduleRunQueueTests
         CacheScanGateHarness.RaiseDownloadsEnded();
         await loop.ReadRunStatusAsync();
 
-        Assert.Equal(OperationStatus.Waiting, tracker.GetOperation(held.Id)!.Status);
+        Assert.Equal(OperationStatus.Queued, tracker.GetOperation(held.Id)!.Status);
         Assert.Null(tracker.GetOperation(held.Id)!.BlockedByName);
     }
 

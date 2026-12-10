@@ -92,6 +92,9 @@ public sealed class StalledLogMountBackgroundReadsTests
                     + $" {sentByStalledRun} permission changes");
 
                 scene.MountAnswers();
+                // The mount refuses a path at once while its timed-out read still runs, so the next run starts
+                // only once that read has returned, as the monitor's next tick 30 s later would find it.
+                await scene.UnansweredReadsEndAsync().WaitAsync(AnswerWindow);
                 nextRun = Task.Run(monitor.RunAsync);
                 await Task.WhenAny(nextRun, Task.Delay(AnswerWindow));
                 var sent = PermissionChangesSince(sentBefore);
@@ -253,15 +256,25 @@ public sealed class StalledLogMountBackgroundReadsTests
     };
 
     /// <summary>Runs the monitor's scheduled work once, the way each tick of its schedule does.</summary>
-    internal sealed class MonitorRuns(MountScene scene, ISignalRNotificationService notifications)
+    internal sealed class MonitorRuns(
+        IConfiguration configuration,
+        IPathResolver paths,
+        DatasourceService datasources,
+        ISignalRNotificationService notifications,
+        IStateService state)
         : DirectoryPermissionMonitorService(
             NullLogger<DirectoryPermissionMonitorService>.Instance,
-            scene.Configuration,
-            scene.Paths,
-            scene.Datasources,
+            configuration,
+            paths,
+            datasources,
             notifications,
-            scene.State)
+            state)
     {
+        public MonitorRuns(MountScene scene, ISignalRNotificationService notifications)
+            : this(scene.Configuration, scene.Paths, scene.Datasources, notifications, scene.State)
+        {
+        }
+
         public Task RunAsync() => ExecuteWorkAsync(CancellationToken.None);
 
         public Task RunStartupAsync() => OnStartupAsync(CancellationToken.None);
@@ -369,6 +382,36 @@ public sealed class StalledLogMountBackgroundReadsTests
             {
                 listing.Join();
             }
+        }
+
+        /// <summary>
+        /// Ends once every read of this scene's folders that <see cref="LogMount"/> recorded as unanswered has
+        /// returned and its record is gone, so a later ask of that path reads again instead of failing at once.
+        /// </summary>
+        public Task UnansweredReadsEndAsync()
+        {
+            var unanswered = (Dictionary<string, HashSet<Task>>)typeof(LogMount)
+                .GetField("_unanswered", BindingFlags.NonPublic | BindingFlags.Static)!
+                .GetValue(null)!;
+            var unansweredLock = typeof(LogMount)
+                .GetField("_unansweredLock", BindingFlags.NonPublic | BindingFlags.Static)!
+                .GetValue(null)!;
+            List<Task> reads;
+            lock (unansweredLock)
+            {
+                reads = unanswered
+                    .Where(record => record.Key.StartsWith(_root, StringComparison.Ordinal))
+                    .SelectMany(record => record.Value)
+                    .ToList();
+            }
+            // The mount drops a record in a synchronous continuation it adds right after recording the read.
+            // Synchronous continuations run in the order they were added, so one added here runs after that drop.
+            return Task.WhenAll(reads
+                .Select(read => read.ContinueWith(
+                    _ => { },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default)));
         }
 
         public RustLogProcessorService LogProcessor()

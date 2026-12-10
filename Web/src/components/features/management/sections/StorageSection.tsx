@@ -136,6 +136,8 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
   const {
     logsReadOnly,
     cacheReadOnly,
+    logsDiskFull,
+    cacheDiskFull,
     logsExist,
     cacheExist,
     checkingPermissions,
@@ -198,6 +200,8 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
   const directoryNoticeLiveState = {
     cacheReadOnly,
     logsReadOnly,
+    cacheDiskFull,
+    logsDiskFull,
     cacheExist,
     logsExist,
     checkingPermissions,
@@ -479,11 +483,11 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
   // A canceling scan still holds the button: it stays busy until the run has ended.
   const isEvictionScanNotificationRunning = useOperationBusy({
     types: ['eviction_scan'],
-    status: ['running', 'waiting', 'canceling']
+    status: ['running', 'queued', 'canceling']
   });
   const isEvictionRemovalRunning = useOperationBusy({
     types: ['eviction_removal'],
-    status: ['running', 'waiting', 'canceling']
+    status: ['running', 'queued', 'canceling']
   });
   // Wait-queue model: an eviction REMOVAL no longer disables the scan button (the scan
   // queues behind it - purple card feedback). Same-op only: scan already running or the
@@ -859,8 +863,8 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
     }
   };
 
-  // Only show the recheck button when at least one directory is read-only
-  const hasPermissionIssues = logsReadOnly || cacheReadOnly;
+  // Only show the recheck button when at least one directory is read-only or full
+  const hasPermissionIssues = logsReadOnly || cacheReadOnly || logsDiskFull || cacheDiskFull;
 
   const helpAccessory = (
     <HelpPopover position="left" width={320} aria-label={t('common.help')}>
@@ -877,7 +881,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
 
   return (
     <TabPanel tabId="storage">
-      {/* Recheck-permissions action. Only rendered when a directory is actually read-only -
+      {/* Recheck-permissions action. Only rendered when a directory is read-only or full -
           otherwise this wrapper left an empty margin-box above the first group header, so
           Storage sat lower than the other sections. */}
       {hasPermissionIssues && (
@@ -1340,7 +1344,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
         <p className="text-themed-secondary">
           {t('management.sections.data.evictionRemoveConfirmMessage')}
         </p>
-        <Alert color="yellow" icon={null}>
+        <Alert color="warning" icon={null}>
           <p className="text-sm">{t('management.sections.data.evictionRemoveConfirmWarning')}</p>
         </Alert>
         {removeConfirmError !== null && (
@@ -1371,14 +1375,14 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
             count: selectedOrphanedRecordCount
           })}
         </p>
-        <Alert color="yellow" icon={null}>
+        <Alert color="warning" icon={null}>
           <p className="text-sm">
             {t('management.sections.data.orphanedDownloadsRemoveConfirmWarning')}
           </p>
         </Alert>
         {/* A removal that starts while the dialog is already open. */}
         {isUnmappedRemovalRunning && (
-          <Alert color="yellow">
+          <Alert color="warning">
             <p className="text-sm">{unmappedRemovalReason}</p>
           </Alert>
         )}
@@ -1407,7 +1411,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
             count: evictedGames.length + evictedServices.length
           })}
         </p>
-        <Alert color="yellow" icon={null}>
+        <Alert color="warning" icon={null}>
           <p className="text-sm">{t('management.sections.data.evictionRemoveAllConfirmWarning')}</p>
         </Alert>
         {removeAllEvictedError !== null && (

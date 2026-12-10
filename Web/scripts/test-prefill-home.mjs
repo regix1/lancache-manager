@@ -762,9 +762,9 @@ test('an errored session is never described as expired, in the notice or in the 
     bindLifted(`() => ${errored.initializer.getText(panel)}`, {
       signalR: { session: { status } }
     })();
-  assert.equal(isErrored('Error'), true);
+  assert.equal(isErrored('Failed'), true);
   assert.equal(isErrored('Active'), false);
-  assert.equal(isErrored('Terminated'), false);
+  assert.equal(isErrored('Canceled'), false);
 
   const keysIn = (node) =>
     collectNodes(node, typescript.isStringLiteralLike).map((literal) => literal.text);
@@ -773,10 +773,17 @@ test('an errored session is never described as expired, in the notice or in the 
     (node) =>
       typescript.isConditionalExpression(node) &&
       node.condition.getText(panel) === 'isSessionErrored'
-  ).map((node) => [node.whenTrue.getText(panel), node.whenFalse.getText(panel)]);
+  ).map((node) => [node.whenTrue.getText(panel), keysIn(node.whenFalse)]);
+  // A session an admin ended reads as canceled; only one that ran out of time reads as expired.
   assert.deepEqual(choices, [
-    ["'prefill.sessionErrored.title'", "'prefill.sessionExpired.title'"],
-    ["'prefill.sessionErrored.message'", "'prefill.sessionExpired.message'"]
+    [
+      "'prefill.sessionErrored.title'",
+      ['prefill.sessionCanceled.title', 'prefill.sessionExpired.title']
+    ],
+    [
+      "'prefill.sessionErrored.message'",
+      ['prefill.sessionCanceled.message', 'prefill.sessionExpired.message']
+    ]
   ]);
   assert.ok(keysIn(panel).includes('prefill.errors.sessionErrored'));
 
@@ -799,13 +806,13 @@ test('an errored session is never described as expired, in the notice or in the 
     return logged;
   };
   return Promise.all([
-    refusal({ status: 'Error' }, 600),
+    refusal({ status: 'Failed' }, 600),
     refusal({ status: 'Active' }, 0),
-    refusal({ status: 'Terminated' }, 600)
+    refusal({ status: 'Canceled' }, 600)
   ]).then(([whenErrored, whenOutOfTime, whenTerminated]) => {
     assert.deepEqual(whenErrored, [['warning', 'prefill.errors.sessionErrored']]);
     assert.deepEqual(whenOutOfTime, [['warning', 'prefill.errors.sessionExpired']]);
-    assert.deepEqual(whenTerminated, [['warning', 'prefill.errors.sessionExpired']]);
+    assert.deepEqual(whenTerminated, [['warning', 'prefill.log.sessionEndedOnServer']]);
   });
 });
 

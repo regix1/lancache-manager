@@ -350,7 +350,7 @@ export function ScheduledPrefillSharedSettingsModal({
                     </div>
                     {readErrors.days && !connectionLost && (
                       <Alert
-                        color="red"
+                        color="error"
                         className="scheduled-prefill-shared-settings__feedback"
                         key={readErrors.days.attempt}
                       >
@@ -359,7 +359,7 @@ export function ScheduledPrefillSharedSettingsModal({
                     )}
                     {saveErrors.days && (
                       <Alert
-                        color="red"
+                        color="error"
                         className="scheduled-prefill-shared-settings__feedback"
                         key={saveErrors.days.attempt}
                       >
@@ -397,12 +397,12 @@ export function ScheduledPrefillSharedSettingsModal({
                     </div>
                   </div>
                   {readErrors.mode && !connectionLost && (
-                    <Alert color="red" key={readErrors.mode.attempt}>
+                    <Alert color="error" key={readErrors.mode.attempt}>
                       {t(`${baseKey}.settings.loadError`, { error: readErrors.mode.text })}
                     </Alert>
                   )}
                   {saveErrors.mode && (
-                    <Alert color="red" key={saveErrors.mode.attempt}>
+                    <Alert color="error" key={saveErrors.mode.attempt}>
                       {t(`${baseKey}.settings.saveError`, { error: saveErrors.mode.text })}
                     </Alert>
                   )}
@@ -418,7 +418,7 @@ export function ScheduledPrefillSharedSettingsModal({
                     </p>
                   )}
                   {mode === 'fullPersistence' && (
-                    <Alert color="yellow">{t(`${baseKey}.settings.persistenceModeWarning`)}</Alert>
+                    <Alert color="warning">{t(`${baseKey}.settings.persistenceModeWarning`)}</Alert>
                   )}
                 </section>
                 <section className="scheduled-prefill-platform-block">
@@ -467,7 +467,10 @@ export function ScheduledPrefillSharedSettingsModal({
                     </div>
                   </div>
                   {clearOutcome && (
-                    <Alert color={clearOutcome.failed ? 'red' : 'green'} key={clearOutcome.attempt}>
+                    <Alert
+                      color={clearOutcome.failed ? 'error' : 'success'}
+                      key={clearOutcome.attempt}
+                    >
                       {clearOutcome.text}
                     </Alert>
                   )}

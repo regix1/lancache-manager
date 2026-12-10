@@ -629,7 +629,7 @@ public sealed class KeptEndingPerScheduleTests
     private static (OperationInfo Waiting, Guid Successor) Promote(UnifiedOperationTracker tracker, OperationType successorType)
     {
         var waitingId = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         var successor = tracker.RegisterOperation(successorType, successorType.ToWireString(), new CancellationTokenSource());
         tracker.RecordHandoff(waitingId, successor);
         tracker.CompleteOperation(waitingId, success: true);

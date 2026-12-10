@@ -29,6 +29,7 @@ import { ApiError } from '@services/apiError';
 import { getErrorMessage } from '@utils/error';
 import { formatTimestamp } from '@utils/dateTimeFormat';
 import { formatBytes, formatSpeed } from '@utils/formatters';
+import { VARIANT_BY_STATUS } from '@utils/statusVariant';
 import { SCHEDULED_PREFILL_SERVICE_RUN_ORDER } from './constants';
 import {
   SCHEDULED_PREFILL_PLATFORM_UI,
@@ -77,15 +78,15 @@ function ScheduledPrefillRecentRun({ run, serviceKey }: ScheduledPrefillRecentRu
     snapshot.state !== 'canceled' && snapshot.failedApps > 0 && !snapshot.reason;
   const result =
     snapshot.state === 'canceled'
-      ? { label: t(`${baseKey}.activity.canceled`), tone: 'idle' as const }
+      ? { label: t('status.words.canceled'), tone: VARIANT_BY_STATUS.canceled }
       : failedInStatus
         ? {
             label: t(`${baseKey}.activity.finishedWithFailures`, { count: snapshot.failedApps }),
-            tone: 'warning' as const
+            tone: VARIANT_BY_STATUS.warning
           }
         : snapshot.state === 'failed'
-          ? { label: t('prefill.runs.failed'), tone: 'error' as const }
-          : { label: t('prefill.runs.completed'), tone: 'running' as const };
+          ? { label: t('status.words.failed'), tone: VARIANT_BY_STATUS.failed }
+          : { label: t('status.words.completed'), tone: VARIANT_BY_STATUS.completed };
   const gamesText = [
     t(`${baseKey}.activity.downloaded`, { count: snapshot.completedApps }),
     ...(snapshot.cachedApps > 0
@@ -189,7 +190,7 @@ function ScheduledPrefillRecentRun({ run, serviceKey }: ScheduledPrefillRecentRu
           <div className="flex flex-col gap-3 text-sm">
             {reasonKey && <p className="text-themed-secondary">{t(reasonKey)}</p>}
             {run.historyIncomplete && (
-              <Alert color="yellow">{t('prefill.runs.historyIncomplete')}</Alert>
+              <Alert color="warning">{t('prefill.runs.historyIncomplete')}</Alert>
             )}
             <dl className="prefill-run-detail-grid">
               <div className="prefill-run-detail-grid__item">
@@ -341,7 +342,7 @@ export function ScheduledPrefillActivityModal({
               {containers.persistentContainers !== null &&
                 containers.persistentError &&
                 !connectionLost && (
-                  <Alert key={containers.persistentError.attempt} color="red">
+                  <Alert key={containers.persistentError.attempt} color="error">
                     {t(`${baseKey}.summaryError`, { error: containers.persistentError.text })}
                   </Alert>
                 )}
@@ -458,7 +459,7 @@ export function ScheduledPrefillActivityModal({
                                     {canceling && (
                                       <span className="flex items-center gap-1" role="status">
                                         <LoadingSpinner inline size="xs" />
-                                        {t(`${baseKey}.activity.canceling`)}
+                                        {t('status.words.canceling')}
                                       </span>
                                     )}
                                   </p>
@@ -502,7 +503,7 @@ export function ScheduledPrefillActivityModal({
                                 </p>
                               )}
                               {runError && (
-                                <Alert key={runError.attempt} color="red">
+                                <Alert key={runError.attempt} color="error">
                                   {runError.text}
                                 </Alert>
                               )}

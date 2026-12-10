@@ -19,11 +19,13 @@ public partial class CacheManagementService
     public async Task<int> CountUnmappedCacheFilesAsync(
         Guid operationId,
         Func<double, string, Task> onProgress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? service = null)
     {
         RequireUnambiguousKeyScheme();
 
-        var walk = new ActiveCountWalk(service: null, sweepKey: null);
+        var walk = new ActiveCountWalk(
+            service is null ? null : ServiceOf(ConflictScope.Service(service)));
         _activeCountWalks[operationId] = walk;
         try
         {
@@ -32,6 +34,15 @@ public partial class CacheManagementService
                 lock (_unreadCounts)
                 {
                     walk.Reset();
+                }
+
+                if (service is not null)
+                {
+                    var mode = _stateService.GetCacheRemovalMode();
+                    if (await RemovalPaths.DecideAsync(service, mode, cancellationToken) == ServiceRemovalPath.Logged)
+                    {
+                        throw new CountPathChangedException();
+                    }
                 }
 
                 var logBoundary = await ReadNewestLogEntryIdAsync(cancellationToken);
@@ -45,7 +56,8 @@ public partial class CacheManagementService
                         PublishCount(new CacheFileCountState(operationId, context, null, null, null, StageKey: stageKey));
                         await onProgress(percentComplete, stageKey);
                     },
-                    cancellationToken);
+                    cancellationToken,
+                    service);
 
                 if (TryPublishWalkResult(
                     walk,
@@ -55,7 +67,8 @@ public partial class CacheManagementService
                         pass.EligibleFiles,
                         pass.EligibleBytes,
                         pass.EligibleByService,
-                        LogBoundary: logBoundary)))
+                        LogBoundary: logBoundary,
+                        RemovalPath: service is not null ? ServiceRemovalPath.NoLog : null)))
                 {
                     return pass.EligibleFiles;
                 }
@@ -144,13 +157,16 @@ public partial class CacheManagementService
     /// Registers the unmapped removal and runs it in the background; returns its operation id. The card
     /// always ends Completed, Failed with a reason key, or Canceled.
     /// </summary>
-    internal Task<Guid?> StartUnmappedFileRemovalAsync(UnmappedFilesLimits limits)
+    internal Task<Guid?> StartUnmappedFileRemovalAsync(UnmappedFilesLimits limits, string? service = null)
     {
         var cts = new CancellationTokenSource();
+        var metrics = new RemovalMetrics();
         var operationId = _operationTracker.RegisterOperation(
             OperationType.UnmappedFileRemoval,
             "Unmapped File Removal",
-            cts);
+            cts,
+            metadata: metrics,
+            target: service);
         _operationTracker.UpdateProgress(operationId, 0, "signalr.unmappedRemove.running");
         // A force stop ends the card at once while the removal may still be deleting; the hold keeps every conflict
         // check seeing it until its code ends, so a job asked for meanwhile waits on a card.
@@ -170,8 +186,6 @@ public partial class CacheManagementService
 
                 EnsureUnmappedRunAllowed();
                 _operationStateService.SetUnmappedRemovalRunning(true);
-                await MarkRemovalStartAsync();
-                removalStarted = true;
 
                 // A removal decides what is unclaimed from the Downloads table. Every line nginx
                 // wrote before these passes start is in that table once the importer says it read
@@ -230,6 +244,18 @@ public partial class CacheManagementService
                     }
                 }
 
+                if (service is not null && await RemovalPaths.HasLoggedServiceUrlsAsync(service, token))
+                {
+                    throw new ConflictException(
+                        $"Service '{service}' was logged while the removal waited.")
+                    {
+                        StageKey = "signalr.serviceRemove.loggedWhileQueued"
+                    };
+                }
+
+                await MarkRemovalStartAsync();
+                removalStarted = true;
+
                 var pass = await _gameCacheDetectionService.RunUnmappedFilesPassAsync(
                     operationId,
                     limits,
@@ -239,7 +265,8 @@ public partial class CacheManagementService
                         _operationTracker.UpdateProgress(operationId, percentComplete, "signalr.unmappedRemove.running");
                         return Task.CompletedTask;
                     },
-                    token);
+                    token,
+                    service);
 
                 if (pass.OverLimit)
                 {
@@ -251,8 +278,20 @@ public partial class CacheManagementService
                 }
                 else
                 {
+                    if (service is not null)
+                    {
+                        await DeleteDetectionAfterRemovalAsync("[UnmappedRemoval]", () => DeleteServiceDetectionAsync(service, requireNoLoggedUrls: true));
+                    }
+
                     _operationTracker.UpdateProgress(operationId, 100, "signalr.unmappedRemove.complete");
-                    _operationTracker.CompleteOperation(operationId, true);
+                    _operationTracker.CompleteOperation(
+                        operationId,
+                        true,
+                        onCompleting: _ =>
+                        {
+                            metrics.FilesDeleted = checked((int)pass.RemovedFiles);
+                            metrics.BytesFreed = pass.RemovedBytes;
+                        });
                     success = true;
                 }
             }
@@ -295,6 +334,15 @@ public partial class CacheManagementService
                         // The files are gone whether or not the new generation reached disk, so the page is still told
                         // the run ended and drops them from its list.
                         _logger.LogWarning(ex, "[UnmappedRemoval] Could not save the cache generation after the run");
+                    }
+
+                    try
+                    {
+                        await _gameCacheDetectionService.RefreshDiskSummaryAndInvalidateAsync(CancellationToken.None);
+                    }
+                    catch (Exception error)
+                    {
+                        _logger.LogWarning(error, "[UnmappedRemoval] Disk summary refresh after the run failed");
                     }
                 }
 

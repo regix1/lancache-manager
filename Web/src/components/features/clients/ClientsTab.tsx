@@ -245,22 +245,40 @@ const ClientsTab: React.FC = () => {
                 <div className="clients-cell clients-cell--client">
                   <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--title" />
                 </div>
-                <div className="clients-cell clients-cell--num">
+                <div
+                  className="clients-cell clients-cell--num"
+                  data-label={t('clients.table.totalDownloads')}
+                >
                   <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--value" />
                 </div>
-                <div className="clients-cell clients-cell--num">
+                <div
+                  className="clients-cell clients-cell--num"
+                  data-label={t('clients.table.totalData')}
+                >
                   <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--value" />
                 </div>
-                <div className="clients-cell clients-cell--num">
+                <div
+                  className="clients-cell clients-cell--num"
+                  data-label={t('clients.table.cacheHits')}
+                >
                   <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--value" />
                 </div>
-                <div className="clients-cell clients-cell--num">
+                <div
+                  className="clients-cell clients-cell--num"
+                  data-label={t('clients.table.cacheMisses')}
+                >
                   <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--value" />
                 </div>
-                <div className="clients-cell clients-cell--num">
+                <div
+                  className="clients-cell clients-cell--num"
+                  data-label={t('clients.table.hitRate')}
+                >
                   <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--value" />
                 </div>
-                <div className="clients-cell clients-cell--num clients-cell--lg">
+                <div
+                  className="clients-cell clients-cell--num clients-cell--lg"
+                  data-label={t('clients.table.lastActivity')}
+                >
                   <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--value" />
                 </div>
               </div>

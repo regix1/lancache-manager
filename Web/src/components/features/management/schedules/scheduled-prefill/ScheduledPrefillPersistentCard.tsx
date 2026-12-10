@@ -88,11 +88,11 @@ export function ScheduledPrefillPersistentCard({
     setRetried(false);
   }
   const shownLoginError = loginError !== null || attemptRunning ? heldLoginError : null;
-  const containerFact = getScheduledPrefillStatusFact(status.container, container, t);
+  const containerFact = getScheduledPrefillStatusFact(status.container, container, t, 'container');
   // While a cancel is still ending the old attempt, Log in waits; the status line says why.
   const accountFact = loginCanceling
     ? { tone: null, busy: true, label: t(`${baseKey}.serviceStatus.cancelingLogin`) }
-    : getScheduledPrefillStatusFact(status.account, container, t);
+    : getScheduledPrefillStatusFact(status.account, container, t, 'account');
   const savedLoginInProgress =
     status.account === 'loggingIn' && isPersistentLoginIntegrationReuse(serviceId);
   const accountLabel = savedLoginInProgress
@@ -131,7 +131,7 @@ export function ScheduledPrefillPersistentCard({
     serviceKey === 'steam' ? 'loginToSteam' : serviceKey === 'epic' ? 'loginToEpic' : 'loginToXbox';
   const containerRunning = container?.isRunning === true;
   const actionErrorAlert = actionError && (
-    <Alert key={actionError.attempt} color="red">
+    <Alert key={actionError.attempt} color="error">
       {t(`${baseKey}.persistentContainer.error`, { error: actionError.text })}
     </Alert>
   );
@@ -202,7 +202,7 @@ export function ScheduledPrefillPersistentCard({
           </h3>
           {actionErrorAlert}
           {integrationLoginError && (
-            <Alert key={integrationLoginError.attempt} color="red">
+            <Alert key={integrationLoginError.attempt} color="error">
               {t(`${baseKey}.summaryError`, { error: integrationLoginError.text })}
             </Alert>
           )}
@@ -213,7 +213,7 @@ export function ScheduledPrefillPersistentCard({
             (loginState.endReason === 'timedOut' ? (
               <Alert
                 key={shownLoginError.attempt}
-                color="red"
+                color="error"
                 title={t('prefill.persistent.loginTimedOutTitle')}
               >
                 {t('prefill.persistent.loginTimedOutBody', {
@@ -223,7 +223,7 @@ export function ScheduledPrefillPersistentCard({
             ) : (
               <Alert
                 key={shownLoginError.attempt}
-                color="red"
+                color="error"
                 title={t('common.errors.signInFailed', { platform: serviceName })}
               >
                 {shownLoginError.text}
@@ -231,7 +231,7 @@ export function ScheduledPrefillPersistentCard({
             ))}
           {justLoggedIn && status.account === 'loggedIn' && (
             <Alert
-              color="green"
+              color="success"
               title={t(`${baseKey}.account.loggedInNote.title`, { service: serviceName })}
             >
               {t(`${baseKey}.account.loggedInNote.body`, { service: serviceName })}

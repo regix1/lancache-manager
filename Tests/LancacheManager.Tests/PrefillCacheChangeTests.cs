@@ -110,14 +110,17 @@ public sealed class PrefillCacheChangeTests
     }
 
     internal static (TestableSteamDaemonService Daemon, DaemonSession Session, RecordingNotificationProxy Recorder)
-        NewDaemon(DbContextOptions<AppDbContext> options, TimeProvider? cacheStatusClock = null)
+        NewDaemon(
+            DbContextOptions<AppDbContext> options,
+            TimeProvider? cacheStatusClock = null,
+            ISignalRNotificationService? notifications = null)
     {
         var factory = new TestDbContextFactory(options);
-        var notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
+        var recorder = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
 
         var daemon = new TestableSteamDaemonService(
             NullLogger<SteamDaemonService>.Instance,
-            notifications,
+            notifications ?? recorder,
             new ConfigurationBuilder().Build(),
             (IPathResolver)DispatchProxy.Create<IPathResolver, NullReturningProxy>(),
             // The state service always holds a scheduled config, which a scheduled run's stall timeout reads.
@@ -137,7 +140,7 @@ public sealed class PrefillCacheChangeTests
         };
         daemon.InjectSession(session);
 
-        return (daemon, session, (RecordingNotificationProxy)(object)notifications);
+        return (daemon, session, (RecordingNotificationProxy)(object)recorder);
     }
 
     private static PrefillCachedDepot NewCachedDepot(long appId, long depotId) => new()

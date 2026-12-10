@@ -65,9 +65,11 @@ export const PicsProgressProvider: React.FC<PicsProgressProviderProps> = ({
         const data: PicsProgress = await response.json();
         if (request !== progressRequestRef.current) return;
         // The server holds its busy flag while it disconnects from Steam after the crawl has
-        // finished, so a completed phase is a finished crawl whatever that flag says.
+        // ended, so any terminal phase is a finished crawl whatever that flag says.
         const settled: PicsProgress =
-          data.status === 'completed' ? { ...data, isProcessing: false } : data;
+          data.status === 'completed' || data.status === 'canceled' || data.status === 'failed'
+            ? { ...data, isProcessing: false }
+            : data;
         const next = writes.reduce<PicsProgress | null>((shown, write) => write(shown), settled);
         setProgress(next);
         if (next) {

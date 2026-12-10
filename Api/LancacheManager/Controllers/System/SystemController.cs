@@ -4,6 +4,7 @@ using LancacheManager.Configuration;
 using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Core.Interfaces;
@@ -133,13 +134,18 @@ public class SystemController : ControllerBase
                 ?? (cacheSizeOverrides.TryGetValue(ds.Name, out var storedOverride) && storedOverride > 0
                     ? new DatasourceCacheSizeResolution(ds.Name, storedOverride, storedOverride, CacheSizeSource.Manual)
                     : new DatasourceCacheSizeResolution(ds.Name, null, 0, CacheSizeSource.FullDisk));
+            // One read of each folder's access, so the flags of one row come from one state.
+            var cacheAccess = ds.CacheWriteAccess;
+            var logsAccess = ds.LogsWriteAccess;
             return new DatasourceInfoDto
             {
                 Name = ds.Name,
                 CachePath = isAccountHolder ? ds.CachePath : string.Empty,
                 LogsPath = isAccountHolder ? ds.LogPath : string.Empty,
-                CacheWritable = isAccountHolder && ds.CacheWritable,
-                LogsWritable = isAccountHolder && ds.LogsWritable,
+                CacheWritable = isAccountHolder && cacheAccess == DirectoryWriteAccess.Writable,
+                CacheDiskFull = isAccountHolder && cacheAccess == DirectoryWriteAccess.DiskFull,
+                LogsWritable = isAccountHolder && logsAccess == DirectoryWriteAccess.Writable,
+                LogsDiskFull = isAccountHolder && logsAccess == DirectoryWriteAccess.DiskFull,
                 Enabled = ds.Enabled,
                 CacheSizeOverrideBytes = cacheSize.OverrideBytes,
                 ResolvedCacheSizeBytes = cacheSize.ResolvedBytes,
@@ -194,9 +200,12 @@ public class SystemController : ControllerBase
         var defaultDatasource = _datasourceService.GetDefaultDatasource();
         var cachePath = defaultDatasource?.CachePath ?? _pathResolver.GetCacheDirectory();
         var logPath = defaultDatasource?.LogPath ?? _pathResolver.GetLogsDirectory();
+        // One read of each folder's access, so Writable, DiskFull and ReadOnly come from one state.
+        var cacheAccess = defaultDatasource?.CacheWriteAccess;
+        var logsAccess = defaultDatasource?.LogsWriteAccess;
 
         var cacheExists = Directory.Exists(cachePath);
-        var cacheWritable = cacheExists && (defaultDatasource?.CacheWritable ?? _pathResolver.IsCacheWritable());
+        var cacheWritable = cacheExists && (cacheAccess is { } cacheStored ? cacheStored == DirectoryWriteAccess.Writable : _pathResolver.IsCacheWritable());
         bool logsExists;
         bool logsWritable;
         try
@@ -205,7 +214,7 @@ public class SystemController : ControllerBase
             (logsExists, logsWritable) = await LogMount.AskAsync(() =>
             {
                 var exists = Directory.Exists(logPath);
-                return (exists, exists && (defaultDatasource?.LogsWritable ?? _pathResolver.IsLogsWritable()));
+                return (exists, exists && (logsAccess is { } logsStored ? logsStored == DirectoryWriteAccess.Writable : _pathResolver.IsLogsWritable()));
             }, logPath, cancellationToken);
         }
         catch (ServiceUnavailableException)
@@ -219,6 +228,9 @@ public class SystemController : ControllerBase
         // Every guest page reads this route for the Docker flag; the folders and their writability are
         // told to an account holder only, as GetConfigAsync does.
         var isAccountHolder = HttpContext.GetUserSession()?.SessionType.IsAccountHolder() == true;
+        // A full disk refuses writes for want of space, not for its permissions, so it is not read-only.
+        var cacheDiskFull = cacheExists && cacheAccess == DirectoryWriteAccess.DiskFull;
+        var logsDiskFull = logsExists && logsAccess == DirectoryWriteAccess.DiskFull;
 
         return Ok(new SystemPermissionsResponse
         {
@@ -227,14 +239,16 @@ public class SystemController : ControllerBase
                 Path = isAccountHolder ? cachePath : string.Empty,
                 Exists = cacheExists,
                 Writable = isAccountHolder && cacheWritable,
-                ReadOnly = isAccountHolder && cacheExists && !cacheWritable
+                ReadOnly = isAccountHolder && cacheExists && !cacheWritable && !cacheDiskFull,
+                DiskFull = isAccountHolder && cacheDiskFull
             },
             Logs = new DirectoryPermission
             {
                 Path = isAccountHolder ? logPath : string.Empty,
                 Exists = logsExists,
                 Writable = isAccountHolder && logsWritable,
-                ReadOnly = isAccountHolder && logsExists && !logsWritable
+                ReadOnly = isAccountHolder && logsExists && !logsWritable && !logsDiskFull,
+                DiskFull = isAccountHolder && logsDiskFull
             },
             DockerSocket = new DockerSocketPermission
             {
@@ -586,11 +600,60 @@ public class SystemController : ControllerBase
             };
         }
 
-        _stateService.SetCacheSliceSizeBytes(request.SliceSizeBytes);
+        var changed = false;
+        _stateService.UpdateState(state =>
+        {
+            changed = state.CacheSliceSizeBytes != request.SliceSizeBytes;
+            state.CacheSliceSizeBytes = request.SliceSizeBytes;
+        });
         _logger.LogInformation("Cache slice size updated to: {SliceSizeBytes}", request.SliceSizeBytes);
+
+        if (changed)
+        {
+            _cacheManagementService.DiscardKeptCountWork();
+        }
 
         // Other open pages and tabs still show the size they loaded until they hear of the save.
         await _notifications.NotifyAllAsync(SignalREvents.CacheSliceSizeChanged);
+        return NoContent();
+    }
+
+    /// <summary>
+    /// Gets the cache removal mode. Defaults to Thorough on a fresh install.
+    /// </summary>
+    [Authorize(Policy = "AccountHolder")]
+    [HttpGet("cache-removal-mode")]
+    [ProducesResponseType(typeof(CacheRemovalModeResponse), StatusCodes.Status200OK)]
+    public ActionResult<CacheRemovalModeResponse> GetCacheRemovalMode()
+    {
+        return Ok(new CacheRemovalModeResponse { Mode = _stateService.GetCacheRemovalMode() });
+    }
+
+    /// <summary>
+    /// Sets the cache removal mode.
+    /// </summary>
+    /// <remarks>
+    /// Request body: { "mode": "thorough" | "fast" }.
+    /// </remarks>
+    [Authorize(Policy = "AccountHolder")]
+    [HttpPatch("cache-removal-mode")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> SetCacheRemovalModeAsync([FromBody] CacheRemovalModeRequest request)
+    {
+        var changed = false;
+        _stateService.UpdateState(state =>
+        {
+            changed = state.CacheRemovalMode != request.Mode;
+            state.CacheRemovalMode = request.Mode;
+        });
+        _logger.LogInformation("Cache removal mode updated to: {Mode}", request.Mode);
+
+        if (changed)
+        {
+            _cacheManagementService.DiscardKeptCountWork();
+        }
+
+        await _notifications.NotifyAllAsync(SignalREvents.CacheRemovalModeChanged);
         return NoContent();
     }
 

@@ -337,6 +337,81 @@ public class UserPreferencesController : ControllerBase
         return StatusCode(500, new MessageResponse { Success = false, Message = "Error saving preferences" });
     }
 
+    /// <summary>
+    /// Updates a single preference by key for a session by ID. A session belonging to the owner
+    /// answers as one that does not exist, and a user-role account is refused any session its account
+    /// does not hold or any admin-only key.
+    /// </summary>
+    [Authorize(Policy = "AccountHolder")]
+    [HttpPatch("session/{sessionId}/{key}")]
+    [HandlerChecksCaller]
+    [ProducesResponseType(typeof(MessageResponse), StatusCodes.Status200OK)]
+    public async Task<ActionResult<MessageResponse>> UpdateForSessionAsync(
+        Guid sessionId,
+        string key,
+        [FromBody] JsonElement value)
+    {
+        if (!await _sessionService.CallerMaySeeSessionAsync(GetSession(), sessionId))
+        {
+            return NotFound(ApiResponse.NotFound("Session"));
+        }
+
+        if (!await _sessionService.CallerMayChangeSessionAsync(GetSession(), sessionId))
+        {
+            return Forbid();
+        }
+
+        var preferenceKey = PreferenceKeyJsonConverter.ParseFromString(key);
+        if (preferenceKey == PreferenceKey.Unknown)
+        {
+            return BadRequest(new MessageResponse { Success = false, Message = "Invalid preference key" });
+        }
+
+        var caller = GetSession()!;
+        var preserveAdminFields = caller.SessionType != SessionType.Admin;
+        if (preserveAdminFields && UserPreferencesService.IsAdminOnlyKey(preferenceKey))
+        {
+            return Forbid();
+        }
+
+        await PreferencesWriteLock.WaitAsync();
+        try
+        {
+            UserPreferencesDto? stored;
+            try
+            {
+                stored = await _preferencesService.UpdatePreferenceAsync(
+                    sessionId,
+                    preferenceKey,
+                    value,
+                    preserveAdminFields: preserveAdminFields);
+            }
+            catch (ForbiddenException)
+            {
+                return Forbid();
+            }
+
+            if (stored != null)
+            {
+                RedactForBroadcast(stored);
+                PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.UserPreferencesUpdated, new { sessionId, preferences = stored }));
+                return Ok(MessageResponse.Ok("Preference updated successfully"));
+            }
+        }
+        finally
+        {
+            PreferencesWriteLock.Release();
+        }
+
+        // The save finds no session when it was removed between the caller's read and this write.
+        if (await _sessionService.GetSessionByIdAsync(sessionId) == null)
+        {
+            return NotFound(ApiResponse.NotFound("Session"));
+        }
+
+        return StatusCode(500, new MessageResponse { Success = false, Message = "Error updating preference" });
+    }
+
     private UserSession? GetSession() => HttpContext.GetUserSession();
     private Guid? GetSessionId() => GetSession()?.Id;
 }

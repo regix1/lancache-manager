@@ -124,7 +124,8 @@
 /* ---- List rows ---- */
 
 /* The room between a row's words and its hover and selected fill, on all four sides. The Clients
-   and Users lists and the Clients address picker's rows all use it, so the lists match. */
+   and Users lists, the Clients address picker's rows, and the Dashboard's Recent Downloads rows
+   all use it, so the lists match. */
 :root {
   --list-row-inset: 0.75rem;
 }
@@ -147,8 +148,8 @@
 }
 
 /* The pinned settings entries read as buttons at rest: the fill of the house neutral buttons
-   (.btn-field-surface: the input fill on dark themes, the control surface on light ones, a step
-   lighter on hover), no frame, and the chevron always shown. */
+   (.btn-field-surface: the input fill on dark themes, the control surface on light ones), no
+   frame, and the chevron always shown. Hover steps quietly to the tertiary surface. */
 .list-rows--settings .list-row {
   background-color: var(--theme-input-bg);
 }
@@ -159,7 +160,7 @@
 
 .list-rows--settings .list-row:hover,
 .list-rows--settings .list-row:focus-visible {
-  background-color: var(--theme-bg-surface-hover);
+  background-color: var(--theme-bg-tertiary);
 }
 
 .list-rows--settings .list-row[aria-current='true'] {
@@ -191,7 +192,7 @@ li:has(> .list-row-check) {
 }
 
 .list-row-check:hover + .list-row:not([aria-current='true']) {
-  background-color: var(--theme-bg-surface-hover);
+  background-color: var(--theme-bg-tertiary);
 }
 
 .list-row {
@@ -212,7 +213,7 @@ li:has(> .list-row-check) {
 }
 
 .list-row:hover {
-  background-color: var(--theme-bg-surface-hover);
+  background-color: var(--theme-bg-tertiary);
 }
 
 .list-row:focus-visible {
@@ -234,8 +235,9 @@ li:has(> .list-row-check) {
   color: var(--theme-text-muted);
 }
 
-/* The muted gray falls under 4.5:1 on the hover and selected fills and matches the muted line
-   under it, so on those fills the name steps up to the secondary text color. */
+/* On the selected fill the muted gray falls under 4.5:1 and matches the muted line under it, so
+   the name steps up to the secondary text color; keeping that step on hover holds a dimmed row's
+   name steady between hover and selection. */
 .list-row--dimmed:hover .mgmt-row__title,
 .list-row--dimmed[aria-current='true'] .mgmt-row__title {
   color: var(--theme-text-secondary);

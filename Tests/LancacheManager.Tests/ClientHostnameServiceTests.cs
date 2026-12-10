@@ -1135,7 +1135,7 @@ public sealed class ClientHostnameServiceTests
     private const int LookupCap = 256;
 
     /// <summary>As many distinct private addresses as asked for.</summary>
-    private static string[] PrivateAddresses(int count)
+    internal static string[] PrivateAddresses(int count)
         => Enumerable.Range(0, count)
             .Select(index => $"10.1.{index / 256}.{index % 256}")
             .ToArray();
@@ -1241,7 +1241,7 @@ public sealed class ClientHostnameServiceTests
             locator);
     }
 
-    private static ClientHostnameService CreateQueryService(
+    internal static ClientHostnameService CreateQueryService(
         bool enabled,
         Func<IReadOnlyList<string>> nameservers,
         Func<string, IPAddress, CancellationToken, Task<string?>> queryOnResolver)

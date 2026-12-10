@@ -79,9 +79,13 @@ struct Args {
     #[arg(long = "operation-id")]
     operation_id: Option<String>,
 
-    /// Path to save or load a KEY-header sweep result between count and removal.
-    #[arg(long = "sweep-file")]
-    sweep_file: Option<PathBuf>,
+    /// How to reach slices behind partial-eviction holes: "thorough" (default) | "fast"
+    #[arg(long = "removal-mode", value_enum, default_value = "thorough")]
+    removal_mode: removal_core::RemovalMode,
+
+    /// Path to the per-datasource KEY-header index shared across Thorough removals.
+    #[arg(long = "key-index")]
+    key_index: Option<PathBuf>,
 }
 
 #[derive(Debug, Serialize)]
@@ -131,16 +135,21 @@ fn write_removal_report(path: &Path, report: &RemovalReport) -> Result<()> {
     Ok(())
 }
 
-/// Returns each unique URL for the service along with the max BytesServed observed for it,
-/// mirroring cache_steam_remove's (url, total_bytes) shape so the cache probe can derive a
-/// real chunk count instead of always probing DEFAULT_MAX_CHUNKS candidates per URL.
-async fn get_service_urls_from_db(pool: &PgPool, service: &str) -> Result<HashMap<String, i64>> {
+/// Returns each unique URL for the service along with the max BytesServed observed for it
+/// and the distinct non-empty HttpRange values logged for Fast-mode probing, mirroring
+/// cache_steam_remove's (url, total_bytes) shape so the cache probe can derive a
+/// chunk count instead of always probing DEFAULT_MAX_CHUNKS candidates per URL.
+async fn get_service_urls_from_db(
+    pool: &PgPool,
+    service: &str,
+) -> Result<(HashMap<String, i64>, HashMap<String, Vec<String>>)> {
     eprintln!("Querying database for {} URLs...", service);
 
     let service_lower = service.to_lowercase();
 
     let rows = sqlx::query(
-        "SELECT \"Url\", MAX(\"BytesServed\") as max_bytes
+        "SELECT \"Url\", MAX(\"BytesServed\") as max_bytes,
+            array_agg(DISTINCT \"HttpRange\") FILTER (WHERE \"HttpRange\" IS NOT NULL AND \"HttpRange\" <> '') as logged_ranges
         FROM \"LogEntries\"
         WHERE LOWER(\"Service\") = $1
         AND \"Url\" IS NOT NULL
@@ -151,17 +160,22 @@ async fn get_service_urls_from_db(pool: &PgPool, service: &str) -> Result<HashMa
     .await?;
 
     let mut urls = HashMap::new();
+    let mut logged_ranges = HashMap::new();
     for row in rows {
         let url: String = row.get("Url");
         // MAX() is typed nullable; a NULL aggregate means no usable size for this URL,
         // which the probe phase handles explicitly by falling back to the full probe list.
         let max_bytes: Option<i64> = row.get("max_bytes");
+        let ranges: Option<Vec<String>> = row.get("logged_ranges");
+        if let Some(ranges) = ranges {
+            logged_ranges.insert(url.clone(), ranges);
+        }
         urls.insert(url, max_bytes.unwrap_or(0));
     }
 
     eprintln!("Found {} unique URLs for service '{}'", urls.len(), service);
 
-    Ok(urls)
+    Ok((urls, logged_ranges))
 }
 
 #[tokio::main]
@@ -215,11 +229,15 @@ async fn main() -> Result<()> {
     } else {
         removal_core::keep_set_boundary(&pool, args.newest_log_entry_id).await?
     };
-    let urls = get_service_urls_from_db(&pool, service).await?;
+    let (urls, logged_ranges) = get_service_urls_from_db(&pool, service).await?;
     let service_urls: HashMap<String, (String, i64)> = urls
         .into_iter()
         .map(|(url, bytes)| (url, (service.to_string(), bytes)))
         .collect();
+    let key_index = args
+        .key_index
+        .as_deref()
+        .map(|path| (path, args.datasource.as_str()));
 
     // A count run stops here. It walks the same list a removal would walk, reports how many of
     // those files exist on disk, and returns before the delete loop below is reachable. A
@@ -231,11 +249,6 @@ async fn main() -> Result<()> {
             reporter: &reporter,
             stage_key: "signalr.serviceRemove.counting.progress",
         };
-        let save_sweep = args.sweep_file.as_deref().map(|path| removal_core::SweepSave {
-            path,
-            datasource: &args.datasource,
-            log_boundary: keep_set_boundary,
-        });
         let cache_files_found = removal_core::count_cache_files(
             &cache_dir,
             &service_urls,
@@ -243,13 +256,14 @@ async fn main() -> Result<()> {
             service,
             key_scheme,
             &slice_sizes,
-            removal_core::SliceReach::SweepKeyHeaders {
-                stage_key: SERVICE_SWEEP_STAGE_KEY,
+            removal_core::slice_reach(
+                args.removal_mode,
+                &logged_ranges,
+                SERVICE_SWEEP_STAGE_KEY,
                 one_slice_size,
-                saved_sweep: None,
-            },
+                key_index,
+            ),
             &collection_progress,
-            save_sweep,
         )?;
         removal_core::write_progress(&progress_path, &reporter, "completed", "signalr.serviceRemove.counting.complete", json!({ "files": cache_files_found, "service": service }), 100.0, cache_files_found, cache_files_found)?;
         return Ok(());
@@ -264,41 +278,6 @@ async fn main() -> Result<()> {
     // Step 2: Remove cache files
     let url_count = service_urls.len();
     removal_core::write_progress(&progress_path, &reporter, "removing_cache", "signalr.serviceRemove.cache.removing", json!({ "count": url_count }), 10.0, 0, url_count)?;
-    let saved_sweep = if let Some(sweep_path) = args.sweep_file.as_deref() {
-        let bases = removal_core::object_key_bases(
-            service_urls.iter().map(|(url, (service, _))| (service, url)),
-        );
-        match removal_core::load_saved_sweep(
-            sweep_path,
-            &args.datasource,
-            &cache_dir,
-            key_scheme,
-            &slice_sizes,
-            &bases,
-        ) {
-            Some(saved) => {
-                let late_bases = removal_core::object_bases_logged_since(
-                    &pool,
-                    &args.datasource,
-                    saved.log_boundary,
-                )
-                .await?;
-                if bases.iter().any(|base| late_bases.contains(base)) {
-                    eprintln!(
-                        "Ignoring saved sweep {}: newer log rows exist for this removal's objects after id {}",
-                        sweep_path.display(),
-                        saved.log_boundary
-                    );
-                    None
-                } else {
-                    Some(saved)
-                }
-            }
-            None => None,
-        }
-    } else {
-        None
-    };
     cache_repair::prepare_receipt(&cache_dir, args.operation_id.as_deref())?;
     let late_holders = removal_core::late_holder_reader(&pool, &args.datasource, keep_set_boundary);
     eprintln!("Removing cache files for service '{}'...", service);
@@ -313,11 +292,13 @@ async fn main() -> Result<()> {
         removal_core::ProgressCadence::OnPercentAdvanceOrEveryEighth,
         key_scheme,
         &slice_sizes,
-        removal_core::SliceReach::SweepKeyHeaders {
-            stage_key: SERVICE_SWEEP_STAGE_KEY,
+        removal_core::slice_reach(
+            args.removal_mode,
+            &logged_ranges,
+            SERVICE_SWEEP_STAGE_KEY,
             one_slice_size,
-            saved_sweep: saved_sweep.as_ref(),
-        },
+            key_index,
+        ),
         Some(&late_holders),
     )?;
     let (
@@ -474,7 +455,7 @@ mod tests {
             removal_core::SliceReach::SweepKeyHeaders {
                 stage_key: SERVICE_SWEEP_STAGE_KEY,
                 one_slice_size,
-                saved_sweep: None,
+                key_index: None,
             },
             None,
         )
@@ -621,7 +602,7 @@ mod tests {
             removal_core::SliceReach::SweepKeyHeaders {
                 stage_key: SERVICE_SWEEP_STAGE_KEY,
                 one_slice_size: true,
-                saved_sweep: None,
+                key_index: None,
             },
             None,
             &|_, _| {},
@@ -685,7 +666,7 @@ mod tests {
             removal_core::SliceReach::SweepKeyHeaders {
                 stage_key: SERVICE_SWEEP_STAGE_KEY,
                 one_slice_size: true,
-                saved_sweep: None,
+                key_index: None,
             },
             None,
             &|_, _| {},
@@ -756,7 +737,7 @@ mod tests {
             removal_core::SliceReach::SweepKeyHeaders {
                 stage_key: SERVICE_SWEEP_STAGE_KEY,
                 one_slice_size: false,
-                saved_sweep: None,
+                key_index: None,
             },
             None,
             &|_, _| {},
@@ -926,7 +907,7 @@ mod tests {
             removal_core::SliceReach::SweepKeyHeaders {
                 stage_key: SERVICE_SWEEP_STAGE_KEY,
                 one_slice_size: true,
-                saved_sweep: None,
+                key_index: None,
             },
             None,
             &|_, _| {},
@@ -987,7 +968,7 @@ mod tests {
             removal_core::SliceReach::SweepKeyHeaders {
                 stage_key: SERVICE_SWEEP_STAGE_KEY,
                 one_slice_size: true,
-                saved_sweep: None,
+                key_index: None,
             },
             Some(&progress),
             &|stage_key, sweep| {
@@ -1065,5 +1046,196 @@ mod tests {
         let kept_urls = HashSet::from(["/depot/1/chunk/late".to_string()]);
         let report = RemovalReport::completed("steam", 1, 4096, urls, &kept_urls);
         assert_eq!(report.purge_urls, vec!["/depot/1/chunk/old".to_string()]);
+    }
+
+    #[test]
+    fn removal_mode_and_key_index_arguments_parse_with_thorough_default() {
+        let base = [
+            "cache_service_remove",
+            "/logs",
+            "/cache",
+            "steam",
+            "report.json",
+            "progress.json",
+            "--datasource",
+            "default",
+        ];
+        let defaults = Args::try_parse_from(base).unwrap();
+        assert_eq!(defaults.removal_mode, removal_core::RemovalMode::Thorough);
+        assert!(defaults.key_index.is_none());
+
+        let mut fast_args = base.to_vec();
+        fast_args.extend([
+            "--removal-mode",
+            "fast",
+            "--key-index",
+            "/tmp/default.key-index",
+        ]);
+        let fast = Args::try_parse_from(fast_args).unwrap();
+        assert_eq!(fast.removal_mode, removal_core::RemovalMode::Fast);
+        assert_eq!(
+            fast.key_index.as_deref(),
+            Some(Path::new("/tmp/default.key-index"))
+        );
+
+        let mut thorough_args = base.to_vec();
+        thorough_args.extend(["--removal-mode", "thorough"]);
+        let thorough = Args::try_parse_from(thorough_args).unwrap();
+        assert_eq!(thorough.removal_mode, removal_core::RemovalMode::Thorough);
+
+        let mut invalid_args = base.to_vec();
+        invalid_args.extend(["--removal-mode", "invalid"]);
+        let error = Args::try_parse_from(invalid_args).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+    }
+
+    #[test]
+    fn fast_and_thorough_service_removals_reach_the_remover_through_slice_reach() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let service = "riot";
+        let url = "/bundle/mode-test";
+        let base = cache_utils::object_key_base(service, url).unwrap();
+        let slice_size = cache_utils::DEFAULT_SLICE_SIZE;
+
+        let slice_bounds = |index: u64| {
+            let start = index * slice_size;
+            (start, start + slice_size - 1)
+        };
+        let write_slice = |index: u64| {
+            let (start, end) = slice_bounds(index);
+            let key = format!("{base}bytes={start}-{end}");
+            let path = cache_utils::cache_path_for_digest(
+                &root,
+                cache_utils::calculate_md5_digest(&key),
+            );
+            write_cache_file(&path, Some(&key));
+            path
+        };
+
+        // Both slices sit far past the forward walk's miss tolerance with slice 0 evicted.
+        let logged_path = write_slice(400);
+        let unlogged_path = write_slice(450);
+        let (logged_start, logged_end) = slice_bounds(400);
+        let logged_ranges = HashMap::from([(
+            url.to_string(),
+            vec![format!("bytes={logged_start}-{logged_end}")],
+        )]);
+        let urls = service_urls_map(service, &[url]);
+        let progress_path = temp.path().join("progress.json");
+
+        // Fast mode probes only the logged range through slice_reach without sweeping the cache.
+        let fast_reach = removal_core::slice_reach(
+            removal_core::RemovalMode::Fast,
+            &logged_ranges,
+            SERVICE_SWEEP_STAGE_KEY,
+            true,
+            None,
+        );
+        let fast_count = removal_core::collect_cache_digests(
+            &root,
+            &urls,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[slice_size],
+            fast_reach,
+            None,
+            &|_, _| {},
+        )
+        .unwrap()
+        .files
+        .len();
+        assert_eq!(fast_count, 1);
+
+        let fast_outcome = removal_core::remove_cache_files(
+            &root,
+            &urls,
+            &progress_path,
+            &ProgressReporter::new(false),
+            &removal_core::RemovalStageKeys {
+                cache_file_progress: "signalr.serviceRemove.cache.file.progress",
+            },
+            removal_core::ProgressCadence::OnPercentAdvanceOrEveryEighth,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[slice_size],
+            fast_reach,
+            None,
+        )
+        .unwrap();
+        assert_eq!(fast_outcome.deleted_files, 1);
+        assert!(!logged_path.exists());
+        assert!(unlogged_path.exists());
+
+        // Thorough mode sweeps KEY headers through slice_reach and removes the unlogged slice.
+        let empty_ranges = HashMap::new();
+        let thorough_reach = removal_core::slice_reach(
+            removal_core::RemovalMode::Thorough,
+            &empty_ranges,
+            SERVICE_SWEEP_STAGE_KEY,
+            true,
+            None,
+        );
+        let thorough_count = removal_core::collect_cache_digests(
+            &root,
+            &urls,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[slice_size],
+            thorough_reach,
+            None,
+            &|_, _| {},
+        )
+        .unwrap()
+        .files
+        .len();
+        assert_eq!(thorough_count, 1);
+
+        let thorough_outcome = removal_core::remove_cache_files(
+            &root,
+            &urls,
+            &progress_path,
+            &ProgressReporter::new(false),
+            &removal_core::RemovalStageKeys {
+                cache_file_progress: "signalr.serviceRemove.cache.file.progress",
+            },
+            removal_core::ProgressCadence::OnPercentAdvanceOrEveryEighth,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[slice_size],
+            thorough_reach,
+            None,
+        )
+        .unwrap();
+        assert_eq!(thorough_outcome.deleted_files, 1);
+        assert!(!unlogged_path.exists());
+    }
+
+    #[test]
+    fn counting_a_service_with_no_urls_reports_zero_in_both_removal_modes() {
+        let temp = tempfile::tempdir().unwrap();
+        let empty_urls = HashMap::new();
+        let empty_ranges = HashMap::new();
+        for mode in [
+            removal_core::RemovalMode::Thorough,
+            removal_core::RemovalMode::Fast,
+        ] {
+            let reach = removal_core::slice_reach(
+                mode,
+                &empty_ranges,
+                SERVICE_SWEEP_STAGE_KEY,
+                true,
+                None,
+            );
+            let counted = removal_core::collect_cache_digests(
+                temp.path(),
+                &empty_urls,
+                cache_utils::CacheKeyScheme::Monolithic,
+                &[cache_utils::DEFAULT_SLICE_SIZE],
+                reach,
+                None,
+                &|_, _| {},
+            )
+            .unwrap()
+            .files
+            .len();
+            assert_eq!(counted, 0, "mode {mode:?} should count zero files");
+        }
     }
 }

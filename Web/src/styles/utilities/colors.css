@@ -58,6 +58,10 @@
     color: var(--theme-info-text);
   }
 
+  .text-themed-waiting {
+    color: var(--theme-waiting-text);
+  }
+
   /* Background Utility Classes */
   .bg-themed-primary {
     background-color: var(--theme-bg-primary);
@@ -128,6 +132,10 @@
 
   .bg-themed-error {
     background-color: var(--theme-error-bg);
+  }
+
+  .bg-themed-waiting {
+    background-color: var(--theme-waiting-muted);
   }
 
   /* Shorthand semantic background classes */
@@ -224,6 +232,14 @@
 
   .icon-error {
     color: var(--theme-error);
+  }
+
+  .icon-neutral {
+    color: var(--theme-text-muted);
+  }
+
+  .icon-waiting {
+    color: var(--theme-waiting);
   }
 
   /* --theme-text-accent, not --theme-primary: the accent has to stay dark enough to carry a white

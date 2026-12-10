@@ -466,20 +466,28 @@ public class NginxLogRotationService
             .ToList();
         if (uncoveredPaths.Count > 0)
         {
-            // The proof opens the logs on the mount. When the wait gives up, the open keeps running, and the
-            // proof it takes after that is released here, since no step will hold it.
-            var acquiring = Task.Run(() => (
-                Acquired: NginxWriterProbe.TryAcquire(uncoveredPaths, out var held, out var heldError),
-                Proofs: held,
-                Error: heldError));
+            // The proof opens the logs on the mount, so the open starts inside the wait: a request refused or
+            // canceled before the wait starts no open, and one that gives up later leaves its open recorded as
+            // still running. The proof such an open takes after the wait gave up is released here, since no
+            // step will hold it.
+            var acquired = new TaskCompletionSource<(bool Acquired, IReadOnlyList<NginxHeldProof> Proofs, string? Error)>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
             (bool Acquired, IReadOnlyList<NginxHeldProof> Proofs, string? Error) acquisition;
             try
             {
-                acquisition = await LogMount.AwaitAsync(() => acquiring, logDirectory, cancellationToken);
+                acquisition = await LogMount.AwaitAsync(
+                    () =>
+                    {
+                        var acquiredNow = NginxWriterProbe.TryAcquire(uncoveredPaths, out var held, out var heldError);
+                        acquired.SetResult((acquiredNow, held, heldError));
+                        return acquired.Task;
+                    },
+                    logDirectory,
+                    cancellationToken);
             }
             catch (Exception gaveUp) when (gaveUp is ServiceUnavailableException or OperationCanceledException)
             {
-                _ = acquiring.ContinueWith(
+                _ = acquired.Task.ContinueWith(
                     late =>
                     {
                         foreach (var proof in late.Result.Proofs)

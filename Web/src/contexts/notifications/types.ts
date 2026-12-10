@@ -3,7 +3,11 @@
  * These types are used throughout the notification context, handlers, and UI components.
  */
 
-import type { OperationStatus, NotificationVariant } from '../../types/operations';
+import type {
+  OperationStatus,
+  NotificationVariant,
+  TerminalOperationStatus
+} from '../../types/operations';
 import type { CorruptionDetectionMethod, CorruptionScanCoverage } from '../../types';
 import type { RunDetail } from './runStore';
 import type {
@@ -11,6 +15,7 @@ import type {
   StructuralEffectiveScanMode,
   StructuralScanMode
 } from '../../types/corruptionScan';
+import type { RemoveJumpKind } from '../../utils/removeJump';
 
 /**
  * All possible notification types in the system.
@@ -67,7 +72,7 @@ export type NotificationStatus = OperationStatus | 'repairing';
  */
 export interface NotificationTerminal {
   operationId: string;
-  status: 'completed' | 'failed' | 'canceled' | 'skipped' | 'gone';
+  status: TerminalOperationStatus | 'gone';
   error?: string;
   /** The run completed with a warning (it left something undone). */
   warned?: boolean;
@@ -102,6 +107,14 @@ export interface UnifiedNotification {
   detailMessage?: string;
   /** Timestamp when the operation started */
   startedAt: Date;
+  /** Typed scope kind from a finished count run row, used by its Remove button. */
+  targetKind?: RemoveJumpKind;
+  /** Typed scope key paired with targetKind. */
+  targetKey?: string;
+  /** UTC ISO timestamp until which a finished count's stored result stays usable. */
+  resultExpiresAt?: string;
+  /** Number of queued items still waiting behind the active item of a bulk removal. */
+  queuedLeft?: number;
 
   /** Type-specific details for the notification */
   details?: {
@@ -312,8 +325,9 @@ export interface NotificationsContextType {
    */
   hideNotification: (id: string) => void;
   /**
-   * Returns true if any removal operation is currently running.
-   * Used to disable all removal buttons since they share a backend lock.
+   * True while any removal in REMOVAL_TYPES is running or canceling.
+   * Used by the cache delete-mode switch, the cache-clear queue tooltip, corruption scan and
+   * history controls, and log-file refresh and deletion (not individual removal start buttons).
    */
   isAnyRemovalRunning: boolean;
   /**

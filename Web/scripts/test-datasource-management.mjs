@@ -10,7 +10,7 @@ import {
   liftHookCallback,
   parseSource
 } from './transpile-module.mjs';
-import { failedAttempt, shownText } from './failure-attempt.mjs';
+import { ApiError, failedAttempt, shownText } from './failure-attempt.mjs';
 
 const CONFIG_CONTEXT = 'src/contexts/ConfigContext.tsx';
 const DATASOURCES = 'src/components/features/management/datasources/DatasourcesInfo.tsx';
@@ -232,6 +232,7 @@ test('a failed log file delete still reloads the counts', async () => {
     deletingLogFileRef: { current: new Set() },
     setLogFileDeleteError: (update) => state.errors.push(shownText(update)),
     failedAttempt,
+    ApiError,
     ApiService: { deleteLogFile: () => Promise.reject(new Error('unlink failed')) },
     loadData: async () => {
       state.loads += 1;
@@ -532,7 +533,8 @@ test('an open page reloads the slice size when another save announces it', async
       },
       loadSliceSize: () => {
         loads += 1;
-      }
+      },
+      sliceSizePushesRef: { current: 0 }
     }
   )();
 
@@ -593,7 +595,7 @@ test('the slice size has its own card above Disk Cache Management', async () => 
   );
   assert.match(
     badge.initializer.getText(settings),
-    /sliceSizeLoadError !== null && !sectionExpanded && <SectionErrorChip \/>/
+    /\(sliceSizeLoadError !== null \|\| removalModeLoadError !== null\)\s*&&\s*!sectionExpanded && <SectionErrorChip \/>/
   );
 
   for (const locale of ['en', 'zh']) {

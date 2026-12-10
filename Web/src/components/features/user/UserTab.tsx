@@ -27,6 +27,7 @@ import { CustomScrollbar } from '@components/ui/CustomScrollbar';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
 import { EmptyState } from '@components/ui/ManagerCard';
 import StatusDot from '@components/common/StatusDot';
+import { VARIANT_BY_STATUS } from '@utils/statusVariant';
 import ListRowSkeleton from '@components/common/ListRowSkeleton';
 import PaneSkeleton from '@components/common/PaneSkeleton';
 import GuestConfiguration from './GuestConfiguration';
@@ -200,37 +201,62 @@ const UserTab: React.FC = () => {
   }, []);
 
   // The Guest access pane's Save calls these, one per changed setting, and shows a rejection as the
-  // failure of that setting. null puts the length back to the config file's value.
+  // failure of that setting. null puts the length back to the config file's value. A read sent
+  // while a save was out may carry another admin's newer save on either side of the reply, so the
+  // pane then reads again.
   const handleUpdateDuration = async (hours: number | null): Promise<void> => {
     const pushesBefore = guestDefaultPushesRef.current.duration;
+    const requestBefore = guestDefaultsRequestRef.current;
     const response = await ApiService.setGuestSessionDuration(hours);
-    if (guestDefaultPushesRef.current.duration === pushesBefore) setGuestDuration(response);
+    if (guestDefaultPushesRef.current.duration === pushesBefore) {
+      guestDefaultPushesRef.current.duration += 1;
+      setGuestDuration(response);
+      if (guestDefaultsRequestRef.current !== requestBefore) void loadGuestDefaults();
+    }
   };
 
   const handleToggleGuestLock = async (locked: boolean): Promise<void> => {
     const pushesBefore = guestDefaultPushesRef.current.guestLock;
+    const requestBefore = guestDefaultsRequestRef.current;
     await ApiService.setGuestConfigLock(locked);
-    if (guestDefaultPushesRef.current.guestLock === pushesBefore) setGuestModeLocked(locked);
+    if (guestDefaultPushesRef.current.guestLock === pushesBefore) {
+      guestDefaultPushesRef.current.guestLock += 1;
+      setGuestModeLocked(locked);
+      if (guestDefaultsRequestRef.current !== requestBefore) void loadGuestDefaults();
+    }
   };
 
   const handleUpdateGuestTheme = async (newThemeId: string): Promise<void> => {
     const pushesBefore = guestDefaultPushesRef.current.theme;
+    const requestBefore = guestDefaultsRequestRef.current;
     await ApiService.setGuestThemePreference(newThemeId);
-    if (guestDefaultPushesRef.current.theme === pushesBefore) setDefaultGuestTheme(newThemeId);
+    if (guestDefaultPushesRef.current.theme === pushesBefore) {
+      guestDefaultPushesRef.current.theme += 1;
+      setDefaultGuestTheme(newThemeId);
+      if (guestDefaultsRequestRef.current !== requestBefore) void loadGuestDefaults();
+    }
   };
 
   const handleUpdateGuestRefreshRate = async (newRate: string): Promise<void> => {
     const pushesBefore = guestDefaultPushesRef.current.refreshRate;
+    const requestBefore = guestDefaultsRequestRef.current;
     await ApiService.setDefaultGuestRefreshRate(newRate);
-    if (guestDefaultPushesRef.current.refreshRate === pushesBefore)
+    if (guestDefaultPushesRef.current.refreshRate === pushesBefore) {
+      guestDefaultPushesRef.current.refreshRate += 1;
       setDefaultGuestRefreshRate(newRate);
+      if (guestDefaultsRequestRef.current !== requestBefore) void loadGuestDefaults();
+    }
   };
 
   const handleUpdateGuestRefreshRateLock = async (locked: boolean): Promise<void> => {
     const pushesBefore = guestDefaultPushesRef.current.refreshRateLock;
+    const requestBefore = guestDefaultsRequestRef.current;
     await ApiService.setGuestRefreshRateLock(locked);
-    if (guestDefaultPushesRef.current.refreshRateLock === pushesBefore)
+    if (guestDefaultPushesRef.current.refreshRateLock === pushesBefore) {
+      guestDefaultPushesRef.current.refreshRateLock += 1;
       setGuestRefreshRateLocked(locked);
+      if (guestDefaultsRequestRef.current !== requestBefore) void loadGuestDefaults();
+    }
   };
 
   // SignalR handlers for live config updates
@@ -469,18 +495,18 @@ const UserTab: React.FC = () => {
     const when = formatLastSeen(session.revokedAt ?? session.expiresAt, t);
     const ending = session.signedOut
       ? {
-          tone: 'idle' as const,
+          tone: VARIANT_BY_STATUS.stopped,
           label: t('activeSessions.status.inactive'),
           text: t('user.panes.list.endedSignedOut', { when })
         }
       : session.isRevoked
         ? {
-            tone: 'error' as const,
+            tone: VARIANT_BY_STATUS.revoked,
             label: t('activeSessions.status.revoked'),
             text: t('user.panes.list.endedRevoked', { when })
           }
         : {
-            tone: 'warning' as const,
+            tone: VARIANT_BY_STATUS.expired,
             label: t('activeSessions.prefill.status.expired'),
             text: t('user.panes.list.endedExpired', { when })
           };
@@ -504,7 +530,7 @@ const UserTab: React.FC = () => {
         key={account.id}
         lead={
           status === null ? (
-            <StatusDot tone="idle" label={t('activeSessions.status.inactive')} />
+            <StatusDot tone="neutral" label={t('activeSessions.status.inactive')} />
           ) : (
             <StatusDot state={status} label={t(`activeSessions.status.${status}`)} />
           )

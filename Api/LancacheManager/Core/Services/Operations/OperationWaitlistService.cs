@@ -128,7 +128,7 @@ public sealed class OperationWaitlistService : IOperationWaitlist
                     // asking for other work (other tables, other limits, another crawl mode, other scan settings)
                     // waits on its own card and runs after. A schedule's requests carry no target, so they match
                     // by type, which names the schedule, and by key. The English name is for logs.
-                    && _tracker.GetOperation(w.WaitingId) is { Status: OperationStatus.Waiting } waiting
+                    && _tracker.GetOperation(w.WaitingId) is { Status: OperationStatus.Queued } waiting
                     && string.Equals(waiting.Target, target, StringComparison.Ordinal)
                     && waiting.RequestKey == requestKey);
                 // A request whose join was refused (that waiter is being canceled, or its own card
@@ -143,7 +143,7 @@ public sealed class OperationWaitlistService : IOperationWaitlist
                     return new OperationStartResponse
                     {
                         OperationId = duplicateWaiter.WaitingId,
-                        Status = OperationStartStatus.Waiting
+                        Status = OperationStartStatus.Queued
                     };
                 }
             }
@@ -151,7 +151,12 @@ public sealed class OperationWaitlistService : IOperationWaitlist
             // Re-check under the gate: the blocker may have finished before this enqueue
             // committed - in that case start immediately instead of parking forever.
             var conflict = await _conflictChecker.CheckAsync(type, scope, ct);
-            conflict ??= FindBlockedWaiterConflict(type, scope, beforeSequence: long.MaxValue);
+            var conflictFromWaiter = false;
+            if (conflict == null)
+            {
+                conflict = FindEarlierWaiterConflict(type, scope);
+                conflictFromWaiter = conflict != null;
+            }
 
             var parkScope = scope;
             var retryAfterParking = false;
@@ -236,12 +241,18 @@ public sealed class OperationWaitlistService : IOperationWaitlist
                     // acquire that gate after the previous worker finishes unwinding.
                     retryAfterParking = true;
                     conflict = await _conflictChecker.CheckAsync(type, scope, ct);
+                    if (conflict == null)
+                    {
+                        conflict = FindEarlierWaiterConflict(type, scope);
+                        conflictFromWaiter = conflict != null;
+                    }
                 }
             }
             // Identical op already ACTIVE -> idempotent accept (never rejected, never doubled).
             // Refused: the running duplicate turned Canceling after GetDuplicateId read it. The request parks
             // below and runs once that run ends.
-            if (GetDuplicateId(conflict, requestKey) is { } activeId
+            if (!conflictFromWaiter
+                && GetDuplicateId(conflict, requestKey) is { } activeId
                 && (notice is not { OperationId: not null, Canceled: false } || notice.CloseInto(_tracker, activeId)))
             {
                 return new OperationStartResponse
@@ -267,7 +278,7 @@ public sealed class OperationWaitlistService : IOperationWaitlist
                     RemoveWaiter(waitingId);
                     WaitingRemoveAllEnded?.Invoke(waitingId);
                 },
-                initialStatus: OperationStatus.Waiting,
+                initialStatus: OperationStatus.Queued,
                 metadata: new Dictionary<string, object?> { ["waiting"] = true },
                 blockedByName: blocker?.Name,
                 notice: notice,
@@ -344,7 +355,7 @@ public sealed class OperationWaitlistService : IOperationWaitlist
             return new OperationStartResponse
             {
                 OperationId = waitingId,
-                Status = OperationStartStatus.Waiting
+                Status = OperationStartStatus.Queued
             };
         }
         finally
@@ -429,61 +440,6 @@ public sealed class OperationWaitlistService : IOperationWaitlist
             blocker?.Metadata is CacheClearingRepair { FullRepair: true });
     }
 
-    private OperationConflictResponse? FindBlockedWaiterConflict(
-        OperationType candidateType,
-        ConflictScope candidateScope,
-        long beforeSequence)
-    {
-        if (candidateType != OperationType.CacheFileCount)
-        {
-            return null;
-        }
-
-        List<Waiter> snapshot;
-        lock (_sync)
-        {
-            snapshot = _waiters.ToList();
-        }
-
-        foreach (var waiter in snapshot)
-        {
-            if (waiter.Sequence >= beforeSequence)
-            {
-                continue;
-            }
-
-            if (_tracker.GetOperation(waiter.WaitingId) is not { Status: OperationStatus.Waiting } waitingOp)
-            {
-                continue;
-            }
-
-            if (waiter.LastBlockerId is not { } blockerId
-                || _tracker.GetOperation(blockerId)?.Type != OperationType.CacheFileCount)
-            {
-                continue;
-            }
-
-            // A corruption removal with no target covers a set of services and parks on whichever
-            // one was busy, so a per-entity count on any other service must also wait until the
-            // blocking count ends.
-            var isMultiServiceCorruptionRemoval =
-                waiter.Type == OperationType.CorruptionRemoval && waitingOp.Target == null;
-
-            if ((isMultiServiceCorruptionRemoval && candidateScope.Kind != "bulk")
-                || OperationConflictChecker.WouldBlock(waiter.Type, waiter.Scope, candidateType, candidateScope))
-            {
-                return OperationConflictChecker.BuildResponse(
-                    waitingOp,
-                    isMultiServiceCorruptionRemoval ? ConflictScope.Bulk() : waiter.Scope,
-                    stageKey: "errors.conflict.overlappingEntity",
-                    englishError: null,
-                    context: null);
-            }
-        }
-
-        return null;
-    }
-
     private bool RemoveWaiter(Guid waitingId)
     {
         lock (_sync)
@@ -531,7 +487,7 @@ public sealed class OperationWaitlistService : IOperationWaitlist
         // detection answers only a request for the same scan type: the other type waits and runs its own
         // scan after. Any other request is answered only by a run whose key is equal; a run started without
         // the queue carries the plain key, so a request with a key of its own waits and runs after it.
-        return operation != null && !operation.Status.IsTerminal() && operation.Status != OperationStatus.Waiting
+        return operation != null && !operation.Status.IsTerminal() && operation.Status != OperationStatus.Queued
             && operation.Status != OperationStatus.Canceling
             && operation.Type != OperationType.GameImageFetch
             && Describes(operation, requestKey)
@@ -588,6 +544,37 @@ public sealed class OperationWaitlistService : IOperationWaitlist
     // Set only where the refusal is a DownloadInProgressException, never for a start gate that stayed busy.
     private static void MarkSkippedForDownload(OperationInfo operation) => operation.SkippedForDownload = true;
 
+    private OperationConflictResponse? FindEarlierWaiterConflict(
+        OperationType candidateType,
+        ConflictScope candidateScope,
+        long? beforeSequence = null)
+    {
+        List<Waiter> earlier;
+        lock (_sync)
+        {
+            earlier = beforeSequence.HasValue
+                ? _waiters.Where(w => w.Sequence < beforeSequence.Value).ToList()
+                : _waiters.ToList();
+        }
+
+        foreach (var waiter in earlier)
+        {
+            if (_tracker.GetOperation(waiter.WaitingId) is not { Status: OperationStatus.Queued })
+            {
+                continue;
+            }
+
+            var waiterConflict = OperationConflictChecker.CheckWaiterConflict(
+                waiter.Type, waiter.Scope, waiter.WaitingId, candidateType, candidateScope);
+            if (waiterConflict is not null)
+            {
+                return waiterConflict;
+            }
+        }
+
+        return null;
+    }
+
     private async Task PromoteEligibleAsync()
     {
         // A pass raised from a repair's flow carries the repair's silence limit, and a promoted job
@@ -621,7 +608,10 @@ public sealed class OperationWaitlistService : IOperationWaitlist
                     var waiterKey = _tracker.GetOperation(waiter.WaitingId)?.RequestKey ?? OperationRequestKey.Plain;
                     var conflict = await _conflictChecker.CheckAsync(waiter.Type, waiter.Scope, CancellationToken.None);
                     var duplicateId = GetDuplicateId(conflict, waiterKey);
-                    conflict ??= FindBlockedWaiterConflict(waiter.Type, waiter.Scope, beforeSequence: waiter.Sequence);
+                    if (conflict == null)
+                    {
+                        conflict = FindEarlierWaiterConflict(waiter.Type, waiter.Scope, beforeSequence: waiter.Sequence);
+                    }
                     if (conflict != null && !duplicateId.HasValue)
                     {
                         // Still blocked; independent-scope waiters behind it may still promote.
@@ -730,7 +720,7 @@ public sealed class OperationWaitlistService : IOperationWaitlist
                         var reparked = false;
                         lock (_sync)
                         {
-                            if (_tracker.GetOperation(waiter.WaitingId)?.Status == OperationStatus.Waiting)
+                            if (_tracker.GetOperation(waiter.WaitingId)?.Status == OperationStatus.Queued)
                             {
                                 waiter.Scope = stillBlocked.Scope;
                                 _waiters.Add(waiter);
@@ -806,7 +796,7 @@ public sealed class OperationWaitlistService : IOperationWaitlist
                         var retryLimitReached = false;
                         lock (_sync)
                         {
-                            if (_tracker.GetOperation(waiter.WaitingId)?.Status == OperationStatus.Waiting)
+                            if (_tracker.GetOperation(waiter.WaitingId)?.Status == OperationStatus.Queued)
                             {
                                 waiter.PromotionRefusals++;
                                 if (waiter.PromotionRefusals <= MaxPromotionRefusals)

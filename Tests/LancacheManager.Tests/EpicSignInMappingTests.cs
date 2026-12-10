@@ -134,7 +134,8 @@ public sealed class EpicSignInMappingTests
         await rig.MappingEndsAsync();
 
         Assert.True(DateTime.UtcNow - submitted < TimeSpan.FromSeconds(10));
-        Assert.Equal("canceled", Assert.Single(rig.Tracker.GetRuns().Runs).Status);
+        // The window's end is the app's limit, so the run ends red, not gray as a person's cancel does.
+        Assert.Equal("failed", Assert.Single(rig.Tracker.GetRuns().Runs).Status);
         Assert.True(rig.Service.IsAuthenticated);
         // The game read before the stall is kept under its real title; the one in flight is left out.
         await using var db = await rig.Databases.CreateDbContextAsync();
@@ -546,7 +547,7 @@ public sealed class EpicSignInMappingTests
         Assert.Equal(0, rig.ProcessingFlag);
         Assert.Equal(1, rig.SessionLock.CurrentCount);
         Assert.False(rig.IsProcessingLogin);
-        typeof(EpicMappingService).GetField("_isAuthenticated", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(rig.Service, true);
+        StateTestMethods.SignIn(rig.Service);
         typeof(EpicMappingService).GetField("_currentTokens", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(rig.Service, new EpicOAuthTokens
         {
             AccessToken = "access",
@@ -601,7 +602,7 @@ public sealed class EpicSignInMappingTests
             }
             return Task.CompletedTask;
         };
-        typeof(EpicMappingService).GetField("_isAuthenticated", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(rig.Service, true);
+        StateTestMethods.SignIn(rig.Service);
         typeof(EpicMappingService).GetField("_currentTokens", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(rig.Service, new EpicOAuthTokens
         {
             AccessToken = "access",
@@ -692,7 +693,7 @@ public sealed class EpicSignInMappingTests
         Assert.Equal("completed", Assert.Single(rig.Tracker.GetRuns().Runs).Status);
     }
 
-    private sealed class Rig : IDisposable
+    internal sealed class Rig : IDisposable
     {
         private readonly HttpClient _http;
         private readonly ServiceProvider _services;

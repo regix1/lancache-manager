@@ -30,6 +30,7 @@ public sealed class AccessService
     private readonly IConfiguration _configuration;
     private readonly IDbContextFactory<AppDbContext> _dbContextFactory;
     private readonly SignInEnvironment _environment;
+    private readonly ILogger _logger;
 
     public AccessService(
         StateService stateService,
@@ -41,6 +42,7 @@ public sealed class AccessService
         _configuration = configuration;
         _dbContextFactory = dbContextFactory;
         var log = (ILogger?)logger ?? NullLogger.Instance;
+        _logger = log;
         _environment = new SignInEnvironment(configuration, log);
         if (_environment.Logins.Count == 0 && _environment.Mode is null)
         {
@@ -414,13 +416,13 @@ public sealed class AccessService
     /// unauthenticated access, by a start that finds sign-in off and by the delete-every-account action.
     /// An account an environment login allows goes too: with sign-in off nobody can sign in to it, and
     /// once sign-in is back on that login's next sign-in creates it again. Returns how many accounts
-    /// were deleted.
+    /// were deleted and whether some sessions could not be ended.
     /// </summary>
     /// <remarks>
     /// The audit rows are written in the same save as the delete, so the record cannot be lost after
     /// the rows are gone. A null performer is a start-up deletion that no person asked for.
     /// </remarks>
-    public async Task<int> DeleteEveryAccountAsync(
+    public async Task<AccountWipeResult> DeleteEveryAccountAsync(
         Guid? performedByAccountId, Guid? performedBySessionId, IServiceProvider services)
     {
         await using var context = await _dbContextFactory.CreateDbContextAsync();
@@ -468,12 +470,24 @@ public sealed class AccessService
         // After the delete is saved, so a failed save leaves every account its sign-in links.
         ForgetAccounts(accounts.Select(account => account.Id));
 
-        await services.GetRequiredService<SessionService>().ClearAllSessionsAsync(services);
+        // The delete is saved, so a clear that fails must not report it as failed or skip the push below;
+        // the caller is told the sessions were kept.
+        // A removed account's sessions are refused anyway, because their account is gone.
+        var sessionsKept = false;
+        try
+        {
+            await services.GetRequiredService<SessionService>().ClearAllSessionsAsync(services);
+        }
+        catch (Exception ex)
+        {
+            sessionsKept = true;
+            _logger.LogError(ex, "Sessions were not all ended after every account was deleted");
+        }
 
         // One broadcast for the whole table rather than one per removed row: the list is reloaded
         // whole, and the rows all went in a single write.
         await services.GetRequiredService<ISignalRNotificationService>().NotifyAllAsync(SignalREvents.AccountsChanged);
-        return accounts.Count;
+        return new AccountWipeResult(accounts.Count, sessionsKept);
     }
 
     public AccessSetupResponse Apply(AccessSetupRequest request, Guid? ownerAccountId)

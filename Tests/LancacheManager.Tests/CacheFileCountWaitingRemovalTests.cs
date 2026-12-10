@@ -9,8 +9,8 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// Verifies how a Remove dialog's count and a removal waiting in the queue take turns: a "Remove
 /// all" corruption removal starts when the count it parked behind ends, whichever of its services
-/// a later count reads, and a count starts at once beside a waiting removal that waits on another
-/// job and not on a count.
+/// a later count reads; a count opened before a conflicting removal parks starts at once, while a
+/// count opened after an earlier conflicting removal is already parked waits behind that removal.
 /// </summary>
 public sealed class CacheFileCountWaitingRemovalTests
 {
@@ -90,26 +90,34 @@ public sealed class CacheFileCountWaitingRemovalTests
         {
             foreach (var countFirst in new[] { true, false })
             {
-                if (!await CountStartsAtOnceAsync(waitCase, countFirst))
+                var startedAtOnce = await CountStartsAtOnceAsync(waitCase, countFirst);
+                if (countFirst && !startedAtOnce)
                 {
                     broken.Add(
-                        $"{waitCase.Count} count opened {(countFirst ? "before" : "after")} a {waitCase.Removal.Type} "
-                        + $"parked behind a running {waitCase.JobType}");
+                        $"{waitCase.Count} count opened before a {waitCase.Removal.Type} "
+                        + $"parked behind a running {waitCase.JobType} did not start at once");
+                }
+                else if (!countFirst && startedAtOnce)
+                {
+                    broken.Add(
+                        $"{waitCase.Count} count opened after a {waitCase.Removal.Type} "
+                        + $"parked behind a running {waitCase.JobType} cut ahead of the queued removal");
                 }
             }
 
-            // A count that waited for its own reason re-checks the queue when that reason ends.
-            if (waitCase.Count == CountOn.Game && !await ParkedCountStartsWhenItsBlockerEndsAsync(waitCase))
+            // A count queued after an earlier parked conflicting removal stays behind that removal
+            // when its own blocker ends, rather than cutting ahead of the removal queued first.
+            if (waitCase.Count == CountOn.Game && await ParkedCountStartsWhenItsBlockerEndsAsync(waitCase))
             {
                 broken.Add(
-                    $"{waitCase.Count} count that waited on a removal of its own game stayed waiting after that removal ended, "
-                    + $"behind a {waitCase.Removal.Type} parked behind a running {waitCase.JobType}");
+                    $"{waitCase.Count} count that waited behind a removal of its own game cut ahead of an earlier "
+                    + $"{waitCase.Removal.Type} parked behind a running {waitCase.JobType}");
             }
         }
 
         Assert.True(
             broken.Count == 0,
-            "A Remove dialog's count waited behind a queued removal that was itself waiting on another job, not on a count: "
+            "FIFO waiter-conflict precedence broke between a Remove dialog's count and a queued removal parked behind another job: "
             + string.Join("; ", broken));
     }
 
@@ -172,7 +180,7 @@ public sealed class CacheFileCountWaitingRemovalTests
             parked = await EnqueueRemovalAsync(harness, waitCase.Removal);
             countStart = await StartCaseCountAsync(harness, waitCase);
         }
-        Assert.Equal(OperationStartStatus.Waiting, parked.Status);
+        Assert.Equal(OperationStartStatus.Queued, parked.Status);
 
         // What the dialog sees: a count that started, or one the server parked (the dialog shows
         // Counting with Remove disabled and no way to send it to the background).
@@ -196,7 +204,7 @@ public sealed class CacheFileCountWaitingRemovalTests
         var gates = CacheFileCountAliasAndWaiterTests.HoldEveryCount(harness);
         var jobId = RegisterJob(harness, waitCase);
         var parked = await EnqueueRemovalAsync(harness, waitCase.Removal);
-        Assert.Equal(OperationStartStatus.Waiting, parked.Status);
+        Assert.Equal(OperationStartStatus.Queued, parked.Status);
 
         // A removal of the counted game itself runs, so the count waits on it.
         var countedGame = RemoveAllGames[0];
@@ -216,7 +224,7 @@ public sealed class CacheFileCountWaitingRemovalTests
         var countStart = await CacheFileCountAliasAndWaiterTests.StartCountAsync(harness, countedGame);
         var countId = CacheFileCountAliasAndWaiterTests.StartedId(countStart);
         Assert.Equal(
-            OperationStartStatus.Waiting,
+            OperationStartStatus.Queued,
             Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(countStart).Value).Status);
 
         harness.Tracker.CompleteOperation(ownRemovalId, success: true);
@@ -224,9 +232,9 @@ public sealed class CacheFileCountWaitingRemovalTests
         // The queue's answer to that ending: the count starts, or its waiting card now names the
         // waiting removal.
         await CacheScanDetectionPhaseTests.WaitUntilAsync(() =>
-            harness.Tracker.GetOperation(countId) is not { Status: OperationStatus.Waiting } waiting
+            harness.Tracker.GetOperation(countId) is not { Status: OperationStatus.Queued } waiting
             || waiting.BlockedByTarget == waitCase.Removal.Target);
-        var started = harness.Tracker.GetOperation(countId) is not { Status: OperationStatus.Waiting };
+        var started = harness.Tracker.GetOperation(countId) is not { Status: OperationStatus.Queued };
 
         harness.Tracker.CancelParkedOperation(parked.OperationId);
         harness.Tracker.CompleteOperation(jobId, success: true);

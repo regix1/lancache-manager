@@ -46,7 +46,6 @@ public sealed class ApiKeyRotationTempFileModeTests : IDisposable
         }
 
         var keyPath = Path.Combine(_root, "api_key.txt");
-        Directory.CreateDirectory(keyPath);
 
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -57,11 +56,17 @@ public sealed class ApiKeyRotationTempFileModeTests : IDisposable
         var pathResolver = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
         ((PathResolverProxy)(object)pathResolver).Root = _root;
         var apiKeyService = new ApiKeyService(new CapturingLogger<ApiKeyService>(), configuration, pathResolver);
+        // Load an initial key first (matching startup), then put a directory at keyPath so the move fails.
+        apiKeyService.GetApiKey();
+        File.Delete(keyPath);
+        Directory.CreateDirectory(keyPath);
 
         Assert.Throws<ServiceUnavailableException>(() => apiKeyService.RegenerateApiKey());
 
+        var tempFiles = Directory.GetFiles(_root);
+        Assert.NotEmpty(tempFiles);
         var exposed = new List<string>();
-        foreach (var file in Directory.GetFiles(_root))
+        foreach (var file in tempFiles)
         {
             var mode = File.GetUnixFileMode(file);
             if ((mode & GroupOrOthers) != 0)

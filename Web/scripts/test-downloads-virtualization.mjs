@@ -26,10 +26,12 @@ import {
 const COMPACT_VIEW = 'src/components/features/downloads/CompactView.tsx';
 const NORMAL_VIEW = 'src/components/features/downloads/NormalView.tsx';
 const FLAT_ROWS = 'src/hooks/useFlatRows.ts';
+const LIST_VIRTUALIZER = 'src/hooks/useListVirtualizer.ts';
 const DOWNLOADS_TAB = 'src/components/features/downloads/DownloadsTab.tsx';
 
 const compactView = parseSource(COMPACT_VIEW, ts.ScriptKind.TSX);
 const normalView = parseSource(NORMAL_VIEW, ts.ScriptKind.TSX);
+const listVirtualizer = parseSource(LIST_VIRTUALIZER, ts.ScriptKind.TS);
 const downloadsTab = parseSource(DOWNLOADS_TAB, ts.ScriptKind.TSX);
 
 /** Source text of the value a named `const` is declared with. */
@@ -58,18 +60,26 @@ const effectDeps = (sourceFile, contains) =>
       node.arguments[0].getText(sourceFile).includes(contains)
   ).arguments[1].getText(sourceFile);
 
-/** The options object a view hands `useVirtualizer`, picked out by a name only that one call reads. */
+/** The options object a view hands `useListVirtualizer`, picked out by a name only that one call reads. */
 const virtualizerOptions = (sourceFile, reads, bindings) => {
   const calls = collectNodes(
     sourceFile,
-    (node) => ts.isCallExpression(node) && node.expression.getText(sourceFile) === 'useVirtualizer'
+    (node) =>
+      ts.isCallExpression(node) && node.expression.getText(sourceFile) === 'useListVirtualizer'
   ).filter((node) => node.arguments[0].getText(sourceFile).includes(reads));
   assert.equal(
     calls.length,
     1,
-    `expected one useVirtualizer reading ${reads} in ${sourceFile.fileName}`
+    `expected one useListVirtualizer reading ${reads} in ${sourceFile.fileName}`
   );
-  return evaluate(calls[0].arguments[0].getText(sourceFile), bindings);
+  const options = evaluate(calls[0].arguments[0].getText(sourceFile), {
+    scrollResetKey: 'initial',
+    ...bindings
+  });
+  return {
+    ...options,
+    getScrollElement: () => options.scrollElementRef.current
+  };
 };
 
 const COMPACT_THRESHOLD = Number(initializerOf(compactView, 'VIRTUALIZATION_THRESHOLD'));
@@ -341,24 +351,63 @@ test('the card grid chunks the cards into rows and virtualizes those', () => {
 
 // -- the scroll reset ----------------------------------------------------------------------------
 
-test('a changed row set puts every virtualized list back at the top', () => {
-  const scrolled = { scrollTop: 4200 };
-  bindLifted(liftHookCallback(COMPACT_VIEW, 'useEffect', 'virtualParentRef.current.scrollTop'), {
-    virtualParentRef: { current: scrolled }
-  })();
-  assert.equal(scrolled.scrollTop, 0, 'the compact list');
+test('a changed row set resets desktop box scroll and scrolls phones to the list top only when below it', () => {
+  const resetSource = liftHookCallback(LIST_VIRTUALIZER, 'useEffect', 'el.scrollTop = 0');
+  const runReset = (bindings) => bindLifted(resetSource, bindings)();
 
-  const scrolledNormal = { scrollTop: 4200 };
-  bindLifted(liftHookCallback(NORMAL_VIEW, 'useEffect', 'virtualParentRef.current.scrollTop'), {
-    virtualParentRef: { current: scrolledNormal }
-  })();
-  assert.equal(scrolledNormal.scrollTop, 0, 'the normal list');
+  // Desktop: resets the inner scroll container back to 0.
+  const desktopBox = { scrollTop: 4200 };
+  runReset({
+    scrollResetKey: 'next',
+    elementRef: { current: { current: desktopBox } },
+    isDesktopRef: { current: true },
+    window: { scrollY: 0, scrollTo: () => assert.fail('desktop should not scroll window') }
+  });
+  assert.equal(desktopBox.scrollTop, 0, 'desktop inner scroll container');
 
-  const scrolledGrid = { scrollTop: 4200 };
-  bindLifted(liftHookCallback(NORMAL_VIEW, 'useEffect', 'gridParentRef.current.scrollTop'), {
-    gridParentRef: { current: scrolledGrid }
-  })();
-  assert.equal(scrolledGrid.scrollTop, 0, 'the card grid');
+  // Phone below the list top: scrolls the page back to the list top.
+  const pageMoves = [];
+  const phoneBelow = {
+    scrollTop: 0,
+    getBoundingClientRect: () => ({ top: -1400 })
+  };
+  runReset({
+    scrollResetKey: 'next',
+    elementRef: { current: { current: phoneBelow } },
+    isDesktopRef: { current: false },
+    window: {
+      scrollY: 2000,
+      scrollTo: (x, y) => pageMoves.push([x, y])
+    }
+  });
+  assert.deepEqual(pageMoves, [[0, 600]], 'phone scrolled below list top returns to list top');
+
+  // Phone above the list top: leaves the page where it is.
+  const movedAbove = [];
+  const phoneAbove = {
+    scrollTop: 0,
+    getBoundingClientRect: () => ({ top: 480 })
+  };
+  runReset({
+    scrollResetKey: 'next',
+    elementRef: { current: { current: phoneAbove } },
+    isDesktopRef: { current: false },
+    window: {
+      scrollY: 120,
+      scrollTo: (x, y) => movedAbove.push([x, y])
+    }
+  });
+  assert.deepEqual(movedAbove, [], 'phone above list top does not jump');
+
+  // Views without a scrollResetKey do not touch scroll position.
+  const untouched = { scrollTop: 900 };
+  runReset({
+    scrollResetKey: undefined,
+    elementRef: { current: { current: untouched } },
+    isDesktopRef: { current: true },
+    window: { scrollY: 0, scrollTo: () => assert.fail('omitted key should not scroll') }
+  });
+  assert.equal(untouched.scrollTop, 900, 'omitted scrollResetKey leaves scroll untouched');
 });
 
 // Two things hand every view a brand new row array holding rows it already had: opening a group,
@@ -366,9 +415,25 @@ test('a changed row set puts every virtualized list back at the top', () => {
 // every few seconds. Keying the reset on those rows threw a reader far down an All-sized list back
 // to the top on both. It now keys on what the READER chose instead, so neither can move them.
 test('the scroll reset ignores the rows entirely', () => {
-  assert.equal(effectDeps(compactView, 'virtualParentRef.current.scrollTop'), '[scrollResetKey]');
-  assert.equal(effectDeps(normalView, 'virtualParentRef.current.scrollTop'), '[scrollResetKey]');
-  assert.equal(effectDeps(normalView, 'gridParentRef.current.scrollTop'), '[scrollResetKey]');
+  assert.equal(effectDeps(listVirtualizer, 'el.scrollTop = 0'), '[scrollResetKey]');
+
+  for (const [label, sourceFile, reads] of [
+    ['the compact list', compactView, 'shouldVirtualize'],
+    ['the normal list', normalView, 'shouldVirtualizeList'],
+    ['the card grid', normalView, 'shouldVirtualizeGrid']
+  ]) {
+    const options = virtualizerOptions(sourceFile, reads, {
+      shouldVirtualize: true,
+      shouldVirtualizeList: true,
+      shouldVirtualizeGrid: true,
+      flatRows: [],
+      gridRowGroups: [],
+      virtualParentRef: { current: null },
+      gridParentRef: { current: null },
+      scrollResetKey: 'reader-choice'
+    });
+    assert.equal(options.scrollResetKey, 'reader-choice', `${label} passes scrollResetKey`);
+  }
 
   for (const [label, source] of [
     ['the compact list', compactView],

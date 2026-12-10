@@ -4,7 +4,16 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { mountPage, sessionNamed } from './prefill-page.mjs';
-import { bindLifted, compileTree, findSoleNode, make, parseSource } from './transpile-module.mjs';
+import {
+  bindLifted,
+  compileToUrl,
+  compileTree,
+  findSoleNode,
+  make,
+  parseSource
+} from './transpile-module.mjs';
+
+const { VARIANT_BY_STATUS } = await import(await compileToUrl('../src/utils/statusVariant.ts'));
 
 // A prefill run stuck reconnecting offers End in the place of its Cancel, on the Prefill page card and
 // in the schedule activity window. End looks like the Cancel it replaces, stays usable after a recorded
@@ -98,6 +107,7 @@ const PrefillProgressCard = bindLifted(
     CollapsibleRegion: content,
     ProgressBar: () => null,
     Badge: content,
+    VARIANT_BY_STATUS,
     ChevronDown: () => null,
     Download: () => null,
     LoadingSpinner: spinner,

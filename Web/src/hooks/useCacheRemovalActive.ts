@@ -32,12 +32,12 @@ export function useCacheRemovalActive(): boolean {
     () =>
       runs.some(
         (n) =>
-          (n.status === 'running' || n.status === 'waiting' || n.status === 'canceling') &&
+          (n.status === 'running' || n.status === 'queued' || n.status === 'canceling') &&
           isCacheRemovalType(n.type)
       ) ||
       notifications.some(
         (n) =>
-          (n.status === 'running' || n.status === 'waiting') &&
+          (n.status === 'running' || n.status === 'queued') &&
           n.type === 'bulk_removal' &&
           (n.details?.itemTypes ?? []).some(isCacheRemovalType)
       ),

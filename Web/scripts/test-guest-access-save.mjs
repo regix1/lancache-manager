@@ -66,9 +66,17 @@ const mountPane = () => {
         const key = Object.keys(ROW_LABELS).find((name) => ROW_LABELS[name] === label);
         if (key) toggles[key] = node.props;
       }
-      if (node.type === SaveBar && node.props.label === 'common.save') save = node.props;
-      // The confirmation dialogs draw warning alerts of their own.
-      if (node.type === Alert && node.props.color === 'error') failure = node.props;
+      if (node.type === SaveBar && node.props.label === 'common.save') {
+        save = node.props;
+        // Confirmation dialogs draw their own warning and error alerts, so read the save failure from SaveBar.
+        if (
+          React.isValidElement(node.props.failure) &&
+          node.props.failure.type === Alert &&
+          node.props.failure.props.color === 'error'
+        ) {
+          failure = node.props.failure.props;
+        }
+      }
       Object.values(node.props).forEach((value) => walk(value, label));
     };
     const tree = store.draw(() => Pane(props));

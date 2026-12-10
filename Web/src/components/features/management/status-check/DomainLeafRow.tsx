@@ -5,17 +5,17 @@ import { Tooltip } from '@components/ui/Tooltip';
 import type { StatusCheckDomainResult } from '@services/api.service';
 import { translateStageKeyMessage } from '@utils/stageKeyMessage';
 import { formatTimestamp } from '@utils/dateTimeFormat';
+import { CHECK_STATE_LEVEL, DOMAIN_STATUS_LEVEL } from '@utils/statusVariant';
 import { useReaderClock } from '@hooks/useReaderClock';
 import {
   getProtocolOutcomeTranslationKey,
   getProtocolReasonTranslationKey
 } from './contentPathHelpers';
+import type { CheckState } from './types';
 
 interface DomainLeafRowProps {
   result: StatusCheckDomainResult;
 }
-
-type CheckState = 'pass' | 'warn' | 'fail' | 'info' | 'blocked' | 'neutral';
 
 /** One labeled per-domain check line (DNS, heartbeat, public-edge HTTP/HTTPS). */
 interface DomainCheckLine {
@@ -26,20 +26,26 @@ interface DomainCheckLine {
   tooltip?: string;
 }
 
-const CheckIcon: React.FC<{ state: CheckState }> = ({ state }) =>
-  state === 'pass' ? (
-    <CheckCircle2 className="status-check-check-icon text-[var(--theme-success)]" />
-  ) : state === 'warn' ? (
-    <AlertTriangle className="status-check-check-icon text-[var(--theme-warning)]" />
-  ) : state === 'fail' ? (
-    <XCircle className="status-check-check-icon text-[var(--theme-error)]" />
-  ) : state === 'info' ? (
-    <HelpCircle className="status-check-check-icon text-[var(--theme-info)]" />
-  ) : state === 'blocked' ? (
-    <Ban className="status-check-check-icon text-[var(--theme-text-muted)]" />
-  ) : (
-    <Minus className="status-check-check-icon text-[var(--theme-text-muted)]" />
-  );
+const CHECK_ICON_BY_STATE: Record<CheckState, React.ComponentType<{ className?: string }>> = {
+  pass: CheckCircle2,
+  warn: AlertTriangle,
+  fail: XCircle,
+  info: HelpCircle,
+  blocked: Ban,
+  neutral: Minus
+};
+
+const DOMAIN_TAG_KEY: Partial<Record<StatusCheckDomainResult['status'], string>> = {
+  mismatched: 'tagWrongIp',
+  unverified: 'tagUnverified',
+  blocked: 'tagBlocked',
+  unresolved: 'tagNoAnswer'
+};
+
+const CheckIcon: React.FC<{ state: CheckState }> = ({ state }) => {
+  const Icon = CHECK_ICON_BY_STATE[state];
+  return <Icon className={`status-check-check-icon icon-${CHECK_STATE_LEVEL[state]}`} />;
+};
 
 // One block per domain: the entry name plus one line per independent check - what DNS answered,
 // whether anything answered the lancache heartbeat, and how the host's real public edges behave
@@ -184,18 +190,12 @@ const DomainLeafRow: React.FC<DomainLeafRowProps> = ({ result }) => {
     });
   }
 
-  const tag =
-    result.status === 'mismatched' ? (
-      <span className="status-check-tag status-check-tag--wrong">{t(`${keys}.tagWrongIp`)}</span>
-    ) : result.status === 'unverified' ? (
-      <span className="status-check-tag status-check-tag--unverified">
-        {t(`${keys}.tagUnverified`)}
-      </span>
-    ) : result.status === 'blocked' ? (
-      <span className="status-check-tag status-check-tag--blocked">{t(`${keys}.tagBlocked`)}</span>
-    ) : result.status === 'unresolved' ? (
-      <span className="status-check-tag status-check-tag--none">{t(`${keys}.tagNoAnswer`)}</span>
-    ) : null;
+  const tagKey = DOMAIN_TAG_KEY[result.status];
+  const tag = tagKey ? (
+    <span className={`status-check-tag status-check-tag--${DOMAIN_STATUS_LEVEL[result.status]}`}>
+      {t(`${keys}.${tagKey}`)}
+    </span>
+  ) : null;
 
   const domainName = <span className="status-check-domain-name">{result.originalEntry}</span>;
 

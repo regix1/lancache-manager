@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openDemo } from './downloads-demo.mjs';
 import { dashboardServiceIcons } from './service-icons.mjs';
-import { measureTaps, openTooltip, POPUP, showCardTab } from './tab-page.mjs';
+import { measureTaps, openTooltip, POPUP, showCardTab, touchBrowser } from './tab-page.mjs';
 import { settle, translator, withBrowser } from './transpile-module.mjs';
 
 // The Dashboard Downloads card of the built app (run `npm run build` first), filled by the app's
@@ -31,11 +31,6 @@ const TAP_FLOOR_PX = 44;
 const OPEN_WAIT_MS = 400;
 const TOOLTIP_WAIT_MS = 800;
 const TOOLTIP_STAYS_MS = 500;
-
-/** `browser`, with every context it makes taking touch input, so `page.touchscreen` can tap. */
-const touchBrowser = (browser) => ({
-  newContext: (options) => browser.newContext({ ...options, hasTouch: true })
-});
 
 /**
  * Runs in the page: in the first row matching `rows`, the center of its hit bar, a point in its

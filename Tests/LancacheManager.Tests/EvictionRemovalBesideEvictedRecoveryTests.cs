@@ -9,6 +9,7 @@ namespace LancacheManager.Tests;
 /// save of the rows it found missing. An evicted-data removal that deletes those Downloads inside that window must
 /// delete the game's detection row only after that save, or the saved row outlives the history it was built from.
 /// </summary>
+[Collection(nameof(DetectionRowLockCollection))]
 public sealed class EvictionRemovalBesideEvictedRecoveryTests
 {
     private const long SteamAppId = 570;

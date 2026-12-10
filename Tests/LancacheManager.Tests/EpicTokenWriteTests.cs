@@ -320,9 +320,7 @@ public sealed class EpicTokenWriteTests
                 Tracker,
                 Services.GetRequiredService<IServiceScopeFactory>(),
                 state);
-            typeof(EpicMappingService)
-                .GetField("_isAuthenticated", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .SetValue(Service, true);
+            StateTestMethods.SignIn(Service);
             SetCurrentTokens(new EpicOAuthTokens
             {
                 AccessToken = "access",

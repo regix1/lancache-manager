@@ -18,6 +18,8 @@ public class DownloadHub : Hub
     // SignalR groups for role-based messaging
     public const string AuthenticatedUsersGroup = "AuthenticatedUsers";
     public const string AdminGroup = "AdminUsers";
+    public const string MainAdminGroup = "MainAdminUsers";
+    public const string OtherAdminGroup = "OtherAdminUsers";
     public const string GuestGroup = "GuestUsers";
 
     public DownloadHub(
@@ -56,6 +58,8 @@ public class DownloadHub : Hub
         }
 
         await Groups.AddToGroupAsync(Context.ConnectionId, AdminGroup);
+        var maySeeMainAdmin = await _sessionService.MaySeeMainAdminAsync(session);
+        await Groups.AddToGroupAsync(Context.ConnectionId, maySeeMainAdmin ? MainAdminGroup : OtherAdminGroup);
         _logger.LogDebug("SignalR client joined AdminGroup: ConnectionId={ConnectionId}", Context.ConnectionId);
     }
 
@@ -81,9 +85,11 @@ public class DownloadHub : Hub
             await Groups.AddToGroupAsync(Context.ConnectionId, AuthenticatedUsersGroup);
 
             var canManage = _sessionService.CanManage(session);
+            var maySeeMainAdmin = canManage && await _sessionService.MaySeeMainAdminAsync(session);
             if (canManage)
             {
                 await Groups.AddToGroupAsync(Context.ConnectionId, AdminGroup);
+                await Groups.AddToGroupAsync(Context.ConnectionId, maySeeMainAdmin ? MainAdminGroup : OtherAdminGroup);
             }
             else
             {
@@ -98,7 +104,7 @@ public class DownloadHub : Hub
             // client connected.
             try
             {
-                var activity = await _activityRegistry.GetSnapshotAsync();
+                var activity = await _activityRegistry.GetSnapshotAsync(includeMainAdminOnly: maySeeMainAdmin);
                 var visibleActivity = canManage
                     ? activity
                     : ActivityRegistry.ToGuestVisibleSnapshot(activity);

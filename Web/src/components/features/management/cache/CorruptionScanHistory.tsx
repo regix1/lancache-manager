@@ -435,7 +435,7 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
         {viewEntry && (
           <div className="space-y-4">
             <HistoryEntrySummary entry={viewEntry} />
-            <Alert color="blue">
+            <Alert color="info">
               <p className="text-sm">{t('management.corruption.history.viewOnlyNotice')}</p>
             </Alert>
             {viewProjection.rows.length === 0 ? (

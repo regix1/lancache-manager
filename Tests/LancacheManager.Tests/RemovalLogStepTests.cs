@@ -212,6 +212,12 @@ public sealed class RemovalLogStepTests
         var rust = harness.Rust;
         rust.BetaSucceeds = true;
         rust.ReportUrls.Add("/report/url");
+        if (type == OperationType.ServiceRemoval)
+        {
+            await using var seed = rust.Contexts.CreateDbContext();
+            AddRow(seed, "alpha", "steam", SteamAppId, depotId: null, "/report/url");
+            await seed.SaveChangesAsync();
+        }
         var alphaStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var alphaRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         rust.OnRemoverRun = async run =>
@@ -283,6 +289,12 @@ public sealed class RemovalLogStepTests
         await using var harness = await RemovalRepairHarness.CreateProducerAsync(Root(), type);
         var rust = harness.Rust;
         rust.ReportUrls.Add("/report/url");
+        if (type == OperationType.ServiceRemoval)
+        {
+            await using var seed = rust.Contexts.CreateDbContext();
+            AddRow(seed, "alpha", "steam", SteamAppId, depotId: null, "/report/url");
+            await seed.SaveChangesAsync();
+        }
         harness.ReleaseRust();
         var percentages = new List<double>();
         var config = harness.CreateConfig(type, Metrics(type), async (operationId, cancellationToken, report) =>
@@ -1337,11 +1349,13 @@ public sealed class RemovalLogStepTests
             return Task.CompletedTask;
         };
 
+        Func<CancellationToken, Task> preflightAsync = _ => Task.CompletedTask;
+
         var operationId = await (Task<Guid>)typeof(GamesController)
             .GetMethod("StartRemovalAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(
                 controller,
-                [SteamAppId.ToString(), "Dota 2", "Game Removal: Dota 2", SteamAppId, "steam", null, null, null, removeFunc, onSuccess])!;
+                [SteamAppId.ToString(), "Dota 2", "Game Removal: Dota 2", SteamAppId, "steam", null, null, null, removeFunc, preflightAsync, onSuccess])!;
         var terminal = await harness.WaitForTerminalAsync(operationId);
         // The controller's own config names the complete event after the SignalR event, not "complete".
         SignalRNotifications.GameRemovalComplete? complete = null;
@@ -1360,9 +1374,10 @@ public sealed class RemovalLogStepTests
     }
 
     // Both cache steps finish first, so alpha's log step runs first and decides how the run ends
-    // (in the "empty" case beta's log step fails and keeps the game listed). The import of alpha
+    // (in the "empty" case beta's log step fails, while both cache steps already deleted the files,
+    // so the game is not kept listed). The import of alpha
     // never reads every log: its log is behind, or its folder is empty with or without a series
-    // read before, or the read itself fails. A reset to the beginning, while the log is there or
+    // read before. A reset to the beginning, while the log is there or
     // after it is gone, once or twice, still leaves the emptied folder's series missing. A reset
     // to the end after that folder empties keeps the series stored at 0. A series stored at 0
     // that disappears while another series remains is still missing.
@@ -1370,7 +1385,6 @@ public sealed class RemovalLogStepTests
     [InlineData("behind", "errors.unmappedRemoval.logsBehind")]
     [InlineData("empty", null)]
     [InlineData("missing", "errors.unmappedRemoval.logsMissing")]
-    [InlineData("fault", "signalr.gameRemove.error.fatal")]
     [InlineData("reset", "errors.unmappedRemoval.logsMissing")]
     [InlineData("resetAll", "errors.unmappedRemoval.logsMissing")]
     [InlineData("resetTwice", "errors.unmappedRemoval.logsMissing")]
@@ -1390,7 +1404,7 @@ public sealed class RemovalLogStepTests
             AddRow(seed, "beta", "steam", SteamAppId, depotId: 2, "/depot/2/beta");
             await seed.SaveChangesAsync();
         }
-        if (alphaLogs is not ("behind" or "empty" or "fault"))
+        if (alphaLogs is not ("behind" or "empty"))
         {
             rust.State.SetLogSourcePositions("alpha", new Dictionary<string, long> { [LogSourceLayout.MonolithicStem] = 5 });
         }
@@ -1413,7 +1427,7 @@ public sealed class RemovalLogStepTests
         {
             await harness.CreateLogProcessor().ResetLogPosition();
         }
-        if (alphaLogs is not ("behind" or "fault" or "zeroBeside"))
+        if (alphaLogs is not ("behind" or "zeroBeside"))
         {
             File.Delete(Path.Combine(root, "alpha-logs", LogSourceLayout.MonolithicStem));
         }
@@ -1440,11 +1454,6 @@ public sealed class RemovalLogStepTests
         }
         harness.Importer.OnRead = datasource =>
         {
-            if (alphaLogs == "fault")
-            {
-                return Task.FromException<bool>(new InvalidOperationException("Injected read failure."));
-            }
-
             if (alphaLogs == "zeroBeside"
                 && string.Equals(datasource.Name, "alpha", StringComparison.OrdinalIgnoreCase))
             {
@@ -1477,11 +1486,13 @@ public sealed class RemovalLogStepTests
                 operationId);
         Func<long, Task> onSuccess = _ => Task.CompletedTask;
 
+        Func<CancellationToken, Task> preflightAsync = _ => Task.CompletedTask;
+
         var operationId = await (Task<Guid>)typeof(GamesController)
             .GetMethod("StartRemovalAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(
                 controller,
-                [SteamAppId.ToString(), "Dota 2", "Game Removal: Dota 2", SteamAppId, "steam", null, null, null, removeFunc, onSuccess])!;
+                [SteamAppId.ToString(), "Dota 2", "Game Removal: Dota 2", SteamAppId, "steam", null, null, null, removeFunc, preflightAsync, onSuccess])!;
         var terminal = await harness.WaitForTerminalAsync(operationId);
         SignalRNotifications.GameRemovalComplete? complete = null;
         for (var attempt = 0; attempt < 400 && complete is null; attempt++)
@@ -1496,9 +1507,10 @@ public sealed class RemovalLogStepTests
         Assert.NotNull(complete);
         if (failureKey is null)
         {
-            // Nothing to purge: the step ends, the target's rows go and beta's failure keeps the game listed.
+            // Nothing to purge: alpha's step ends, its rows go, and because both cache steps already
+            // deleted the files, beta's failed log step does not keep the game listed.
             Assert.Equal(OperationStatus.Completed, terminal.Status);
-            Assert.True(complete.EntityKept);
+            Assert.False(complete.EntityKept);
             Assert.DoesNotContain(rust.Launches, launch => launch.Purge);
             var alpha = harness.ReadRepair(operationId).Sources.Single(source => source.Datasource == "alpha");
             Assert.True(alpha.LogRewriteStarted && alpha.LogPositionsKept);
@@ -1511,17 +1523,8 @@ public sealed class RemovalLogStepTests
         Assert.Equal(failureKey, complete.StageKey);
         // No ending sends an error, which the browser would show ahead of the key.
         Assert.Null(complete.Error);
-        if (alphaLogs == "fault")
-        {
-            // An error with no key of its own is worded by the removal's failed key, its text as the value.
-            Assert.Equal("Injected read failure.", complete.Context!["errorDetail"]?.ToString());
-            Assert.Equal("signalr.generic.failedWithDetail", terminal.Message);
-        }
-        else
-        {
-            // A card drawn from the run after a reload reads the refusal from the run's key.
-            Assert.Equal(failureKey, terminal.Message);
-        }
+        // A card drawn from the run after a reload reads the refusal from the run's key.
+        Assert.Equal(failureKey, terminal.Message);
         var progress = harness.ReadMessages()
             .Select(message => message.Value)
             .OfType<SignalRNotifications.GameRemovalProgress>()

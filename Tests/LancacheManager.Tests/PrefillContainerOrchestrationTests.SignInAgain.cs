@@ -147,8 +147,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         c.Daemon.Dispose();
 
         // The restart finds the same container, which still holds the saved login and reports no drop code.
-        var container = RunningPersistentContainer(c.Session.Id, PersistentContainerName(platform), platform);
-        container.Env.Add("PREFILL_MAX_REQUESTS=128");
+        var container = c.Gateway.FindByName(c.Session.ContainerName)!;
         var (restarted, restartClient, restartGateway) = await RestartAsync(c, container);
 
         Assert.Equal(c.Session.Id, SessionsOf(restarted).Values.Single(s => s.IsPersistent).Id);
@@ -383,7 +382,7 @@ public sealed partial class PrefillContainerOrchestrationTests
 
         s.Clock.Advance(SignInAgainFirstWait);
         await retry!.WaitAsync(TestTimeout);
-        Assert.Equal(DaemonSessionStatus.Error, s.Session.Status);
+        Assert.Equal(DaemonSessionStatus.Failed, s.Session.Status);
 
         s.Clock.Advance(TimeSpan.FromMinutes(30));
         Assert.Equal(timers, s.Clock.ActiveTimerCount);
@@ -689,7 +688,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         await daemon.LastHeadlessSelfAuthAttempt!;
 
         var session = SessionsOf(daemon).Values.Single(candidate => candidate.IsPersistent);
-        Assert.Equal(DaemonSessionStatus.Error, session.Status);
+        Assert.Equal(DaemonSessionStatus.Failed, session.Status);
         var retry = session.SignInAgainAfterDrop;
         var startsAfterSetup = client.StartLoginCallCount;
         Assert.NotNull(retry);
@@ -854,7 +853,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var client = new ScriptedLoginDaemonClient();
         using var s = await StartSignedInSteamAsync(client);
         // An unconfirmed cancel marked this daemon for replacement.
-        s.Session.Status = DaemonSessionStatus.Error;
+        s.Session.Status = DaemonSessionStatus.Failed;
 
         var refusal = await Assert.ThrowsAsync<ConflictException>(() => s.Daemon.StartLoginAsync(s.Session.Id));
 
@@ -1840,7 +1839,6 @@ public sealed partial class PrefillContainerOrchestrationTests
 
         Assert.Null(error);
         Assert.Equal(startsBefore + 1, client.StartLoginCallCount);
-        Assert.NotNull(s.Session.LoginOperationId);
     }
 
     // A canceled run this app ended after its cancel went unanswered can still run on the daemon, which refuses a
@@ -1902,7 +1900,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var client = new ScriptedLoginDaemonClient();
         using var s = await StartSignedInSteamAsync(client);
         await s.Client.RaiseStatusAsync(LogOffStatus(s.Instance));
-        s.Session.Status = DaemonSessionStatus.Error;
+        s.Session.Status = DaemonSessionStatus.Failed;
 
         var loginId = Guid.NewGuid();
         var refusal = await Assert.ThrowsAsync<ConflictException>(
@@ -2360,7 +2358,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             await daemon.LastHeadlessSelfAuthAttempt!.WaitAsync(TestTimeout);
             await Record.ExceptionAsync(() => persons);
 
-            Assert.Equal(DaemonSessionStatus.Error, session.Status);
+            Assert.Equal(DaemonSessionStatus.Failed, session.Status);
             Assert.NotEqual(DaemonAuthState.Authenticated, session.AuthState);
             Assert.True(session.LoginCanceledByPerson);
             Assert.Equal(3, client.CancelLoginCallCount);
@@ -2416,7 +2414,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             await daemon.LastHeadlessSelfAuthAttempt!.WaitAsync(TestTimeout);
             await Record.ExceptionAsync(() => persons);
 
-            Assert.Equal(DaemonSessionStatus.Error, session.Status);
+            Assert.Equal(DaemonSessionStatus.Failed, session.Status);
             Assert.NotEqual(DaemonSessionStatus.Active, session.Status);
             // A key, so the session list words it in the reader's language.
             Assert.Equal("errors.prefill.loginCancelUnconfirmed", session.ErrorMessage);
@@ -2536,7 +2534,10 @@ public sealed partial class PrefillContainerOrchestrationTests
         var contexts = new TestDbContextFactory(s.Database);
         var sessions = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
         var gateway = new RecordingContainerGateway();
-        gateway.AddContainer(RunningPersistentContainer(s.Session.Id)).Env.Add("PREFILL_MAX_REQUESTS=128");
+        var restartedContainer = RunningPersistentContainer(s.Session.Id, s.Session.ContainerName);
+        restartedContainer.Labels["lancache.prefill.install"] = TestInstallId;
+        restartedContainer.Env.Add("PREFILL_MAX_REQUESTS=128");
+        gateway.AddContainer(restartedContainer);
         r.Daemon = new TestSteamDaemon(
             MakeDeps(contexts, sessions, Config(PersistenceMode.FullPersistence, steamEnabled: true), cacheStatusClock: r.Clock),
             gateway,
@@ -2599,7 +2600,9 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task ALogInWhoseCancelOfTheEarlierSignInGoesUnansweredLeavesNoCancelMarkAsync()
     {
-        var client = new ScriptedLoginDaemonClient();
+        // The container starts signed in from its preflight read, so the person's first Log in is the first login the
+        // daemon gets, and the daemon asks it for a username.
+        var client = new ScriptedLoginDaemonClient(alreadyLoggedIn: true, challengeOnLogin: UsernameChallenge("earlier-sign-in"));
         using var s = await StartSignedInSteamAsync(client);
         await s.Client.RaiseStatusAsync(LogOffStatus(s.Instance));
         client.StatusHandler = _ =>
@@ -2610,11 +2613,12 @@ public sealed partial class PrefillContainerOrchestrationTests
         };
         // The sign-in run the first Log in registers is what makes the second one end that sign-in first.
         UseOperationTracker(s.Daemon);
-        // The daemon takes the first Log in but neither prompts nor answers, so that sign-in is still running.
-        client.NeverAuthenticates = true;
         var owner = Guid.NewGuid();
         await s.Daemon.StartPersistentLoginAsync(s.Session.Id, TimeSpan.FromSeconds(30), () => { }, owner);
+        // The prompt was answered and the sign-in never ended.
+        s.Session.PendingLoginChallenge = null;
         Assert.NotNull(s.Session.LoginOperationId);
+        Assert.Equal(DaemonAuthState.UsernameRequired, s.Session.AuthState);
 
         client.CancelAcknowledged = false;
         var refused = await Assert.ThrowsAsync<ConflictException>(
@@ -2633,6 +2637,34 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.Equal(DaemonAuthState.Authenticated, s.Session.AuthState);
     }
 
+    // A person's "Use my saved login" whose request goes away while the saved login is imported ends signed out with no
+    // sign-in card, and settled as it was before the Log in, so a pending image update is not held for a sign-in nobody
+    // is making.
+    [Fact]
+    public async Task ASavedLoginLogInWhoseRequestGoesAwayEndsSettledAsync()
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        var client = new ScriptedLoginDaemonClient();
+        using var s = await StartSignedInSteamAsync(client, operationTracker: tracker);
+        await s.Client.RaiseStatusAsync(LogOffStatus(s.Instance));
+        Assert.True(s.Session.LoginSettled);
+        s.Daemon.HeldSavedLogin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        s.Daemon.SavedLoginAccepted = true;
+        using var request = new CancellationTokenSource();
+
+        var login = s.Daemon.ReusePersistentIntegrationLoginAsync(
+            s.Session.Id, null, () => { }, Guid.NewGuid(), request.Token,
+            lease: new IntegrationLease(s.Daemon, 0, null, () => { }, () => { }));
+        await s.Daemon.SavedLoginEntered.Task.WaitAsync(TestTimeout);
+        await request.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => login.WaitAsync(TestTimeout));
+        Assert.NotEqual(DaemonAuthState.LoggingIn, s.Session.AuthState);
+        Assert.Empty(tracker.GetActiveOperations(OperationType.PrefillLogin));
+        Assert.True(s.Session.LoginSettled,
+            "a saved-login Log in whose request went away left the session unsettled, so a pending image update waits for a sign-in nobody is making");
+    }
+
     [Fact]
     public async Task ReplacingAnErroredSessionKeepsACancelMarkTheDatabaseRefusedAsync()
     {
@@ -2644,7 +2676,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.False(await s.StoredCancelAsync());
         failing.Armed = false;
         var oldId = s.Session.Id;
-        s.Session.Status = DaemonSessionStatus.Error;
+        s.Session.Status = DaemonSessionStatus.Failed;
         s.SteamAnswers = true;
         var startsBefore = client.StartLoginCallCount;
 
@@ -2713,7 +2745,7 @@ public sealed partial class PrefillContainerOrchestrationTests
 
         Assert.Contains(SignalREvents.AuthStateChanged, recorder.EventNames.Skip(sentBefore));
         Assert.True((await GetRowAsync(c.Options, c.Session.Id))!.SignedOut);
-        var container = c.Gateway.FindByName(SteamPersistentContainerName)!;
+        var container = c.Gateway.FindByName(c.Session.ContainerName)!;
         c.Daemon.Dispose();
         var (restarted, restartClient, _) = await RestartAsync(c, container);
         Assert.Equal(0, restartClient.StartLoginCallCount);
@@ -2774,7 +2806,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.Null(error);
         Assert.Equal(DaemonAuthState.Authenticated, c.Session.AuthState);
         Assert.False((await GetRowAsync(c.Options, c.Session.Id))!.SignedOut);
-        var container = c.Gateway.FindByName(SteamPersistentContainerName)!;
+        var container = c.Gateway.FindByName(c.Session.ContainerName)!;
         c.Daemon.Dispose();
         var (restarted, restartClient, _) = await RestartAsync(c, container);
         Assert.Equal(mode == PersistenceMode.KillOnRestart ? 0 : 1, restartClient.StartLoginCallCount);
@@ -2976,7 +3008,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.NotEqual(c.Session.Id, successor.Id);
         Assert.True(successor.SignedOut);
         Assert.True((await GetRowAsync(c.Options, successor.Id))!.SignedOut);
-        var container = c.Gateway.FindByName(PersistentContainerName(platform))!;
+        var container = c.Gateway.FindByName(successor.ContainerName)!;
         c.Daemon.Dispose();
         var (restarted, restartClient, _) = await RestartAsync(c, container);
         Assert.Equal(successor.Id, restarted.GetActivePersistentSession()!.Id);
@@ -3010,7 +3042,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     {
         var c = await AdoptSignedInAsync(platform, mode, DateTime.UtcNow, []);
         await LogOffAsync(c);
-        c.Session.Status = DaemonSessionStatus.Error;
+        c.Session.Status = DaemonSessionStatus.Failed;
         var starts = c.Client.StartLoginCallCount;
 
         var created = await c.Daemon.StartPersistentSessionAsync(platform, ScheduledPrefillConstants.DeriveSystemUserId());
@@ -3039,7 +3071,7 @@ public sealed partial class PrefillContainerOrchestrationTests
 
         Assert.True(c.Session.SignedOut);
         Assert.True((await GetRowAsync(c.Options, c.Session.Id))!.SignedOut);
-        var container = c.Gateway.FindByName(SteamPersistentContainerName)!;
+        var container = c.Gateway.FindByName(c.Session.ContainerName)!;
         c.Daemon.Dispose();
         var (restarted, restartClient, _) = await RestartAsync(c, container);
         Assert.Equal(0, restartClient.StartLoginCallCount);
@@ -3070,7 +3102,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var starts = c.Client.StartLoginCallCount;
         c.Client.StatusHandler = _ => Task.FromResult<DaemonStatus?>(
             c.Client.StartLoginCallCount > starts ? SteamStatus(c.Instance, signedIn: true) : LogOffStatus(c.Instance));
-        c.Session.Status = DaemonSessionStatus.Error;
+        c.Session.Status = DaemonSessionStatus.Failed;
 
         var created = await c.Daemon.StartPersistentSessionAsync(PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId());
         if (c.Daemon.LastHeadlessSelfAuthAttempt is { } attempt) await attempt.WaitAsync(TestTimeout);

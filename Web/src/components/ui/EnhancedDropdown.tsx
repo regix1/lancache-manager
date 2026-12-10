@@ -932,7 +932,7 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
                             aria-posinset={optionPositions.get(option.value)}
                             onClick={() => !option.disabled && handleSelect(option.value)}
                             disabled={option.disabled}
-                            className={`ed-option w-full ${compactMode ? 'px-2 py-1 text-xs' : 'px-3 py-2.5 text-sm'} text-left ${option.disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'} ${isSelected ? 'ed-option-selected' : isActive ? 'bg-themed-hover' : ''}`}
+                            className={`ed-option w-full ${compactMode ? 'px-2 py-1 text-xs' : 'px-3 py-2.5 text-sm'} text-left ${option.disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'} ${isSelected ? 'ed-option-selected' : isActive ? 'bg-themed-tertiary' : ''}`}
                           >
                             <div className={`flex items-start ${compactMode ? 'gap-2' : 'gap-3'}`}>
                               {!cleanStyle && option.icon && (

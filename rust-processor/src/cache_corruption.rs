@@ -1030,7 +1030,8 @@ fn run_structural_remove(
     );
 
     // No mutation is allowed until every selected candidate has passed this preflight.
-    let now = std::time::SystemTime::now();
+    let fs_clock = cache_utils::FilesystemClock::probe(cache_dir).ok();
+    let now = fs_clock.map_or_else(std::time::SystemTime::now, |clock| clock.now());
     let mut preflight = Vec::with_capacity(evidence.candidates.len());
     let mut outcome = StructuralRemovalOutcome::default();
     for candidate in &evidence.candidates {
@@ -1110,7 +1111,7 @@ fn run_structural_remove(
         match cache_structural_scanner::revalidate_for_removal(
             cache_dir,
             candidate,
-            std::time::SystemTime::now(),
+            fs_clock.map_or_else(std::time::SystemTime::now, |clock| clock.now()),
         )? {
             cache_structural_scanner::RemovalDisposition::Missing => {
                 outcome.already_missing += 1;

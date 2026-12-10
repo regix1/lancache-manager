@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
 import {
   mountAuthWindow,
   signOutNotice,
   signedInAnswer,
   unmountAuthWindow
 } from './auth-provider-window.mjs';
-import { hookStore, turn } from './component-hooks.mjs';
-import { inert as stub, withStubs } from './component-tree.mjs';
-import { make } from './transpile-module.mjs';
+import { turn } from './component-hooks.mjs';
+import {
+  ApiKeyRotatedModal,
+  ConfirmationModal,
+  Modal,
+  ROTATE_URL,
+  mountCard,
+  settle
+} from './rotated-key-card.mjs';
 
 /**
  * With authentication on, the owner rotates the API key in Settings. The rotation ends every
@@ -27,89 +32,7 @@ import { make } from './transpile-module.mjs';
  * the rotation finds no session.
  */
 
-const COMPONENT = 'src/components/features/management/steam/AuthenticationManager.tsx';
-const ROTATE_URL = '/api/api-keys/regenerate';
 const LOGOUT_URL = '/api/auth/logout';
-
-const ConfirmationModal = stub('ConfirmationModal');
-const ApiKeyRotatedModal = stub('ApiKeyRotatedModal');
-const Modal = stub('Modal');
-
-/**
- * The shipped card on its own hook store, reading the provider through `auth`.
- *
- * @param {() => Record<string, unknown>} auth What the provider hands the app now.
- * @returns {(type: Function) => Record<string, unknown>[]} Draws the card, runs the effects whose
- *   dependencies changed, and returns the props of every element of `type` it drew.
- */
-const mountCard = (auth) => {
-  const { hooks, draw } = hookStore();
-  const Card = make(COMPONENT, 'AuthenticationManager', {
-    ...withStubs(COMPONENT, {}),
-    React: { ...React, ...hooks },
-    ...hooks,
-    ConfirmationModal,
-    ApiKeyRotatedModal,
-    Modal,
-    useTranslation: () => ({ t: (key) => key }),
-    useGuestConfig: () => ({ guestDurationHours: 6 }),
-    useAuth: auth,
-    useHeldValue: (value) => value,
-    authService: {
-      checkAuth: async () => ({ reachable: true, hasData: true, hasBeenInitialized: true })
-    },
-    requiresApiKey: () => false,
-    usesOidc: () => false,
-    signInServices: () => [],
-    formatSessionTimeRemaining: () => null,
-    getErrorMessage: (error) => String(error),
-    ApiService: {
-      getFetchOptions: (init) => init,
-      handleResponse: async (response) => {
-        if (!response.ok) throw new Error(`answered ${response.status}`);
-        return response.json();
-      }
-    }
-  });
-
-  return (type) => {
-    const tree = draw(() => Card({ onError: () => undefined, onSuccess: () => undefined }));
-    const found = [];
-    const walk = (node) => {
-      if (Array.isArray(node)) {
-        node.forEach(walk);
-        return;
-      }
-      if (!React.isValidElement(node)) return;
-      if (node.type === type) found.push(node.props);
-      Object.values(node.props).forEach(walk);
-    };
-    walk(tree);
-    return found;
-  };
-};
-
-/**
- * Runs `action` while drawing the card each turn and answering every status read the provider
- * starts with `readAnswer`.
- *
- * @param {{ statusReads: Function[] }} tab The mounted window.
- * @param {(type: Function) => Record<string, unknown>[]} draw The mounted card.
- * @param {() => Promise<unknown>} action What the person does.
- * @param {Record<string, unknown>} readAnswer The answer to every status read until `action` ends.
- */
-const settle = async (tab, draw, action, readAnswer) => {
-  let done = false;
-  const running = action().finally(() => {
-    done = true;
-  });
-  for (let step = 0; !done && step < 200; step += 1) {
-    await turn();
-    draw(Modal);
-    while (tab.statusReads.length > 0) tab.statusReads.shift()(readAnswer);
-  }
-  await running;
-};
 
 test('closing the new key after a rotation opens sign-in without a refused sign-out toast', async () => {
   try {

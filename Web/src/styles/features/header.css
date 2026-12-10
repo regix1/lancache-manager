@@ -75,19 +75,27 @@
   }
 }
 
-.connection-dot {
+.header-status-dot-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border-radius: 9999px;
+}
+
+.header-status-dot-trigger .status-dot {
+  box-shadow: none;
+}
+
+.header-status-dot-trigger:focus-visible {
+  outline: 2px solid var(--theme-primary);
+  outline-offset: 2px;
+}
+
+/* Mobile header dot uses StatusDot tone colors while keeping a 10 px nav-ring size. */
+.status-dot.connection-dot {
+  width: 0.625rem;
+  height: 0.625rem;
   border: 2px solid var(--theme-nav-bg);
-}
-
-/* Connected but the last batch refresh had failed sections. A healthy connection draws no dot. */
-.connection-dot--connected.connection-dot--stale {
-  background-color: var(--theme-warning-indicator);
-}
-
-.connection-dot--disconnected {
-  background-color: var(--theme-error);
-}
-
-.connection-dot--reconnecting {
-  background-color: var(--theme-warning);
+  box-shadow: none;
 }

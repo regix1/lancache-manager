@@ -2,8 +2,9 @@ import React, { useMemo } from 'react';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
+import { ProgressBar } from '@components/ui/ProgressBar';
 import type { FailureAttempt } from '@utils/failureAttempt';
-import { formatBytes, formatCount } from '@utils/formatters';
+import { formatBytes, formatCount, formatPercent } from '@utils/formatters';
 import { detectionGameKey } from '@utils/gameDetection';
 import { useHeldValue } from '@hooks/useHeldValue';
 import { useTranslation } from 'react-i18next';
@@ -31,6 +32,8 @@ interface CacheRemovalModalProps {
   fileBytes: number | null;
   /** What the count is doing, or why it produced no number. Shown until `fileCount` arrives. */
   statusMessage?: string;
+  /** Progress percentage (0-100) reported while the count is running; null otherwise. */
+  countPercent?: number | null;
   confirmDisabled?: boolean;
   /** True while the count is still walking, so the confirm button spins rather than only graying out. */
   confirmBusy?: boolean;
@@ -46,6 +49,13 @@ interface CacheRemovalModalProps {
   onBackground?: () => void;
   /** True while the background handoff request is in flight; only that button shows it. */
   backgroundBusy?: boolean;
+  /** Formatted server expiry of a finished count; rendered with the shared kept-until key. */
+  keptUntilTime?: string;
+  /**
+   * True when a reopened dialog starts a new count after an earlier kept result expired, or when
+   * the shown count's kept time passed while the dialog stayed open.
+   */
+  countExpired?: boolean;
 }
 
 const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
@@ -59,6 +69,7 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
   fileCount: liveFileCount,
   fileBytes: liveFileBytes,
   statusMessage: liveStatusMessage,
+  countPercent: liveCountPercent,
   confirmDisabled: liveConfirmDisabled,
   confirmBusy: liveConfirmBusy,
   confirming: liveConfirming,
@@ -66,7 +77,9 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
   onRetry: liveOnRetry,
   retryBusy: liveRetryBusy,
   onBackground: liveOnBackground,
-  backgroundBusy: liveBackgroundBusy
+  backgroundBusy: liveBackgroundBusy,
+  keptUntilTime: liveKeptUntilTime,
+  countExpired: liveCountExpired
 }) => {
   const { t } = useTranslation();
   // The dialog closes when `target` clears, and the parent resets the shared count figures when
@@ -77,6 +90,7 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
       fileCount: liveFileCount,
       fileBytes: liveFileBytes,
       statusMessage: liveStatusMessage,
+      countPercent: liveCountPercent,
       confirmDisabled: liveConfirmDisabled,
       confirmBusy: liveConfirmBusy,
       confirming: liveConfirming,
@@ -84,13 +98,16 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
       onRetry: liveOnRetry,
       retryBusy: liveRetryBusy,
       onBackground: liveOnBackground,
-      backgroundBusy: liveBackgroundBusy
+      backgroundBusy: liveBackgroundBusy,
+      keptUntilTime: liveKeptUntilTime,
+      countExpired: liveCountExpired
     }),
     [
       target,
       liveFileCount,
       liveFileBytes,
       liveStatusMessage,
+      liveCountPercent,
       liveConfirmDisabled,
       liveConfirmBusy,
       liveConfirming,
@@ -98,7 +115,9 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
       liveOnRetry,
       liveRetryBusy,
       liveOnBackground,
-      liveBackgroundBusy
+      liveBackgroundBusy,
+      liveKeptUntilTime,
+      liveCountExpired
     ]
   );
   const {
@@ -106,6 +125,7 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
     fileCount,
     fileBytes,
     statusMessage,
+    countPercent,
     confirmDisabled,
     confirmBusy,
     confirming,
@@ -113,7 +133,9 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
     onRetry,
     retryBusy,
     onBackground,
-    backgroundBusy
+    backgroundBusy,
+    keptUntilTime,
+    countExpired
   } = useHeldValue(target ? live : null) ?? live;
 
   const isGame = shownTarget?.type === 'game';
@@ -174,7 +196,7 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
         {/* One sentence rather than the six bullets this used to be. The old list spelled out the
             record tables and where progress appears, which is not what the reader is deciding. */}
         <Alert
-          color="yellow"
+          color="warning"
           icon={null}
           action={
             onRetry && (
@@ -190,12 +212,49 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
             )
           }
         >
-          <p className="text-sm">
-            {summary}
-            {!isEvictedRemoval && isGame && depotCount > 0
-              ? ` ${t('modals.cacheRemoval.depotScope', { count: depotCount })}`
-              : null}
-          </p>
+          <div className="space-y-1">
+            {!isEvictedRemoval && countExpired && fileCount === undefined && (
+              <p className="text-sm">{t('modals.cacheRemoval.countExpired')}</p>
+            )}
+            <p className="text-sm">{summary}</p>
+            {!isEvictedRemoval &&
+              fileCount === undefined &&
+              countPercent !== null &&
+              countPercent !== undefined &&
+              countPercent > 0 && (
+                <div className="pt-1">
+                  <ProgressBar
+                    value={countPercent}
+                    height="sm"
+                    label={t('aria.progressLabel')}
+                    caption={
+                      <p className="text-xs mt-1 text-right text-themed-muted tabular-nums">
+                        {formatPercent(countPercent, 1)}
+                      </p>
+                    }
+                  />
+                </div>
+              )}
+            {!isEvictedRemoval && isGame && depotCount > 0 && (
+              <p className="text-sm">
+                {t('modals.cacheRemoval.depotScope', { count: depotCount })}
+              </p>
+            )}
+            {!isEvictedRemoval &&
+              fileCount !== undefined &&
+              fileBytes !== null &&
+              keptUntilTime && (
+                <p className="text-sm tabular-nums">
+                  {t('modals.cacheRemoval.keptUntil', { time: keptUntilTime })}
+                </p>
+              )}
+            {!isEvictedRemoval && fileCount !== undefined && countExpired && (
+              <p className="text-sm">{t('modals.cacheRemoval.countOutOfDate')}</p>
+            )}
+            {!isEvictedRemoval && onBackground !== undefined && (
+              <p className="text-sm">{t('modals.cacheRemoval.backgroundKeptHint')}</p>
+            )}
+          </div>
         </Alert>
       </>
     );
@@ -234,7 +293,7 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
     >
       {body}
       {error !== null && (
-        <Alert color="red" key={error.attempt}>
+        <Alert color="error" key={error.attempt}>
           <p className="text-sm">{error.text}</p>
         </Alert>
       )}

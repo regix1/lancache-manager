@@ -3,6 +3,7 @@ import test from 'node:test';
 import { hookStore, turns } from './component-hooks.mjs';
 import { elementsIn, modalTitled } from './component-tree.mjs';
 import {
+  cachedCorruptionScan,
   corruptionManagerOn,
   heldRequest,
   heldTimers,
@@ -45,18 +46,7 @@ const corruptionDialog = async (mode) => {
   const request = heldRequest();
   const Manager = corruptionManagerOn(hooks, timers, {
     ApiService: {
-      getCachedCorruptionDetection: async () => ({
-        hasCachedResults: true,
-        contractVersion: 4,
-        scanId: '11111111-2222-4333-8444-555555555555',
-        detectionMethod: 'repeated_miss',
-        settings: { threshold: 3, lookbackDays: 30 },
-        detectionCounts: { repeated_miss: 6 },
-        corruptionCounts: { steam: 4, epic: 2 },
-        totalServicesWithCorruption: 2,
-        totalCorruptedChunks: 6,
-        lastDetectionTime: '2026-11-28T00:00:00Z'
-      }),
+      getCachedCorruptionDetection: async () => cachedCorruptionScan,
       removeAllCorruptedChunks: request.send,
       removeCorruptedChunks: request.send,
       getFetchOptions: () => ({})

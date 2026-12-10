@@ -40,6 +40,25 @@ interface IntervalChoice {
 }
 
 /**
+ * One polling dropdown's saves. `confirmed` is the value the server last confirmed, by a read or a
+ * save, and `confirmedChange` the pick count that confirmation is not older than; `open` counts the
+ * saves still out. A refused pick goes back to `confirmed`, never to what the dropdown showed at the
+ * click, which may be another pick that was refused too.
+ */
+interface SettingSaves {
+  confirmed: string;
+  confirmedChange: number;
+  open: number;
+}
+
+/** Keeps a value the server confirmed as of pick `change`, unless a newer pick's is already kept. */
+const confirmSetting = (saves: SettingSaves, value: string, change: number): void => {
+  if (change < saves.confirmedChange) return;
+  saves.confirmed = value;
+  saves.confirmedChange = change;
+};
+
+/**
  * Shared trigger width for the three dropdowns in the polling-rates section. Their labels are
  * different lengths ("5 seconds" through "60 seconds", "20 games" through "200 games"), so without
  * a floor each control sizes to its own text and the stacked column comes out ragged. Wide enough
@@ -112,6 +131,16 @@ const GrafanaEndpoints: React.FC = () => {
   // A save, its answer and a pushed update each set the access state after a read already out
   // left, so that read's access answer is older than the card and only its other two settings land.
   const securityChangeRef = useRef(0);
+  // Same per-setting guard for the polling-rate dropdowns so an opening or reconnect read cannot
+  // paint over a pick the admin made while that read was still on the wire.
+  const refreshRateChangeRef = useRef(0);
+  const topGamesChangeRef = useRef(0);
+  const refreshRateSavesRef = useRef<SettingSaves>({
+    confirmed: '15',
+    confirmedChange: 0,
+    open: 0
+  });
+  const topGamesSavesRef = useRef<SettingSaves>({ confirmed: '50', confirmedChange: 0, open: 0 });
   const [isConfigExpanded, setIsConfigExpanded] = useState(false);
   const [areRatesExpanded, setAreRatesExpanded] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -128,6 +157,8 @@ const GrafanaEndpoints: React.FC = () => {
   const loadStatus = useCallback(async (signal?: AbortSignal) => {
     const request = ++statusRequestRef.current;
     const securityChange = securityChangeRef.current;
+    const refreshRateChange = refreshRateChangeRef.current;
+    const topGamesChange = topGamesChangeRef.current;
     try {
       const [security, intervalRes, gameLimitRes] = await Promise.all([
         ApiService.getMetricsSecurity(signal),
@@ -140,8 +171,15 @@ const GrafanaEndpoints: React.FC = () => {
       const { gameLimit } = (await gameLimitRes.json()) as { gameLimit: number };
       if (request !== statusRequestRef.current) return;
       if (securityChange === securityChangeRef.current) setMetricsSecurity(security);
-      setDataRefreshRate(String(interval));
-      setTopGames(String(gameLimit));
+      confirmSetting(refreshRateSavesRef.current, String(interval), refreshRateChange);
+      confirmSetting(topGamesSavesRef.current, String(gameLimit), topGamesChange);
+      // A pick made after this read left is newer than its answer; once no save of that setting is
+      // out, the dropdown shows what the server last confirmed instead.
+      if (refreshRateChange === refreshRateChangeRef.current) setDataRefreshRate(String(interval));
+      else if (refreshRateSavesRef.current.open === 0)
+        setDataRefreshRate(refreshRateSavesRef.current.confirmed);
+      if (topGamesChange === topGamesChangeRef.current) setTopGames(String(gameLimit));
+      else if (topGamesSavesRef.current.open === 0) setTopGames(topGamesSavesRef.current.confirmed);
       setLoadError(null);
     } catch (error: unknown) {
       if (isAbortError(error)) return;
@@ -175,7 +213,10 @@ const GrafanaEndpoints: React.FC = () => {
   useReconnectRefetch(isConnected, loadStatus);
 
   const handleDataRefreshChange = async (value: string) => {
-    const previous = dataRefreshRate;
+    const saves = refreshRateSavesRef.current;
+    const change = ++refreshRateChangeRef.current;
+    saves.open += 1;
+    const requestBefore = statusRequestRef.current;
     setDataRefreshRate(value);
     try {
       const response = await fetch(
@@ -187,17 +228,29 @@ const GrafanaEndpoints: React.FC = () => {
         })
       );
       await assertOk(response);
+      confirmSetting(saves, value, change);
+      // A read sent while this save was out may have been answered before the save landed, so a
+      // read sent now decides instead.
+      if (statusRequestRef.current !== requestBefore) void loadStatus();
     } catch (error) {
-      // The server kept its old interval, so the control has to show it again.
-      setDataRefreshRate(previous);
+      // The server kept the interval it last confirmed, so the control shows it again unless a
+      // newer pick replaced this one.
+      if (change === refreshRateChangeRef.current) setDataRefreshRate(saves.confirmed);
       notifyError(t('management.grafana.errors.updateRefreshRate'), error, {
         logLabel: 'Failed to update data refresh rate'
       });
+    } finally {
+      saves.open -= 1;
+      // An older pick that saved after a newer one was refused is what the server holds now.
+      if (saves.open === 0) setDataRefreshRate(saves.confirmed);
     }
   };
 
   const handleTopGamesChange = async (value: string) => {
-    const previous = topGames;
+    const saves = topGamesSavesRef.current;
+    const change = ++topGamesChangeRef.current;
+    saves.open += 1;
+    const requestBefore = statusRequestRef.current;
     setTopGames(value);
     try {
       const response = await fetch(
@@ -209,12 +262,20 @@ const GrafanaEndpoints: React.FC = () => {
         })
       );
       await assertOk(response);
+      confirmSetting(saves, value, change);
+      // Same as the refresh rate save: a read sent meanwhile is followed by a fresh one.
+      if (statusRequestRef.current !== requestBefore) void loadStatus();
     } catch (error) {
-      // The server kept its old cap, so the control has to show it again.
-      setTopGames(previous);
+      // The server kept the cap it last confirmed, so the control shows it again unless a
+      // newer pick replaced this one.
+      if (change === topGamesChangeRef.current) setTopGames(saves.confirmed);
       notifyError(t('management.grafana.errors.updateTopGames'), error, {
         logLabel: 'Failed to update exported game count'
       });
+    } finally {
+      saves.open -= 1;
+      // An older pick that saved after a newer one was refused is what the server holds now.
+      if (saves.open === 0) setTopGames(saves.confirmed);
     }
   };
 

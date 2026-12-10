@@ -56,7 +56,7 @@ public sealed class PrefillSessionServiceTests
         {
             await context.PrefillSessions.Where(row => row.SessionId == fixture.Session.Id).ExecuteDeleteAsync();
         }
-        fixture.Client.Set(run, "completed", 100, "success");
+        fixture.Client.Set(run, "completed", 100, "completed");
 
         await fixture.RefreshAsync();
 
@@ -377,11 +377,15 @@ public sealed class PrefillSessionServiceTests
         var clock = new CacheStatusClock(DateTimeOffset.UtcNow);
         await using var fixture = await RunFixture.CreateAsync(cacheStatusClock: clock);
         var run = await fixture.StartAsync("10");
-        fixture.Client.Set(run, "completed", 100, "success");
+        fixture.Client.Set(run, "completed", 100, "completed");
         var held = HoldNextAdminSend(fixture);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         if (sessionUpdateWaits) await fixture.Session.SessionUpdateSend.WaitAsync();
-        else held.Hold = release.Task;
+        else
+        {
+            held.HoldEvent = SignalREvents.PrefillStateChanged;
+            held.Hold = release.Task;
+        }
         var refresh = fixture.Daemon.RefreshRunsAsync(fixture.Session.Id);
         try
         {
@@ -682,15 +686,20 @@ public sealed class PrefillSessionServiceTests
     {
         public Task? Hold { get; set; }
 
+        public string? HoldEvent { get; set; }
+
         /// <summary>Completes when a send has reached the hold.</summary>
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             var result = base.Invoke(targetMethod, args);
-            if (targetMethod?.Name != nameof(ISignalRNotificationService.NotifyAdminAsync) || Hold is not { } hold)
+            if (targetMethod?.Name != nameof(ISignalRNotificationService.NotifyAdminAsync)
+                || Hold is not { } hold
+                || (HoldEvent is { } holdEvent && args?.FirstOrDefault() as string != holdEvent))
                 return result;
             Hold = null;
+            HoldEvent = null;
             Entered.TrySetResult();
             return hold;
         }

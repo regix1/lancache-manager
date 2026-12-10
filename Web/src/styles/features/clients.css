@@ -1,7 +1,7 @@
-/* Clients page — a DENSE grid table inside one recessed well (user feedback:
-   "we don't need massive rows"). One DOM: real columns from 768px up, a labeled
-   two-column stack below (cells carry data-label). The .mgmt-toolbar sort
-   cluster still comes from managementSectionContent.css (imported by
+/* Clients page — a DENSE grid table inside one recessed well on desktop. One DOM: real columns
+   from 768px up, and below 768px a two-column card grid where each figure stacks under its
+   uppercase data-label and Last Activity spans full width so no figure wraps onto multiple lines.
+   The .mgmt-toolbar sort cluster still comes from managementSectionContent.css (imported by
    ClientsTab.tsx). */
 
 /* Sort cluster: the field dropdown shares its row with the direction pair, so it takes what is
@@ -39,13 +39,21 @@
   border-radius: var(--theme-border-radius-lg);
 }
 
-/* Base (mobile <768px): each row is a compact labeled stack — client name spans
-   the row, figures pair up in two columns with small labels from data-label. */
+/* Base (mobile <768px): client name spans the row; figures pair up in two columns with each
+   uppercase data-label stacked above its single-line value, and Last Activity spans full width. */
 .clients-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.2rem 1.25rem;
   padding: 0.55rem 1rem;
+}
+
+.clients-grid:has(.clients-skeleton-line):first-child {
+  padding-top: 0.625rem;
+}
+
+.clients-grid:has(.clients-skeleton-line):last-child {
+  padding-bottom: 0.6875rem;
 }
 
 /* Row hairlines come from the shared .divided-list on .clients-well: opaque
@@ -103,8 +111,18 @@
 
 @media (max-width: 767.98px) {
   .clients-cell:not(.clients-cell--client) {
-    justify-content: space-between;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.125rem;
     font-size: var(--font-size-sm);
+  }
+
+  .clients-cell--num {
+    white-space: nowrap;
+  }
+
+  .clients-cell--lg {
+    grid-column: 1 / -1;
   }
 
   .clients-cell:not(.clients-cell--client)::before {
@@ -127,6 +145,24 @@
     align-items: center;
     padding: 0.45rem 1rem;
     min-height: 2.4rem;
+  }
+
+  /* Hold the 8-row loading well height while matching the first and last
+     skeleton rows to the loaded header and row text insets instead of
+     centering inside min-height: 2.4rem. */
+  .clients-well:has(.clients-skeleton-line) {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-height: calc(8 * 2.4rem + 2px);
+  }
+
+  .clients-grid:has(.clients-skeleton-line) {
+    min-height: 0;
+  }
+
+  .clients-grid:has(.clients-skeleton-line):first-child {
+    padding-top: 0.525rem;
   }
 
   /* Desktop is a real single-row table: the client name occupies ONLY the first

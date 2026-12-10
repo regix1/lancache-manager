@@ -22,7 +22,7 @@ public enum DepotScanPhase
     RefreshingCatalog,
     Completed,
     Canceled,
-    Error,
+    Failed,
     Unknown
 }
 
@@ -76,7 +76,7 @@ public static class DepotScanPhaseExtensions
         DepotScanPhase.RefreshingCatalog => "Refreshing catalog",
         DepotScanPhase.Completed => "Completed",
         DepotScanPhase.Canceled => "Canceled",
-        DepotScanPhase.Error => "Error occurred",
+        DepotScanPhase.Failed => "Error occurred",
         DepotScanPhase.Unknown => "Unknown",
         _ => "Unknown"
     };
@@ -106,7 +106,7 @@ public static class DepotScanPhaseExtensions
             "Refreshing catalog" => DepotScanPhase.RefreshingCatalog,
             "completed" or "Completed" => DepotScanPhase.Completed,
             "canceled" or "Canceled" => DepotScanPhase.Canceled,
-            "Error occurred" or "Error" => DepotScanPhase.Error,
+            "Error occurred" or "Error" or "error" => DepotScanPhase.Failed,
             "Unknown" => DepotScanPhase.Unknown,
             _ => Enum.TryParse<DepotScanPhase>(status, ignoreCase: true, out var parsed)
                 ? parsed

@@ -7,9 +7,10 @@
  * Keeping this in one place stops the call sites from drifting apart again.
  */
 
+import type { TerminalOperationStatus } from '@/types/operations';
 import type { NotificationStatus, NotificationTerminal, UnifiedNotification } from './types';
 
-const TERMINAL_STATUSES: readonly NotificationStatus[] = [
+const TERMINAL_STATUSES: readonly TerminalOperationStatus[] = [
   'completed',
   'failed',
   'canceled',
@@ -20,7 +21,7 @@ const TERMINAL_STATUSES: readonly NotificationStatus[] = [
 export function isTerminalNotificationStatus(
   status: NotificationStatus
 ): status is Extract<NotificationStatus, NotificationTerminal['status']> {
-  return TERMINAL_STATUSES.includes(status);
+  return TERMINAL_STATUSES.some((terminal) => terminal === status);
 }
 
 // A repairing card's job already ended, so no cancel can reach it, as with a terminal card.

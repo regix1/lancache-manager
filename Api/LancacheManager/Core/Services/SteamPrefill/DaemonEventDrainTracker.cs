@@ -120,6 +120,13 @@ internal sealed class DaemonEventDrainTracker
                 _logger?.LogWarning(ex, "One or more drained daemon event tasks faulted");
             }
         }
+        else if (cancellationToken.IsCancellationRequested)
+        {
+            // A canceled token also ends the delay, and that is the teardown being canceled, not a timeout.
+            _logger?.LogDebug(
+                "Draining {Count} in-flight daemon event task(s) was canceled during teardown; proceeding with client disposal",
+                pending.Length);
+        }
         else
         {
             _logger?.LogWarning(

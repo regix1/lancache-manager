@@ -36,6 +36,7 @@ public sealed class ServiceRemovalDuringSteamPrefillRunTests
             await using var harness = await RemovalRepairHarness.CreateProducerAsync(root, OperationType.ServiceRemoval);
             var rust = harness.Rust;
             rust.BetaSucceeds = true;
+            await RemovalBesideSteamPrefillRunTests.SeedLoggedServiceUrlAsync(rust.Contexts);
             await using (var seed = rust.Contexts.CreateDbContext())
             {
                 seed.PrefillCachedApps.Add(new PrefillCachedApp
@@ -52,7 +53,7 @@ public sealed class ServiceRemovalDuringSteamPrefillRunTests
             var run = await prefill.StartAsync("10");
             if (order == RemovalOrder.AfterThePrefillEnds)
             {
-                prefill.Client.Set(run, "completed", 100, "success");
+                prefill.Client.Set(run, "completed", 100, "completed");
                 await prefill.RefreshAsync();
                 Assert.True(run.Completion.Task.IsCompleted, $"{order}: the prefill run did not end, so this case proves nothing");
             }
@@ -81,7 +82,7 @@ public sealed class ServiceRemovalDuringSteamPrefillRunTests
 
             if (order == RemovalOrder.WhileThePrefillRuns)
             {
-                if (answer is not AcceptedResult { Value: OperationStartResponse { Status: OperationStartStatus.Waiting } })
+                if (answer is not AcceptedResult { Value: OperationStartResponse { Status: OperationStartStatus.Queued } })
                     wrong.Add($"{order}: a Steam service removal asked for while a Steam prefill run was running was "
                         + $"not parked on a waiting card (answer {answer.GetType().Name}, removal ended {ended})");
                 if (rust.Runs > 0 || !cachedKept)

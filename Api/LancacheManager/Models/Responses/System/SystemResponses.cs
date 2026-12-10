@@ -82,9 +82,19 @@ public class DatasourceInfoDto
     public bool CacheWritable { get; set; }
 
     /// <summary>
+    /// Whether the cache directory refuses writes because its disk or quota has no space left.
+    /// </summary>
+    public bool CacheDiskFull { get; set; }
+
+    /// <summary>
     /// Whether the logs directory is writable.
     /// </summary>
     public bool LogsWritable { get; set; }
+
+    /// <summary>
+    /// Whether the logs directory refuses writes because its disk or quota has no space left.
+    /// </summary>
+    public bool LogsDiskFull { get; set; }
 
     /// <summary>
     /// Whether this datasource is enabled.
@@ -196,6 +206,9 @@ public class DirectoryPermission
     public bool Exists { get; set; } = true;
     public bool Writable { get; set; }
     public bool ReadOnly { get; set; }
+
+    /// <summary>The directory refuses writes because its disk or quota has no space left, not for its permissions.</summary>
+    public bool DiskFull { get; set; }
 }
 
 /// <summary>

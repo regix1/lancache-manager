@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { ModalScrollLayout } from './component-tree.mjs';
 import { builtStyles, make, translator, withBrowser } from './transpile-module.mjs';
 
 // A confirm dialog that names what it waits on (`busyLabel`) shows that line at the start of its
@@ -59,6 +60,7 @@ const render = (language, dialog, loading) => {
       React,
       useTranslation: () => ({ t }),
       Modal,
+      ModalScrollLayout,
       Button,
       LoadingSpinner,
       AlertTriangle: icon

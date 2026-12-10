@@ -35,6 +35,7 @@ public sealed class RemovalCacheScanOutdatedTests
             var root = Path.Combine(Path.GetTempPath(), "lm-removal-scan-outdated-" + Guid.NewGuid().ToString("N"));
             await using var harness = await RemovalRepairHarness.CreateProducerAsync(root, OperationType.ServiceRemoval);
             harness.Rust.BetaSucceeds = true;
+            await RemovalBesideSteamPrefillRunTests.SeedLoggedServiceUrlAsync(harness.Rust.Contexts);
             // A count can be wrong (a file deleted meanwhile, a partial report), so it decides nothing.
             if (removal == ClickedRemoval.ServiceRemovalCountingNoFile)
                 harness.Rust.ReportedFiles = 0;

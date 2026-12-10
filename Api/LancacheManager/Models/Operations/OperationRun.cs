@@ -60,6 +60,12 @@ internal sealed class RunVisibilityJsonConverter : JsonStringEnumConverter<RunVi
 /// names; null for every other run.</param>
 /// <param name="DatabaseError">The database error that stopped that datasource; null when there was none.</param>
 /// <param name="FailureReason">A failed run's key and the values its sentence names; null for every other run.</param>
+/// <param name="WaitingForLogLock">True while the run waits for the log file lock with no tracked operation holding it.</param>
+/// <param name="TargetKind">Typed scope kind for the run's target (<c>steam</c>, <c>epic</c>, <c>named</c>, or <c>service</c>); null for bulk runs and runs without a removal scope.</param>
+/// <param name="TargetKey">Typed scope key paired with <paramref name="TargetKind"/>; null when <paramref name="TargetKind"/> is null.</param>
+/// <param name="ResultExpiresAt">UTC time until which a finished cache file count's stored result stays valid; null for every other run.</param>
+/// <param name="FilesDeleted">Cache files deleted by a finished removal run carrying <see cref="RemovalMetrics"/>; null while live or when absent.</param>
+/// <param name="BytesFreed">Cache bytes freed by a finished removal run carrying <see cref="RemovalMetrics"/>; null while live or when absent.</param>
 public sealed record OperationRun(
     Guid OperationId, string OperationType, string Name, string? Target, string? ScheduleKey, string Status,
     RunVisibility Visibility, double PercentComplete, string Message, string? Error, string? BlockedByName,
@@ -70,7 +76,8 @@ public sealed record OperationRun(
     PrefillPlatform? ServiceId, bool LiveIngest, bool IntegrationLogin, Guid? OwnerSessionId,
     long? CompletedRevision, DateTime StartedAt, long Revision, string? ScanMode, bool BlockedByFullRepair,
     int? ScanThreshold, int? ScanLookbackDays, bool WaitingForDownload, string? FailedDatasource, string? DatabaseError,
-    RunWarning? FailureReason);
+    RunWarning? FailureReason, bool WaitingForLogLock, string? TargetKind, string? TargetKey,
+    DateTime? ResultExpiresAt, int? FilesDeleted, long? BytesFreed);
 
 /// <summary>
 /// Every tracked run plus the revision read before they were listed, so the browser drops a run

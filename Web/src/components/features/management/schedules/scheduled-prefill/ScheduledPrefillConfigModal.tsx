@@ -569,17 +569,17 @@ export function ScheduledPrefillConfigModal({
             >
               <div className="scheduled-prefill-config-modal__scroll-content">
                 {!connectionLost && loadError?.key === loadKey && (
-                  <Alert color="red" key={loadError.attempt}>
+                  <Alert color="error" key={loadError.attempt}>
                     {loadError.message}
                   </Alert>
                 )}
                 {error && (
-                  <Alert color="red" key={error.attempt}>
+                  <Alert color="error" key={error.attempt}>
                     {error.text}
                   </Alert>
                 )}
                 {missing ? (
-                  <Alert color="red">{t(`${baseKey}.records.missing`)}</Alert>
+                  <Alert color="error">{t(`${baseKey}.records.missing`)}</Alert>
                 ) : config && target ? (
                   <ScheduledPrefillPlatformsPanel
                     serviceKey={target.serviceKey}

@@ -169,13 +169,14 @@ test(
           card: [16, 138, 1238, 650],
           bar: null
         },
+        // Measured in its failed-load state, where every card keeps its full placeholder height.
         {
           name: 'Dashboard at 390x844',
           shape: { open: openOn('dashboard', 'main'), width: 390, height: 844 },
-          main: [0, 114, 380, 3708],
-          content: [16, 138, 348, 3660],
-          footer: [0, 3822, 380, 53],
-          scrollHeight: 3875
+          main: [0, 114, 380, 4841],
+          content: [16, 138, 348, 4793],
+          footer: [0, 4955, 380, 53],
+          scrollHeight: 5008
         },
         {
           name: 'Downloads at 390x844',

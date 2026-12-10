@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
-import React from 'react';
 import typescript from 'typescript';
 import {
   eventHub,
@@ -17,8 +16,10 @@ import {
   OPERATION,
   failReset,
   failedReset,
+  lanParty,
   lounge,
   mountClientGroups,
+  mountEvents,
   rereadsAfter,
   signalRTypes,
   signedIn,
@@ -69,69 +70,6 @@ const READ_AFTER_COMMIT = [
 ];
 const DASHBOARD = 'src/contexts/DashboardDataContext/index.tsx';
 const COMPARE_CHART = 'src/components/features/dashboard/widgets/EventCompareChart.tsx';
-
-const lanParty = {
-  id: 7,
-  name: 'LAN party',
-  description: null,
-  startTimeUtc: '2026-11-20T10:00:00Z',
-  endTimeUtc: '2026-11-21T10:00:00Z',
-  colorIndex: 1
-};
-
-/** The event picker and the active-event banner. */
-const mountEvents = () => {
-  const { hooks, draw, unmount } = hookStore();
-  const socket = eventHub();
-  let page;
-  const timeFilter = {
-    selectedEventIds: [],
-    setSelectedEventIds: () => undefined,
-    timeRange: 'live',
-    setTimeRange: () => undefined
-  };
-  const Events = make(
-    'src/contexts/EventContext.tsx',
-    'EventProvider',
-    withStubs('src/contexts/EventContext.tsx', {
-      ...signalRTypes,
-      React: { ...React, ...hooks },
-      ...hooks,
-      storage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined },
-      getErrorMessage: (error) => error.message,
-      ApiService: {
-        getEvents: (...args) => page.held('getEvents')(...args),
-        getActiveEvents: (...args) => page.held('getActiveEvents')(...args)
-      },
-      useAuth: () => signedIn,
-      useSignalR: () => socket,
-      useTimeFilter: () => timeFilter,
-      useReconnectRefetch: () => undefined,
-      pruneMissingEventIds: make(
-        'src/contexts/TimeFilterContext.utils.ts',
-        'pruneMissingEventIds',
-        withStubs('src/contexts/TimeFilterContext.utils.ts', {})
-      )
-    })
-  );
-  const shown = () => draw(() => Events({ children: null })).props.value;
-  page = heldPage(shown, unmount);
-  return {
-    ...page,
-    socket,
-    before: () => [lanParty],
-    after: () => [],
-    changeBeforeReset: () => socket.deliver('EventUpdated', lanParty),
-    rows: () => ({
-      events: shown().events.map((event) => event.id),
-      activeEvents: shown().activeEvents.map((event) => event.id)
-    }),
-    rowsBefore: { events: [7], activeEvents: [7] },
-    rowsAfter: { events: [], activeEvents: [] },
-    tables: ['Events'],
-    elsewhere: ['UserPreferences']
-  };
-};
 
 /** The event labels on the download rows. */
 const mountEventLabels = () => {

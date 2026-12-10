@@ -98,7 +98,7 @@
 
 .prefill-service-card:hover {
   border-color: var(--service-accent-on-border);
-  background-color: var(--theme-bg-surface-hover);
+  background-color: var(--theme-bg-tertiary);
 }
 
 /* Service accent colors */

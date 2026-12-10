@@ -33,7 +33,7 @@ public class PrefillTerminateAllSessionsPersistentGuardTests
         Assert.Same(persistent, daemon.GetAllSessions().FirstOrDefault(s => s.Id == "persist-1"));
         Assert.DoesNotContain(daemon.GetAllSessions(), s => s.Id == "guest-1");
         Assert.Equal(DaemonSessionStatus.Active, persistent.Status);
-        Assert.Equal(DaemonSessionStatus.Terminated, guest.Status);
+        Assert.Equal(DaemonSessionStatus.Canceled, guest.Status);
     }
 
     [Fact]
@@ -45,7 +45,7 @@ public class PrefillTerminateAllSessionsPersistentGuardTests
         await daemon.TerminateAllSessionsAsync("Full shutdown", includePersistent: true);
 
         Assert.DoesNotContain(daemon.GetAllSessions(), s => s.Id == "persist-2");
-        Assert.Equal(DaemonSessionStatus.Terminated, persistent.Status);
+        Assert.Equal(DaemonSessionStatus.Canceled, persistent.Status);
     }
 
     [Fact]

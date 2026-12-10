@@ -119,7 +119,7 @@ public sealed class PrefillRunRecoveryTests
     {
         await using var fixture = await RunFixture.CreateAsync();
         var run = await fixture.StartAsync("10");
-        fixture.Client.Set(run, "completed", 100, "success");
+        fixture.Client.Set(run, "completed", 100, "completed");
         fixture.Client.MissingPages = true;
         await fixture.RefreshAsync();
         Assert.Equal("completed", (await run.Completion.Task).Snapshot.State);
@@ -141,7 +141,7 @@ public sealed class PrefillRunRecoveryTests
             reads.Add(offset);
             return new DaemonOperationPage(reads.Count == 1 ? page.Operation : terminal,
                 page.Options, true, 2, [new DaemonRunItem { AppId = offset == 0 ? "10" : "20",
-                    State = "completed", Result = "success", Sequence = 3, BytesTransferred = 50, TotalBytes = 50 }],
+                    State = "completed", Result = "completed", Sequence = 3, BytesTransferred = 50, TotalBytes = 50 }],
                 offset == 0 ? 1 : null);
         };
         await fixture.RefreshAsync();

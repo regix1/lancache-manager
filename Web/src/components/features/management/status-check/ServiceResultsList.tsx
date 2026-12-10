@@ -14,6 +14,7 @@ import { getContentPathsForService, isVisibleWithProblemsOnly } from './contentP
 import { getServiceAccentColor, splitExamples } from './helpers';
 import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { formatTimestamp } from '@utils/dateTimeFormat';
+import { DOMAIN_STATUS_LEVEL, RIBBON_SEGMENT_LEVEL } from '@utils/statusVariant';
 import { useReaderClock } from '@hooks/useReaderClock';
 
 interface ServiceResultsListProps {
@@ -66,28 +67,33 @@ const ServiceResultItem: React.FC<ServiceResultItemProps> = ({
   const blockedCount = service.domains.filter((domain) => domain.status === 'blocked').length;
   const activeTotal = service.totalCount - blockedCount;
   const wrongCount = activeTotal - service.resolvedCount;
-  const badge =
-    service.status === 'resolved' ? (
-      <SectionHeaderChip variant="success" className="tabular-nums">
-        {t(`${keys}.badgeResolved`, {
+  const hasMismatch = service.domains.some((domain) => domain.status === 'mismatched');
+  // DNS answers with wrong IPs - a different failure than "not resolving".
+  const isUnresolvedMismatch = service.status === 'unresolved' && hasMismatch;
+  const badgeVariant = isUnresolvedMismatch
+    ? DOMAIN_STATUS_LEVEL.mismatched
+    : RIBBON_SEGMENT_LEVEL[service.status];
+  const badgeTabular = service.status === 'resolved' || service.status === 'partial';
+  const badgeLabel =
+    service.status === 'resolved'
+      ? t(`${keys}.badgeResolved`, {
           resolved: service.resolvedCount,
           total: activeTotal
-        })}
-      </SectionHeaderChip>
-    ) : service.status === 'partial' ? (
-      <SectionHeaderChip variant="warning" className="tabular-nums">
-        {t(`${keys}.badgePartial`, { wrong: wrongCount, total: activeTotal })}
-      </SectionHeaderChip>
-    ) : service.status === 'disabled' ? (
-      <SectionHeaderChip variant="neutral">{t(`${keys}.badgeDisabled`)}</SectionHeaderChip>
-    ) : service.status === 'unverified' ? (
-      <SectionHeaderChip variant="info">{t(`${keys}.badgeUnverified`)}</SectionHeaderChip>
-    ) : service.domains.some((domain) => domain.status === 'mismatched') ? (
-      // DNS answers but with the wrong IPs - a different failure than "not resolving".
-      <SectionHeaderChip variant="warning">{t(`${keys}.badgeMismatched`)}</SectionHeaderChip>
-    ) : (
-      <SectionHeaderChip variant="error">{t(`${keys}.badgeNone`)}</SectionHeaderChip>
-    );
+        })
+      : service.status === 'partial'
+        ? t(`${keys}.badgePartial`, { wrong: wrongCount, total: activeTotal })
+        : service.status === 'disabled'
+          ? t(`${keys}.badgeDisabled`)
+          : service.status === 'unverified'
+            ? t(`${keys}.badgeUnverified`)
+            : isUnresolvedMismatch
+              ? t(`${keys}.badgeMismatched`)
+              : t(`${keys}.badgeNone`);
+  const badge = (
+    <SectionHeaderChip variant={badgeVariant} className={badgeTabular ? 'tabular-nums' : undefined}>
+      {badgeLabel}
+    </SectionHeaderChip>
+  );
 
   const sortedDomains = [...service.domains].sort(
     (a, b) =>
@@ -98,7 +104,6 @@ const ServiceResultItem: React.FC<ServiceResultItemProps> = ({
   // Expected cache IPs are the same across a service's domains - show them ONCE here
   // (only where a "wrong IP" tag needs a reference) instead of on every failing row.
   const expectedIps = [...new Set(service.domains.flatMap((domain) => domain.expectedIps))];
-  const hasMismatch = service.domains.some((domain) => domain.status === 'mismatched');
   const { shown: expectedShown, moreCount: expectedMore } = splitExamples(expectedIps, 1);
   const expectedLabel =
     expectedShown[0] + (expectedMore > 0 ? ` ${t(`${keys}.ipMore`, { count: expectedMore })}` : '');

@@ -34,6 +34,9 @@ public sealed class KeptServiceRemovalCachedRecordTests
                 seed.Downloads.Add(Row("steam", "Dota 2", datasource, steamAppId: 570));
                 seed.Downloads.Add(Row("epicgames", "Fortnite", datasource, epicAppId: "fn-app"));
             }
+            seed.LogEntries.AddRange(
+                new LogEntryRecord { Service = "steam", Url = "/depot/570/chunk/0", ClientIp = "10.0.0.1", Timestamp = DateTime.UtcNow },
+                new LogEntryRecord { Service = "epicgames", Url = "/Builds/Fortnite/chunk/0", ClientIp = "10.0.0.1", Timestamp = DateTime.UtcNow });
             seed.PrefillCachedApps.AddRange(
                 new PrefillCachedApp { Platform = PrefillPlatform.Steam, AppId = "570", AppName = "Dota 2", TotalBytes = 100 },
                 new PrefillCachedApp { Platform = PrefillPlatform.Epic, AppId = "fn-app", AppName = "Fortnite", TotalBytes = 100 });
@@ -111,7 +114,7 @@ public sealed class KeptServiceRemovalCachedRecordTests
             + "while (($#)); do\n"
             + "  case \"$1\" in\n"
             + "    --) shift; values+=(\"$@\"); break ;;\n"
-            + "    --key-scheme|--slice-size|--datasource|--operation-id) shift ;;\n"
+            + "    --key-scheme|--slice-size|--datasource|--operation-id|--removal-mode|--key-index) shift ;;\n"
             + "    -*) ;;\n"
             + "    *) values+=(\"$1\") ;;\n"
             + "  esac\n"

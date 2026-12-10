@@ -33,7 +33,7 @@ public sealed class FirstAdminCreationTests : IDisposable
         _root = Path.Combine(Path.GetTempPath(), $"lcm-first-admin-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_root);
         _configuration = NewConfiguration(authenticationEnabled: true);
-        _apiKeyService = NewApiKeyService(_configuration);
+        _apiKeyService = StateTestMethods.NewApiKeyService(_configuration);
     }
 
     /// <summary>
@@ -228,7 +228,7 @@ public sealed class FirstAdminCreationTests : IDisposable
     {
         await using var database = await TestDatabase.CreateAsync();
         var configuration = NewConfiguration(authenticationEnabled: false);
-        var apiKeyService = NewApiKeyService(configuration);
+        var apiKeyService = StateTestMethods.NewApiKeyService(configuration);
         var controller = NewController(database.Factory, apiKeyService);
 
         var result = await controller.CreateFirstAdminAsync(NewRequest("operator", apiKeyService.GetApiKey()));
@@ -371,9 +371,6 @@ public sealed class FirstAdminCreationTests : IDisposable
                 ["Security:EnableAuthentication"] = authenticationEnabled.ToString()
             })
             .Build();
-
-    private static ApiKeyService NewApiKeyService(IConfiguration configuration) =>
-        new(NullLogger<ApiKeyService>.Instance, configuration, pathResolver: null!);
 
     private static AccountClaimWindow NewClaimWindow() => new(NullLogger<AccountClaimWindow>.Instance);
 

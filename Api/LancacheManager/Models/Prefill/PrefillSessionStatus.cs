@@ -10,7 +10,6 @@ namespace LancacheManager.Models;
 public enum PrefillSessionStatus
 {
     Active,
-    Terminated,
     Orphaned,
     Cleaned,
     Canceled
@@ -23,7 +22,7 @@ public enum PrefillSessionStatus
 [JsonConverter(typeof(JsonStringEnumConverter))]
 public enum PrefillHistoryEntryStatus
 {
-    InProgress,
+    Running,
     Completed,
     Cached,
     Failed,

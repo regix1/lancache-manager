@@ -41,22 +41,18 @@ public partial class CacheManagementService
             // Rust positional args (LOCKED CONTRACT): log_dir cache_dir game_name output_json progress_json.
             // The owning service is pinned by the per-service binary (cache_{service}_remove), so it is
             // NOT passed as a positional arg - the contract matches the Epic remover.
-            var rustBinaryPath = _pathResolver.GetRustNamedGameRemoverPath(service);
+            var planArgs = NamedRemovalPlanArgs(service, gameName, gameKey);
             var aggregatedReport = await RunGameRemovalAcrossDatasourcesAsync(
-                logTag: "[NamedGameRemoval]",
-                rustBinaryPath: rustBinaryPath,
-                planDescription: "Named game cache remover",
-                planName: "named_removal",
-                target: gameName,
+                logTag: planArgs.LogTag,
+                rustBinaryPath: planArgs.RustBinaryPath,
+                planDescription: planArgs.BinaryDescription,
+                outputPrefix: planArgs.OutputPrefix,
+                progressPrefix: planArgs.ProgressPrefix,
+                target: planArgs.Target,
                 targetDescription: $"named game '{service}' / '{gameName}'",
-                rustProcessName: Path.GetFileNameWithoutExtension(rustBinaryPath),
+                rustProcessName: Path.GetFileNameWithoutExtension(planArgs.RustBinaryPath),
                 outputReadLabel: "NamedGameRemoval",
-                removalSelection: new RemovalSelection(
-                    Array.Empty<string>(),
-                    RemovalKind.Named,
-                    GameName: gameName,
-                    Service: loweredService,
-                    GameKey: gameKey),
+                removalSelection: planArgs.Selection,
                 aggregatedReport: new GameCacheRemovalReport { SteamAppId = 0, GameName = gameName },
                 cancellationToken: cancellationToken,
                 onProgress: onProgress,
@@ -67,21 +63,10 @@ public partial class CacheManagementService
             // removal's detection-row cleanup; without it the (xbox/blizzard/riot) detection row
             // survives and the game keeps showing in the Game Cache Detection grid after the frontend
             // refetch (the Xbox cache-split stores Service='xbox' lowercase, matched case-insensitively).
-            // A datasource that failed still holds the game's files, so the game keeps its detection row.
+            // A datasource whose cache step failed still holds the game's files, so the game keeps its detection row.
             if (!aggregatedReport.EntityKept)
             {
-                await _gameCacheDetectionService.RemoveNamedGameFromCacheAsync(service, gameKey);
-
-                // The record is the key's own, so a second edition sharing the title keeps its record.
-                // A kept game still has files on a datasource, so its prefill record of them stays true.
-                var removedApps = platform.HasValue
-                    ? await dbContext.PrefillCachedApps
-                        .Where(a => a.Platform == platform.Value && appIds.Contains(a.Id))
-                        .ExecuteDeleteAsync() : 0;
-                if (removedApps > 0)
-                {
-                    await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
-                }
+                await DeleteDetectionAfterRemovalAsync(planArgs.LogTag, () => DeleteNamedGameDetectionAsync(service, gameKey, appIds));
             }
 
             if (!operationId.HasValue)
@@ -94,6 +79,34 @@ public partial class CacheManagementService
         finally
         {
             _cacheLock.Release();
+        }
+    }
+
+    private async Task DeleteNamedGameDetectionAsync(
+        string service,
+        string gameKey,
+        IReadOnlyCollection<long>? matchedAppIds = null)
+    {
+        await _gameCacheDetectionService.RemoveNamedGameFromCacheAsync(service, gameKey);
+
+        var platform = service.ToPrefillPlatform();
+        if (!platform.HasValue)
+        {
+            return;
+        }
+
+        // The record is the key's own, so a second edition sharing the title keeps its record.
+        await using var dbContext = await _dbContextFactory.CreateDbContextAsync();
+        var removedApps = matchedAppIds is not null
+            ? await dbContext.PrefillCachedApps
+                .Where(a => a.Platform == platform.Value && matchedAppIds.Contains(a.Id))
+                .ExecuteDeleteAsync()
+            : await dbContext.PrefillCachedApps
+                .Where(a => a.Platform == platform.Value && a.AppId == gameKey)
+                .ExecuteDeleteAsync();
+        if (removedApps > 0)
+        {
+            await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
         }
     }
 }

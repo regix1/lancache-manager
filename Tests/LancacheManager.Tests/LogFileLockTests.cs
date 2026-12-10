@@ -583,7 +583,7 @@ public sealed class LogFileLockTests : IDisposable
     /// Holds every continuation posted to it until the test runs it, so the test decides which
     /// waiter re-checks the lock first.
     /// </summary>
-    private sealed class PumpedContext : SynchronizationContext
+    internal sealed class PumpedContext : SynchronizationContext
     {
         private readonly Channel<(SendOrPostCallback Callback, object? State)> _posted =
             Channel.CreateUnbounded<(SendOrPostCallback Callback, object? State)>();
@@ -604,9 +604,9 @@ public sealed class LogFileLockTests : IDisposable
             }
         }
 
-        public async Task RunNextAsync()
+        public async Task RunNextAsync(TimeSpan? wait = null)
         {
-            var (callback, state) = await _posted.Reader.ReadAsync().AsTask().WaitAsync(_wait);
+            var (callback, state) = await _posted.Reader.ReadAsync().AsTask().WaitAsync(wait ?? _wait);
             Run(() =>
             {
                 callback(state);

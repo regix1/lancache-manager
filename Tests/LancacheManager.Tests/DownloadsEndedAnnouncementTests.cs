@@ -215,11 +215,4 @@ public class DownloadsEndedAnnouncementTests
         => typeof(RustSpeedTrackerService).GetField(
             nameof(RustSpeedTrackerService.DownloadsEnded),
             BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!;
-
-    private sealed class MutableClock(DateTimeOffset utcNow) : TimeProvider
-    {
-        public DateTimeOffset UtcNow { get; } = utcNow;
-
-        public override DateTimeOffset GetUtcNow() => UtcNow;
-    }
 }

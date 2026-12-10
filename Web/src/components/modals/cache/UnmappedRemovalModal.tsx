@@ -3,14 +3,13 @@ import { useTranslation } from 'react-i18next';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { Alert } from '@components/ui/Alert';
-import Badge from '@components/ui/Badge';
 import { Button } from '@components/ui/Button';
-import { CustomScrollbar } from '@components/ui/CustomScrollbar';
+import { ProgressBar } from '@components/ui/ProgressBar';
 import { useHeldValue } from '@hooks/useHeldValue';
 import type { FailureAttempt } from '@utils/failureAttempt';
-import { formatBytes, formatCount } from '@utils/formatters';
-import { formatServiceLabel } from '@utils/serviceDisplayName';
+import { formatBytes, formatCount, formatPercent } from '@utils/formatters';
 import type { UnmappedService } from '../../../types';
+import UnmappedCountServicesList from './UnmappedCountServicesList';
 
 interface UnmappedRemovalModalProps {
   opened: boolean;
@@ -34,10 +33,16 @@ interface UnmappedRemovalModalProps {
   failureReason: string | null;
   /** What the running count is doing. Shown beside the spinner until the count returns. */
   statusMessage: string;
+  /** Progress percentage (0-100) reported while the count is running; null otherwise. */
+  countPercent?: number | null;
   /** True from the confirm click until the server answers; only Confirm shows it. */
   confirming: boolean;
   /** Why the server refused the removal; stays until a new count or confirm replaces it. */
   error: FailureAttempt | null;
+  /** Formatted server expiry of a finished count; rendered with the shared kept-until key. */
+  keptUntilTime?: string;
+  /** True when the shown count's kept time passed while the dialog stayed open. */
+  countExpired?: boolean;
 }
 
 const UnmappedRemovalModal: React.FC<UnmappedRemovalModalProps> = ({
@@ -53,8 +58,11 @@ const UnmappedRemovalModal: React.FC<UnmappedRemovalModalProps> = ({
   failures: liveFailures,
   failureReason: liveFailureReason,
   statusMessage: liveStatusMessage,
+  countPercent: liveCountPercent,
   confirming: liveConfirming,
-  error: liveError
+  error: liveError,
+  keptUntilTime: liveKeptUntilTime,
+  countExpired: liveCountExpired
 }) => {
   const { t } = useTranslation();
 
@@ -70,9 +78,12 @@ const UnmappedRemovalModal: React.FC<UnmappedRemovalModalProps> = ({
       failures: liveFailures,
       failureReason: liveFailureReason,
       statusMessage: liveStatusMessage,
+      countPercent: liveCountPercent,
       confirming: liveConfirming,
       error: liveError,
-      retryBusy: liveRetryBusy
+      retryBusy: liveRetryBusy,
+      keptUntilTime: liveKeptUntilTime,
+      countExpired: liveCountExpired
     }),
     [
       liveFiles,
@@ -82,9 +93,12 @@ const UnmappedRemovalModal: React.FC<UnmappedRemovalModalProps> = ({
       liveFailures,
       liveFailureReason,
       liveStatusMessage,
+      liveCountPercent,
       liveConfirming,
       liveError,
-      liveRetryBusy
+      liveRetryBusy,
+      liveKeptUntilTime,
+      liveCountExpired
     ]
   );
   const {
@@ -95,16 +109,19 @@ const UnmappedRemovalModal: React.FC<UnmappedRemovalModalProps> = ({
     failures,
     failureReason,
     statusMessage,
+    countPercent,
     confirming,
     error,
-    retryBusy
+    retryBusy,
+    keptUntilTime,
+    countExpired
   } = useHeldValue(opened ? liveFigures : null) ?? liveFigures;
 
   let countBody: React.ReactNode;
   if (failed) {
     countBody = (
       <Alert
-        color="red"
+        color="error"
         key={failures}
         action={
           <Button type="button" size="sm" variant="default" onClick={onRetry} loading={retryBusy}>
@@ -118,9 +135,23 @@ const UnmappedRemovalModal: React.FC<UnmappedRemovalModalProps> = ({
     );
   } else if (files === null || bytes === null) {
     countBody = (
-      <div className="flex items-center gap-2 text-sm text-themed-secondary" role="status">
-        <LoadingSpinner inline size="sm" className="text-themed-accent flex-shrink-0" />
-        <span>{statusMessage}</span>
+      <div className="space-y-2" role="status">
+        <div className="flex items-center gap-2 text-sm text-themed-secondary">
+          <LoadingSpinner inline size="sm" className="text-themed-accent flex-shrink-0" />
+          <span>{statusMessage}</span>
+        </div>
+        {countPercent !== null && countPercent !== undefined && countPercent > 0 && (
+          <ProgressBar
+            value={countPercent}
+            height="sm"
+            label={t('aria.progressLabel')}
+            caption={
+              <p className="text-xs mt-1 text-right text-themed-muted tabular-nums">
+                {formatPercent(countPercent, 1)}
+              </p>
+            }
+          />
+        )}
       </div>
     );
   } else if (files === 0) {
@@ -137,36 +168,15 @@ const UnmappedRemovalModal: React.FC<UnmappedRemovalModalProps> = ({
             size: formatBytes(bytes)
           })}
         </p>
-        <CustomScrollbar
-          maxHeight="none"
-          paddingMode="none"
-          radius="none"
-          className="unmapped-removal-count__list"
-        >
-          <ul>
-            {services.map((service) => (
-              <li
-                key={service.service}
-                className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm"
-              >
-                <span className="text-themed-secondary truncate">
-                  {formatServiceLabel(service.service)}
-                </span>
-                <span className="flex flex-wrap items-center justify-end gap-2">
-                  <Badge variant="neutral" className="badge-count badge-count-warning tabular-nums">
-                    {t('management.gameDetection.unmappedFileCount', {
-                      count: service.file_count,
-                      formattedCount: formatCount(service.file_count)
-                    })}
-                  </Badge>
-                  <span className="text-themed-muted tabular-nums">
-                    {formatBytes(service.total_bytes)}
-                  </span>
-                </span>
-              </li>
-            ))}
-          </ul>
-        </CustomScrollbar>
+        <UnmappedCountServicesList services={services} />
+        {keptUntilTime && (
+          <p className="text-xs text-themed-muted tabular-nums">
+            {t('modals.cacheRemoval.keptUntil', { time: keptUntilTime })}
+          </p>
+        )}
+        {countExpired && (
+          <p className="text-xs text-themed-muted">{t('modals.cacheRemoval.countOutOfDate')}</p>
+        )}
       </>
     );
   }
@@ -185,7 +195,7 @@ const UnmappedRemovalModal: React.FC<UnmappedRemovalModalProps> = ({
       <p className="text-themed-secondary">{t('modals.unmappedRemoval.description')}</p>
       <div className="unmapped-removal-count">{countBody}</div>
       {error !== null && (
-        <Alert color="red" key={error.attempt}>
+        <Alert color="error" key={error.attempt}>
           <p className="text-sm">{error.text}</p>
         </Alert>
       )}

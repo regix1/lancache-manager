@@ -109,7 +109,7 @@ public class PersistentLoginChallengeResumeTests
         await Assert.ThrowsAsync<LancacheManager.Middleware.ConflictException>(
             async () => await cancel.WaitAsync(TimeSpan.FromSeconds(5)));
         // The daemon is marked for replacement, so a challenge it still sends is not offered to anyone.
-        Assert.Equal(DaemonSessionStatus.Error, session.Status);
+        Assert.Equal(DaemonSessionStatus.Failed, session.Status);
         var followOn = new CredentialChallenge { ChallengeId = "after-failed-cancel", CredentialType = "password" };
         await ((TestableSteamDaemonService)daemon).InvokeOnCredentialChallengeAsync(session, followOn);
         Assert.Null(session.PendingLoginChallenge);
@@ -266,7 +266,7 @@ public class PersistentLoginChallengeResumeTests
         // The daemon may still hold that sign-in, so nothing resumes it: the next start replaces the daemon.
         Assert.Equal("errors.prefill.loginCancelUnconfirmed", error.StageKey);
         Assert.Null(session.PendingLoginChallenge);
-        Assert.Equal(DaemonSessionStatus.Error, session.Status);
+        Assert.Equal(DaemonSessionStatus.Failed, session.Status);
         Assert.False(session.LoginCanceling);
         var refusal = await Assert.ThrowsAsync<LancacheManager.Middleware.ConflictException>(
             () => daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None));
@@ -287,7 +287,7 @@ public class PersistentLoginChallengeResumeTests
             () => daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None));
 
         Assert.Equal("errors.prefill.loginCancelUnconfirmed", refusal.StageKey);
-        Assert.Equal(DaemonSessionStatus.Error, session.Status);
+        Assert.Equal(DaemonSessionStatus.Failed, session.Status);
         Assert.Equal(0, client.StartLoginCallCount);
     }
 
@@ -861,9 +861,6 @@ public class PersistentLoginChallengeResumeTests
             => throw new NotSupportedException();
 
         public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<CacheStatusResult> CheckCacheStatusAsync(List<uint> appIds, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
         public Task ShutdownAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;

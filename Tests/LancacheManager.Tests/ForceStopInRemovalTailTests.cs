@@ -14,6 +14,7 @@ namespace LancacheManager.Tests;
 /// undone: the card and the stored repair end Completed, not Canceled. The removal is the shipped one (Games and Cache
 /// controllers, runner, CacheManagementService), held at its detection-row write after the last datasource committed.
 /// </summary>
+[Collection(nameof(DetectionRowLockCollection))]
 public sealed class ForceStopInRemovalTailTests
 {
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
@@ -54,6 +55,7 @@ public sealed class ForceStopInRemovalTailTests
                 }
                 else
                 {
+                    await RemovalBesideSteamPrefillRunTests.SeedLoggedServiceUrlAsync(harness.Rust.Contexts);
                     var cache = harness.CreateCacheController(requestServices);
                     RemovalBesideSteamPrefillRunTests.UseQueue(cache, queue);
                     cache.ControllerContext = new ControllerContext

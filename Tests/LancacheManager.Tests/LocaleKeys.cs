@@ -5,7 +5,7 @@ namespace LancacheManager.Tests;
 /// <summary>Reads keys out of the shipped en and zh locale files.</summary>
 internal static class LocaleKeys
 {
-    private static readonly Lazy<JsonElement[]> Locales = new(() => new[] { "en", "zh" }
+    internal static readonly Lazy<JsonElement[]> Locales = new(() => new[] { "en", "zh" }
         .Select(locale => JsonDocument.Parse(File.ReadAllText(Path.Combine(
             EndpointAuthorizationHost.FindRepositoryRoot(), "Web", "src", "i18n", "locales", locale + ".json"))).RootElement)
         .ToArray());
@@ -14,7 +14,7 @@ internal static class LocaleKeys
     public static bool TranslatedInBothLocales(string key)
         => key.Contains('.') && Locales.Value.All(root => TextAt(root, key) is { Length: > 0 });
 
-    private static string? TextAt(JsonElement root, string key)
+    internal static string? TextAt(JsonElement root, string key)
     {
         var current = root;
         foreach (var segment in key.Split('.'))

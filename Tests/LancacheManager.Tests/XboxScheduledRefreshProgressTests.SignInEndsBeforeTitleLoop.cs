@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Reflection;
 using LancacheManager.Core.Services.Xbox;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Utilities;
@@ -99,8 +98,7 @@ public partial class XboxScheduledRefreshProgressTests
             RefreshToken = "original",
             DeviceKeyPkcs8 = signer.ExportPkcs8Base64()
         });
-        typeof(XboxCatalogMappingService).GetField("_isAuthenticated", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(harness.Service, true);
+        StateTestMethods.SignIn(harness.Service);
 
         await harness.Service.RefreshNowAsync();
         await harness.Notifications.TerminalRecorded.Task.WaitAsync(TimeSpan.FromSeconds(30));

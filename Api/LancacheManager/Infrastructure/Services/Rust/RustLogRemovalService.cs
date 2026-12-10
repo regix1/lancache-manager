@@ -1,5 +1,7 @@
+using LancacheManager.Controllers;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Hubs;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Models;
@@ -427,11 +429,38 @@ public class RustLogRemovalService
                 };
             }
 
-            if (!datasource.LogsWritable)
+            var logsAccess = datasource.LogsWriteAccess;
+            // The removal writes each log anew, which a full disk refuses; that needs space, not an ownership change.
+            if (logsAccess == DirectoryWriteAccess.DiskFull)
             {
-                throw new ValidationException($"Logs directory is read-only for datasource '{datasourceName}'")
+                throw new ValidationException(
+                    $"Cannot rewrite the logs of datasource '{datasourceName}': the logs directory has no free disk space. " +
+                    "Free some space, then try again; no ownership (PUID/PGID) change is needed.")
                 {
-                    StageKey = "errors.logs.directoryReadOnly",
+                    StageKey = "errors.cache.diskFull"
+                };
+            }
+
+            if (logsAccess != DirectoryWriteAccess.Writable)
+            {
+                // Only an ownership or mode denial is fixed by matching PUID/PGID, and a folder the probe could not
+                // check is named as unchecked; a read-only mount keeps the :ro text.
+                if (logsAccess is DirectoryWriteAccess.OwnershipOrModeDenied or DirectoryWriteAccess.Indeterminate)
+                {
+                    var refusal = CacheRouteGuards.WriteRefusal(
+                        $"Cannot rewrite the logs of datasource '{datasourceName}': logs directory {CacheRouteGuards.FolderRefusal(logsAccess)}.",
+                        [logsAccess]);
+                    throw new ValidationException(refusal.Error) { StageKey = refusal.StageKey };
+                }
+
+                // A missing folder needs its mount or path fixed, so the text names it rather than calling it read-only.
+                throw new ValidationException(logsAccess == DirectoryWriteAccess.DirectoryMissing
+                    ? $"Logs directory does not exist for datasource '{datasourceName}'"
+                    : $"Logs directory is read-only for datasource '{datasourceName}'")
+                {
+                    StageKey = logsAccess == DirectoryWriteAccess.DirectoryMissing
+                        ? "errors.logs.directoryMissing"
+                        : "errors.logs.directoryReadOnly",
                     Context = new Dictionary<string, object?> { ["datasource"] = datasourceName }
                 };
             }

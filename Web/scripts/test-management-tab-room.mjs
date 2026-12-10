@@ -1,24 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openTab } from './tab-page.mjs';
+import { openTab, sectionIds } from './tab-page.mjs';
 import { server, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium at 390 by 844 with every API answer
 // faked, on the Management page, in English and in Chinese. Every phone section tab, found by its
 // id, must leave at least 12 px between its edges and its icon and label. Runs only with
 // PLAYWRIGHT_PATH set to a playwright-core install whose Chromium is downloaded.
-
-const sectionIds = [
-  'settings',
-  'integrations',
-  'storage',
-  'data',
-  'schedules',
-  'preferences',
-  'clients',
-  'prefill-sessions',
-  'status-check'
-];
 
 const minimumRoom = 12;
 

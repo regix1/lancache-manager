@@ -8,7 +8,12 @@ import { createUuid } from '@utils/uuid';
 import { ApiError } from '@services/apiError';
 import { getIntegrationReasonKey, type EpicMappingAuthStatus } from '../types';
 import { useReconnectRefetch } from './useReconnectRefetch';
-import { useSignInEndingWait } from './useSignInEndingWait';
+import {
+  ENDING_STATUS_RETRIES,
+  ENDING_STATUS_RETRY_MS,
+  useSignInEndingWait
+} from './useSignInEndingWait';
+import { useTimeoutCallback } from './useTimeoutCallback';
 import { useEpicMappingRun, type EpicMappingRun } from './useEpicMappingRun';
 
 interface UseEpicMappingAuthOptions {
@@ -59,6 +64,11 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
   const attemptRef = useRef<string | null>(null);
   const canceledAttemptRef = useRef<string | null>(null);
   const busyRef = useRef(false);
+  const wasSignedInRef = useRef(false);
+  const uncertainEndingRef = useRef(false);
+  // Failed status reads tried again since the last undecided ending.
+  const statusRetriesRef = useRef(0);
+  const scheduleStatusRetry = useTimeoutCallback(ENDING_STATUS_RETRY_MS);
   const [attemptId, setAttemptId] = useState<string | null>(null);
   const [loginDeadline, setLoginDeadline] = useState<number | null>(null);
   // The attempt whose code check lost its answer and whose ending this dialog is waiting to be told about.
@@ -91,16 +101,36 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
       setStatus(next);
       setStatusIdentity(identity);
       setStatusError(null);
+      const signedIn =
+        next.isAuthenticated &&
+        (next.canManage === true || next.ownershipReason === 'login-in-progress');
+      if (signedIn) {
+        if (!wasSignedInRef.current || uncertainEndingRef.current) {
+          setError(null);
+          uncertainEndingRef.current = false;
+        }
+        wasSignedInRef.current = true;
+      } else {
+        wasSignedInRef.current = false;
+      }
     } catch (error: unknown) {
       if (identityRef.current !== identity || statusRequestRef.current !== request) return;
       setStatus(null);
       setStatusError(getErrorMessage(error));
       console.warn('Epic integration status unavailable:', getErrorMessage(error));
+      // An undecided ending keeps its failure on screen until a read answers, so a failed read is tried again.
+      if (uncertainEndingRef.current && statusRetriesRef.current < ENDING_STATUS_RETRIES) {
+        statusRetriesRef.current += 1;
+        scheduleStatusRetry(() => {
+          if (!uncertainEndingRef.current) return;
+          void refreshStatus();
+        });
+      }
     } finally {
       if (identityRef.current === identity && statusRequestRef.current === request)
         setStatusLoading(false);
     }
-  }, [identity, hasAccess]);
+  }, [identity, hasAccess, scheduleStatusRetry]);
   const [loading, setLoading] = useState(false);
   const [codeAccepted, setCodeAccepted] = useState(false);
   // From the moment a code is sent, so the mapping's first event, which arrives before the answer, is not missed.
@@ -116,6 +146,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
   const resetAuthForm = useCallback(() => {
     requestRef.current += 1;
     busyRef.current = false;
+    uncertainEndingRef.current = false;
     if (attemptRef.current) canceledAttemptRef.current = attemptRef.current;
     attemptRef.current = null;
     setAttemptId(null);
@@ -157,6 +188,8 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
 
   useEffect(() => {
     formIdentityRef.current = identity;
+    wasSignedInRef.current = false;
+    uncertainEndingRef.current = false;
     resetAuthForm();
     setError(null);
     canceledAttemptRef.current = null;
@@ -251,6 +284,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
       if (identityRef.current !== identity || attemptRef.current !== askedAttempt) return false;
       const endWithError = (message: string): false => {
         attemptRef.current = null;
+        uncertainEndingRef.current = false;
         setAttemptId(null);
         setNeedsAuthorizationCode(false);
         setAuthorizationCode('');
@@ -259,7 +293,13 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
         onError?.(message);
         return false;
       };
-      if (next === null) return final ? endWithError(t('errors.integration.attemptExpired')) : null;
+      if (next === null) {
+        if (!final) return null;
+        const result = endWithError(t('errors.integration.attemptExpired'));
+        uncertainEndingRef.current = true;
+        statusRetriesRef.current = 0;
+        return result;
+      }
       const ending = next.loginEnding?.attemptId === askedAttempt ? next.loginEnding : null;
       if (ending?.status === 'completed') {
         if (
@@ -283,7 +323,13 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
       // Still this caller's pending sign-in. A final read (at the attempt's deadline, or after the server announced its
       // end) decides anyway: a browser clock that runs ahead or a host clock that stepped back must not leave the dialog
       // waiting with nothing left to come. A sign-in that still saves shows on the next status read.
-      return final ? endWithError(t('errors.integration.attemptExpired')) : null;
+      if (final) {
+        const result = endWithError(t('errors.integration.attemptExpired'));
+        uncertainEndingRef.current = true;
+        statusRetriesRef.current = 0;
+        return result;
+      }
+      return null;
     },
     [identity, onSuccess, onError, t]
   );
@@ -298,7 +344,8 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
         if (decided === null) return;
         // A slow read for an attempt the form already left must not end the wait of a newer one.
         setEndingWait((wait) => (wait?.attemptId === waited ? null : wait));
-        // A wait that ended because the status read failed leaves no status behind, so the controls read it again.
+        // Refresh status so controls reflect the ending. An undecided ending keeps its failure
+        // visible until this read finds the account signed in and clears it.
         void refreshStatus();
       });
     },

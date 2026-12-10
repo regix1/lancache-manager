@@ -256,7 +256,11 @@ public abstract class DaemonControllerBase<TService> : ControllerBase
     {
         var ownershipResult = ValidateSessionOwnership(sessionId);
         if (ownershipResult is not null) return ownershipResult;
-        await _daemonService.CancelPrefillRunAsync(sessionId, runId, false, cancellationToken);
+        await PrefillDaemonServiceBase.RunCancelPrefillAsync(
+            () => _daemonService.CancelPrefillRunAsync(sessionId, runId, false, cancellationToken),
+            sessionId,
+            _logger,
+            cancellationToken);
         return Ok();
     }
 

@@ -13,10 +13,12 @@ import type {
   EvictionRemovalProgressEvent,
   GameRemovalProgressEvent,
   LogRemovalProgressEvent,
+  OperationRun,
   ServiceRemovalProgressEvent,
   SignalREventName
 } from '@contexts/SignalRContext/types';
 import type { OperationStatus } from '@/types/operations';
+import type { OperationStartResponse } from '@/types';
 import {
   BulkRemovalContext,
   type BulkRemovalRunOptions,
@@ -24,6 +26,9 @@ import {
   type EvictedQueueEntry,
   type LogBatchEntry
 } from './BulkRemovalContext.types';
+
+const SERVICE_REMOVE_NO_LOG_NEEDS_COUNT_KEY = 'signalr.serviceRemove.noLogNeedsCount';
+const SERVICE_REMOVE_NO_LOG_REFUSED_KEY = 'signalr.serviceRemove.noLogRefused';
 
 interface BulkRemovalProviderProps {
   children: ReactNode;
@@ -42,7 +47,7 @@ interface BulkProgressUpdate {
   total: number;
   /** Inner per-item percent (0-100) from the current item's SignalR progress. */
   inner: number;
-  updateNotification: (id: string, updates: { progress: number }) => void;
+  updateNotification: (id: string, updates: { status: 'running'; progress: number }) => void;
 }
 
 /** One batch item's request, followed to its run's end by `followBatchItem`. */
@@ -50,16 +55,23 @@ interface BatchItemRequest {
   /** The item type's progress event; its payloads feed the bulk card's bar. */
   progressEvent: SignalREventName;
   /** Sends the item's removal request. */
-  request: () => Promise<{ operationId: string; status?: OperationStatus }>;
+  request: () => Promise<{
+    operationId: string;
+    status?: OperationStatus | OperationStartResponse['status'];
+  }>;
   ctx: { setOperationId: (opId: string | null) => void };
   /** Receives the item's own percent (0-100). */
   onPercent: (inner: number) => void;
+  /** Marks the bulk card running when an item's progress arrived before its POST answered. */
+  onStarted?: () => void;
 }
 
 /** Inputs for {@link settleBatchItem}: the run's end and the queue item's cancel hooks. */
 interface SettleBatchItemOptions {
   end: NotificationTerminal;
   ctx: { cancelRun: () => void; wasCanceled: () => boolean };
+  /** Called when the run completed with a warning. */
+  onWarned: () => void;
 }
 
 /**
@@ -76,18 +88,19 @@ function updateBulkProgress({
   if (!bulkNotifId) return;
   const clamped = Math.min(100, Math.max(0, inner));
   const overall = Math.min(100, ((currentIndex - 1 + clamped / 100) / total) * 100);
-  updateNotification(bulkNotifId, { progress: Math.floor(overall) });
+  updateNotification(bulkNotifId, { status: 'running', progress: Math.floor(overall) });
 }
 
 /**
  * Turns how an item's run ended into the queue item's outcome. A canceled run ends the batch as
  * canceled, never as a failed item; `gone` is a run the server stopped tracking without saying
- * how it ended. Returns true for a run that completed with a warning.
+ * how it ended. Returns true for a run that completed, which the queue counts even after X.
  */
-function settleBatchItem({ end, ctx }: SettleBatchItemOptions): boolean {
+function settleBatchItem({ end, ctx, onWarned }: SettleBatchItemOptions): boolean {
   switch (end.status) {
     case 'completed':
-      return end.warned === true;
+      if (end.warned === true) onWarned();
+      return true;
     case 'canceled':
       ctx.cancelRun();
       return false;
@@ -99,7 +112,8 @@ function settleBatchItem({ end, ctx }: SettleBatchItemOptions): boolean {
       // The server keeps a failed removal run until it is closed, so a run it stopped tracking ended completed,
       // canceled or skipped: after X it counts as canceled, otherwise as done. A run a restart interrupted comes
       // back as its own red card.
-      if (ctx.wasCanceled()) ctx.cancelRun();
+      if (!ctx.wasCanceled()) return true;
+      ctx.cancelRun();
       return false;
   }
 }
@@ -135,18 +149,33 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
       progressEvent,
       request,
       ctx,
-      onPercent
+      onPercent,
+      onStarted
     }: BatchItemRequest): Promise<NotificationTerminal> => {
       let itemOperationId: string | null = null;
+      // Progress can arrive over SignalR before the item's POST resolves; remember the ids that
+      // already reported work so the batch flips to running once the response names its id without
+      // replaying pre-answer percentages onto the bar.
+      const earlyProgress = new Set<string>();
       const handleProgress = (
         progress:
           | ServiceRemovalProgressEvent
           | GameRemovalProgressEvent
           | EvictionRemovalProgressEvent
           | LogRemovalProgressEvent
+          | OperationRun
       ) => {
+        if (
+          progressEvent === 'OperationUpdated' &&
+          (progress as OperationRun).status !== 'running'
+        ) {
+          return;
+        }
         const requested = itemOperationId;
-        if (!requested) return;
+        if (!requested) {
+          if (progress.operationId) earlyProgress.add(progress.operationId);
+          return;
+        }
         const liveOperationId =
           runsRef.current.find((run) => run.details?.operationIds?.includes(requested))?.details
             ?.operationId ?? requested;
@@ -160,6 +189,15 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
         itemOperationId = response.operationId;
         // An identical removal that was already live is not this batch's to cancel.
         ctx.setOperationId(response.status === 'alreadyRunning' ? null : response.operationId);
+        const liveOperationId =
+          runsRef.current.find((run) => run.details?.operationIds?.includes(response.operationId))
+            ?.details?.operationId ?? response.operationId;
+        const sawEarlyProgress =
+          earlyProgress.has(liveOperationId) || earlyProgress.has(response.operationId);
+        earlyProgress.clear();
+        if (sawEarlyProgress) {
+          onStarted?.();
+        }
         return await waitForRunEnd(response.operationId);
       } finally {
         off(progressEvent, handleProgress);
@@ -194,21 +232,30 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
       let bulkNotifId: string | null = null;
       let currentIndex = 0;
       let warned = 0;
+      let needsCount = 0;
+      let refusedCount = 0;
       const onPercent = (inner: number): void =>
         updateBulkProgress({ bulkNotifId, currentIndex, total, inner, updateNotification });
+      const onStarted = (): void => {
+        if (bulkNotifId) updateNotification(bulkNotifId, { status: 'running' });
+      };
 
       await runCacheQueue({
         items,
         openNotification: () => {
           const id = addNotification({
             type: 'bulk_removal',
-            status: 'running',
+            status: 'queued',
             message: t('management.sections.data.gameCacheRemoveAllStarting', { total }),
             progress: 0,
+            queuedLeft: total,
             // No operationId → handleCancel special-cases bulk_removal
-            // A cache run queues both service and game entries, so its per-item
-            // cards can be either type.
-            details: { itemTypes: ['service_removal', 'game_removal'], itemOperationIds: [] }
+            // A cache run queues logged service, no-log unmapped service, and game entries, so its
+            // per-item cards can be any of those three types.
+            details: {
+              itemTypes: ['service_removal', 'game_removal', 'unmapped_file_removal'],
+              itemOperationIds: []
+            }
           });
           bulkNotifId = id;
           return id;
@@ -224,21 +271,32 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
               total,
               label
             }),
-            progress: Math.floor(((index - 1) / total) * 100)
+            progress: Math.floor(((index - 1) / total) * 100),
+            queuedLeft: total - index
           });
         },
         processItem: async (entry, ctx) => {
           if (entry.kind === 'service') {
             const serviceName = entry.service.service_name;
             const end = await followBatchItem({
-              progressEvent: 'ServiceRemovalProgress',
-              request: () => ApiService.removeServiceFromCache(serviceName),
+              progressEvent:
+                entry.limits !== undefined ? 'OperationUpdated' : 'ServiceRemovalProgress',
+              request: () => ApiService.removeServiceFromCache(serviceName, entry.limits),
               ctx,
-              onPercent
+              onPercent,
+              onStarted
             });
-            if (settleBatchItem({ end, ctx })) {
-              warned++;
+            if (end.status === 'failed') {
+              if (end.error === SERVICE_REMOVE_NO_LOG_NEEDS_COUNT_KEY) needsCount++;
+              else if (end.error === SERVICE_REMOVE_NO_LOG_REFUSED_KEY) refusedCount++;
             }
+            return settleBatchItem({
+              end,
+              ctx,
+              onWarned: () => {
+                warned++;
+              }
+            });
           } else {
             const game = entry.game;
             const entity = classifyGameFromCacheInfo(game);
@@ -260,11 +318,16 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
                   : ApiService.removeGameFromCache(entity.steamAppId);
               },
               ctx,
-              onPercent
+              onPercent,
+              onStarted
             });
-            if (settleBatchItem({ end, ctx })) {
-              warned++;
-            }
+            return settleBatchItem({
+              end,
+              ctx,
+              onWarned: () => {
+                warned++;
+              }
+            });
           }
         },
         finalize: ({
@@ -275,6 +338,19 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
           failedAfterCancel,
           total: finalizeTotal
         }) => {
+          const reasonParts: string[] = [];
+          if (needsCount > 0) {
+            reasonParts.push(
+              t('management.sections.data.gameCacheRemoveAllNeedsCount', { count: needsCount })
+            );
+          }
+          if (refusedCount > 0) {
+            reasonParts.push(
+              t('management.sections.data.gameCacheRemoveAllNoLogRefused', {
+                count: refusedCount
+              })
+            );
+          }
           finalizeBulkRemovalNotification({
             id,
             succeeded,
@@ -283,6 +359,7 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
             canceled,
             failedAfterCancel,
             warned,
+            failureDetail: reasonParts.length > 0 ? reasonParts.join(' ') : undefined,
             t,
             updateNotification,
             text: {
@@ -327,15 +404,19 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
       let warned = 0;
       const onPercent = (inner: number): void =>
         updateBulkProgress({ bulkNotifId, currentIndex, total, inner, updateNotification });
+      const onStarted = (): void => {
+        if (bulkNotifId) updateNotification(bulkNotifId, { status: 'running' });
+      };
 
       await runEvictedQueue({
         items,
         openNotification: () => {
           const id = addNotification({
             type: 'bulk_removal',
-            status: 'running',
+            status: 'queued',
             message: t('management.sections.data.evictionRemoveSelectedStarting', { total }),
             progress: 0,
+            queuedLeft: total,
             // No operationId → handleCancel special-cases bulk_removal
             details: { itemTypes: ['eviction_removal'], itemOperationIds: [] }
           });
@@ -353,7 +434,8 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
               total,
               label
             }),
-            progress: Math.floor(((index - 1) / total) * 100)
+            progress: Math.floor(((index - 1) / total) * 100),
+            queuedLeft: total - index
           });
         },
         processItem: async (entry, ctx) => {
@@ -385,11 +467,16 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
               return ApiService.removeEvictedForGame(game.steam_app_id);
             },
             ctx,
-            onPercent
+            onPercent,
+            onStarted
           });
-          if (settleBatchItem({ end, ctx })) {
-            warned++;
-          }
+          return settleBatchItem({
+            end,
+            ctx,
+            onWarned: () => {
+              warned++;
+            }
+          });
         },
         finalize: ({
           id,
@@ -452,15 +539,19 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
       let warned = 0;
       const onPercent = (inner: number): void =>
         updateBulkProgress({ bulkNotifId, currentIndex, total, inner, updateNotification });
+      const onStarted = (): void => {
+        if (bulkNotifId) updateNotification(bulkNotifId, { status: 'running' });
+      };
 
       await runLogQueue({
         items,
         openNotification: () => {
           const id = addNotification({
             type: 'bulk_removal',
-            status: 'running',
+            status: 'queued',
             message: t('management.batchSelect.removeSelected', { count: total }),
             progress: 0,
+            queuedLeft: total,
             // No operationId → handleCancel special-cases bulk_removal
             details: { itemTypes: ['log_removal'], itemOperationIds: [] }
           });
@@ -473,7 +564,8 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
           options.onProgress?.({ current: index, total, label });
           updateNotification(notifId, {
             message: t('signalr.logRemoval.removing', { service: label }),
-            progress: Math.floor(((index - 1) / total) * 100)
+            progress: Math.floor(((index - 1) / total) * 100),
+            queuedLeft: total - index
           });
         },
         processItem: async (entry, ctx) => {
@@ -489,11 +581,16 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
               return { operationId: result.operationId, status: result.status };
             },
             ctx,
-            onPercent
+            onPercent,
+            onStarted
           });
-          if (settleBatchItem({ end, ctx })) {
-            warned++;
-          }
+          return settleBatchItem({
+            end,
+            ctx,
+            onWarned: () => {
+              warned++;
+            }
+          });
         },
         finalize: ({
           id,

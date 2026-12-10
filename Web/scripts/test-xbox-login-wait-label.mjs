@@ -33,7 +33,14 @@ const modalUrl = await compileToUrl(
   {
     react,
     '@components/ui/Modal': passChildren('Modal'),
-    '@components/ui/CustomScrollbar': passChildren('CustomScrollbar'),
+    '@components/ui/ModalScrollLayout': await compileToUrl(
+      '../src/components/ui/ModalScrollLayout.tsx',
+      {
+        react,
+        '@components/ui/CustomScrollbar': passChildren('CustomScrollbar')
+      },
+      { jsx: typescript.JsxEmit.React }
+    ),
     '@components/ui/Button': passChildren('Button'),
     '@components/ui/XboxIcon': moduleUrl('export const XboxIcon = () => null;'),
     './LoginSteps': moduleUrl('export const LoginSteps = () => null;'),

@@ -1256,11 +1256,13 @@
     background-color: var(--theme-bg-tertiary-muted);
   }
 
-  .retro-row:hover {
-    background-color: var(--theme-bg-hover);
+  .retro-row:hover,
+  .retro-row-alt:hover {
+    background-color: var(--theme-bg-tertiary);
   }
 
-  .retro-row-alt:hover {
+  :where([data-theme='light']) .retro-row:hover,
+  :where([data-theme='light']) .retro-row-alt:hover {
     background-color: var(--theme-bg-tertiary-strong);
   }
 

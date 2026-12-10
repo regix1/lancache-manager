@@ -241,6 +241,11 @@ const createBatchHarness = (queueName = 'runCacheQueue') => {
     followBatchItem,
     settleBatchItem,
     onPercent: (inner) => percents.push(inner),
+    onStarted: () => undefined,
+    SERVICE_REMOVE_NO_LOG_NEEDS_COUNT_KEY: 'signalr.serviceRemove.noLogNeedsCount',
+    SERVICE_REMOVE_NO_LOG_REFUSED_KEY: 'signalr.serviceRemove.noLogRefused',
+    needsCount: 0,
+    refusedCount: 0,
     ApiService: {
       removeServiceFromCache: removal,
       removeGameFromCache: removal,
@@ -283,7 +288,7 @@ test('a service item parked behind another operation is cancelable while it wait
   // that is already parked. That waiter IS this item, and its id is the only thing the X can cancel.
   const settled = harness.start(SERVICE_ENTRY, {
     operationId: 'wait-dup',
-    status: 'waiting'
+    status: 'queued'
   });
   await flush();
 
@@ -305,7 +310,7 @@ test('a game item parked behind another operation is cancelable while it waits',
   const harness = createBatchHarness();
   const settled = harness.start(
     { kind: 'game', game: GAME_FIXTURES[0].game },
-    { operationId: 'wait-game', status: 'waiting' }
+    { operationId: 'wait-game', status: 'queued' }
   );
   await flush();
 
@@ -345,7 +350,7 @@ test('the id of a removal this batch did not start stays out of reach of the X',
 
 test('a fresh park and an immediate start both keep the id and wait on it', async () => {
   for (const [response, id] of [
-    [{ operationId: 'wait-fresh', status: 'waiting' }, 'wait-fresh'],
+    [{ operationId: 'wait-fresh', status: 'queued' }, 'wait-fresh'],
     [{ operationId: 'run-now', status: 'running' }, 'run-now']
   ]) {
     const harness = createBatchHarness();
@@ -366,7 +371,7 @@ test('waiting items of every platform settle on the end of the run they were pro
     const waitingId = `wait-${fixture.label}`;
     const settled = harness.start(
       { kind: 'game', game: fixture.game },
-      { operationId: waitingId, status: 'waiting' }
+      { operationId: waitingId, status: 'queued' }
     );
     await flush();
 
@@ -384,7 +389,7 @@ test('progress follows the item through its promotion to the operation doing the
   const harness = createBatchHarness();
   const settled = harness.start(
     { kind: 'game', game: GAME_FIXTURES[0].game },
-    { operationId: 'wait-1111', status: 'waiting' }
+    { operationId: 'wait-1111', status: 'queued' }
   );
   await flush();
   assert.equal(harness.signalR.listenerCount('GameRemovalProgress'), 1);

@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import ts from 'typescript';
 import {
+  closedUnionMembers,
   collectNodes,
   elementOpening,
   location,
   parseSource,
+  repository,
   shippedTsx,
   tagNameOf
 } from './source-contracts.mjs';
@@ -35,17 +39,35 @@ const HEADER_LOGO_CLASSES = new Set([
   'header-shadow-pulse'
 ]);
 const STATUS_DOT_FILE = 'Web/src/components/common/StatusDot.tsx';
+const BADGE_TYPES_FILE = 'Web/src/components/ui/Badge.types.ts';
 const LARGEST_DOT_PX = 14;
 
-/** The values `StatusDot` takes for `state` and `tone`, read from its props. */
+/** The values `StatusDot` takes for `state` and `tone`, read from its props and `StatusLevel`. */
 const statusDotValues = (files) => {
   const file = files.find(({ shown }) => shown === STATUS_DOT_FILE);
   if (!file) return [];
   const source = parseSource(file.shown, file.text);
-  return collectNodes(
-    source,
-    (node) => ts.isLiteralTypeNode(node) && ts.isStringLiteral(node.literal)
-  ).map((node) => node.literal.text);
+  const propLiterals = (propName) => {
+    const prop = collectNodes(
+      source,
+      (node) => ts.isPropertySignature(node) && node.name.getText(source) === propName
+    )[0];
+    if (!prop?.type) return [];
+    return collectNodes(
+      prop.type,
+      (node) => ts.isLiteralTypeNode(node) && ts.isStringLiteral(node.literal)
+    ).map((node) => node.literal.text);
+  };
+  const states = propLiterals('state');
+  const excludedTones = new Set(propLiterals('tone'));
+  const badgeSource = parseSource(
+    BADGE_TYPES_FILE,
+    readFileSync(path.join(repository, BADGE_TYPES_FILE), 'utf8')
+  );
+  const levels = closedUnionMembers(badgeSource, 'StatusLevel').filter(
+    (level) => !excludedTones.has(level)
+  );
+  return [...states, ...levels];
 };
 
 /**

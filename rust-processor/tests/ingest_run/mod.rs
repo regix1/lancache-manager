@@ -3,13 +3,11 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::str::FromStr;
-use std::time::Duration;
 
 use lancache_processor::cache_utils;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
-use tokio::io::AsyncWriteExt;
 
 fn test_database_url() -> String {
     std::env::var("LANCACHE_TEST_DATABASE_URL")
@@ -229,73 +227,4 @@ pub fn write_slice(cache: &Path, base: &str, index: u64) -> PathBuf {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, format!("\nKEY: {key}\nbody")).unwrap();
     path
-}
-
-#[allow(dead_code)] // each test binary compiles this module; only the sweep reuse tests run the Blizzard remover
-pub async fn run_blizzard_bin(
-    schema: &IngestSchema,
-    temp: &Path,
-    count_only: bool,
-    key_scheme: &str,
-    sweep_file: Option<&Path>,
-    send_cancel: bool,
-    expect_success: bool,
-) -> (std::process::ExitStatus, String) {
-    let logs = temp.join("logs");
-    let cache = temp.join("cache");
-    fs::create_dir_all(&logs).unwrap();
-    fs::create_dir_all(&cache).unwrap();
-    let suffix = if count_only { "count" } else { "delete" };
-    let stderr_path = temp.join(format!("stderr-{suffix}.txt"));
-
-    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_cache_blizzard_remove"));
-    cmd.arg(&logs)
-        .arg(&cache)
-        .arg("WoW Classic")
-        .arg(temp.join(format!("report-{suffix}.json")))
-        .arg(temp.join(format!("progress-{suffix}.json")))
-        .arg("--game-key")
-        .arg(GAME_KEY)
-        .arg("--service")
-        .arg("blizzard")
-        .arg("--key-scheme")
-        .arg(key_scheme)
-        .arg("--slice-size")
-        .arg(cache_utils::DEFAULT_SLICE_SIZE.to_string())
-        .arg("--datasource")
-        .arg(DATASOURCE)
-        .arg("--skip-db-delete");
-    if count_only {
-        cmd.arg("--count-only");
-    }
-    if let Some(sweep) = sweep_file {
-        cmd.arg("--sweep-file").arg(sweep);
-    }
-    cmd.env("DATABASE_URL", schema.scoped_database_url())
-        .stdin(if send_cancel {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::null())
-        .stderr(fs::File::create(&stderr_path).unwrap());
-
-    let mut child = cmd.spawn().unwrap();
-    if send_cancel {
-        let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(b"CANCEL\n").await.unwrap();
-        drop(stdin);
-    }
-    let status = match tokio::time::timeout(Duration::from_secs(60), child.wait()).await {
-        Ok(status) => status.unwrap(),
-        Err(_) => {
-            child.kill().await.unwrap();
-            panic!("cache_blizzard_remove did not exit within 60 s");
-        }
-    };
-    let log = fs::read_to_string(&stderr_path).unwrap();
-    if expect_success {
-        assert!(status.success(), "cache_blizzard_remove failed:\n{log}");
-    }
-    (status, log)
 }

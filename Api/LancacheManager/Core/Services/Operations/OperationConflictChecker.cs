@@ -129,8 +129,41 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
         Id = id,
         Type = type,
         Name = $"{type}: {scope.Key}",
-        Metadata = new RemovalMetrics { EntityKind = scope.Kind, EntityKey = scope.Key, EntityName = scope.Key }
+        Metadata = new RemovalMetrics { EntityKind = scope.Kind, EntityKey = scope.Key, EntityName = scope.Key, FullScan = scope.FullScan }
     };
+
+    internal static OperationConflictResponse? CheckWaiterConflict(
+        OperationType waiterType,
+        ConflictScope waiterScope,
+        Guid waiterId,
+        OperationType candidateType,
+        ConflictScope candidateScope)
+    {
+        // A log pass waits only for a global operation or another log pass (Evaluate line 257), never for
+        // a queued scan or removal; evaluating it as the incoming op enforces that rule without letting it
+        // jump ahead of a parked global operation or log pass.
+        var verdict = candidateType == OperationType.LogProcessing
+            ? Evaluate(candidateType, candidateScope, ScopedOperation(waiterId, waiterType, waiterScope), logPassOnly: false)
+            : Evaluate(waiterType, waiterScope, ScopedOperation(Guid.Empty, candidateType, candidateScope), logPassOnly: false);
+        if (verdict is null)
+        {
+            return null;
+        }
+
+        var stageKey = verdict.StageKey == "errors.conflict.duplicate"
+            ? "errors.conflict.overlappingEntity"
+            : verdict.StageKey;
+
+        return BuildResponse(
+            ScopedOperation(waiterId, waiterType, waiterScope),
+            waiterScope,
+            stageKey: stageKey,
+            englishError: $"Cannot start {candidateType}: an earlier queued {waiterType} operation takes precedence.",
+            context: new Dictionary<string, object?>
+            {
+                ["activeType"] = waiterType.ToString()
+            });
+    }
 
     private sealed class HeldRun(
         OperationConflictChecker owner,
@@ -144,6 +177,9 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
         public void Dispose() => owner.Release(this);
     }
 
+    // Sibling cache-mutating OperationType lists: IsHeavyDataOp, ConflictsWithCacheSizeScan, IsCacheMutatingRemoval,
+    // UsesCacheLock below; CacheManagementService.ChangesCountedFiles; OperationStateService.ScansCacheAtRepair /
+    // RemovesCacheFiles. Kept separate because each list encodes a distinct concurrency or invalidation subset.
     private static bool RepairBlocks(OperationType type) => type is
         OperationType.LogRemoval
         or OperationType.CacheClearing
@@ -160,21 +196,6 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
         or OperationType.UnmappedFileRemoval
         // A count reads the cache files a stopped removal may still be deleting until its repair finishes.
         or OperationType.CacheFileCount;
-
-    /// <summary>
-    /// True when starting <paramref name="prospectiveType"/> / <paramref name="prospectiveScope"/>
-    /// would block <paramref name="waitingType"/> / <paramref name="waitingScope"/> once active.
-    /// </summary>
-    internal static bool WouldBlock(
-        OperationType waitingType,
-        ConflictScope waitingScope,
-        OperationType prospectiveType,
-        ConflictScope prospectiveScope) =>
-        Evaluate(
-            waitingType,
-            waitingScope,
-            ScopedOperation(Guid.Empty, prospectiveType, prospectiveScope),
-            logPassOnly: false) != null;
 
     /// <summary>
     /// Pure decision function for ONE active op. Returns the 409 body if the new op must be
@@ -319,7 +340,7 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
         // service or log removal behind it shows a waiting card naming the count instead of
         // waiting silently on the lock. The unmapped count is bulk-scoped and holds no lock.
         if (activeOp.Type == OperationType.CacheFileCount
-            && activeScope.Kind != "bulk"
+            && !IsFullScanCount(activeScope)
             && newType is OperationType.GameRemoval or OperationType.ServiceRemoval or OperationType.LogRemoval)
         {
             return BuildResponse(activeOp, activeScope,
@@ -354,7 +375,8 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
 
         // Mirror: a log removal is active and the NEW op is a removal that would rewrite access.log
         // underneath it → BLOCK (waits). Against an active log pass those removals returned at the
-        // top. Anything else (scans/detections) → ALLOW.
+        // top. A per-entity count shares the cache lock with an active log removal, so it waits too.
+        // Anything else (scans/detections) → ALLOW.
         if (activeOp.Type == OperationType.LogRemoval || activeOp.Type == OperationType.LogProcessing)
         {
             if (RewritesAccessLog(newType))
@@ -366,6 +388,16 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
                     {
                         ["activeType"] = activeOp.Type.ToString()
                     });
+            }
+
+            if (activeOp.Type == OperationType.LogRemoval
+                && newType == OperationType.CacheFileCount
+                && !IsFullScanCount(newScope))
+            {
+                return BuildResponse(activeOp, activeScope,
+                    stageKey: "errors.conflict.overlappingEntity",
+                    englishError: $"Cannot start {newType}: an active {activeOp.Type} is using the cache.",
+                    context: new Dictionary<string, object?> { ["activeType"] = activeOp.Type.ToString() });
             }
 
             return null;
@@ -615,6 +647,16 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
                 });
         }
 
+        // Per-entity counts and cache-lock removals serialize on the cache lock, so a second one
+        // queues instead of starting and waiting silently at 0%. Bulk counts take no lock.
+        if (UsesCacheLock(newType, newScope) && UsesCacheLock(activeOp.Type, activeScope))
+        {
+            return BuildResponse(activeOp, activeScope,
+                stageKey: "errors.conflict.overlappingEntity",
+                englishError: $"Cannot start {newType}: an active {activeOp.Type} is using the cache.",
+                context: new Dictionary<string, object?> { ["activeType"] = activeOp.Type.ToString() });
+        }
+
         // CorruptionRemoval × GameRemoval / ServiceRemoval on same service → BLOCK.
         // Different services → ALLOW (fixes over-broad lock bug).
         if (newType == OperationType.CorruptionRemoval && activeOp.Type == OperationType.GameRemoval)
@@ -675,7 +717,7 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
                 var kind = string.IsNullOrEmpty(m.EntityKind)
                     ? KindForType(op.Type)
                     : m.EntityKind!;
-                return new ConflictScope(kind, m.EntityKey);
+                return new ConflictScope(kind, m.EntityKey, m.FullScan);
             }
 
             case EvictionRemovalMetadata e:
@@ -747,6 +789,8 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
     /// Rust worker over the whole log file / cache tree. CorruptionDetection and CacheFileCount are
     /// heavy only as a bulk scan (the unmapped count); the four per-entity counts stay light.
     /// Global operations are excluded only because section 1 blocks them earlier.
+    /// Sibling lists: RepairBlocks, ConflictsWithCacheSizeScan, IsCacheMutatingRemoval, UsesCacheLock,
+    /// CacheManagementService.ChangesCountedFiles, and OperationStateService.ScansCacheAtRepair / RemovesCacheFiles.
     /// </summary>
     private static bool IsHeavyDataOp(OperationType type, ConflictScope scope) => type switch
     {
@@ -756,7 +800,7 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
         OperationType.CacheSizeScan => true,
         OperationType.EvictionScan => true,
         OperationType.CorruptionDetection => scope.Kind == "bulk",
-        OperationType.CacheFileCount => scope.Kind == "bulk",
+        OperationType.CacheFileCount => IsFullScanCount(scope),
         OperationType.UnmappedFileRemoval => true,
         _ => false
     };
@@ -765,6 +809,8 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
     /// Operation types that may not overlap a CacheSizeScan (in either direction):
     /// everything that deletes cache files plus the eviction scan's full-disk walk.
     /// Global operations are excluded only because section 1 blocks them earlier.
+    /// Sibling lists: RepairBlocks, IsHeavyDataOp, IsCacheMutatingRemoval, UsesCacheLock,
+    /// CacheManagementService.ChangesCountedFiles, and OperationStateService.ScansCacheAtRepair / RemovesCacheFiles.
     /// </summary>
     private static bool ConflictsWithCacheSizeScan(OperationType type) =>
         type is OperationType.GameRemoval
@@ -773,12 +819,27 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
             or OperationType.EvictionRemoval
             or OperationType.EvictionScan;
 
+    // Sibling cache-mutating OperationType lists: RepairBlocks, IsHeavyDataOp, ConflictsWithCacheSizeScan,
+    // UsesCacheLock below; CacheManagementService.ChangesCountedFiles; OperationStateService.ScansCacheAtRepair /
+    // RemovesCacheFiles.
     private static bool IsCacheMutatingRemoval(OperationType type) =>
         type is OperationType.GameRemoval
             or OperationType.ServiceRemoval
             or OperationType.CorruptionRemoval
             or OperationType.EvictionRemoval
             or OperationType.UnmappedFileRemoval;
+
+    private static bool IsFullScanCount(ConflictScope scope) =>
+        scope.Kind == "bulk" || scope.FullScan;
+
+    // Operations that acquire CacheManagementService._cacheLock. Kept separate from IsCacheMutatingRemoval
+    // (sibling lists: RepairBlocks, IsHeavyDataOp, ConflictsWithCacheSizeScan, IsCacheMutatingRemoval,
+    // CacheManagementService.ChangesCountedFiles, OperationStateService.ScansCacheAtRepair / RemovesCacheFiles)
+    // because CorruptionRemoval, EvictionRemoval, and UnmappedFileRemoval do not take _cacheLock, while
+    // LogRemoval and non-full-scan CacheFileCount do.
+    private static bool UsesCacheLock(OperationType type, ConflictScope scope) =>
+        type is OperationType.GameRemoval or OperationType.ServiceRemoval or OperationType.LogRemoval
+        || (type == OperationType.CacheFileCount && !IsFullScanCount(scope));
 
     internal static bool IsGlobal(OperationType type) =>
         type is OperationType.DatabaseReset

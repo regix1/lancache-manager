@@ -1,14 +1,15 @@
 import type { ReactNode } from 'react';
 
-export type BadgeVariant =
+export type StatusLevel =
   | 'error'
   | 'warning'
   | 'success'
   | 'info'
   | 'neutral'
   | 'waiting'
-  | 'repairing'
-  | 'waiting-outline';
+  | 'repairing';
+
+export type BadgeVariant = StatusLevel | 'waiting-outline';
 
 export interface BadgeProps {
   variant: BadgeVariant;

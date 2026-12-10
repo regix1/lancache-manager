@@ -135,7 +135,7 @@ public class ProgressEmitGateTests
                 .WaitAsync(TimeSpan.FromSeconds(1));
             Assert.Equal(2, daemon.GetRuns(session.Id).Count);
             var run = daemon.GetRun(session.Id, first.RunId!.Value)!;
-            recorder.Set(run, "completed", 100, "success");
+            recorder.Set(run, "completed", 100, "completed");
             await session.RecoveryWork.WaitAsync(timeout.Token);
             session.RecoveryWork.Release();
             await daemon.RefreshRunsAsync(session.Id, timeout.Token);

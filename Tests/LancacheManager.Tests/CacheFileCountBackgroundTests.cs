@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
+using System.Text.Json;
 using LancacheManager.Configuration;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
@@ -14,12 +16,13 @@ using LancacheManager.Models;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// Verifies background cache file counts, saved sweep reuse across count and removal,
+/// Verifies background cache file counts, per-datasource key-index reuse across count and removal,
 /// hidden-until-backgrounded card visibility, writer invalidation, and conflict parking
 /// behind per-entity counts.
 /// </summary>
@@ -266,7 +269,7 @@ public sealed class CacheFileCountBackgroundTests
         var started = await harness.Controller.StartNamedGameCacheFileCountAsync(
             "riot", "Valorant", CancellationToken.None, "valorant");
         var queued = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(started).Value);
-        Assert.Equal(OperationStartStatus.Waiting, queued.Status);
+        Assert.Equal(OperationStartStatus.Queued, queued.Status);
         var waitingId = queued.OperationId;
 
         var waitingRow = Assert.Single(harness.Tracker.GetRuns().Runs, run => run.OperationId == waitingId);
@@ -298,7 +301,285 @@ public sealed class CacheFileCountBackgroundTests
     }
 
     [Fact]
-    public async Task KeepCacheFileCountInBackground_ForWaitingCount_ThrowsConflictWithCountNotRunningAsync()
+    public async Task KeepCacheFileCountInBackground_AfterCountFinishedAndStatusReadWithin30Seconds_Returns204AndReopenJoinsUntilExpiryAsync()
+    {
+        await using var harness = await CountRunHarness.CreateAsync();
+        harness.Rust.OnLaunch = (launch, _, _) =>
+        {
+            WriteCountOutput(launch, 5);
+            return Task.FromResult(new ProcessExecutionResult { ExitCode = 0 });
+        };
+
+        var started = await harness.Controller.StartNamedGameCacheFileCountAsync(
+            "riot", "Valorant", CancellationToken.None, "valorant");
+        var countId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(started).Value).OperationId!.Value;
+        await harness.WaitForEndAsync(countId);
+
+        // First status read consumes the unread entry and moves it to the 30-second recently-read list.
+        var firstRead = CacheFileCountContractTests.Status(harness.Controller, countId);
+        Assert.False(firstRead.IsProcessing);
+        Assert.Equal(5, firstRead.CacheFilesFound);
+        Assert.NotNull(firstRead.ExpiresAt);
+
+        // Clicking Count in background within 30 seconds answers 204 without raising a card for an ended run.
+        Assert.IsType<NoContentResult>(harness.Controller.KeepCacheFileCountInBackground(countId));
+        Assert.True(harness.HasBackgroundEntry("named", "riot:valorant"));
+        var row = Assert.Single(harness.Tracker.GetRuns().Runs, run => run.OperationId == countId);
+        Assert.Equal(RunVisibility.Hidden, row.Visibility);
+
+        // Reopening within the stored hour joins the kept answer without launching a second count.
+        var launchesBeforeReopen = harness.Rust.Launches.Count;
+        var reopened = await harness.Controller.StartNamedGameCacheFileCountAsync(
+            "riot", "Valorant", CancellationToken.None, "valorant");
+        var joinedResponse = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(reopened).Value);
+        Assert.Equal(countId, joinedResponse.OperationId);
+        Assert.True(joinedResponse.Background);
+        Assert.Equal(launchesBeforeReopen, harness.Rust.Launches.Count);
+
+        var joinedStatus = CacheFileCountContractTests.Status(harness.Controller, countId);
+        Assert.False(joinedStatus.IsProcessing);
+        Assert.Equal(5, joinedStatus.CacheFilesFound);
+        Assert.Equal(firstRead.ExpiresAt, joinedStatus.ExpiresAt);
+    }
+
+    [Fact]
+    public async Task RestoreRecentlyReadCount_RestoresWithin30SecondWindowAndExpiresAfterSeededExpiryAsync()
+    {
+        await using var harness = await CountRunHarness.CreateAsync();
+
+        // Within the 30-second window, RestoreRecentlyReadCount restores the answer.
+        var freshId = harness.Tracker.RegisterOperation(
+            OperationType.CacheFileCount,
+            "Cache file count: Valorant",
+            new CancellationTokenSource(),
+            new RemovalMetrics { EntityKind = "named", EntityKey = "riot:valorant", EntityName = "Valorant" },
+            notice: new RunNotice(NotificationMode.Hidden, RunTrigger.Manual),
+            target: "Valorant");
+        harness.Service.PublishCount(new CacheManagementService.CacheFileCountState(
+            freshId, null, 4, 4096, null));
+        harness.Tracker.CompleteOperation(freshId, success: true);
+
+        Assert.Equal(4, CacheFileCountContractTests.Status(harness.Controller, freshId).CacheFilesFound);
+        Assert.True(harness.Service.RestoreRecentlyReadCount(freshId, freshId));
+        Assert.Equal(4, harness.Service.GetCacheFileCount(freshId)?.CacheFilesFound);
+
+        // With a seeded past expiry, the answer is not retained and cannot be restored or backgrounded.
+        var expiredId = harness.Tracker.RegisterOperation(
+            OperationType.CacheFileCount,
+            "Cache file count: Valorant",
+            new CancellationTokenSource(),
+            new RemovalMetrics { EntityKind = "named", EntityKey = "riot:valorant", EntityName = "Valorant" },
+            notice: new RunNotice(NotificationMode.Hidden, RunTrigger.Manual),
+            target: "Valorant");
+        harness.Service.PublishCount(new CacheManagementService.CacheFileCountState(
+            expiredId, null, 9, 9216, null, ExpiresAt: DateTime.UtcNow.AddSeconds(-5)));
+        harness.Tracker.CompleteOperation(expiredId, success: true);
+
+        Assert.Equal(9, CacheFileCountContractTests.Status(harness.Controller, expiredId).CacheFilesFound);
+        Assert.False(harness.Service.RestoreRecentlyReadCount(expiredId, expiredId));
+        var conflict = Assert.Throws<ConflictException>(() =>
+            harness.Controller.KeepCacheFileCountInBackground(expiredId));
+        Assert.Equal("errors.cache.countNotRunning", conflict.StageKey);
+    }
+
+    [Fact]
+    public async Task RecordParkedCountTarget_AfterWaitingRowAlreadyCompleted_LeavesMapEmptyAsync()
+    {
+        await using var harness = await CountRunHarness.CreateAsync();
+        var waitingId = harness.Tracker.RegisterOperation(
+            OperationType.CacheFileCount,
+            "Cache file count: Valorant",
+            new CancellationTokenSource(),
+            initialStatus: OperationStatus.Queued,
+            notice: new RunNotice(NotificationMode.Hidden, RunTrigger.Manual),
+            target: "Valorant");
+        harness.Tracker.CompleteOperation(waitingId, success: true);
+
+        harness.Service.RecordParkedCountTarget(waitingId, ConflictScope.NamedGame("riot", "valorant"));
+
+        var parkedTargets = (ConcurrentDictionary<Guid, ConflictScope>)
+            CacheScanGateHarness.GetField(harness.Service, "_parkedCountTargets")!;
+        Assert.Empty(parkedTargets);
+    }
+
+    [Fact]
+    public async Task KeepCacheFileCountInBackground_WhileQueued_PromotesWithoutUnpolledCancelAndRejoinsAsync()
+    {
+        await using var harness = await CountRunHarness.CreateAsync();
+        CacheScanGateHarness.SetField(harness.Service, "_countPollLimit", TimeSpan.FromMilliseconds(160));
+
+        var removalBlocker = harness.Tracker.RegisterOperation(
+            OperationType.GameRemoval,
+            "Game Removal (Valorant)",
+            new CancellationTokenSource(),
+            new RemovalMetrics { EntityKind = "named", EntityKey = "riot:valorant", EntityName = "Valorant", Service = "riot" });
+
+        var countEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCount = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Rust.OnLaunch = async (launch, _, token) =>
+        {
+            countEntered.TrySetResult();
+            await releaseCount.Task.WaitAsync(token);
+            WriteCountOutput(launch, 6);
+            return new ProcessExecutionResult { ExitCode = 0 };
+        };
+
+        var started = await harness.Controller.StartNamedGameCacheFileCountAsync(
+            "riot", "Valorant", CancellationToken.None, "valorant");
+        var queued = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(started).Value);
+        Assert.Equal(OperationStartStatus.Queued, queued.Status);
+        var waitingId = queued.OperationId;
+
+        Assert.IsType<NoContentResult>(harness.Controller.KeepCacheFileCountInBackground(waitingId));
+        var waitingRow = Assert.Single(harness.Tracker.GetRuns().Runs, run => run.OperationId == waitingId);
+        Assert.Equal(RunVisibility.Card, waitingRow.Visibility);
+
+        var parkedTargets = (ConcurrentDictionary<Guid, ConflictScope>)
+            CacheScanGateHarness.GetField(harness.Service, "_parkedCountTargets")!;
+
+        try
+        {
+            harness.Tracker.CompleteOperation(removalBlocker, success: true);
+            await countEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.False(parkedTargets.ContainsKey(waitingId));
+            var promoted = harness.Tracker.GetOperation(waitingId, followHandoff: true);
+            Assert.NotNull(promoted);
+            Assert.NotEqual(waitingId, promoted!.Id);
+            Assert.True(harness.Service.IsCountInBackground(promoted.Id));
+
+            var promotedRow = Assert.Single(harness.Tracker.GetRuns().Runs, run => run.OperationId == promoted.Id);
+            Assert.Equal(RunVisibility.Card, promotedRow.Visibility);
+
+            // Wait past the unpolled poll limit without polling status; the promoted count must keep running.
+            await Task.Delay(TimeSpan.FromMilliseconds(400));
+            var stillRunning = harness.Tracker.GetOperation(promoted.Id);
+            Assert.NotNull(stillRunning);
+            Assert.Null(stillRunning!.CompletedAt);
+            Assert.False(stillRunning.Canceled);
+            Assert.NotEqual(OperationStatus.Canceling, stillRunning.Status);
+
+            releaseCount.TrySetResult();
+            var ended = await harness.WaitForEndAsync(promoted.Id);
+            Assert.Equal(OperationStatus.Completed, ended.Status);
+
+            var rejoined = await harness.Controller.StartNamedGameCacheFileCountAsync(
+                "riot", "Valorant", CancellationToken.None, "valorant");
+            var rejoinedResponse = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(rejoined).Value);
+            Assert.Equal(waitingId, rejoinedResponse.OperationId);
+            Assert.True(rejoinedResponse.Background);
+            Assert.Equal(6, CacheFileCountContractTests.Status(harness.Controller, waitingId).CacheFilesFound);
+        }
+        finally
+        {
+            releaseCount.TrySetResult();
+            harness.Tracker.CompleteOperation(removalBlocker, success: true);
+        }
+    }
+
+    [Fact]
+    public async Task GetCacheFileCountStatus_ReturnsStoredExpiresAtAndRemovalPathForEveryCountKindAsync()
+    {
+        await using var harness = await CountRunHarness.CreateAsync();
+        var detectorBinary = harness.Paths.GetRustGameDetectorPath();
+        Directory.CreateDirectory(Path.GetDirectoryName(detectorBinary)!);
+        await File.WriteAllTextAsync(detectorBinary, string.Empty);
+
+        // 1. Logged service count: ExpiresAt is null while running, matches stored value once finished, RemovalPath is Logged ("logged").
+        await RemovalBesideSteamPrefillRunTests.SeedLoggedServiceUrlAsync(harness.Contexts, "riot", "/channels/riot.bundle");
+        var loggedEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseLogged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Rust.OnLaunch = async (launch, _, token) =>
+        {
+            loggedEntered.TrySetResult();
+            await releaseLogged.Task.WaitAsync(token);
+            WriteCountOutput(launch, 4);
+            return new ProcessExecutionResult { ExitCode = 0 };
+        };
+
+        var loggedStart = await harness.Controller.StartServiceCacheFileCountAsync("riot", CancellationToken.None);
+        var loggedId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(loggedStart).Value).OperationId!.Value;
+        await loggedEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var runningStatus = CacheFileCountContractTests.Status(harness.Controller, loggedId);
+        Assert.True(runningStatus.IsProcessing);
+        Assert.Null(runningStatus.ExpiresAt);
+        Assert.Null(runningStatus.RemovalPath);
+
+        releaseLogged.TrySetResult();
+        await harness.WaitForEndAsync(loggedId);
+        var storedLogged = ((ConcurrentDictionary<Guid, CacheManagementService.CacheFileCountState>)
+            CacheScanGateHarness.GetField(harness.Service, "_cacheFileCounts")!)[loggedId];
+        var loggedStatus = CacheFileCountContractTests.Status(harness.Controller, loggedId);
+        Assert.False(loggedStatus.IsProcessing);
+        Assert.Equal(storedLogged.ExpiresAt, loggedStatus.ExpiresAt);
+        Assert.NotNull(loggedStatus.ExpiresAt);
+        Assert.Equal(ServiceRemovalPath.Logged, loggedStatus.RemovalPath);
+        Assert.Contains("\"removalPath\":\"logged\"", JsonSerializer.Serialize(loggedStatus, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+
+        // 2. No-log service count in Thorough: RemovalPath is NoLog ("noLog") and ExpiresAt matches stored value.
+        harness.Rust.OnLaunch = async (launch, _, _) =>
+        {
+            var reportPath = UnmappedFileRemovalTests.Run.QuotedArgument(launch, 1);
+            Directory.CreateDirectory(Path.GetDirectoryName(reportPath)!);
+            await File.WriteAllTextAsync(
+                reportPath,
+                """{"indexed_cache_files":2,"scanned_files":2,"scanned_bytes":2048,"unmapped_eligible":[{"service":"epic","file_count":2,"total_bytes":2048,"sample_urls":[]}]}""",
+                CancellationToken.None);
+            return new ProcessExecutionResult { ExitCode = 0 };
+        };
+
+        var noLogStart = await harness.Controller.StartServiceCacheFileCountAsync("epic", CancellationToken.None);
+        var noLogId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(noLogStart).Value).OperationId!.Value;
+        await harness.WaitForEndAsync(noLogId);
+        var storedNoLog = ((ConcurrentDictionary<Guid, CacheManagementService.CacheFileCountState>)
+            CacheScanGateHarness.GetField(harness.Service, "_cacheFileCounts")!)[noLogId];
+        var noLogStatus = CacheFileCountContractTests.Status(harness.Controller, noLogId);
+        Assert.Equal(storedNoLog.ExpiresAt, noLogStatus.ExpiresAt);
+        Assert.NotNull(noLogStatus.ExpiresAt);
+        Assert.Equal(ServiceRemovalPath.NoLog, noLogStatus.RemovalPath);
+        Assert.Contains("\"removalPath\":\"noLog\"", JsonSerializer.Serialize(noLogStatus, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+
+        // 3. Game count: ExpiresAt matches stored value and RemovalPath is null.
+        harness.Rust.OnLaunch = (launch, _, _) =>
+        {
+            WriteCountOutput(launch, 3);
+            return Task.FromResult(new ProcessExecutionResult { ExitCode = 0 });
+        };
+
+        var gameStart = await harness.Controller.StartNamedGameCacheFileCountAsync("riot", "Valorant", CancellationToken.None, "valorant");
+        var gameId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(gameStart).Value).OperationId!.Value;
+        await harness.WaitForEndAsync(gameId);
+        var storedGame = ((ConcurrentDictionary<Guid, CacheManagementService.CacheFileCountState>)
+            CacheScanGateHarness.GetField(harness.Service, "_cacheFileCounts")!)[gameId];
+        var gameStatus = CacheFileCountContractTests.Status(harness.Controller, gameId);
+        Assert.Equal(storedGame.ExpiresAt, gameStatus.ExpiresAt);
+        Assert.Null(gameStatus.RemovalPath);
+
+        // 4. Unscoped unmapped count: ExpiresAt matches stored value and RemovalPath is null.
+        harness.Rust.OnLaunch = async (launch, _, _) =>
+        {
+            var reportPath = UnmappedFileRemovalTests.Run.QuotedArgument(launch, 1);
+            Directory.CreateDirectory(Path.GetDirectoryName(reportPath)!);
+            await File.WriteAllTextAsync(
+                reportPath,
+                """{"indexed_cache_files":5,"scanned_files":5,"scanned_bytes":5120,"unmapped_eligible":[{"service":"steam","file_count":3,"total_bytes":3072,"sample_urls":[]}]}""",
+                CancellationToken.None);
+            return new ProcessExecutionResult { ExitCode = 0 };
+        };
+
+        var unmappedStart = await harness.Controller.StartUnmappedCacheFileCountAsync(CancellationToken.None);
+        var unmappedId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(unmappedStart).Value).OperationId!.Value;
+        await harness.WaitForEndAsync(unmappedId);
+        var storedUnmapped = ((ConcurrentDictionary<Guid, CacheManagementService.CacheFileCountState>)
+            CacheScanGateHarness.GetField(harness.Service, "_cacheFileCounts")!)[unmappedId];
+        var unmappedStatus = CacheFileCountContractTests.Status(harness.Controller, unmappedId);
+        Assert.Equal(storedUnmapped.ExpiresAt, unmappedStatus.ExpiresAt);
+        Assert.Null(unmappedStatus.RemovalPath);
+    }
+
+    [Fact]
+    public async Task QueuedCacheFileCount_BackgroundedBeforePromotion_RaisesCardAndClearsParkedTargetOnCancelAsync()
     {
         await using var harness = await CountRunHarness.CreateAsync();
         var removalBlocker = harness.Tracker.RegisterOperation(
@@ -310,13 +591,19 @@ public sealed class CacheFileCountBackgroundTests
         var started = await harness.Controller.StartNamedGameCacheFileCountAsync(
             "riot", "Valorant", CancellationToken.None, "valorant");
         var queued = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(started).Value);
-        Assert.Equal(OperationStartStatus.Waiting, queued.Status);
+        Assert.Equal(OperationStartStatus.Queued, queued.Status);
 
-        var conflict = Assert.Throws<ConflictException>(() =>
-            harness.Controller.KeepCacheFileCountInBackground(queued.OperationId));
-        Assert.Equal("errors.cache.countNotRunning", conflict.StageKey);
+        var parkedTargets = (ConcurrentDictionary<Guid, ConflictScope>)
+            CacheScanGateHarness.GetField(harness.Service, "_parkedCountTargets")!;
+        Assert.True(parkedTargets.ContainsKey(queued.OperationId));
+
+        Assert.IsType<NoContentResult>(harness.Controller.KeepCacheFileCountInBackground(queued.OperationId));
+        var waitingRow = Assert.Single(harness.Tracker.GetRuns().Runs, run => run.OperationId == queued.OperationId);
+        Assert.Equal(RunVisibility.Card, waitingRow.Visibility);
+        Assert.True(harness.HasBackgroundEntry("named", "riot:valorant"));
 
         harness.Tracker.CancelParkedOperation(queued.OperationId);
+        Assert.False(parkedTargets.ContainsKey(queued.OperationId));
         harness.Tracker.CompleteOperation(removalBlocker, success: true);
     }
 
@@ -343,13 +630,8 @@ public sealed class CacheFileCountBackgroundTests
         var started = await harness.Controller.StartNamedGameCacheFileCountAsync(
             "riot", "Valorant", CancellationToken.None, "valorant");
         var queued = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(started).Value);
-        Assert.Equal(OperationStartStatus.Waiting, queued.Status);
+        Assert.Equal(OperationStartStatus.Queued, queued.Status);
         var waitingId = queued.OperationId;
-
-        // While the count still waits in the queue, the background route answers 409 countNotRunning.
-        var waitingConflict = Assert.Throws<ConflictException>(() =>
-            harness.Controller.KeepCacheFileCountInBackground(waitingId));
-        Assert.Equal("errors.cache.countNotRunning", waitingConflict.StageKey);
 
         // Once the queue promotes the count, the route accepts the original waiting id.
         harness.Tracker.CompleteOperation(removalBlocker, success: true);
@@ -432,261 +714,14 @@ public sealed class CacheFileCountBackgroundTests
     }
 
     [Fact]
-    public async Task RemovalLaunch_PassesSweepFileOnlyWhenAllFourConditionsHoldAndNeverForSteamOrEpicAsync()
-    {
-        await using var harness = await CountRunHarness.CreateAsync(reportingTracker: true);
-        harness.Rust.OnLaunch = (launch, _, _) =>
-        {
-            var sweepIndex = launch.ArgumentList.IndexOf("--sweep-file");
-            if (launch.ArgumentList.Contains("--count-only"))
-            {
-                if (sweepIndex >= 0)
-                {
-                    File.WriteAllText(launch.ArgumentList[sweepIndex + 1], "{\"files\":[]}");
-                }
-                WriteCountOutput(launch, 2);
-            }
-            else
-            {
-                WriteRemovalOutput(launch, 2);
-            }
-            return Task.FromResult(new ProcessExecutionResult { ExitCode = 0 });
-        };
-
-        // Named game: armed, child matches, file exists, quiet gate -> passes --sweep-file and deletes in finally.
-        await harness.Service.CountNamedGameCacheFilesAsync(
-            "riot", "Valorant", "valorant", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None);
-        var countLaunch = Assert.Single(harness.Rust.Launches);
-        var countSweepIndex = countLaunch.ArgumentList.IndexOf("--sweep-file");
-        Assert.True(countSweepIndex >= 0, "named count must pass --sweep-file while a tracker child reports");
-        var sweepPath = countLaunch.ArgumentList[countSweepIndex + 1];
-        Assert.True(File.Exists(sweepPath));
-
-        await harness.Service.RemoveNamedGameFromCacheAsync("riot", "Valorant", "valorant");
-        var removalLaunch = harness.Rust.Launches[^1];
-        var removalSweepIndex = removalLaunch.ArgumentList.IndexOf("--sweep-file");
-        Assert.True(removalSweepIndex >= 0, "named removal must reuse the armed sweep file");
-        Assert.Equal(sweepPath, removalLaunch.ArgumentList[removalSweepIndex + 1]);
-        Assert.False(File.Exists(sweepPath), "removal must delete the sweep file in finally");
-
-        // Service removal also reuses its armed sweep file.
-        harness.Rust.Launches.Clear();
-        await harness.Service.CountServiceCacheFilesAsync(
-            "riot", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None);
-        var serviceSweepPath = harness.Rust.Launches[0].ArgumentList[harness.Rust.Launches[0].ArgumentList.IndexOf("--sweep-file") + 1];
-        Assert.True(File.Exists(serviceSweepPath));
-        await harness.Service.RemoveServiceFromCacheAsync("riot");
-        var serviceRemovalLaunch = harness.Rust.Launches[^1];
-        Assert.Contains("--sweep-file", serviceRemovalLaunch.ArgumentList);
-        Assert.False(File.Exists(serviceSweepPath));
-
-        // Missing file on disk: even while armed, removal omits --sweep-file.
-        harness.Rust.Launches.Clear();
-        await harness.Service.CountNamedGameCacheFilesAsync(
-            "riot", "Valorant", "valorant", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None);
-        var missingPath = harness.Rust.Launches[0].ArgumentList[harness.Rust.Launches[0].ArgumentList.IndexOf("--sweep-file") + 1];
-        File.Delete(missingPath);
-        await harness.Service.RemoveNamedGameFromCacheAsync("riot", "Valorant", "valorant");
-        Assert.DoesNotContain("--sweep-file", harness.Rust.Launches[^1].ArgumentList);
-
-        // Busy download gate at removal launch (with long watch interval so launch check itself gates it): omits --sweep-file.
-        harness.Rust.Launches.Clear();
-        await harness.Service.CountNamedGameCacheFilesAsync(
-            "riot", "Valorant", "valorant", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None);
-        CacheScanGateHarness.MakeBusy(harness.Snapshot);
-        await harness.Service.RemoveNamedGameFromCacheAsync("riot", "Valorant", "valorant");
-        Assert.DoesNotContain("--sweep-file", harness.Rust.Launches[^1].ArgumentList);
-        CacheScanGateHarness.MakeIdle(harness.Snapshot);
-
-        // Steam and Epic launches never receive --sweep-file.
-        harness.Rust.Launches.Clear();
-        await harness.Service.CountGameCacheFilesAsync(
-            570, Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None);
-        await harness.Service.RemoveGameFromCacheAsync(570);
-        await harness.Service.CountEpicGameCacheFilesAsync(
-            "Fortnite", "fn-app", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None);
-        await harness.Service.RemoveEpicGameFromCacheAsync("Fortnite", "fn-app");
-        Assert.All(harness.Rust.Launches, launch => Assert.DoesNotContain("--sweep-file", launch.ArgumentList));
-    }
-
-    [Fact]
-    public async Task DownloadAfterCountOrSilentTrackerAtStart_DisarmsAndPassesNoSweepFileAsync()
-    {
-        // Download seen after count started disarms the entity and deletes its file.
-        await using (var harness = await CountRunHarness.CreateAsync(reportingTracker: true))
-        {
-            harness.Rust.OnLaunch = (launch, _, _) =>
-            {
-                var sweepIndex = launch.ArgumentList.IndexOf("--sweep-file");
-                if (launch.ArgumentList.Contains("--count-only") && sweepIndex >= 0)
-                {
-                    File.WriteAllText(launch.ArgumentList[sweepIndex + 1], "{\"files\":[]}");
-                    WriteCountOutput(launch, 2);
-                }
-                else
-                {
-                    WriteRemovalOutput(launch, 2);
-                }
-                return Task.FromResult(new ProcessExecutionResult { ExitCode = 0 });
-            };
-
-            await harness.Service.CountNamedGameCacheFilesAsync(
-                "riot", "Valorant", "valorant", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None);
-            var sweepPath = harness.Rust.Launches[0].ArgumentList[harness.Rust.Launches[0].ArgumentList.IndexOf("--sweep-file") + 1];
-            Assert.True(File.Exists(sweepPath));
-
-            CacheScanGateHarness.MakeBusy(harness.Snapshot);
-            await CacheScanDetectionPhaseTests.WaitUntilAsync(() => !File.Exists(sweepPath) && !harness.HasArmedSweep("named:riot:valorant"));
-            CacheScanGateHarness.MakeIdle(harness.Snapshot);
-
-            await harness.Service.RemoveNamedGameFromCacheAsync("riot", "Valorant", "valorant");
-            Assert.DoesNotContain("--sweep-file", harness.Rust.Launches[^1].ArgumentList);
-        }
-
-        // Silent tracker at count start arms nothing and passes no --sweep-file.
-        await using (var silentHarness = await CountRunHarness.CreateAsync(reportingTracker: false))
-        {
-            silentHarness.Rust.OnLaunch = (launch, _, _) =>
-            {
-                if (launch.ArgumentList.Contains("--count-only"))
-                {
-                    WriteCountOutput(launch, 2);
-                }
-                else
-                {
-                    WriteRemovalOutput(launch, 2);
-                }
-                return Task.FromResult(new ProcessExecutionResult { ExitCode = 0 });
-            };
-
-            await silentHarness.Service.CountNamedGameCacheFilesAsync(
-                "riot", "Valorant", "valorant", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None);
-            await silentHarness.Service.RemoveNamedGameFromCacheAsync("riot", "Valorant", "valorant");
-            Assert.All(silentHarness.Rust.Launches, launch => Assert.DoesNotContain("--sweep-file", launch.ArgumentList));
-        }
-    }
-
-    [Fact]
-    public async Task CanceledRemovalAndFailedOrCanceledCount_DeleteSweepFileAndDisarmAsync()
-    {
-        await using var harness = await CountRunHarness.CreateAsync(reportingTracker: true);
-
-        // 1. Canceled removal deletes its sweep file and disarms in finally.
-        harness.Rust.OnLaunch = (launch, _, _) =>
-        {
-            var sweepIndex = launch.ArgumentList.IndexOf("--sweep-file");
-            if (sweepIndex >= 0)
-            {
-                File.WriteAllText(launch.ArgumentList[sweepIndex + 1], "{\"files\":[]}");
-            }
-            WriteCountOutput(launch, 2);
-            return Task.FromResult(new ProcessExecutionResult { ExitCode = 0 });
-        };
-        await harness.Service.CountNamedGameCacheFilesAsync(
-            "riot", "Valorant", "valorant", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None);
-        var sweepPath = harness.Rust.Launches[0].ArgumentList[harness.Rust.Launches[0].ArgumentList.IndexOf("--sweep-file") + 1];
-        Assert.True(File.Exists(sweepPath));
-
-        using (var cancelRemoval = new CancellationTokenSource())
-        {
-            harness.Rust.OnLaunch = async (_, _, token) =>
-            {
-                cancelRemoval.Cancel();
-                await Task.Delay(TimeSpan.FromSeconds(10), token);
-                return new ProcessExecutionResult { ExitCode = 0 };
-            };
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                harness.Service.RemoveNamedGameFromCacheAsync("riot", "Valorant", "valorant", cancelRemoval.Token));
-        }
-        Assert.False(File.Exists(sweepPath));
-        Assert.False(harness.HasArmedSweep("named:riot:valorant"));
-
-        // 2. Failed count disarms and deletes any sweep file it wrote.
-        harness.Rust.OnLaunch = (launch, _, _) =>
-        {
-            var sweepIndex = launch.ArgumentList.IndexOf("--sweep-file");
-            if (sweepIndex >= 0)
-            {
-                File.WriteAllText(launch.ArgumentList[sweepIndex + 1], "{\"files\":[]}");
-            }
-            throw new InvalidOperationException("count failed");
-        };
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            harness.Service.CountNamedGameCacheFilesAsync(
-                "riot", "Valorant", "valorant", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None));
-        Assert.False(File.Exists(sweepPath));
-        Assert.False(harness.HasArmedSweep("named:riot:valorant"));
-
-        // 3. Canceled count disarms and deletes any sweep file it wrote.
-        using (var cancelCount = new CancellationTokenSource())
-        {
-            harness.Rust.OnLaunch = async (launch, _, token) =>
-            {
-                var sweepIndex = launch.ArgumentList.IndexOf("--sweep-file");
-                if (sweepIndex >= 0)
-                {
-                    File.WriteAllText(launch.ArgumentList[sweepIndex + 1], "{\"files\":[]}");
-                }
-                cancelCount.Cancel();
-                await Task.Delay(TimeSpan.FromSeconds(10), token);
-                return new ProcessExecutionResult { ExitCode = 0 };
-            };
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                harness.Service.CountNamedGameCacheFilesAsync(
-                    "riot", "Valorant", "valorant", Guid.NewGuid(), (_, _) => Task.CompletedTask, cancelCount.Token));
-        }
-        Assert.False(File.Exists(sweepPath));
-        Assert.False(harness.HasArmedSweep("named:riot:valorant"));
-    }
-
-    [Fact]
-    public async Task NewServiceInstanceAfterRestart_DoesNotPassLeftoverSweepFileOnDiskAsync()
-    {
-        await using var harness = await CountRunHarness.CreateAsync(reportingTracker: true);
-        harness.Rust.OnLaunch = (launch, _, _) =>
-        {
-            var sweepIndex = launch.ArgumentList.IndexOf("--sweep-file");
-            if (sweepIndex >= 0)
-            {
-                File.WriteAllText(launch.ArgumentList[sweepIndex + 1], "{\"files\":[]}");
-            }
-            WriteCountOutput(launch, 2);
-            return Task.FromResult(new ProcessExecutionResult { ExitCode = 0 });
-        };
-
-        await harness.Service.CountNamedGameCacheFilesAsync(
-            "riot", "Valorant", "valorant", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None);
-        var sweepPath = harness.Rust.Launches[0].ArgumentList[harness.Rust.Launches[0].ArgumentList.IndexOf("--sweep-file") + 1];
-        Assert.True(File.Exists(sweepPath));
-
-        // Fresh CacheManagementService over the same operations directory (simulates a restart).
-        var restarted = harness.CreateFreshServiceInstance();
-        harness.Rust.Launches.Clear();
-        harness.Rust.OnLaunch = (launch, _, _) =>
-        {
-            WriteRemovalOutput(launch, 2);
-            return Task.FromResult(new ProcessExecutionResult { ExitCode = 0 });
-        };
-
-        await restarted.RemoveNamedGameFromCacheAsync("riot", "Valorant", "valorant");
-        var removalLaunch = Assert.Single(harness.Rust.Launches);
-        Assert.DoesNotContain("--sweep-file", removalLaunch.ArgumentList);
-    }
-
-    [Fact]
     public async Task TwoDatasources_BothDeletesReuseSweepFileBeforeLogStepsRunAsync()
     {
         await using var harness = await CountRunHarness.CreateAsync(reportingTracker: true, "alpha", "beta");
         var events = new List<string>();
         harness.Rust.OnLaunch = (launch, _, _) =>
         {
-            var sweepIndex = launch.ArgumentList.IndexOf("--sweep-file");
             if (launch.ArgumentList.Contains("--count-only"))
             {
-                if (sweepIndex >= 0)
-                {
-                    File.WriteAllText(launch.ArgumentList[sweepIndex + 1], "{\"files\":[]}");
-                }
                 WriteCountOutput(launch, 2);
             }
             else
@@ -701,7 +736,11 @@ public sealed class CacheFileCountBackgroundTests
         await harness.Service.CountNamedGameCacheFilesAsync(
             "riot", "Valorant", "valorant", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None);
         Assert.Equal(2, harness.Rust.Launches.Count);
-        Assert.All(harness.Rust.Launches, launch => Assert.Contains("--sweep-file", launch.ArgumentList));
+        Assert.All(harness.Rust.Launches, launch =>
+        {
+            Assert.Contains("--key-index", launch.ArgumentList);
+            Assert.DoesNotContain("--sweep-file", launch.ArgumentList);
+        });
 
         harness.Rust.Launches.Clear();
         await harness.Service.RemoveNamedGameFromCacheAsync(
@@ -722,47 +761,10 @@ public sealed class CacheFileCountBackgroundTests
             });
 
         Assert.Equal(2, harness.Rust.Launches.Count);
-        Assert.Contains("--sweep-file", harness.Rust.Launches[0].ArgumentList);
-        Assert.Contains("--sweep-file", harness.Rust.Launches[1].ArgumentList);
+        Assert.Contains("--key-index", harness.Rust.Launches[0].ArgumentList);
+        Assert.Contains("--key-index", harness.Rust.Launches[1].ArgumentList);
+        Assert.All(harness.Rust.Launches, launch => Assert.DoesNotContain("--sweep-file", launch.ArgumentList));
         Assert.Equal(new[] { "delete:alpha", "delete:beta", "post-log-tick", "post-log-tick" }, events);
-    }
-
-    [Fact]
-    public async Task RemovalLaunch_OmitsSweepFileWhenReportingChildChangesBeforeLaunchAsync()
-    {
-        await using var harness = await CountRunHarness.CreateAsync(reportingTracker: true, "alpha", "beta");
-        harness.Rust.OnLaunch = (launch, _, _) =>
-        {
-            var sweepIndex = launch.ArgumentList.IndexOf("--sweep-file");
-            if (launch.ArgumentList.Contains("--count-only"))
-            {
-                if (sweepIndex >= 0)
-                {
-                    File.WriteAllText(launch.ArgumentList[sweepIndex + 1], "{\"files\":[]}");
-                }
-                WriteCountOutput(launch, 2);
-            }
-            else
-            {
-                WriteRemovalOutput(launch, 2);
-                if (launch.ArgumentList.Contains("alpha"))
-                {
-                    CacheScanGateHarness.SetField(harness.SpeedTracker, "_childStoppedForStep", true);
-                    CacheScanGateHarness.SetField(harness.SpeedTracker, "_childStops", 1L);
-                }
-            }
-            return Task.FromResult(new ProcessExecutionResult { ExitCode = 0 });
-        };
-
-        await harness.Service.CountNamedGameCacheFilesAsync(
-            "riot", "Valorant", "valorant", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None);
-        harness.Rust.Launches.Clear();
-
-        await harness.Service.RemoveNamedGameFromCacheAsync("riot", "Valorant", "valorant");
-
-        Assert.Equal(2, harness.Rust.Launches.Count);
-        Assert.Contains("--sweep-file", harness.Rust.Launches[0].ArgumentList);
-        Assert.DoesNotContain("--sweep-file", harness.Rust.Launches[1].ArgumentList);
     }
 
     [Fact]
@@ -910,60 +912,6 @@ public sealed class CacheFileCountBackgroundTests
     }
 
     [Fact]
-    public async Task CountWatchFiringAtStartOrBetweenDatasources_LeavesNoSweepFileAndSkipsLaterLaunchAsync()
-    {
-        // 1. Count started while a download is already writing leaves no count_sweep_*.json.
-        await using (var busyHarness = await CountRunHarness.CreateAsync(reportingTracker: true))
-        {
-            CacheScanGateHarness.MakeBusy(busyHarness.Snapshot);
-            busyHarness.Rust.OnLaunch = (launch, _, _) =>
-            {
-                var sweepIndex = launch.ArgumentList.IndexOf("--sweep-file");
-                if (sweepIndex >= 0)
-                {
-                    File.WriteAllText(launch.ArgumentList[sweepIndex + 1], "{\"files\":[]}");
-                }
-                WriteCountOutput(launch, 2);
-                return Task.FromResult(new ProcessExecutionResult { ExitCode = 0 });
-            };
-
-            await busyHarness.Service.CountNamedGameCacheFilesAsync(
-                "riot", "Valorant", "valorant", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None);
-            Assert.Empty(Directory.GetFiles(busyHarness.Paths.GetOperationsDirectory(), "count_sweep_*.json"));
-            Assert.False(busyHarness.HasArmedSweep("named:riot:valorant"));
-        }
-
-        // 2. Watch fires mid-count while datasource 1 is running: datasource 1 writes its sweep file
-        // after the watch disarmed, datasource 2 gets no --sweep-file, and the count's end check
-        // deletes the late file so nothing remains when the count returns.
-        await using (var midHarness = await CountRunHarness.CreateAsync(reportingTracker: true, "alpha", "beta"))
-        {
-            midHarness.Rust.OnLaunch = async (launch, _, _) =>
-            {
-                var sweepIndex = launch.ArgumentList.IndexOf("--sweep-file");
-                if (launch.ArgumentList.Contains("alpha") && sweepIndex >= 0)
-                {
-                    var sweepPath = launch.ArgumentList[sweepIndex + 1];
-                    CacheScanGateHarness.MakeBusy(midHarness.Snapshot);
-                    await CacheScanDetectionPhaseTests.WaitUntilAsync(() => !midHarness.HasArmedSweep("named:riot:valorant"));
-                    // Write the sweep file after the watch's own cleanup ran.
-                    await File.WriteAllTextAsync(sweepPath, "{\"files\":[]}");
-                }
-                WriteCountOutput(launch, 2);
-                return new ProcessExecutionResult { ExitCode = 0 };
-            };
-
-            await midHarness.Service.CountNamedGameCacheFilesAsync(
-                "riot", "Valorant", "valorant", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None);
-
-            Assert.Equal(2, midHarness.Rust.Launches.Count);
-            Assert.Contains("--sweep-file", midHarness.Rust.Launches[0].ArgumentList);
-            Assert.DoesNotContain("--sweep-file", midHarness.Rust.Launches[1].ArgumentList);
-            Assert.Empty(Directory.GetFiles(midHarness.Paths.GetOperationsDirectory(), "count_sweep_*.json"));
-        }
-    }
-
-    [Fact]
     public async Task Removals_WaitBehindRunningPerGameCountWithCountAsBlockerAsync()
     {
         await using var harness = await CountRunHarness.CreateAsync();
@@ -1009,7 +957,7 @@ public sealed class CacheFileCountBackgroundTests
 
         foreach (var waiting in new[] { gameRemoval, serviceRemoval, logRemoval })
         {
-            Assert.Equal(OperationStartStatus.Waiting, waiting.Status);
+            Assert.Equal(OperationStartStatus.Queued, waiting.Status);
             var row = Assert.Single(harness.Tracker.GetRuns().Runs, run => run.OperationId == waiting.OperationId);
             Assert.Equal("cacheFileCount", row.BlockedByOperationType);
             Assert.Equal("Valorant", row.BlockedByTarget);
@@ -1361,7 +1309,7 @@ public sealed class CacheFileCountBackgroundTests
             CancellationToken.None,
             OperationRequestKey.Plain,
             target: "Dota 2");
-        Assert.Equal(OperationStartStatus.Waiting, waitingRemoval.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRemoval.Status);
 
         var laterCountStarted = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
         var waitingCount = await harness.Queue.EnqueueAsync(
@@ -1382,7 +1330,7 @@ public sealed class CacheFileCountBackgroundTests
             CancellationToken.None,
             OperationRequestKey.Plain,
             target: "Diablo IV");
-        Assert.Equal(OperationStartStatus.Waiting, waitingCount.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingCount.Status);
 
         // An unrelated operation ending triggers PromoteEligibleAsync; the later count must stay parked behind the waiting removal.
         var unrelated = harness.Tracker.RegisterOperation(
@@ -1391,7 +1339,7 @@ public sealed class CacheFileCountBackgroundTests
         // Synchronize behind PromoteEligibleAsync's gate by running a no-op locked section.
         await harness.Queue.RunLockedAsync(() => Task.FromResult(0), CancellationToken.None);
         Assert.False(laterCountStarted.Task.IsCompleted);
-        Assert.Equal(OperationStatus.Waiting, harness.Tracker.GetOperation(waitingCount.OperationId)!.Status);
+        Assert.Equal(OperationStatus.Queued, harness.Tracker.GetOperation(waitingCount.OperationId)!.Status);
 
         // Ending the first count promotes the waiting removal first.
         harness.Tracker.CompleteOperation(firstCount, success: true);
@@ -1413,7 +1361,7 @@ public sealed class CacheFileCountBackgroundTests
             () => Task.FromResult<Guid?>(Guid.NewGuid()),
             CancellationToken.None,
             new GameDetectionRequestKey(DetectionScanType.Full));
-        Assert.Equal(OperationStartStatus.Waiting, waitingScan.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingScan.Status);
 
         var logRunId = Guid.NewGuid();
         var logResult = await harness.Queue.EnqueueAsync(
@@ -1465,7 +1413,7 @@ public sealed class CacheFileCountBackgroundTests
             OperationRepairTests.RepairHarness repairs,
             TestDatabase database,
             IConfiguration configuration,
-            AuthCredentialFormatTests.TempDirPathResolver paths,
+            IPathResolver paths,
             DatasourceService datasources,
             DatasourceCapabilityService capability,
             GameCacheDetectionService detection,
@@ -1476,8 +1424,7 @@ public sealed class CacheFileCountBackgroundTests
             RustSpeedTrackerService speedTracker,
             CacheScanGate gate,
             RecordingRustProcessHelper rust,
-            CacheManagementService service,
-            CacheController controller)
+            CacheManagementService service)
         {
             _root = root;
             _processManager = processManager;
@@ -1496,12 +1443,16 @@ public sealed class CacheFileCountBackgroundTests
             Gate = gate;
             Rust = rust;
             Service = service;
-            Controller = controller;
+            Controller = CreateController();
         }
 
-        public AuthCredentialFormatTests.TempDirPathResolver Paths { get; }
+        public IPathResolver Paths { get; }
         public DatasourceService Datasources { get; }
         public UnifiedOperationTracker Tracker => _repairs.Tracker;
+        public GameCacheDetectionService Detection => _detection;
+        public DatasourceCapabilityService Capability => _capability;
+        public IStateService StateService => _repairs.StateService;
+        public ScheduledRunReporterTests.CapturingNotificationService Notifications => _notifications;
         public OperationConflictChecker ConflictChecker { get; }
         public OperationWaitlistService Queue { get; }
         public DownloadSpeedSnapshot Snapshot { get; }
@@ -1519,7 +1470,13 @@ public sealed class CacheFileCountBackgroundTests
             var names = datasourceNames.Length == 0 ? ["alpha"] : datasourceNames;
             var root = Path.Combine(Path.GetTempPath(), "lm-count-bg-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
-            var paths = new AuthCredentialFormatTests.TempDirPathResolver(root);
+            // Redirect Rust binary lookups under this harness's temp directory so parallel test
+            // classes creating placeholder binaries never overwrite another test's live script in
+            // AppContext.BaseDirectory/rust-processor.
+            var paths = DispatchProxy.Create<IPathResolver, CountPathResolver>();
+            var countPaths = (CountPathResolver)(object)paths;
+            countPaths.Inner = new AuthCredentialFormatTests.TempDirPathResolver(root);
+            countPaths.RustBinariesDirectory = Path.Combine(root, "rust-processor");
             Directory.CreateDirectory(paths.GetOperationsDirectory());
 
             var settings = new Dictionary<string, string?>();
@@ -1602,28 +1559,6 @@ public sealed class CacheFileCountBackgroundTests
                 configuration, paths, rust, processManager, datasources, repairs.StateService,
                 database.Factory, detection, repairs.Tracker, notifications, conflictChecker, capability, gate, repairs.Owner);
 
-            var controller = new CacheController(
-                cacheService: service,
-                cacheClearingService: null!,
-                corruptionDetectionService: null!,
-                logger: NullLogger<CacheController>.Instance,
-                pathResolver: paths,
-                notifications: notifications,
-                rustProcessHelper: rust,
-                nginxLogRotationService: null!,
-                operationTracker: repairs.Tracker,
-                datasourceService: datasources,
-                dbContextFactory: database.Factory,
-                reconciliationService: null!,
-                conflictChecker: conflictChecker,
-                operationQueue: queue,
-                capabilityService: capability,
-                cacheScanGate: gate,
-                cacheSizeScan: null!,
-                operationStateService: repairs.Owner,
-                stateService: repairs.StateService,
-                services: null!);
-
             return new CountRunHarness(
                 root,
                 processManager,
@@ -1641,9 +1576,33 @@ public sealed class CacheFileCountBackgroundTests
                 speedTracker,
                 gate,
                 rust,
-                service,
-                controller);
+                service);
         }
+
+        private static readonly IServiceProvider EmptyServices = new ServiceCollection().BuildServiceProvider();
+
+        public CacheController CreateController(IServiceProvider? services = null, IOperationWaitlist? queue = null) =>
+            new(
+                cacheService: Service,
+                cacheClearingService: null!,
+                corruptionDetectionService: null!,
+                logger: NullLogger<CacheController>.Instance,
+                pathResolver: Paths,
+                notifications: _notifications,
+                rustProcessHelper: Rust,
+                nginxLogRotationService: null!,
+                operationTracker: _repairs.Tracker,
+                datasourceService: Datasources,
+                dbContextFactory: _database.Factory,
+                reconciliationService: null!,
+                conflictChecker: ConflictChecker,
+                operationQueue: queue ?? Queue,
+                capabilityService: _capability,
+                cacheScanGate: Gate,
+                cacheSizeScan: null!,
+                operationStateService: _repairs.Owner,
+                stateService: _repairs.StateService,
+                services: services ?? EmptyServices);
 
         public CacheManagementService CreateFreshServiceInstance() =>
             BuildService(
@@ -1687,12 +1646,23 @@ public sealed class CacheFileCountBackgroundTests
                 capability,
                 gate,
                 operationState,
-                null!);
+                new UnmappedFileRemovalTests.ScriptedImporter());
 
-        public bool HasArmedSweep(string sweepKey)
+        public void ConfigureCountAndRemovalStandIn()
         {
-            var dict = CacheScanGateHarness.GetField(Service, "_armedSweeps")!;
-            return (bool)dict.GetType().GetMethod("ContainsKey")!.Invoke(dict, [sweepKey])!;
+            Rust.OnLaunch = (launch, _, _) =>
+            {
+                if (launch.ArgumentList.Contains("--count-only"))
+                {
+                    WriteCountOutput(launch, 2);
+                }
+                else
+                {
+                    WriteRemovalOutput(launch, 2);
+                }
+
+                return Task.FromResult(new ProcessExecutionResult { ExitCode = 0 });
+            };
         }
 
         public bool HasBackgroundEntry(string scopeKind, string scopeKey)
@@ -1704,10 +1674,10 @@ public sealed class CacheFileCountBackgroundTests
 
         public bool HasUnreadGroupFor(Guid operationId)
         {
-            var unread = (List<List<Guid>>)CacheScanGateHarness.GetField(Service, "_unreadCounts")!;
+            var unread = (List<(List<Guid> AnswerIds, string? Service)>)CacheScanGateHarness.GetField(Service, "_unreadCounts")!;
             lock (unread)
             {
-                return unread.Any(ids => ids.Contains(operationId));
+                return unread.Any(entry => entry.AnswerIds.Contains(operationId));
             }
         }
 
@@ -1784,6 +1754,40 @@ public sealed class CacheFileCountBackgroundTests
             if (Directory.Exists(_root))
             {
                 Directory.Delete(_root, recursive: true);
+            }
+        }
+
+        internal class CountPathResolver : DispatchProxy
+        {
+            public IPathResolver Inner { get; set; } = null!;
+            public string RustBinariesDirectory { get; set; } = string.Empty;
+
+            /// <summary>Runs before each path is answered, with the name of the method that asked for it.</summary>
+            public Action<string>? OnResolve { get; set; }
+
+            protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+            {
+                ArgumentNullException.ThrowIfNull(targetMethod);
+                OnResolve?.Invoke(targetMethod.Name);
+                object? result;
+                try
+                {
+                    result = targetMethod.Invoke(Inner, args);
+                }
+                catch (TargetInvocationException ex) when (ex.InnerException is not null)
+                {
+                    ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                    throw;
+                }
+
+                if (targetMethod.Name.StartsWith("GetRust", StringComparison.Ordinal)
+                    && result is string binaryPath
+                    && !string.IsNullOrEmpty(binaryPath))
+                {
+                    return Path.Combine(RustBinariesDirectory, Path.GetFileName(binaryPath));
+                }
+
+                return result;
             }
         }
     }

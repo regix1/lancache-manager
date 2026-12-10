@@ -6,6 +6,7 @@ import { Button } from '../../ui/Button';
 import { CollapsibleRegion } from '../../ui/CollapsibleRegion';
 import { HelpPopover } from '../../ui/HelpPopover';
 import type { NetworkDiagnostics } from '@services/api.service';
+import { VARIANT_BY_STATUS } from '@utils/statusVariant';
 
 interface NetworkStatusSectionProps {
   diagnostics: NetworkDiagnostics;
@@ -111,10 +112,10 @@ export function NetworkStatusSection({ diagnostics }: NetworkStatusSectionProps)
   const showInfoState = hasPublicDnsWithHostNetworking && !hasRealIssue;
 
   const statusTone = hasRealIssue
-    ? 'warning'
+    ? VARIANT_BY_STATUS.warning
     : checksNotRun || dnsStopped || showInfoState
-      ? 'info'
-      : 'running';
+      ? VARIANT_BY_STATUS.running
+      : VARIANT_BY_STATUS.completed;
 
   // When the shared locator auto-detected (and heartbeat-verified) a cache the user did not configure
   // by hand, report the source positively instead of the generic "resolution failed" warning.

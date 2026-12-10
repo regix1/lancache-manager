@@ -5,16 +5,16 @@ import { showTab, showing } from './tab-page.mjs';
 import { settle, withBrowser } from './transpile-module.mjs';
 
 // The Dashboard Downloads card in the built app (run `npm run build` first), filled by the app's
-// own Demo Mode, at the widths where it sits beside the chart and where it stacks under it: its
-// list scrolls inside the card's one height, a wheel over it moves the rows, no row is drawn below
-// the card over what follows, and the scrollbar shows only beside a list that scrolls. Runs only
-// with PLAYWRIGHT_PATH set.
+// own Demo Mode, at the widths where it sits beside the chart and where it stacks under it: where
+// the rows overflow the list, a wheel over it moves the rows; no row is drawn below the card over
+// what follows; and the scrollbar shows only beside a list that scrolls. Below 1024 px the card
+// takes its rows' height, so nothing scrolls inside it there. Runs only with PLAYWRIGHT_PATH set.
 
 const WIDTHS = [1440, 1023, 768, 390];
 const CARD = '.recent-downloads-panel';
 
 test(
-  'the Dashboard Downloads list scrolls inside its card and draws no row below it at every width',
+  'the Dashboard Downloads list scrolls inside its card when its rows overflow and draws no row below it at every width',
   { skip: !process.env.PLAYWRIGHT_PATH },
   () =>
     withBrowser(async (browser) => {

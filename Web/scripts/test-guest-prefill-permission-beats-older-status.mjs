@@ -88,7 +88,7 @@ test('GuestPrefillPermissionChanged is not overwritten by an overlapping older a
   hub.deliver('GuestPrefillPermissionChanged', {
     sessionId: 'guest-session',
     enabled: true,
-    prefillExpiresAt: '2026-11-30T00:00:00Z',
+    prefillExpiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
     service: 'steam'
   });
   await turn();

@@ -86,7 +86,7 @@ public sealed class CacheScanDetectionPhaseTests
         var promoted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var waitingRun = await queue.EnqueueAsync(OperationType.CacheSizeScan, ConflictScope.Bulk(), "Cache File Scan",
             () => { promoted.TrySetResult(); return Task.FromResult<Guid?>(Guid.NewGuid()); }, CancellationToken.None, OperationRequestKey.Plain);
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         var terminals = new System.Collections.Concurrent.ConcurrentBag<Guid>();
         var childTerminal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var scanTerminal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -842,7 +842,7 @@ public sealed class CacheScanDetectionPhaseTests
             CancellationToken.None, OperationRequestKey.Plain,
             notice: notice);
 
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         tracker.CompleteOperation(detectionId, success: true);
         Assert.Equal(detectionId, await started.Task.WaitAsync(TimeSpan.FromSeconds(5)));
     }
@@ -875,7 +875,7 @@ public sealed class CacheScanDetectionPhaseTests
             CancellationToken.None, OperationRequestKey.Plain,
             notice: notice);
 
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         tracker.CompleteOperation(detectionId, success: true);
         await continued.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(OperationStatus.Running, tracker.GetOperation(waitingRun.OperationId)!.Status);
@@ -890,7 +890,7 @@ public sealed class CacheScanDetectionPhaseTests
         var parkedId = tracker.RegisterOperation(
             OperationType.EvictionScan, "Eviction Scan", token,
             metadata: new Dictionary<string, object?> { ["waiting"] = true },
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
 
         // Still parked: the queue owns the terminal because no worker exists.
         Assert.True(tracker.BeginWaitingOperation(parkedId, new Dictionary<string, object?>(), null, null));
@@ -977,7 +977,7 @@ public sealed class CacheScanDetectionPhaseTests
         var parkedId = tracker.RegisterOperation(
             OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
             metadata: new Dictionary<string, object?> { ["waiting"] = true },
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
 
         Assert.Equal(OperationCancelResult.Requested, tracker.CancelOperation(parkedId));
         // The cancel moved it to Canceling without giving it a worker, so it is still the queue's.
@@ -997,7 +997,7 @@ public sealed class CacheScanDetectionPhaseTests
         PhaseContext.SetField(ctx.Scan, "_operationTracker", tracker);
         var parkedToken = new CancellationTokenSource();
         var parkedId = tracker.RegisterOperation(
-            OperationType.EvictionScan, "Eviction Scan", parkedToken, initialStatus: OperationStatus.Waiting);
+            OperationType.EvictionScan, "Eviction Scan", parkedToken, initialStatus: OperationStatus.Queued);
         var notice = new RunNotice(NotificationMode.Hidden, RunTrigger.Manual);
         notice.Attach(tracker, parkedId);
 
@@ -2226,7 +2226,7 @@ public sealed class CacheScanDetectionPhaseTests
             : (secondAccepted, firstAccepted);
         Assert.Equal(running.Id, AnswerField<Guid>(started.Value, "operationId"));
         Assert.Equal(OperationStartStatus.Started, AnswerField<OperationStartStatus>(started.Value, "status"));
-        Assert.Equal(OperationStartStatus.Waiting, AnswerField<OperationStartStatus>(waiting.Value, "status"));
+        Assert.Equal(OperationStartStatus.Queued, AnswerField<OperationStartStatus>(waiting.Value, "status"));
     }
 
     private static T AnswerField<T>(object? accepted, string name) =>
@@ -2502,20 +2502,8 @@ public sealed class CacheScanDetectionPhaseTests
             seed.Downloads.Add(ClearedDownload("before", "default", clearStartedAt.AddMinutes(-1), steamAppId: 10));
             AddPrefillRows(seed);
             await seed.SaveChangesAsync();
-            await seed.Database.ExecuteSqlRawAsync(
-                """
-                CREATE FUNCTION "PreventPrefillAppDelete"() RETURNS trigger AS $$
-                BEGIN
-                    RAISE EXCEPTION 'blocked prefill app deletion';
-                END;
-                $$ LANGUAGE plpgsql;
-
-                CREATE TRIGGER "PreventPrefillAppDelete"
-                BEFORE DELETE ON "PrefillCachedApps"
-                FOR EACH ROW
-                EXECUTE FUNCTION "PreventPrefillAppDelete"();
-                """);
         }
+        await TestDatabase.RefuseDeletesAsync(database.Factory, "PrefillCachedApps");
 
         // A retrying strategy refuses a transaction opened outside it, so this also proves the
         // evict and the wipe run inside the execution strategy.
@@ -5547,7 +5535,7 @@ public sealed class CacheScanDetectionPhaseTests
 
         internal IReadOnlyList<OperationInfo> Waiting
         {
-            get { lock (_sync) return _operations.Where(o => o.Status == OperationStatus.Waiting).ToList(); }
+            get { lock (_sync) return _operations.Where(o => o.Status == OperationStatus.Queued).ToList(); }
         }
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)

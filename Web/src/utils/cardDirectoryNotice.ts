@@ -10,6 +10,8 @@ interface CardNoticeConditions {
 interface CardNoticeLiveState {
   cacheReadOnly: boolean;
   logsReadOnly: boolean;
+  cacheDiskFull: boolean;
+  logsDiskFull: boolean;
   cacheExist: boolean;
   logsExist: boolean;
   checkingPermissions: boolean;
@@ -25,6 +27,8 @@ export function isCardDiskActionBlocked(
   if (conditions.logsWrite && !live.logsExist) return true;
   if (conditions.cacheWrite && live.cacheReadOnly) return true;
   if (conditions.logsWrite && live.logsReadOnly) return true;
+  // A full logs disk refuses the new file a log rewrite writes; a full cache disk still allows deletes.
+  if (conditions.logsWrite && live.logsDiskFull) return true;
   return false;
 }
 
@@ -88,6 +92,22 @@ export function resolveCardNotice(
         prefixKey: 'management.directoryNotice.readOnlyPrefix',
         suffixKey: 'management.directoryNotice.readOnlySuffix'
       }
+    };
+  }
+
+  if (conditions.cacheWrite && live.cacheDiskFull) {
+    return {
+      color: 'warning',
+      titleKey: 'management.directoryNotice.cacheDiskFullTitle',
+      body: { kind: 'text', key: 'management.directoryNotice.cacheDiskFullDescription' }
+    };
+  }
+
+  if (conditions.logsWrite && live.logsDiskFull) {
+    return {
+      color: 'warning',
+      titleKey: 'management.directoryNotice.logsDiskFullTitle',
+      body: { kind: 'text', key: 'management.directoryNotice.logsDiskFullDescription' }
     };
   }
 

@@ -28,6 +28,7 @@ import {
 } from '@utils/stageKeyMessage';
 import { formatCount, formatWarningCounts } from '@utils/formatters';
 import { sessionStore } from '@utils/storage';
+import type { RemoveJumpKind } from '@utils/removeJump';
 import type { OperationStatus } from '../../types/operations';
 import type { OperationRun, OperationRunsSnapshot, RunVisibility } from '../SignalRContext/types';
 import type {
@@ -122,6 +123,7 @@ interface EndedRecord {
   revision: number;
   generation: number;
   status: NotificationTerminal['status'];
+  error?: string;
   /** The entry this run merged into; a waiter follows it instead of reading `status`. */
   mergedInto?: string;
   /** Request number issued when a snapshot first missed this id; see `applySnapshot`. */
@@ -162,9 +164,8 @@ interface RunApplyOptions {
 }
 
 const OPERATION_STATUSES: readonly OperationStatus[] = [
-  'pending',
+  'queued',
   'running',
-  'waiting',
   'canceling',
   'completed',
   'failed',
@@ -189,6 +190,8 @@ const isOptionalFlag = (value: unknown): boolean =>
   value === undefined || typeof value === 'boolean';
 const isRevision = (value: unknown): boolean =>
   Number.isSafeInteger(value) && (value as number) >= 1;
+const isRemoveJumpKind = (value: string | null | undefined): value is RemoveJumpKind =>
+  value === 'steam' || value === 'epic' || value === 'named' || value === 'service';
 
 /**
  * Validates one run row from the wire. A malformed row is dropped and logged, never drawn.
@@ -215,6 +218,14 @@ export function readOperationRun(value: unknown): OperationRun | null {
     isOptionalText(value.blockedByTarget) &&
     isOptionalFlag(value.blockedByFullRepair) &&
     isOptionalFlag(value.waitingForDownload) &&
+    isOptionalFlag(value.waitingForLogLock) &&
+    isOptionalText(value.targetKind) &&
+    isOptionalText(value.targetKey) &&
+    (value.resultExpiresAt === undefined ||
+      value.resultExpiresAt === null ||
+      isIsoDate(value.resultExpiresAt)) &&
+    isOptionalNonNegativeInteger(value.filesDeleted) &&
+    isOptionalNonNegativeInteger(value.bytesFreed) &&
     isOptionalNonNegativeInteger(value.scanThreshold) &&
     isOptionalNonNegativeInteger(value.scanLookbackDays) &&
     (value.scanMode === undefined ||
@@ -341,21 +352,27 @@ const blockerName = (run: OperationRun): string | null | undefined => {
 };
 
 /**
- * A run's waiting line. The run is named by its schedule's card title when a schedule owns it, otherwise
- * by its type's card title, with its target when it sent one; a run whose type has no card title is
- * shown as sent.
+ * A run's waiting line. A run's own card already displays its title in the card header, so
+ * `includeTitle` defaults to false and the line carries only the qualifier (target, scan mode,
+ * or "all") beside the blocker; a bulk card passes `includeTitle = true` because its own header
+ * names the batch rather than the queued item.
  */
-const runWaitingMessage = (run: OperationRun): string => {
+const runWaitingMessage = (run: OperationRun, includeTitle = false): string => {
   const type = run.fullRepair === true ? 'cache_repair' : cardType(run);
-  const titleKey =
-    (run.scheduleKey ? scheduleTitleKey(run.scheduleKey) : null) ?? NOTIFICATION_TITLE_KEYS[type];
+  const scheduleKey = run.scheduleKey ? scheduleTitleKey(run.scheduleKey) : null;
+  const headerKey = NOTIFICATION_TITLE_KEYS[type];
+  const titleKey = scheduleKey ?? headerKey;
   // The parenthesis comes from typed fields, never from the name: the run's target, a structural
   // scan's mode, or "all" for a waiting clear or removal sent with no target (every request of those
   // kinds names one target or none, and none means all of them). A running job held at its log
   // step draws this line too, and one restored after a restart has lost its target, so "all" is
   // only said of a run still waiting in the queue.
-  const isWaiting = run.status === 'waiting';
-  let qualifier: string | null = run.target ?? null;
+  const isWaiting = run.status === 'queued';
+  // Cache file count and unmapped removal cards already print run.target on their detail line, so
+  // omitting it from the waiting sentence avoids repeating it and keeps card height steady on start.
+  const detailShowsTarget =
+    !includeTitle && (type === 'cache_file_count' || type === 'unmapped_file_removal');
+  let qualifier: string | null = detailShowsTarget ? null : (run.target ?? null);
   const mode =
     run.scanMode === 'full'
       ? i18n.t('common.notifications.runQualifiers.full')
@@ -376,8 +393,15 @@ const runWaitingMessage = (run: OperationRun): string => {
     qualifier = i18n.t('common.notifications.runQualifiers.all');
   else if (!qualifier && isWaiting && type === 'corruption_removal')
     qualifier = i18n.t('common.notifications.runQualifiers.allServices');
+  const headerAlreadyShowsTitle =
+    !includeTitle && headerKey !== undefined && titleKey === headerKey;
+  const waitingName = headerAlreadyShowsTitle
+    ? (qualifier ?? undefined)
+    : titleKey
+      ? titledName(titleKey, qualifier)
+      : run.name;
   return waitingCardMessage({
-    name: titleKey ? titledName(titleKey, qualifier) : run.name,
+    name: waitingName,
     blockedByName: blockerName(run)
   });
 };
@@ -401,6 +425,7 @@ function endEntry(
     revision: entry.run.revision,
     generation: entry.generation,
     status,
+    ...(entry.run.error ? { error: entry.run.error } : {}),
     ...(mergedInto ? { mergedInto } : {})
   });
 }
@@ -464,10 +489,10 @@ function findBulkCardOwningType(
   return notifications.find(
     (notification) =>
       notification.type === 'bulk_removal' &&
-      // 'waiting' as well as 'running': the card turns purple while its current item is parked
+      // 'queued' as well as 'running': the card turns purple while its current item is parked
       // behind another operation, and it still owns the per-item cards for the whole run. Matching
       // only 'running' would let a second card appear for the item it is already reporting on.
-      (notification.status === 'running' || notification.status === 'waiting') &&
+      (notification.status === 'running' || notification.status === 'queued') &&
       notification.details?.itemTypes?.includes(type) === true
   );
 }
@@ -515,7 +540,10 @@ function endedWithWarning(run: OperationRun): boolean {
  * import's pass ends. Both draw the purple waiting card and name what they wait for.
  */
 function waitsForAnotherJob(run: OperationRun): boolean {
-  return run.status === 'waiting' || (run.status === 'running' && Boolean(run.blockedByName));
+  return (
+    run.status === 'queued' ||
+    (run.status === 'running' && (Boolean(run.blockedByName) || run.waitingForLogLock === true))
+  );
 }
 
 /**
@@ -592,7 +620,8 @@ export function applyRun(
       next.ended.set(id, {
         revision: row.revision,
         generation: next.generation,
-        status: endStatus(row.status)
+        status: endStatus(row.status),
+        error: row.error ?? undefined
       });
     return result;
   }
@@ -685,7 +714,7 @@ export function applyRun(
     // A repairing card hidden in this tab stays hidden; any other row draws a hidden card again.
     hiddenHere: row.repairing === true && hiddenRepairingRuns().includes(id) ? true : undefined,
     // A parked run being canceled has no worker to describe it, so it keeps its waiting sentence.
-    ...(base.run.status === 'waiting' && row.status === 'canceling'
+    ...(base.run.status === 'queued' && row.status === 'canceling'
       ? { parkedMessage: runWaitingMessage(base.run) }
       : {})
   };
@@ -1187,7 +1216,15 @@ export function locateRun(
     const record = state.ended.get(id);
     if (!record) return { operationId: id, known: false };
     if (!record.mergedInto)
-      return { operationId: id, known: true, terminal: { operationId: id, status: record.status } };
+      return {
+        operationId: id,
+        known: true,
+        terminal: {
+          operationId: id,
+          status: record.status,
+          ...(record.error !== undefined ? { error: record.error } : {})
+        }
+      };
     id = record.mergedInto;
   }
 }
@@ -1229,7 +1266,13 @@ function drawRun(entry: RunEntry): UnifiedNotification {
       : undefined;
   const amber = warningLine !== undefined && run.status !== 'failed';
   const countTarget = cardType(run) === 'cache_file_count' && run.target ? run.target : undefined;
-  const line = warningLine ?? detail.detailMessage ?? countTarget;
+  const unmappedService =
+    cardType(run) === 'unmapped_file_removal' && run.target
+      ? (labelService({ service: run.target }).service as string)
+      : undefined;
+  const line = warningLine ?? detail.detailMessage ?? countTarget ?? unmappedService;
+  const targetKind = isRemoveJumpKind(run.targetKind) ? run.targetKind : undefined;
+  const targetKey = targetKind && run.targetKey ? run.targetKey : undefined;
   const failures = run.consecutiveFailures ?? 0;
   const lines = [
     kept && failures > 1
@@ -1313,6 +1356,8 @@ function drawRun(entry: RunEntry): UnifiedNotification {
     progressMode: detail.progressMode,
     progressAriaValueText: detail.progressAriaValueText,
     startedAt: entry.startedAt,
+    ...(targetKind && targetKey ? { targetKind, targetKey } : {}),
+    ...(run.resultExpiresAt ? { resultExpiresAt: run.resultExpiresAt } : {}),
     error:
       run.status === 'failed'
         ? (detail.error ??
@@ -1327,11 +1372,16 @@ function drawRun(entry: RunEntry): UnifiedNotification {
         : undefined,
     details: {
       ...(run.serviceId ? { service: run.serviceId } : {}),
-      // A corruption removal row names its service only as its target, which is the service key.
-      ...(cardType(run) === 'corruption_removal' && run.target ? { service: run.target } : {}),
+      // A corruption or scoped unmapped removal row names its service only as its target, which is the service key.
+      ...((cardType(run) === 'corruption_removal' || cardType(run) === 'unmapped_file_removal') &&
+      run.target
+        ? { service: run.target }
+        : {}),
       ...(run.scheduleId ? { scheduleId: run.scheduleId } : {}),
       // A detection's row names the scan it runs or waits to run, before any event describes it.
       ...(cardType(run) === 'game_detection' && run.scanMode ? { scanType: run.scanMode } : {}),
+      ...(typeof run.filesDeleted === 'number' ? { filesDeleted: run.filesDeleted } : {}),
+      ...(typeof run.bytesFreed === 'number' ? { bytesFreed: run.bytesFreed } : {}),
       ...detail.details,
       operationId: run.operationId,
       operationIds: entry.aliases,
@@ -1387,7 +1437,7 @@ export function deriveNotifications(
       // the page gates still count it as busy while it waits.
       cards.push(
         card.status === 'running' && waitsForAnotherJob(entry.run)
-          ? { ...card, status: 'waiting' as const }
+          ? { ...card, status: 'queued' as const }
           : card
       );
     }
@@ -1402,7 +1452,9 @@ export function deriveNotifications(
         ? card
         : {
             ...card,
-            ...(waiting ? { status: 'waiting' as const, message: runWaitingMessage(waiting) } : {}),
+            ...(waiting
+              ? { status: 'queued' as const, message: runWaitingMessage(waiting, true) }
+              : {}),
             details: { ...card.details, ...(kept ? { closeOperationIds: kept } : {}) }
           }
     );

@@ -3,6 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { hookStore } from './component-hooks.mjs';
 import { buttonLabeled, errorAlertsIn, textsIn, withStubs } from './component-tree.mjs';
+import { STATUS_SURFACE_CLASSES, VARIANT_BY_STATUS } from './status-word-mounts.mjs';
 import { make } from './transpile-module.mjs';
 
 /**
@@ -49,6 +50,8 @@ const mountStep = () => {
     'PermissionsCheckStep',
     withStubs(STEP, {
       React: { ...React, ...hooks },
+      STATUS_SURFACE_CLASSES,
+      VARIANT_BY_STATUS,
       useTranslation: () => ({ t: (key) => key }),
       useDirectoryPermissions: () => permissions
     })

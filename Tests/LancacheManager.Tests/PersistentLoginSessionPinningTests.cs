@@ -63,7 +63,7 @@ public class PersistentLoginSessionPinningTests
         };
         var pending = controller.GetGamesAsync(PrefillPlatform.Steam, CancellationToken.None, "session-A");
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        daemon.GetSession("session-A")!.Status = DaemonSessionStatus.Terminated;
+        daemon.GetSession("session-A")!.Status = DaemonSessionStatus.Canceled;
         daemon.InjectSession(CreatePersistentSession("session-B"));
         release.SetResult([]);
         var result = await pending;
@@ -733,14 +733,14 @@ public class PersistentLoginSessionPinningTests
     // ---- RC3: dead-session challenge guard (#10) ------------------------------------------------
 
     [Fact]
-    public async Task OnCredentialChallenge_ForTerminatedSession_IsIgnored_DoesNotRepopulateCache()
+    public async Task OnCredentialChallenge_ForCanceledSession_IsIgnored_DoesNotRepopulateCache()
     {
         var daemon = CreateDaemon();
         var session = CreatePersistentSession("session-dead");
         daemon.InjectSession(session);
 
         // Simulate the terminate path's end state: the session flips out of Active.
-        session.Status = DaemonSessionStatus.Terminated;
+        session.Status = DaemonSessionStatus.Canceled;
 
         await daemon.InvokeOnCredentialChallengeAsync(
             session,

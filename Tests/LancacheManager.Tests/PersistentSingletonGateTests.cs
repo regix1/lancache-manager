@@ -32,35 +32,35 @@ public class PersistentSingletonGateTests
             Names = new List<string> { $"/steam-daemon-persistent" }
         };
 
-    // === ShouldReplaceErroredSession ===
+    // === ShouldReplaceFailedSession ===
 
     [Fact]
-    public void ShouldReplaceErroredSession_ReturnsTrue_ForPersistentErrorSession()
+    public void ShouldReplaceFailedSession_ReturnsTrue_ForPersistentFailedSession()
     {
-        var session = MakeSession(isPersistent: true, status: DaemonSessionStatus.Error);
-        Assert.True(PersistentSingletonGates.ShouldReplaceErroredSession(session));
+        var session = MakeSession(isPersistent: true, status: DaemonSessionStatus.Failed);
+        Assert.True(PersistentSingletonGates.ShouldReplaceFailedSession(session));
     }
 
     [Fact]
-    public void ShouldReplaceErroredSession_ReturnsFalse_ForPersistentActiveSession()
+    public void ShouldReplaceFailedSession_ReturnsFalse_ForPersistentActiveSession()
     {
         // An Active persistent session is reused, not replaced - current behavior.
         var session = MakeSession(isPersistent: true, status: DaemonSessionStatus.Active);
-        Assert.False(PersistentSingletonGates.ShouldReplaceErroredSession(session));
+        Assert.False(PersistentSingletonGates.ShouldReplaceFailedSession(session));
     }
 
     [Fact]
-    public void ShouldReplaceErroredSession_ReturnsFalse_ForNonPersistentErrorSession()
+    public void ShouldReplaceFailedSession_ReturnsFalse_ForNonPersistentFailedSession()
     {
-        // Guest sessions in Error state are reaped by the normal expiry/termination path, not this gate.
-        var session = MakeSession(isPersistent: false, status: DaemonSessionStatus.Error);
-        Assert.False(PersistentSingletonGates.ShouldReplaceErroredSession(session));
+        // Guest sessions in Failed state are reaped by the normal expiry/termination path, not this gate.
+        var session = MakeSession(isPersistent: false, status: DaemonSessionStatus.Failed);
+        Assert.False(PersistentSingletonGates.ShouldReplaceFailedSession(session));
     }
 
     [Fact]
-    public void ShouldReplaceErroredSession_ReturnsFalse_ForNull()
+    public void ShouldReplaceFailedSession_ReturnsFalse_ForNull()
     {
-        Assert.False(PersistentSingletonGates.ShouldReplaceErroredSession(null));
+        Assert.False(PersistentSingletonGates.ShouldReplaceFailedSession(null));
     }
 
     // === DecideExistingContainerAction ===
@@ -300,13 +300,20 @@ public class PersistentSingletonGateTests
     [Theory]
     [InlineData(PrefillSessionStatus.Orphaned, true)]
     [InlineData(PrefillSessionStatus.Active, true)]
-    [InlineData(PrefillSessionStatus.Canceled, true)]
-    [InlineData(PrefillSessionStatus.Terminated, false)] // explicit admin stop -> never auto-resurrect
+    [InlineData(PrefillSessionStatus.Cleaned, true)]
+    [InlineData(PrefillSessionStatus.Canceled, false)] // explicit admin stop -> never auto-resurrect
     public void ShouldRecreatePersistentContainer_FullPersistenceEnabled_TracksPriorRowStatus(
         PrefillSessionStatus priorStatus, bool expected)
     {
         Assert.Equal(expected, PersistentSingletonGates.ShouldRecreatePersistentContainer(
             PersistenceMode.FullPersistence, serviceEnabled: true, priorStatus));
+    }
+
+    [Fact]
+    public void ShouldRecreatePersistentContainer_ReturnsFalse_WhenPriorRowIsCanceled()
+    {
+        Assert.False(PersistentSingletonGates.ShouldRecreatePersistentContainer(
+            PersistenceMode.FullPersistence, serviceEnabled: true, PrefillSessionStatus.Canceled));
     }
 
     [Fact]

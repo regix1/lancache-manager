@@ -126,6 +126,7 @@ const mountDashboard = () => {
     formatServiceLabel: (key) => key,
     useChartData: () => ({ isEmpty: true, datasets: [], labels: [], total: 0 }),
     useTimeFilter: () => ({ timeRange: 'live' }),
+    useHeldHeight: () => ({ anchorRef: { current: null }, holdHeight: () => undefined }),
     getLegendColorClass: () => '',
     formatBytes: (bytes) => `${bytes} B`,
     ...chartConstants,

@@ -196,8 +196,6 @@ public sealed class NginxWriterProofTests : IDisposable
             LogPath = Path.GetDirectoryName(path)!,
             LogFilePath = path,
             Enabled = true,
-            CacheWritable = true,
-            LogsWritable = true
         }).ToList();
         var service = CreateService();
         await using var check = await service.PrepareReopenCheckAsync(
@@ -261,8 +259,6 @@ public sealed class NginxWriterProofTests : IDisposable
             LogPath = Path.GetDirectoryName(path)!,
             LogFilePath = path,
             Enabled = true,
-            CacheWritable = true,
-            LogsWritable = true
         };
         var service = CreateService();
         await using var check = await service.PrepareReopenCheckAsync(
@@ -315,8 +311,6 @@ public sealed class NginxWriterProofTests : IDisposable
             LogPath = Path.GetDirectoryName(path)!,
             LogFilePath = path,
             Enabled = true,
-            CacheWritable = true,
-            LogsWritable = true
         };
         var service = CreateService();
         await using var check = await service.PrepareReopenCheckAsync(
@@ -431,8 +425,6 @@ public sealed class NginxWriterProofTests : IDisposable
             LogPath = logs,
             LogFilePath = target,
             Enabled = true,
-            CacheWritable = true,
-            LogsWritable = true
         };
         var service = CreateService();
         await using var check = await service.PrepareReopenCheckAsync(
@@ -602,8 +594,6 @@ public sealed class NginxWriterProofTests : IDisposable
             LogPath = logs,
             LogFilePath = target,
             Enabled = true,
-            CacheWritable = true,
-            LogsWritable = true
         };
         var service = CreateService();
         await using var check = await service.PrepareReopenCheckAsync(

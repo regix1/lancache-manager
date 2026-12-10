@@ -95,6 +95,15 @@ public interface ISignalRNotificationService
     Task NotifyAdminAsync(string eventName, object? data = null);
 
     /// <summary>
+    /// Send a notification to admin users on the DownloadHub, narrowed to the owner group when
+    /// <paramref name="mainAdminOnly"/> is true.
+    /// </summary>
+    /// <param name="eventName">Use SignalREvents constants</param>
+    /// <param name="body">Optional event body</param>
+    /// <param name="mainAdminOnly">True to deliver only to connections allowed to see the installation owner</param>
+    Task NotifyAdminAsync(string eventName, object? body, bool mainAdminOnly);
+
+    /// <summary>
     /// Send a notification to guest users only on the DownloadHub (GuestUsers group).
     /// </summary>
     /// <param name="eventName">Use SignalREvents constants</param>

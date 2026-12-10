@@ -80,7 +80,7 @@ public class OperationConflictCheckerTests
             tracker.Tracker,
             OperationType.DownloadHistoryUpgrade,
             "Upgrading download history",
-            OperationStatus.Waiting);
+            OperationStatus.Queued);
 
         var response = await tracker.Checker.CheckAsync(
             OperationType.GameDetection,
@@ -702,8 +702,9 @@ public class OperationConflictCheckerTests
     }
 
     [Fact]
-    public async Task Allows_NamedGameRemoval_When_ServiceRemoval_IsActive_ForDifferentServiceAsync()
+    public async Task Blocks_NamedGameRemoval_When_ServiceRemoval_IsActive_ForDifferentServiceAsync()
     {
+        // Both removals hold the cache lock, so the second queues instead of starting at 0%.
         using var tracker = new TrackerHarness();
         RegisterServiceRemoval(tracker.Tracker, serviceName: "riot");
 
@@ -712,7 +713,9 @@ public class OperationConflictCheckerTests
             ConflictScope.NamedGame("blizzard", "Diablo IV"),
             CancellationToken.None);
 
-        Assert.Null(response);
+        Assert.NotNull(response);
+        Assert.Equal("errors.conflict.overlappingEntity", response!.StageKey);
+        Assert.Equal(nameof(OperationType.ServiceRemoval), response.ActiveOperationType);
     }
 
     [Fact]
@@ -731,8 +734,9 @@ public class OperationConflictCheckerTests
     }
 
     [Fact]
-    public async Task Allows_NamedGameRemoval_When_DifferentNamedGameRemoval_IsActiveAsync()
+    public async Task Blocks_NamedGameRemoval_When_DifferentNamedGameRemoval_IsActiveAsync()
     {
+        // Both game removals hold the cache lock, so the second queues instead of starting at 0%.
         using var tracker = new TrackerHarness();
         RegisterNamedGameRemoval(tracker.Tracker, service: "blizzard", gameName: "Diablo IV");
 
@@ -741,7 +745,9 @@ public class OperationConflictCheckerTests
             ConflictScope.NamedGame("blizzard", "Overwatch"),
             CancellationToken.None);
 
-        Assert.Null(response);
+        Assert.NotNull(response);
+        Assert.Equal("errors.conflict.overlappingEntity", response!.StageKey);
+        Assert.Equal(nameof(OperationType.GameRemoval), response.ActiveOperationType);
     }
 
 
@@ -949,7 +955,7 @@ public class OperationConflictCheckerTests
                     tracker.Tracker, OperationType.UnmappedFileRemoval, "Unmapped File Removal"));
             },
             CancellationToken.None, new UnmappedFileRemovalRequestKey(new UnmappedFilesLimits(MaxFiles: 1000, MaxBytes: 0)));
-        Assert.Equal(OperationStartStatus.Waiting, parked.Status);
+        Assert.Equal(OperationStartStatus.Queued, parked.Status);
 
         // Each step's end runs a promotion pass, and the run still holds its services there.
         tracker.Tracker.CompleteOperation(currentStep, success: true);
@@ -981,7 +987,7 @@ public class OperationConflictCheckerTests
         tracker.Tracker.CompleteOperation(steamBlocker, success: true);
 
         var waiting = await WaitForBlockerAsync(tracker.Tracker, parked.OperationId, "Service removal: epicgames");
-        Assert.Equal(OperationStatus.Waiting, waiting.Status);
+        Assert.Equal(OperationStatus.Queued, waiting.Status);
         Assert.False(started.Task.IsCompleted);
         tracker.Tracker.CompleteOperation(epicBlocker, success: true);
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -1002,7 +1008,7 @@ public class OperationConflictCheckerTests
             StartCheckingEveryService(tracker.Checker, started, "steam", "epicgames"),
             CancellationToken.None, new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss));
 
-        Assert.Equal(OperationStartStatus.Waiting, parked.Status);
+        Assert.Equal(OperationStartStatus.Queued, parked.Status);
         Assert.Equal("Service removal: epicgames", tracker.Tracker.GetOperation(parked.OperationId)?.BlockedByName);
         tracker.Tracker.CompleteOperation(epicBlocker, success: true);
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -1102,7 +1108,7 @@ public class OperationConflictCheckerTests
             },
             CancellationToken.None,
             new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss));
-        Assert.Equal(OperationStartStatus.Waiting, removeAll.Status);
+        Assert.Equal(OperationStartStatus.Queued, removeAll.Status);
 
         var epicCountStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var epicCount = await queue.EnqueueAsync(
@@ -1117,8 +1123,8 @@ public class OperationConflictCheckerTests
             CancellationToken.None,
             OperationRequestKey.Plain,
             target: "Fortnite");
-        Assert.Equal(OperationStartStatus.Waiting, epicCount.Status);
-        Assert.Equal("Corruption Removal (all services)", tracker.Tracker.GetOperation(epicCount.OperationId)?.BlockedByName);
+        Assert.Equal(OperationStartStatus.Queued, epicCount.Status);
+        Assert.Equal("Cache File Count (Dota 2)", tracker.Tracker.GetOperation(epicCount.OperationId)?.BlockedByName);
 
         var unmappedCount = await queue.EnqueueAsync(
             OperationType.CacheFileCount,
@@ -1137,7 +1143,7 @@ public class OperationConflictCheckerTests
         tracker.Tracker.CompleteOperation(activeRemoveAllStep, success: true);
         await epicCountStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-        // Single-service corruption removal carries a target and only holds back counts of its own service.
+        // Scoped counts serialize on the cache lock while another scoped count is active.
         var secondSteamCountId = tracker.Tracker.RegisterOperation(
             OperationType.CacheFileCount,
             "Cache File Count (Dota 2)",
@@ -1152,7 +1158,7 @@ public class OperationConflictCheckerTests
             CancellationToken.None,
             new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss),
             target: "steam");
-        Assert.Equal(OperationStartStatus.Waiting, singleService.Status);
+        Assert.Equal(OperationStartStatus.Queued, singleService.Status);
 
         var unrelatedRiotCount = await queue.EnqueueAsync(
             OperationType.CacheFileCount,
@@ -1162,7 +1168,7 @@ public class OperationConflictCheckerTests
             CancellationToken.None,
             OperationRequestKey.Plain,
             target: "Valorant");
-        Assert.Equal(OperationStartStatus.Started, unrelatedRiotCount.Status);
+        Assert.Equal(OperationStartStatus.Queued, unrelatedRiotCount.Status);
 
         var sameServiceSteamCount = await queue.EnqueueAsync(
             OperationType.CacheFileCount,
@@ -1172,9 +1178,10 @@ public class OperationConflictCheckerTests
             CancellationToken.None,
             OperationRequestKey.Plain,
             target: "Team Fortress 2");
-        Assert.Equal(OperationStartStatus.Waiting, sameServiceSteamCount.Status);
+        Assert.Equal(OperationStartStatus.Queued, sameServiceSteamCount.Status);
 
         tracker.Tracker.CancelOperation(sameServiceSteamCount.OperationId);
+        tracker.Tracker.CancelOperation(unrelatedRiotCount.OperationId);
         tracker.Tracker.CancelOperation(singleService.OperationId);
         tracker.Tracker.CompleteOperation(secondSteamCountId, success: true);
     }
@@ -1183,7 +1190,7 @@ public class OperationConflictCheckerTests
     public async Task WaitingRemoval_WhenBlockerTransitionsBetweenCountAndDetection_UpdatesCountAdmissionAsync()
     {
         // Transition 1: removal parked on a count switches to an active detection when the count ends,
-        // so a count parked behind that removal promotes in the same pass while detection still runs.
+        // and a later count stays parked behind the removal until the removal runs and completes.
         using (var tracker = new TrackerHarness())
         {
             var queue = new OperationWaitlistService(tracker.Tracker, tracker.Checker, NullLogger<OperationWaitlistService>.Instance);
@@ -1194,15 +1201,26 @@ public class OperationConflictCheckerTests
                 new RemovalMetrics { EntityKind = "steam", EntityKey = "570", EntityName = "Dota 2", Service = "steam" },
                 target: "Dota 2");
 
+            var removalStarted = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
             var removal = await queue.EnqueueAsync(
                 OperationType.GameRemoval,
                 ConflictScope.SteamGame(440),
                 "Game Removal (Team Fortress 2)",
-                () => Task.FromResult<Guid?>(Guid.NewGuid()),
+                () =>
+                {
+                    var id = tracker.Tracker.RegisterOperation(
+                        OperationType.GameRemoval,
+                        "Game Removal (Team Fortress 2)",
+                        new CancellationTokenSource(),
+                        new RemovalMetrics { EntityKind = "steam", EntityKey = "440", EntityName = "Team Fortress 2", Service = "steam" },
+                        target: "Team Fortress 2");
+                    removalStarted.TrySetResult(id);
+                    return Task.FromResult<Guid?>(id);
+                },
                 CancellationToken.None,
                 OperationRequestKey.Plain,
                 target: "Team Fortress 2");
-            Assert.Equal(OperationStartStatus.Waiting, removal.Status);
+            Assert.Equal(OperationStartStatus.Queued, removal.Status);
 
             var detectionId = RegisterBulkOperation(tracker.Tracker, OperationType.GameDetection, "Game Detection");
 
@@ -1219,18 +1237,22 @@ public class OperationConflictCheckerTests
                 CancellationToken.None,
                 OperationRequestKey.Plain,
                 target: "Valorant");
-            Assert.Equal(OperationStartStatus.Waiting, secondCount.Status);
+            Assert.Equal(OperationStartStatus.Queued, secondCount.Status);
 
             tracker.Tracker.CompleteOperation(firstCountId, success: true);
             await WaitForBlockerAsync(tracker.Tracker, removal.OperationId, "Game Detection");
-            await secondCountStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await WaitForBlockerAsync(tracker.Tracker, secondCount.OperationId, "Game Removal (Team Fortress 2)");
+            Assert.False(secondCountStarted.Task.IsCompleted);
 
-            tracker.Tracker.CancelOperation(removal.OperationId);
             tracker.Tracker.CompleteOperation(detectionId, success: true);
+            var startedRemovalId = await removalStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(secondCountStarted.Task.IsCompleted);
+            tracker.Tracker.CompleteOperation(startedRemovalId, success: true);
+            await secondCountStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         }
 
-        // Transition 2: removal parked on detection switches to a running count when detection ends,
-        // so later counts park behind the removal instead of starving it.
+        // Transition 2: a count asked while a removal is parked on detection parks behind the removal
+        // instead of jumping ahead of it, and promotes only after the removal completes.
         using (var tracker = new TrackerHarness())
         {
             var queue = new OperationWaitlistService(tracker.Tracker, tracker.Checker, NullLogger<OperationWaitlistService>.Instance);
@@ -1255,25 +1277,28 @@ public class OperationConflictCheckerTests
                 CancellationToken.None,
                 OperationRequestKey.Plain,
                 target: "Team Fortress 2");
-            Assert.Equal(OperationStartStatus.Waiting, removal.Status);
+            Assert.Equal(OperationStartStatus.Queued, removal.Status);
 
+            var firstCountStarted = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
             var firstCount = await queue.EnqueueAsync(
                 OperationType.CacheFileCount,
                 ConflictScope.NamedGame("riot", "valorant"),
                 "Cache File Count (Valorant)",
-                () => Task.FromResult<Guid?>(tracker.Tracker.RegisterOperation(
-                    OperationType.CacheFileCount,
-                    "Cache File Count (Valorant)",
-                    new CancellationTokenSource(),
-                    new RemovalMetrics { EntityKind = "named", EntityKey = "riot:valorant", EntityName = "Valorant", Service = "riot" },
-                    target: "Valorant")),
+                () =>
+                {
+                    var id = tracker.Tracker.RegisterOperation(
+                        OperationType.CacheFileCount,
+                        "Cache File Count (Valorant)",
+                        new CancellationTokenSource(),
+                        new RemovalMetrics { EntityKind = "named", EntityKey = "riot:valorant", EntityName = "Valorant", Service = "riot" },
+                        target: "Valorant");
+                    firstCountStarted.TrySetResult(id);
+                    return Task.FromResult<Guid?>(id);
+                },
                 CancellationToken.None,
                 OperationRequestKey.Plain,
                 target: "Valorant");
-            Assert.Equal(OperationStartStatus.Started, firstCount.Status);
-
-            tracker.Tracker.CompleteOperation(detectionId, success: true);
-            await WaitForBlockerAsync(tracker.Tracker, removal.OperationId, "Cache File Count (Valorant)");
+            Assert.Equal(OperationStartStatus.Queued, firstCount.Status);
 
             var laterCountStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var laterCount = await queue.EnqueueAsync(
@@ -1288,13 +1313,251 @@ public class OperationConflictCheckerTests
                 CancellationToken.None,
                 OperationRequestKey.Plain,
                 target: "Diablo IV");
-            Assert.Equal(OperationStartStatus.Waiting, laterCount.Status);
+            Assert.Equal(OperationStartStatus.Queued, laterCount.Status);
 
-            tracker.Tracker.CompleteOperation(firstCount.OperationId, success: true);
+            tracker.Tracker.CompleteOperation(detectionId, success: true);
             var startedRemovalId = await removalStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(firstCountStarted.Task.IsCompleted);
+            Assert.False(laterCountStarted.Task.IsCompleted);
+
             tracker.Tracker.CompleteOperation(startedRemovalId, success: true);
+            var startedFirstCountId = await firstCountStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(laterCountStarted.Task.IsCompleted);
+
+            tracker.Tracker.CompleteOperation(startedFirstCountId, success: true);
             await laterCountStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         }
+    }
+
+    [Theory]
+    [InlineData(OperationType.CacheFileCount, "epic", "fn", OperationType.CacheFileCount, "steam", "570")]
+    [InlineData(OperationType.CacheFileCount, "epic", "fn", OperationType.GameRemoval, "named", "blizzard:Diablo IV")]
+    [InlineData(OperationType.CacheFileCount, "service", "epicgames", OperationType.ServiceRemoval, "service", "steam")]
+    [InlineData(OperationType.CacheFileCount, "steam", "480", OperationType.LogRemoval, "service", "steam")]
+    [InlineData(OperationType.GameRemoval, "named", "blizzard:Overwatch", OperationType.GameRemoval, "named", "blizzard:Diablo IV")]
+    [InlineData(OperationType.ServiceRemoval, "service", "epicgames", OperationType.ServiceRemoval, "service", "steam")]
+    [InlineData(OperationType.GameRemoval, "named", "blizzard:Diablo IV", OperationType.ServiceRemoval, "service", "riot")]
+    [InlineData(OperationType.ServiceRemoval, "service", "epicgames", OperationType.GameRemoval, "named", "blizzard:Diablo IV")]
+    public async Task CacheLock_ParksSecondJobAcrossDisjointTargetsAsync(
+        OperationType requestedType,
+        string requestedKind,
+        string requestedKey,
+        OperationType activeType,
+        string activeKind,
+        string activeKey)
+    {
+        using var tracker = new TrackerHarness();
+        tracker.Tracker.RegisterOperation(
+            activeType,
+            $"{activeType}: {activeKey}",
+            new CancellationTokenSource(),
+            new RemovalMetrics
+            {
+                EntityKind = activeKind,
+                EntityKey = activeKey,
+                EntityName = activeKey
+            });
+
+        var response = await tracker.Checker.CheckAsync(
+            requestedType,
+            new ConflictScope(requestedKind, requestedKey),
+            CancellationToken.None);
+
+        Assert.NotNull(response);
+        Assert.Equal("errors.conflict.overlappingEntity", response!.StageKey);
+        Assert.Equal(activeType.ToString(), response.ActiveOperationType);
+        Assert.Equal(activeType.ToString(), response.Context!["activeType"]);
+    }
+
+    [Theory]
+    [InlineData(OperationType.CacheFileCount, "steam", "570")]
+    [InlineData(OperationType.GameRemoval, "named", "blizzard:Diablo IV")]
+    [InlineData(OperationType.ServiceRemoval, "service", "steam")]
+    [InlineData(OperationType.LogRemoval, "service", "steam")]
+    public async Task CacheLock_SameTargetRepeat_StillReportsDuplicateAsync(
+        OperationType type,
+        string kind,
+        string key)
+    {
+        using var tracker = new TrackerHarness();
+        tracker.Tracker.RegisterOperation(
+            type,
+            $"{type}: {key}",
+            new CancellationTokenSource(),
+            new RemovalMetrics
+            {
+                EntityKind = kind,
+                EntityKey = key,
+                EntityName = key
+            });
+
+        var response = await tracker.Checker.CheckAsync(
+            type,
+            new ConflictScope(kind, key),
+            CancellationToken.None);
+
+        Assert.NotNull(response);
+        Assert.Equal("errors.conflict.duplicate", response!.StageKey);
+    }
+
+    [Fact]
+    public async Task CacheLock_PreservesExistingStageKeysAndContextAsync()
+    {
+        using (var logTracker = new TrackerHarness())
+        {
+            RegisterLogRemoval(logTracker.Tracker, serviceName: "steam");
+            var gameResponse = await logTracker.Checker.CheckAsync(
+                OperationType.GameRemoval,
+                ConflictScope.NamedGame("blizzard", "Diablo IV"),
+                CancellationToken.None);
+            var serviceResponse = await logTracker.Checker.CheckAsync(
+                OperationType.ServiceRemoval,
+                ConflictScope.Service("epicgames"),
+                CancellationToken.None);
+
+            Assert.Equal("errors.conflict.heavyOperationActive", gameResponse?.StageKey);
+            Assert.Equal("errors.conflict.heavyOperationActive", serviceResponse?.StageKey);
+        }
+
+        using (var serviceTracker = new TrackerHarness())
+        {
+            RegisterServiceRemoval(serviceTracker.Tracker, serviceName: "blizzard");
+            var response = await serviceTracker.Checker.CheckAsync(
+                OperationType.GameRemoval,
+                ConflictScope.NamedGame("blizzard", "Diablo IV"),
+                CancellationToken.None);
+
+            Assert.Equal("errors.conflict.serviceWideActive", response?.StageKey);
+            Assert.Equal("blizzard", response?.Context?["serviceName"]);
+        }
+
+        using var gameTracker = new TrackerHarness();
+        RegisterNamedGameRemoval(gameTracker.Tracker, service: "blizzard", gameName: "Diablo IV");
+        var countResponse = await gameTracker.Checker.CheckAsync(
+            OperationType.CacheFileCount,
+            ConflictScope.NamedGame("blizzard", "Diablo IV"),
+            CancellationToken.None);
+
+        Assert.Equal("errors.conflict.overlappingEntity", countResponse?.StageKey);
+        Assert.Equal("Diablo IV", countResponse?.Context?["gameName"]);
+    }
+
+    [Theory]
+    [InlineData(OperationType.CacheFileCount, "steam", "570")]
+    [InlineData(OperationType.GameRemoval, "named", "blizzard:Diablo IV")]
+    [InlineData(OperationType.ServiceRemoval, "service", "steam")]
+    [InlineData(OperationType.LogRemoval, "service", "steam")]
+    public async Task LogProcessing_AndLiveIngest_NeverParkBehindCacheLockJobsAsync(
+        OperationType activeType,
+        string activeKind,
+        string activeKey)
+    {
+        using var tracker = new TrackerHarness();
+        tracker.Tracker.RegisterOperation(
+            activeType,
+            $"{activeType}: {activeKey}",
+            new CancellationTokenSource(),
+            new RemovalMetrics
+            {
+                EntityKind = activeKind,
+                EntityKey = activeKey,
+                EntityName = activeKey
+            });
+
+        Assert.Null(await tracker.Checker.CheckAsync(
+            OperationType.LogProcessing,
+            ConflictScope.Bulk(),
+            CancellationToken.None));
+        Assert.Null(await tracker.Checker.CheckForLogPassAsync(CancellationToken.None));
+    }
+
+    // While a service removal is registered, nothing that deletes that service family's LogEntries rows may start beside it.
+    [Fact]
+    public async Task ActiveServiceRemoval_BlocksLogRemovalAndSameFamilyCorruptionRemovalAsync()
+    {
+        using var tracker = new TrackerHarness();
+        RegisterServiceRemoval(tracker.Tracker, serviceName: "epicgames");
+
+        var logResponse = await tracker.Checker.CheckAsync(
+            OperationType.LogRemoval,
+            ConflictScope.Service("epicgames"),
+            CancellationToken.None);
+        var corruptionResponse = await tracker.Checker.CheckAsync(
+            OperationType.CorruptionRemoval,
+            ConflictScope.Service("epicgames"),
+            CancellationToken.None);
+
+        Assert.NotNull(logResponse);
+        Assert.Equal("errors.conflict.heavyOperationActive", logResponse!.StageKey);
+        Assert.Equal(nameof(OperationType.ServiceRemoval), logResponse.ActiveOperationType);
+
+        Assert.NotNull(corruptionResponse);
+        Assert.Equal("errors.conflict.serviceWideActive", corruptionResponse!.StageKey);
+        Assert.Equal("epicgames", corruptionResponse.Context?["serviceName"]);
+        Assert.Equal(nameof(OperationType.ServiceRemoval), corruptionResponse.ActiveOperationType);
+    }
+
+    [Fact]
+    public async Task ScopedCount_ParksBehindRunningCount_WhileMultiServiceCorruptionRemovalWaitsAsync()
+    {
+        using var tracker = new TrackerHarness();
+        var queue = new OperationWaitlistService(tracker.Tracker, tracker.Checker, NullLogger<OperationWaitlistService>.Instance);
+
+        var runningCountId = tracker.Tracker.RegisterOperation(
+            OperationType.CacheFileCount,
+            "Cache File Count (Dota 2)",
+            new CancellationTokenSource(),
+            new RemovalMetrics { EntityKind = "steam", EntityKey = "570", EntityName = "Dota 2", Service = "steam" },
+            target: "Dota 2");
+
+        var removeAllStarted = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var removeAll = await queue.EnqueueAsync(
+            OperationType.CorruptionRemoval,
+            ConflictScope.Service("steam"),
+            "Corruption Removal (all services)",
+            async () =>
+            {
+                foreach (var service in new[] { "steam", "epicgames" })
+                {
+                    var scope = ConflictScope.Service(service);
+                    if (await tracker.Checker.CheckAsync(OperationType.CorruptionRemoval, scope, CancellationToken.None) is { } conflict)
+                    {
+                        throw new OperationBlockedException(scope, conflict);
+                    }
+                }
+
+                var stepId = RegisterCorruptionStep(tracker.Tracker, "epicgames");
+                removeAllStarted.TrySetResult(stepId);
+                return stepId;
+            },
+            CancellationToken.None,
+            new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss));
+        Assert.Equal(OperationStartStatus.Queued, removeAll.Status);
+
+        var secondCountStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondCount = await queue.EnqueueAsync(
+            OperationType.CacheFileCount,
+            ConflictScope.EpicGame("fn"),
+            "Cache File Count (Fortnite)",
+            () =>
+            {
+                secondCountStarted.TrySetResult();
+                return Task.FromResult<Guid?>(Guid.NewGuid());
+            },
+            CancellationToken.None,
+            OperationRequestKey.Plain,
+            target: "Fortnite");
+
+        Assert.Equal(OperationStartStatus.Queued, secondCount.Status);
+        Assert.Equal("Cache File Count (Dota 2)", tracker.Tracker.GetOperation(secondCount.OperationId)?.BlockedByName);
+
+        tracker.Tracker.CompleteOperation(runningCountId, success: true);
+        var activeRemoveAllStep = await removeAllStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await WaitForBlockerAsync(tracker.Tracker, secondCount.OperationId, "Corruption removal: epicgames");
+        Assert.False(secondCountStarted.Task.IsCompleted);
+
+        tracker.Tracker.CompleteOperation(activeRemoveAllStep, success: true);
+        await secondCountStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     // Starts the way Remove all does: checks every service and parks again on a busy one.

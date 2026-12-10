@@ -16,6 +16,29 @@ namespace LancacheManager.Tests;
 
 public sealed class DaemonClientConnectionLifecycleTests
 {
+    [Fact]
+    public void CheckCacheStatusOverloads_AlwaysRequireAnExplicitExpiry()
+    {
+        var interfaceOverloads = typeof(IDaemonClient)
+            .GetMethods(BindingFlags.Public | BindingFlags.Instance)
+            .Where(method => method.Name == nameof(DaemonClientBase.CheckCacheStatusAsync))
+            .ToList();
+        Assert.Empty(interfaceOverloads);
+
+        var clientOverloads = typeof(DaemonClientBase)
+            .GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+            .Where(method => method.Name == nameof(DaemonClientBase.CheckCacheStatusAsync))
+            .ToList();
+        Assert.Equal(2, clientOverloads.Count);
+        Assert.All(clientOverloads, method =>
+        {
+            Assert.True(method.IsPublic, $"Expected {method} to be public without a forwarding private helper.");
+            Assert.Contains(
+                method.GetParameters(),
+                parameter => parameter.Name == "expiresAtUtc" && parameter.ParameterType == typeof(DateTimeOffset));
+        });
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -59,6 +82,7 @@ public sealed class DaemonClientConnectionLifecycleTests
                 [new CachedDepotInput { AppId = 10, DepotId = 100, ManifestId = 1000 }],
                 [new CacheAppScope { AppId = 20, Authority = CacheAuthority.Empty }],
                 expiresAtUtc,
+                operatingSystems: null,
                 timeout.Token);
         }
         finally
@@ -441,6 +465,7 @@ public sealed class DaemonClientConnectionLifecycleTests
                 [],
                 [new CacheAppScope { AppId = 20, Authority = CacheAuthority.Empty }],
                 DateTimeOffset.UtcNow.AddMinutes(2),
+                operatingSystems: null,
                 timeout.Token);
         }
         finally
@@ -474,6 +499,7 @@ public sealed class DaemonClientConnectionLifecycleTests
             [],
             [new CacheAppScope { AppId = 20, Authority = CacheAuthority.Absent }],
             DateTimeOffset.UtcNow.AddMinutes(2),
+            operatingSystems: null,
             timeout.Token);
         await noCommandServer;
         Assert.Equal(CacheReason.UnsupportedDaemon, Assert.Single(absent.Apps).Reason);
@@ -594,6 +620,7 @@ public sealed class DaemonClientConnectionLifecycleTests
             [],
             [new CacheAppScope { AppId = 20, Authority = CacheAuthority.Empty }],
             now.AddSeconds(120),
+            operatingSystems: null,
             timeout.Token);
         await server;
         Assert.Equal(CacheReason.DeadlineReached, Assert.Single(result.Apps).Reason);
@@ -717,9 +744,12 @@ public sealed class DaemonClientConnectionLifecycleTests
             }
         }, timeout.Token);
 
-        var result = await client.CheckCacheStatusAsync(
+        var result = await ((DaemonClientBase)client).CheckCacheStatusAsync(
             [20],
             [new CachedDepotInput { AppId = 10, DepotId = 100, ManifestId = 1000 }],
+            [new CacheAppScope { AppId = 20, Authority = CacheAuthority.Empty }],
+            DateTimeOffset.UtcNow.AddMinutes(2),
+            operatingSystems: null,
             timeout.Token);
         var app = Assert.Single(result.Apps);
         Assert.Equal(CacheOutcome.Unknown, app.Outcome);
@@ -754,9 +784,12 @@ public sealed class DaemonClientConnectionLifecycleTests
             return request;
         }, timeout.Token);
 
-        await client.CheckCacheStatusAsync(
+        await ((DaemonClientBase)client).CheckCacheStatusAsync(
             [20],
             [new CachedDepotInput { AppId = 10, DepotId = 100, ManifestId = manifestId }],
+            [new CacheAppScope { AppId = 20, Authority = CacheAuthority.Empty }],
+            DateTimeOffset.UtcNow.AddMinutes(2),
+            operatingSystems: null,
             timeout.Token);
         var command = await server;
         using var cachedDepots = JsonDocument.Parse(
@@ -1455,18 +1488,19 @@ public sealed class DaemonClientConnectionLifecycleTests
         {
             "get-owned-games" => client.GetOwnedGamesAsync(cancellationToken),
             "get-selected-apps-status" => client.GetSelectedAppsStatusAsync(operatingSystems: null, cachedApps: [], cachedDepots: [], cancellationToken),
-            "check-cache-status" => client.CheckCacheStatusAsync(
-                [10],
-                [new CachedDepotInput { AppId = 10, DepotId = 11, ManifestId = 12 }], cancellationToken),
+            "check-cache-status" => QueryCacheStatusAsync(client, cancellationToken),
             _ => throw new ArgumentException("Unknown command", nameof(command))
         };
 
     private static Task<CacheStatusResult> QueryCacheStatusAsync(
         IDaemonClient client,
         CancellationToken cancellationToken)
-        => client.CheckCacheStatusAsync(
+        => ((DaemonClientBase)client).CheckCacheStatusAsync(
             [10],
             [new CachedDepotInput { AppId = 10, DepotId = 11, ManifestId = 12 }],
+            [new CacheAppScope { AppId = 10, Authority = CacheAuthority.Snapshot }],
+            DateTimeOffset.UtcNow.AddMinutes(2),
+            operatingSystems: null,
             cancellationToken);
 
     [Theory]
@@ -1938,13 +1972,13 @@ public sealed class DaemonClientConnectionLifecycleTests
             return new LoopbackEndpoint(unixListener, socketPath);
         }
 
-        public IDaemonClient CreateClient()
+        public IDaemonClient CreateClient(string? sharedSecret = null)
         {
             if (_socketPath != null)
             {
                 return new SocketDaemonClient(
                     _socketPath,
-                    sharedSecret: null,
+                    sharedSecret: sharedSecret,
                     logger: NullLogger<SocketDaemonClient>.Instance)
                 { SignInLostStageKey = "errors.steam.signInLost" };
             }
@@ -1953,7 +1987,7 @@ public sealed class DaemonClientConnectionLifecycleTests
             return new TcpDaemonClient(
                 IPAddress.Loopback.ToString(),
                 endpoint.Port,
-                sharedSecret: null,
+                sharedSecret: sharedSecret,
                 logger: NullLogger<TcpDaemonClient>.Instance)
             { SignInLostStageKey = "errors.steam.signInLost" };
         }
@@ -2026,6 +2060,16 @@ public sealed class DaemonClientConnectionLifecycleTests
                     errorCode: reply.ErrorCode,
                     result: reply.Result);
             }
+        }
+
+        /// <summary>
+        /// Goes away as a stopped daemon does: stops listening, so a reconnect is refused, and closes the served
+        /// connection from the daemon end.
+        /// </summary>
+        public void Drop()
+        {
+            _endpoint.Dispose();
+            _stop.Cancel();
         }
 
         public void Dispose()

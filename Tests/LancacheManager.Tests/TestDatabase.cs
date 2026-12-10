@@ -76,6 +76,22 @@ internal sealed class TestDatabase : IAsyncDisposable
         await context.Database.ExecuteSqlRawAsync("DROP TABLE \"UserPreferences\"");
     }
 
+    /// <summary>The database refuses every delete of a row of <paramref name="table"/>, as a fault in that delete.</summary>
+    public static async Task RefuseDeletesAsync(TestDbContextFactory contexts, string table)
+    {
+        var refusal = $$"""
+            CREATE FUNCTION refuse_row_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                RAISE EXCEPTION 'the row delete was refused';
+            END
+            $$;
+            CREATE TRIGGER refuse_row_delete BEFORE DELETE ON "{{table}}"
+                FOR EACH ROW EXECUTE FUNCTION refuse_row_delete();
+            """;
+        await using var context = contexts.CreateDbContext();
+        await context.Database.ExecuteSqlRawAsync(refusal);
+    }
+
     /// <summary>
     /// Options for a scratch database of its own on the same server, for a migration test that migrates from empty.
     /// The caller creates and drops it; CREATE DATABASE waits for a checkpoint, hence the long timeout and the retries.
@@ -137,7 +153,10 @@ internal sealed class TestDatabase : IAsyncDisposable
 
                 await using var context = new AppDbContext(
                     new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(DatabaseConnectionString).Options);
-                _createScript = context.Database.GenerateCreateScript();
+                _createScript = context.Database.GenerateCreateScript()
+                    + "\n"
+                    + AppDbContext.LogEntriesLowerServiceIndexSql
+                    + "\n";
             }
 
             return _createScript;

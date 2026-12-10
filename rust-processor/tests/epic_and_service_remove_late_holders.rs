@@ -200,7 +200,8 @@ async fn epic_and_service_removals_keep_cache_files_of_downloads_logged_after_th
                 "Url" TEXT NOT NULL,
                 "BytesServed" BIGINT NOT NULL,
                 "DownloadId" BIGINT,
-                "Datasource" TEXT NOT NULL
+                "Datasource" TEXT NOT NULL,
+                "HttpRange" TEXT
             );
             "#,
         )

@@ -34,13 +34,17 @@ public sealed class CacheSliceSizeChangedTests : IDisposable
     [Fact]
     public async Task SavingTheSliceSizeStoresItAndAnnouncesTheChange()
     {
+        var paths = new AuthCredentialFormatTests.TempDirPathResolver(_root);
         var stateService = CreateStateService(_root);
         var notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotifications>();
+        var cacheManagementService = CacheFileCountContractTests.NewServiceForCountState(
+            pathResolver: paths,
+            stateService: stateService);
         var controller = new SystemController(
             stateService,
             new ConfigurationBuilder().Build(),
             NullLogger<SystemController>.Instance,
-            pathResolver: null!,
+            pathResolver: paths,
             cacheClearingService: null!,
             steamKit2Service: null!,
             datasourceService: null!,
@@ -48,7 +52,7 @@ public sealed class CacheSliceSizeChangedTests : IDisposable
             userPreferencesService: null!,
             capabilityService: null!,
             nginxLogRotationService: null!,
-            cacheManagementService: null!,
+            cacheManagementService: cacheManagementService,
             dbContextFactory: null!,
             claimWindow: null!);
 

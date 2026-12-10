@@ -75,8 +75,7 @@ public sealed class TwoEditionRemovalTests
             }
             finally
             {
-                await operationState.StopAsync(CancellationToken.None);
-                operationState.Dispose();
+                await NamedRemovalCountAgreementTests.StopStoreAsync(operationState);
             }
         }
         finally
@@ -112,7 +111,7 @@ public sealed class TwoEditionRemovalTests
             + "    --count-only) count=1 ;;\n"
             + "    --game-key=*) key=\"${1#--game-key=}\" ;;\n"
             + "    --newest-log-entry-id=*|--service=*) ;;\n"
-            + "    --key-scheme|--slice-size|--datasource|--operation-id) shift ;;\n"
+            + "    --key-scheme|--slice-size|--datasource|--operation-id|--removal-mode|--key-index) shift ;;\n"
             + "    --progress|-p|--skip-db-delete) ;;\n"
             // Any other selector the launch adds beside the key widens the set to the keyless downloads.
             + "    -*) keyless=1 ;;\n"

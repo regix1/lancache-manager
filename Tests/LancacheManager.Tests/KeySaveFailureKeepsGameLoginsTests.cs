@@ -127,7 +127,7 @@ public sealed class KeySaveFailureKeepsGameLoginsTests
             "the rotation whose login wipe failed answered like a clean rotation, with no notice that the stored logins were not cleared");
     }
 
-    private static async Task<(UserAccount Owner, UserSession Session)> OwnerSessionAsync(SignInModeScene installation)
+    internal static async Task<(UserAccount Owner, UserSession Session)> OwnerSessionAsync(SignInModeScene installation)
     {
         var owner = SignInModeScene.Account(
             installation.Logins.Owner.AccountId!.Value, "owner", SessionType.Admin, mainAdmin: true);

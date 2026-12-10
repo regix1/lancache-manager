@@ -460,13 +460,14 @@ public class AccountsController : ControllerBase
     /// The delete is <see cref="AccessService.DeleteEveryAccountAsync"/>, the one the switch to
     /// unauthenticated access runs: each removed row is recorded as
     /// <see cref="IdentityAuditEvent.AccountDeleted"/> in the delete's own save, the saved game logins
-    /// go with the accounts, and every session is deleted rather than revoked one account at a time.
+    /// go with the accounts, and every session is deleted rather than revoked one account at a time;
+    /// when that delete fails, the answer says the sessions were kept.
     /// The claim window is opened again so first-admin creation does not wait for a restart on a
     /// process that has already been up longer than the hour.
     /// </remarks>
     [HttpPost("wipe")]
     [HandlerChecksCaller]
-    [ProducesResponseType(typeof(MessageResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(AccountWipeResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<MessageResponse>> WipeAccountsAsync()
     {
         await using var context = await _dbContextFactory.CreateDbContextAsync();
@@ -490,11 +491,20 @@ public class AccountsController : ControllerBase
             return EnvironmentRefused();
         }
 
-        await _accessService.DeleteEveryAccountAsync(caller.Id, session?.Id, HttpContext.RequestServices);
+        var wiped = await _accessService.DeleteEveryAccountAsync(caller.Id, session?.Id, HttpContext.RequestServices);
 
         _logger.LogWarning("Every account was deleted, including the one that owns the installation");
 
-        return Ok(MessageResponse.Ok("Accounts deleted"));
+        if (wiped.SessionsKept)
+        {
+            return Ok(new AccountWipeResponse
+            {
+                Message = "Every account was deleted, but the signed-in sessions could not all be ended. Restart LANCache Manager to end them.",
+                StageKey = "management.auth.wipe.sessionsKept"
+            });
+        }
+
+        return Ok(new AccountWipeResponse { Message = "Accounts deleted" });
     }
 
     private static async Task<UserAccount?> LoadCallerAccountAsync(AppDbContext context, UserSession? session)

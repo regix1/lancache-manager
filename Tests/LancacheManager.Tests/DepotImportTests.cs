@@ -1130,7 +1130,7 @@ public sealed class DepotImportTests
             return new OperationStartResponse
             {
                 OperationId = Guid.NewGuid(),
-                Status = OperationStartStatus.Waiting
+                Status = OperationStartStatus.Queued
             };
         }
 
@@ -1378,7 +1378,7 @@ public sealed class DepotImportTests
     /// </summary>
     [Theory]
     [InlineData(true, DepotScanPhase.Canceled)]
-    [InlineData(false, DepotScanPhase.Error)]
+    [InlineData(false, DepotScanPhase.Failed)]
     public async Task ACrawlThatEndsBeforeTheScanReportsItsOwnEndStateAsync(bool canceled, DepotScanPhase expected)
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -1396,6 +1396,19 @@ public sealed class DepotImportTests
         var progress = fixture.Service.GetProgress();
         Assert.False(progress.IsProcessing);
         Assert.Equal(expected, progress.Status);
+    }
+
+    [Theory]
+    [InlineData("error")]
+    [InlineData("Error")]
+    [InlineData("Error occurred")]
+    [InlineData("failed")]
+    [InlineData("Failed")]
+    public void DepotScanPhaseJsonConverter_ReadsLegacyAndCurrentFailedWords(string wireValue)
+    {
+        var parsed = JsonSerializer.Deserialize<DepotScanPhase>($"\"{wireValue}\"");
+        Assert.Equal(DepotScanPhase.Failed, parsed);
+        Assert.Equal("\"failed\"", JsonSerializer.Serialize(parsed));
     }
 
     /// <summary>

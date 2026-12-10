@@ -59,8 +59,6 @@ public sealed class NginxLogRotationServiceTests
             LogPath = logs,
             LogFilePath = target,
             Enabled = true,
-            CacheWritable = true,
-            LogsWritable = true
         };
 
         var error = await Assert.ThrowsAsync<ValidationException>(() =>
@@ -110,8 +108,6 @@ public sealed class NginxLogRotationServiceTests
             LogPath = logs,
             LogFilePath = target,
             Enabled = true,
-            CacheWritable = true,
-            LogsWritable = true
         };
 
         var result = await service.GetNginxReopenAvailabilityAsync(source);
@@ -213,7 +209,7 @@ public sealed class NginxLogRotationServiceTests
     [Fact]
     public async Task CanReopenNginxAsync_BothTargetsCached_DoesNotProbeAgainWithinTtlAsync()
     {
-        var timeProvider = new MutableTimeProvider(
+        var timeProvider = new CacheStatusClock(
             new DateTimeOffset(2026, 7, 19, 12, 0, 0, TimeSpan.Zero));
         var service = CreateService(
             new CapturingLogger<NginxLogRotationService>(),
@@ -333,7 +329,7 @@ public sealed class NginxLogRotationServiceTests
     [Fact]
     public async Task GetNginxReopenAvailabilityAsync_HintSharesAvailabilityCacheAsync()
     {
-        var timeProvider = new MutableTimeProvider(
+        var timeProvider = new CacheStatusClock(
             new DateTimeOffset(2026, 7, 19, 12, 0, 0, TimeSpan.Zero));
         var service = CreateService(
             new CapturingLogger<NginxLogRotationService>(),
@@ -2403,7 +2399,7 @@ public sealed class NginxLogRotationServiceTests
     public async Task ReopenNginxLogsAsync_HostSignalDenied_ReturnsFailureAndThrottlesActionableWarningAsync()
     {
         var logger = new CapturingLogger<NginxLogRotationService>();
-        var timeProvider = new MutableTimeProvider(new DateTimeOffset(2026, 7, 19, 12, 0, 0, TimeSpan.Zero));
+        var timeProvider = new CacheStatusClock(new DateTimeOffset(2026, 7, 19, 12, 0, 0, TimeSpan.Zero));
         var service = CreateService(logger, timeProvider);
         service.DetectionResult = (
             null,
@@ -2647,8 +2643,6 @@ public sealed class NginxLogRotationServiceTests
             LogPath = logs,
             LogFilePath = target,
             Enabled = true,
-            CacheWritable = true,
-            LogsWritable = true
         };
 
     private static NginxReopenCheck CreateRequiredCheck(string writer) => new(
@@ -2662,7 +2656,7 @@ public sealed class NginxLogRotationServiceTests
         null,
         expectsPublication: false);
 
-    private sealed class TestNginxLogRotationService : NginxLogRotationService
+    internal sealed class TestNginxLogRotationService : NginxLogRotationService
     {
         public TestNginxLogRotationService(
             ILogger<NginxLogRotationService> logger,
@@ -2766,7 +2760,7 @@ public sealed class NginxLogRotationServiceTests
         }
     }
 
-    private sealed class TestPathResolver(ILogger logger) : PathResolverBase(logger)
+    internal sealed class TestPathResolver(ILogger logger) : PathResolverBase(logger)
     {
         protected override string BasePath => Root;
         protected override string RustExecutableExtension => string.Empty;
@@ -2778,7 +2772,7 @@ public sealed class NginxLogRotationServiceTests
         public override bool IsDockerSocketAvailable() => DockerSocketAvailable;
     }
 
-    private sealed record CommandInvocation(
+    internal sealed record CommandInvocation(
         string Label,
         string FileName,
         string Arguments,
@@ -2786,15 +2780,6 @@ public sealed class NginxLogRotationServiceTests
         bool RedirectStandardOutput,
         bool RedirectStandardError,
         bool UseShellExecute);
-
-    private sealed class MutableTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        private DateTimeOffset _now = now;
-
-        public override DateTimeOffset GetUtcNow() => _now;
-
-        public void Advance(TimeSpan amount) => _now += amount;
-    }
 
     private sealed class CapturingLogger<T> : ILogger<T>
     {

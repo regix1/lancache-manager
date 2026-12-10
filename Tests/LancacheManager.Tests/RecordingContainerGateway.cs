@@ -31,6 +31,7 @@ internal sealed class FakeContainer
         State = Running ? "running" : "exited",
         Status = Running ? "Up 1 minute" : "Exited (0)",
         Labels = new Dictionary<string, string>(Labels),
+        Mounts = Mounts,
         NetworkSettings = new SummaryNetworkSettings { Networks = Networks }
     };
 
@@ -114,6 +115,13 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
     public bool HoldNetworkList { get; set; }
     public TaskCompletionSource ReleaseNetworkList { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public bool HoldRemoveVolume { get; set; }
+    public Func<Task>? OnRemoveVolume { get; set; }
+    /// <summary>
+    /// The named volumes the engine holds. A remove the engine carries out takes the name off, and a volume read
+    /// answers from this list. A remove the engine finishes after the caller stopped waiting takes it off through
+    /// <see cref="OnRemoveVolume"/> before the failure set by <see cref="FailNextRemoveVolume"/> is thrown.
+    /// </summary>
+    public HashSet<string> Volumes { get; } = new(StringComparer.Ordinal);
     public bool HoldInspectContainer { get; set; }
     /// <summary>The inspect of this container id waits until its caller cancels.</summary>
     public string? HoldInspectUntilCanceled { get; set; }
@@ -297,6 +305,20 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
                 throw rejected;
             }
             id = Guid.NewGuid().ToString("N");
+            var volumeMounts = parameters.HostConfig?.Binds?
+                .Select(bind =>
+                {
+                    var colon = bind.IndexOf(':');
+                    if (colon <= 0) return null;
+                    var source = bind[..colon];
+                    if (source.Contains('/') || source.Contains('\\')) return null;
+                    var rest = bind[(colon + 1)..];
+                    var targetEnd = rest.IndexOf(':');
+                    var destination = targetEnd >= 0 ? rest[..targetEnd] : rest;
+                    return new MountPoint { Type = "volume", Name = source, Destination = destination };
+                })
+                .OfType<MountPoint>()
+                .ToList();
             _containers.Add(new FakeContainer
             {
                 Id = id,
@@ -305,7 +327,8 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
                 ImageId = parameters.Image,
                 Labels = parameters.Labels != null ? new Dictionary<string, string>(parameters.Labels) : new(),
                 Env = parameters.Env != null ? new List<string>(parameters.Env) : new(),
-                HostConfig = parameters.HostConfig
+                HostConfig = parameters.HostConfig ?? new HostConfig(),
+                Mounts = volumeMounts is { Count: > 0 } ? volumeMounts : null
             });
             failure = _createdFailure;
             _createdFailure = null;
@@ -447,22 +470,42 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
         throw new NotSupportedException("Container log streaming is not simulated by the recording gateway.");
     }
 
-    public Task RemoveVolumeAsync(string name, bool force, CancellationToken cancellationToken)
+    public async Task RemoveVolumeAsync(string name, bool force, CancellationToken cancellationToken)
     {
         EnsureConnected();
+        Func<Task>? onRemove;
+        Exception? failure = null;
         lock (_sync)
         {
             Calls.Add($"RemoveVolume:{name}");
             if (HoldRemoveVolume)
-                return Task.FromException(NoAnswer());
+                throw NoAnswer();
             if (_pendingRemoveVolumeFailure != null)
             {
-                var failure = _pendingRemoveVolumeFailure;
+                failure = _pendingRemoveVolumeFailure;
                 _pendingRemoveVolumeFailure = null;
-                return Task.FromException(failure);
             }
+            onRemove = OnRemoveVolume;
         }
-        return Task.CompletedTask;
+        if (onRemove != null)
+            await onRemove();
+        if (failure != null)
+            throw failure;
+        lock (_sync) Volumes.Remove(name);
+    }
+
+    public Task<VolumeResponse> InspectVolumeAsync(string name, CancellationToken cancellationToken)
+    {
+        EnsureConnected();
+        lock (_sync)
+        {
+            Calls.Add($"InspectVolume:{name}");
+            if (HoldRemoveVolume)
+                throw NoAnswer();
+            if (!Volumes.Contains(name))
+                throw new DockerApiException(System.Net.HttpStatusCode.NotFound, $"No such volume: {name}");
+            return Task.FromResult(new VolumeResponse { Name = name });
+        }
     }
 
     public Task CreateImageAsync(ImagesCreateParameters parameters, AuthConfig? authConfig, IProgress<JSONMessage> progress, CancellationToken cancellationToken)
@@ -695,8 +738,6 @@ internal sealed class FakeReconnectDaemonClient : IDaemonClient
         => throw new NotSupportedException();
     public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
-    public Task<CacheStatusResult> CheckCacheStatusAsync(List<uint> appIds, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
-        => throw new NotSupportedException();
     public Task ShutdownAsync(CancellationToken cancellationToken = default)
         => ShutdownHandler is null ? throw new NotSupportedException() : ShutdownHandler(cancellationToken);
     public void ClearPendingChallenges() { }
@@ -783,6 +824,12 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
     /// </summary>
     public string? CancelErrorCode { get; set; }
 
+    /// <summary>When set, a login command fails with this, as a connect or send to a daemon whose socket is down does.</summary>
+    public Exception? LoginSendFailure { get; set; }
+
+    /// <summary>When set, a challenge wait fails with this, as one on a socket that dropped does.</summary>
+    public Exception? ChallengeWaitFailure { get; set; }
+
     /// <summary>Raises a status push as the daemon's socket would.</summary>
     public Task RaiseStatusAsync(DaemonStatus status) => DaemonEventDispatch.InvokeAllAsync(OnStatusUpdate, status, null);
 
@@ -844,6 +891,10 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
         if (HoldStartLogin)
         {
             await ReleaseStartLogin.Task.WaitAsync(cancellationToken);
+        }
+        if (LoginSendFailure is not null)
+        {
+            throw LoginSendFailure;
         }
 
         var challenge = _challengeOnLogin;
@@ -928,6 +979,10 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
     public async Task<CredentialChallenge?> WaitForChallengeAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
         WaitForChallengeCallCount++;
+        if (ChallengeWaitFailure is not null)
+        {
+            throw ChallengeWaitFailure;
+        }
 
         // Nothing scripted, or the scripted challenge already went out: report no-challenge fast so
         // the login flow's own pending-challenge check never stalls a test.
@@ -1026,8 +1081,6 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
         => throw new NotSupportedException();
     public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
-    public Task<CacheStatusResult> CheckCacheStatusAsync(List<uint> appIds, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
-        => throw new NotSupportedException();
     public Task ShutdownAsync(CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
 }
@@ -1111,12 +1164,6 @@ internal abstract class TestDaemonClientBase : IDaemonClient
     public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(
         List<string>? operatingSystems,
         List<CachedAppInput> cachedApps,
-        List<CachedDepotInput> cachedDepots,
-        CancellationToken cancellationToken = default)
-        => throw new NotSupportedException();
-
-    public Task<CacheStatusResult> CheckCacheStatusAsync(
-        List<uint> appIds,
         List<CachedDepotInput> cachedDepots,
         CancellationToken cancellationToken = default)
         => throw new NotSupportedException();

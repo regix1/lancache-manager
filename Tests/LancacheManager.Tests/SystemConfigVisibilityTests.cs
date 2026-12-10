@@ -1,8 +1,10 @@
 using System.Reflection;
 using System.Security.Claims;
+using System.Text.Json;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
@@ -34,6 +36,7 @@ public sealed class SystemConfigVisibilityTests : IDisposable
 {
     private readonly string _root;
     private readonly SystemController _controller;
+    private readonly DatasourceService _datasources;
 
     public SystemConfigVisibilityTests()
     {
@@ -62,6 +65,7 @@ public sealed class SystemConfigVisibilityTests : IDisposable
             configuration,
             pathResolver,
             NullLogger<DatasourceService>.Instance);
+        _datasources = datasourceService;
         var capabilityService = new DatasourceCapabilityService(datasourceService);
         var nginxLogRotationService = new NginxLogRotationService(
             NullLogger<NginxLogRotationService>.Instance,
@@ -159,7 +163,37 @@ public sealed class SystemConfigVisibilityTests : IDisposable
     }
 
     [Fact]
+    public async Task ASignedInCaller_IsToldTheLogsDiskIsFullAsync()
+    {
+        SignInAsAdmin();
+        // The write probe's answer as the datasource refresh stores it.
+        var alpha = _datasources.GetDatasource("alpha")!;
+        alpha.LogsWriteAccess = DirectoryWriteAccess.DiskFull;
+
+        var body = await ReadConfigAsync();
+
+        var datasource = JsonSerializer.SerializeToElement(Assert.Single(body.DataSources), JsonSerializerOptions.Web);
+        Assert.True(datasource.TryGetProperty("logsDiskFull", out var full) && full.GetBoolean(),
+            $"the config answered {datasource} for a full logs disk, which the setup step can only show as a read-only folder");
+    }
+
+    [Fact]
     public async Task ASignedInCaller_StillReceivesTheCachePathsAsync()
+    {
+        SignInAsAdmin();
+
+        var body = await ReadConfigAsync();
+
+        Assert.False(string.IsNullOrEmpty(body.CachePath));
+        Assert.False(string.IsNullOrEmpty(body.LogsPath));
+        Assert.False(string.IsNullOrEmpty(body.DataPath));
+
+        var datasource = Assert.Single(body.DataSources);
+        Assert.False(string.IsNullOrEmpty(datasource.CachePath));
+        Assert.False(string.IsNullOrEmpty(datasource.LogsPath));
+    }
+
+    private void SignInAsAdmin()
     {
         _controller.HttpContext.User = new ClaimsPrincipal(
             new ClaimsIdentity([new Claim(ClaimTypes.Role, "admin")], "Session"));
@@ -174,16 +208,6 @@ public sealed class SystemConfigVisibilityTests : IDisposable
             ExpiresAtUtc = DateTime.UtcNow.AddDays(1),
             LastSeenAtUtc = DateTime.UtcNow
         };
-
-        var body = await ReadConfigAsync();
-
-        Assert.False(string.IsNullOrEmpty(body.CachePath));
-        Assert.False(string.IsNullOrEmpty(body.LogsPath));
-        Assert.False(string.IsNullOrEmpty(body.DataPath));
-
-        var datasource = Assert.Single(body.DataSources);
-        Assert.False(string.IsNullOrEmpty(datasource.CachePath));
-        Assert.False(string.IsNullOrEmpty(datasource.LogsPath));
     }
 
     private async Task<SystemConfigResponse> ReadConfigAsync()

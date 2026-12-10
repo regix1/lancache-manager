@@ -39,7 +39,7 @@ public sealed class OperationWaitlistSilenceLimitTests
             "Game Detection",
             StartAsync,
             CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
 
         // The blocker ends inside a flow that holds the limit, as a repair's log pass does.
         await Task.Run(() =>

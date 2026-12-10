@@ -341,7 +341,7 @@ const UniversalNotificationBar: React.FC = () => {
       // every row waits, as the waiting card is; otherwise blue, because some row is running.
       variant: compactControls.every((control) => control.status === 'repairing')
         ? 'repairing'
-        : compactControls.every((control) => control.status === 'waiting')
+        : compactControls.every((control) => control.status === 'queued')
           ? 'waiting'
           : 'info'
     });

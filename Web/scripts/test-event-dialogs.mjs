@@ -5,9 +5,11 @@ import { hookStore } from './component-hooks.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import {
   bindLifted,
+  compileToUrl,
   declaredValue,
   findSoleNode,
   liftConstArrow,
+  moduleUrl,
   parseSource,
   transpile
 } from './transpile-module.mjs';
@@ -99,6 +101,7 @@ function createEditor({ event = null, initialStart, createEvent, updateEvent, de
     noAutofill: {},
     FormField: ({ children }) => children[0]({}),
     Modal: 'Modal',
+    ModalScrollLayout: ({ children, actions }) => h('div', null, children, actions),
     ConfirmationModal: 'ConfirmationModal',
     DateTimePicker: 'DateTimePicker',
     Button: 'Button',
@@ -304,6 +307,12 @@ const activeEvent = {
 };
 const download = (id, patch = {}) => ({ id, service: 'steam', totalBytes: 10, ...patch });
 
+const { nextFutureTimestamp } = await import(
+  await compileToUrl('../src/utils/eventUtils.ts', {
+    './timezone': moduleUrl('export const parseUtcDate = (value) => new Date(value);')
+  })
+);
+
 function createList() {
   const runtime = hooks();
   const reads = [];
@@ -325,6 +334,9 @@ function createList() {
     useRefreshRate: () => ({ getRefreshInterval: () => 0 }),
     useRefreshThrottle: () => (run) => run(),
     useReconnectRefetch: () => undefined,
+    useActiveExpiry: (expiresAt, active) => (active ? (expiresAt ?? null) : null),
+    nextFutureTimestamp,
+    parseUtcDate: (value) => new Date(value),
     DOWNLOAD_LIST_EVENTS: declaredValue(listPath, 'DOWNLOAD_LIST_EVENTS'),
     formatTimestamp: (value) => String(value),
     ApiService: {

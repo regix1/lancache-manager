@@ -145,7 +145,7 @@ public partial class SteamKit2Service
                         new DepotMappingRequestKey(DepotMappingWork.GitHubImport), notice: notice);
                     // The queue's re-check starts the import at once when the blocker ended meanwhile; this
                     // tick then ends with that import, as an unblocked one does.
-                    if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+                    if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
                     {
                         return;
                     }

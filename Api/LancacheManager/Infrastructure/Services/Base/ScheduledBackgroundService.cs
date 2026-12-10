@@ -196,7 +196,7 @@ public abstract class ScheduledBackgroundService : ScheduledServiceBase
             {
                 // The next scheduled occurrence remains enabled after cancellation.
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
             {
                 startupError = ex.Message;
                 startupReason = RefusalReason(ex);

@@ -177,6 +177,13 @@ public sealed class NamedGameRemovalArgumentTests
         await using (var seed = database.Factory.CreateDbContext())
         {
             AddRow(seed, "alpha", "Fortnite", "Fortnite", "/Builds/Fortnite/chunk-0.chunk");
+            seed.LogEntries.Add(new LogEntryRecord
+            {
+                Service = "wsus",
+                Url = "/msdownload/update/test.cab",
+                ClientIp = "10.0.0.5",
+                Timestamp = DateTime.UtcNow
+            });
             await seed.SaveChangesAsync();
             newestLogEntryId = await seed.LogEntries.MaxAsync(entry => entry.Id);
         }
@@ -252,8 +259,8 @@ public sealed class NamedGameRemovalArgumentTests
                 + "  case \"$1\" in\n"
                 + "    --) shift; values+=(\"$@\"); break ;;\n"
                 + "    --count-only) count=1 ;;\n"
-                + "    --progress|-p|--skip-db-delete|--key-scheme=*|--slice-size=*|--datasource=*|--operation-id=*|--game-key=*|--epic-app-id=*|--newest-log-entry-id=*|--service=*) ;;\n"
-                + "    --key-scheme|--slice-size|--datasource|--operation-id|--game-key|--epic-app-id|--newest-log-entry-id|--service)\n"
+                + "    --progress|-p|--skip-db-delete|--key-scheme=*|--slice-size=*|--datasource=*|--operation-id=*|--game-key=*|--epic-app-id=*|--newest-log-entry-id=*|--service=*|--removal-mode=*|--key-index=*) ;;\n"
+                + "    --key-scheme|--slice-size|--datasource|--operation-id|--game-key|--epic-app-id|--newest-log-entry-id|--service|--removal-mode|--key-index)\n"
                 + "      [[ $2 == -* ]] && { echo \"error: a value is required for '$1'\" >&2; exit 2; }; shift ;;\n"
                 + "    -*) echo \"error: unexpected argument '$1' found\" >&2; exit 2 ;;\n"
                 + "    *) values+=(\"$1\") ;;\n"

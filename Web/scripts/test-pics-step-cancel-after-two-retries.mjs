@@ -8,15 +8,14 @@ import { ordersOf } from './transpile-module.mjs';
 
 /**
  * On the setup wizard's depot step after a crawl failed, the person presses Retry. While that start
- * request is out, a progress read reports the same failure as `error` where the event said
- * `failed`, so Retry can be pressed again, and the person presses it. Then "Cancel and use GitHub"
- * is pressed. Whichever order the two starts answer, the cancel is pressed and the cancel answers,
- * the wizard never leaves the depot step for the GitHub path while a Steam crawl a Retry asked for
- * is left running.
+ * request is out, a progress read reports a failed crawl with a new `startTime`, so Retry can be
+ * pressed again, and the person presses it. Then "Cancel and use GitHub" is pressed. Whichever
+ * order the two starts answer, the cancel is pressed and the cancel answers, the wizard never
+ * leaves the depot step for the GitHub path while a Steam crawl a Retry asked for is left running.
  */
 
-// The progress read of the same failed crawl: a new object whose status reads `error`.
-const failedOnRead = { ...failed, status: 'error' };
+// A progress read reporting a failed crawl with a distinct start time, allowing a second Retry.
+const failedOnRead = { ...failed, status: 'failed', startTime: '2026-12-08T00:00:01Z' };
 
 const STEPS = ['first start answers', 'cancel pressed', 'second start answers', 'cancel answers'];
 // A cancel answers only after it was pressed, and the server answers the two starts in the order it

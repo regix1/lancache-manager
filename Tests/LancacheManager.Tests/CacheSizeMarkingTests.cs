@@ -258,12 +258,12 @@ public sealed class CacheSizeMarkingTests
             _ => OperationRepairTests.CleanRemoval(harness, type)
         };
 
-    private static CacheManagementService Management(OperationRepairTests.DispatchHarness harness)
+    internal static CacheManagementService Management(OperationRepairTests.DispatchHarness harness)
         => (CacheManagementService)typeof(OperationRepairTests.DispatchHarness)
             .GetField("_management", BindingFlags.Instance | BindingFlags.NonPublic)!
             .GetValue(harness)!;
 
-    private static bool ReadMarked(string scanFile)
+    internal static bool ReadMarked(string scanFile)
         => File.Exists(scanFile)
            && JsonSerializer.Deserialize<CacheManagementService.CachedCacheScan>(
                File.ReadAllText(scanFile), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })

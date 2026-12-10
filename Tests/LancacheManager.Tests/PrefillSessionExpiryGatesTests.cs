@@ -70,7 +70,7 @@ public class PrefillSessionExpiryGatesTests
     [Fact]
     public void ShouldFlagNeedsRelogin_ReturnsFalse_WhenSessionIsNotActive()
     {
-        var session = MakeSession(isPersistent: true, expiresAt: NowUtc.AddMinutes(-1), status: DaemonSessionStatus.Terminated);
+        var session = MakeSession(isPersistent: true, expiresAt: NowUtc.AddMinutes(-1), status: DaemonSessionStatus.Canceled);
         Assert.False(PrefillSessionExpiryGates.ShouldFlagNeedsRelogin(session, NowUtc));
     }
 
@@ -106,7 +106,7 @@ public class PrefillSessionExpiryGatesTests
     [Fact]
     public void ShouldTerminate_ReturnsFalse_WhenSessionIsNotActive()
     {
-        var session = MakeSession(isPersistent: false, expiresAt: NowUtc.AddMinutes(-1), status: DaemonSessionStatus.Error);
+        var session = MakeSession(isPersistent: false, expiresAt: NowUtc.AddMinutes(-1), status: DaemonSessionStatus.Failed);
         Assert.False(PrefillSessionExpiryGates.ShouldTerminate(session, NowUtc));
     }
 }

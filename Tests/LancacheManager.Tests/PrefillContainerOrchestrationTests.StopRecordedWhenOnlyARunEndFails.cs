@@ -65,7 +65,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.Equal(runId, refusal.RefusedRunId);
         Assert.False(gateway.ContainsContainer(session.ContainerId), "the removal failed, so the test proves nothing");
         var stored = (await sessionService.GetSessionAsync(session.Id))!.Status;
-        Assert.True(stored == PrefillSessionStatus.Terminated,
+        Assert.True(stored == PrefillSessionStatus.Canceled,
             $"the person's Stop was not recorded: the container is gone but the stored session reads {stored}, so a "
             + "restart or the next Start keeps the stored login");
     }

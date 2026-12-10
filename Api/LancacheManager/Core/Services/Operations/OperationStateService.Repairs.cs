@@ -339,7 +339,9 @@ public partial class OperationStateService
     }
 
     // The jobs whose cache step deletes cache files: their repair scans the cache, and their run end applies the
-    // Cache Size scan rule.
+    // Cache Size scan rule. Sibling cache-mutating OperationType lists: OperationConflictChecker
+    // (IsCacheMutatingRemoval, UsesCacheLock, ConflictsWithCacheSizeScan, IsHeavyDataOp, RepairBlocks) and
+    // CacheManagementService.ChangesCountedFiles.
     private static bool ScansCacheAtRepair(OperationType type) =>
         type is OperationType.CacheClearing
             or OperationType.GameRemoval
@@ -348,7 +350,7 @@ public partial class OperationStateService
 
     // The jobs with a repair record that delete cache files (an unmapped removal keeps none and marks on its own run).
     // Each changes the cache generation and marks the Cache Size figure outdated when it starts and again when it
-    // ends; log removal, detection and log processing do neither.
+    // ends; log removal, detection and log processing do neither. See sibling OperationType lists noted above.
     internal static bool RemovesCacheFiles(OperationType type) =>
         ScansCacheAtRepair(type) || type == OperationType.EvictionRemoval;
 

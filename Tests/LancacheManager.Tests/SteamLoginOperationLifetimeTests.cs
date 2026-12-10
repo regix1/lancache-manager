@@ -399,7 +399,7 @@ public sealed class SteamLoginOperationLifetimeTests : IDisposable
         return service;
     }
 
-    private static void SetPrivateField<T>(SteamKit2Service service, string name, T value)
+    internal static void SetPrivateField<T>(SteamKit2Service service, string name, T value)
     {
         for (var type = typeof(SteamKit2Service); type is not null; type = type.BaseType)
         {

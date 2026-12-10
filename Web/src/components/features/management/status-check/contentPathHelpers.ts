@@ -1,3 +1,4 @@
+import type { StatusLevel } from '@components/ui/Badge.types';
 import type {
   StatusCheckContentPathResult,
   StatusCheckContentReport,
@@ -5,6 +6,7 @@ import type {
   StatusCheckProtocolStatus,
   StatusCheckServiceResult
 } from '@services/api.service';
+import { PROTOCOL_STATUS_LEVEL } from '@utils/statusVariant';
 
 interface ContentPathSummaryCounts {
   cacheObserved: number;
@@ -12,8 +14,6 @@ interface ContentPathSummaryCounts {
   httpsOnlyCandidate: number;
   inconclusive: number;
 }
-
-type BadgeVariant = 'warning' | 'info' | 'neutral';
 
 const PROTOCOL_REASON_KEYS: Readonly<Record<string, string>> = {
   noSafePath: 'noSafePath',
@@ -94,17 +94,8 @@ export function isVisibleWithProblemsOnly(
   );
 }
 
-export function getProtocolStatusVariant(status: StatusCheckProtocolStatus): BadgeVariant {
-  switch (status) {
-    case 'bothUsable':
-    case 'httpUsable':
-      return 'info';
-    case 'httpsOnlyCandidate':
-      return 'warning';
-    case 'notRun':
-    case 'inconclusive':
-      return 'neutral';
-  }
+export function getProtocolStatusVariant(status: StatusCheckProtocolStatus): StatusLevel {
+  return PROTOCOL_STATUS_LEVEL[status];
 }
 
 export function getProtocolStatusTranslationKey(status: StatusCheckProtocolStatus): string {

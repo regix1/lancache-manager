@@ -16,12 +16,12 @@ namespace LancacheManager.Models;
 ///   <item><description><c>Kind="bulk"</c>,  <c>Key=""</c> (sentinel - bulk never <see cref="Matches"/> any entity)</description></item>
 /// </list>
 /// </summary>
-public readonly record struct ConflictScope(string Kind, string Key)
+public readonly record struct ConflictScope(string Kind, string Key, bool FullScan = false)
 {
     public static ConflictScope SteamGame(long appId) => new("steam", appId.ToString(CultureInfo.InvariantCulture));
     public static ConflictScope EpicGame(string epicAppId) => new("epic", epicAppId);
     public static ConflictScope NamedGame(string service, string gameKey) => new("named", $"{service.ToLowerInvariant()}:{gameKey}");
-    public static ConflictScope Service(string serviceName) => new("service", serviceName.ToLowerInvariant());
+    public static ConflictScope Service(string serviceName, bool fullScan = false) => new("service", serviceName.ToLowerInvariant(), fullScan);
     public static ConflictScope Bulk() => new("bulk", string.Empty);
 
     /// <summary>

@@ -1,3 +1,5 @@
+using LancacheManager.Core.Services;
+
 namespace LancacheManager.Core.Interfaces;
 
 /// <summary>
@@ -80,6 +82,12 @@ public interface IPathResolver
     /// <param name="maxAgeHours">Maximum age in hours before files are deleted (default 24)</param>
     /// <returns>Number of files deleted</returns>
     int CleanupOperationFiles(int maxAgeHours = 24);
+
+    /// <summary>
+    /// Cleans up stale temporary files left by killed log purge or cache repair receipt writers
+    /// in datasource log and cache directories.
+    /// </summary>
+    int CleanupDatasourceTempFiles(IReadOnlyList<ResolvedDatasource> datasources);
 
     /// <summary>
     /// Migrates operation files from the old data directory location to the new operations directory

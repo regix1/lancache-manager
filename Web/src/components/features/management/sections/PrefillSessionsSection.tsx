@@ -48,6 +48,12 @@ import { FormattedTimestamp } from '@components/common/FormattedDateTime';
 import { usePaginatedList } from '@hooks/usePaginatedList';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
+import {
+  overlayPushedSessions,
+  pushedSessionsSince,
+  recordSessionPush,
+  snapshotSessionPushes
+} from '@components/features/prefill/hooks/sessionPushOrder';
 import { useActivityStatus } from '@contexts/ActivityContext/useActivityStatus';
 import { useRefreshRate } from '@contexts/useRefreshRate';
 import { useRefreshThrottle } from '@hooks/useRefreshThrottle';
@@ -117,7 +123,7 @@ const HistoryStatusBadge: React.FC<{ status: string; completedAtUtc?: string }> 
 
   const getEffectiveStatus = () => {
     const normalizedStatus = status.toLowerCase();
-    if (completedAtUtc && normalizedStatus === 'inprogress') {
+    if (completedAtUtc && normalizedStatus === 'running') {
       return 'completed';
     }
     return normalizedStatus;
@@ -128,15 +134,13 @@ const HistoryStatusBadge: React.FC<{ status: string; completedAtUtc?: string }> 
   const getDisplayStatus = () => {
     switch (effectiveStatus) {
       case 'completed':
-        return t('management.prefillSessions.historyStatusBadges.completed');
-      case 'inprogress':
-        return t('management.prefillSessions.historyStatusBadges.inProgress');
+        return t('status.words.completed');
+      case 'running':
+        return t('status.words.running');
       case 'failed':
-        return t('management.prefillSessions.historyStatusBadges.failed');
-      case 'error':
-        return t('management.prefillSessions.historyStatusBadges.error');
+        return t('status.words.failed');
       case 'canceled':
-        return t('management.prefillSessions.historyStatusBadges.canceled');
+        return t('status.words.canceled');
       case 'skipped':
         return t('prefill.runs.skipped');
       case 'cached':
@@ -147,7 +151,9 @@ const HistoryStatusBadge: React.FC<{ status: string; completedAtUtc?: string }> 
   };
 
   return (
-    <Badge variant={VARIANT_BY_STATUS[effectiveStatus] ?? 'neutral'}>{getDisplayStatus()}</Badge>
+    <Badge variant={VARIANT_BY_STATUS[effectiveStatus] ?? VARIANT_BY_STATUS.unknown}>
+      {getDisplayStatus()}
+    </Badge>
   );
 };
 
@@ -179,18 +185,13 @@ const serviceDisplayName = (serviceId: GameServiceId): string =>
 const isAnonymousServiceId = (serviceId: GameServiceId): boolean =>
   serviceId === 'battlenet' || serviceId === 'riot';
 
-// Session lifecycle label keys for the row status dot.
+// Session lifecycle label keys for the row status dot and ended badges.
 const STATUS_BADGE_KEY: Record<string, string> = {
-  active: 'active',
-  authenticated: 'authenticated',
-  pendingauth: 'pendingAuth',
-  awaitingcredential: 'awaitingCredential',
-  terminated: 'terminated',
-  expired: 'expired',
-  orphaned: 'orphaned',
-  cleaned: 'cleaned',
-  canceled: 'canceled',
-  error: 'error'
+  active: 'management.prefillSessions.statusBadges.active',
+  orphaned: 'management.prefillSessions.statusBadges.orphaned',
+  cleaned: 'management.prefillSessions.statusBadges.cleaned',
+  canceled: 'status.words.canceled',
+  failed: 'status.words.failed'
 };
 
 // Locator source values are opaque backend strings; unknown values fall back to the "unknown"
@@ -306,12 +307,13 @@ const SessionCard: React.FC<{
           })
         : t('management.prefillSessions.labels.notLoggedInSession');
 
+  const normalizedStatus = status.toLowerCase();
+  const isActiveStatus = normalizedStatus === 'active';
   const statusLabelKey = getStatusBadgeLabelKey(status);
+  const statusLabel = statusLabelKey ? t(statusLabelKey) : status;
   const sessionDotLabel = isPrefilling
     ? t('management.prefillSessions.labels.loading')
-    : statusLabelKey
-      ? t(`management.prefillSessions.statusBadges.${statusLabelKey}`)
-      : status;
+    : statusLabel;
 
   return (
     <div className="session-item">
@@ -320,15 +322,16 @@ const SessionCard: React.FC<{
         aria-expanded={isHistoryExpanded}
         {...rowToggleHandlers(onToggleHistory)}
       >
-        {isPrefilling ? (
-          <StatusDot tone="info" label={sessionDotLabel} />
-        ) : isLive ? (
-          <StatusDot state="active" label={sessionDotLabel} />
-        ) : status === 'Terminated' ? (
-          <StatusDot tone="error" label={sessionDotLabel} />
-        ) : (
-          <StatusDot tone="idle" label={sessionDotLabel} />
-        )}
+        <span className="session-row__lead">
+          {isActiveStatus &&
+            (isPrefilling ? (
+              <StatusDot tone={VARIANT_BY_STATUS.running} label={sessionDotLabel} />
+            ) : isLive ? (
+              <StatusDot state="active" label={sessionDotLabel} />
+            ) : (
+              <StatusDot tone={VARIANT_BY_STATUS.unknown} label={sessionDotLabel} />
+            ))}
+        </span>
         <div className="mgmt-row__body">
           <div className="session-row__titleline">
             <span className="mgmt-row__title block truncate">{sessionTitle}</span>
@@ -336,6 +339,11 @@ const SessionCard: React.FC<{
             {isPersistentSession && (
               <Badge variant="neutral">
                 {t('management.prefillSessions.labels.persistentBadge')}
+              </Badge>
+            )}
+            {!isActiveStatus && (
+              <Badge variant={VARIANT_BY_STATUS[normalizedStatus] ?? VARIANT_BY_STATUS.unknown}>
+                {statusLabel}
               </Badge>
             )}
           </div>
@@ -549,7 +557,7 @@ const BannedUserCard: React.FC<{
   return (
     <div className="mgmt-row">
       <StatusDot
-        tone={ban.isActive ? 'error' : 'idle'}
+        tone={ban.isActive ? 'error' : 'neutral'}
         label={
           ban.isActive
             ? t('management.prefillSessions.bannedUsers.active')
@@ -663,8 +671,8 @@ const PersistentContainerCard: React.FC<{
     activity.isActive('persistentContainer', activityPlatformKey, 'authenticated') ||
     container.isAuthenticated;
 
-  const runTone: 'idle' | 'running' = isRunning ? 'running' : 'idle';
-  const runLabel = isRunning ? t(`${baseKey}.status.running`) : t(`${baseKey}.status.stopped`);
+  const runTone = isRunning ? VARIANT_BY_STATUS.running : VARIANT_BY_STATUS.stopped;
+  const runLabel = isRunning ? t('status.words.running') : t('status.words.canceled');
 
   const showLoginState = isRunning && !isAnonymous;
   const loginLabel = container.needsRelogin
@@ -672,7 +680,7 @@ const PersistentContainerCard: React.FC<{
     : isAuthenticated
       ? t(`${baseKey}.status.authenticated`)
       : container.authUnknown
-        ? t('common.unknown')
+        ? t('status.words.unknown')
         : t(`${baseKey}.status.notLoggedIn`);
 
   const isPrefilling = isRunning && (container.activeRunCount ?? 0) > 0;
@@ -942,7 +950,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
       return;
     }
     setLoadingSessions(true);
-    const pushesAtStart = new Map(sessionPushesRef.current);
+    const pushesAtStart = snapshotSessionPushes(sessionPushesRef.current);
     try {
       const [sessionsRes, activeRes] = await Promise.all([
         ApiService.getPrefillSessions(
@@ -960,11 +968,9 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
       // A row pushed during the read is newer than the answer, and a session created during the
       // read is missing from it; a row the answer leaves out that nothing pushed has ended.
       setActiveSessions((prev) => {
-        const pushed = prev.filter(
-          (s) => sessionPushesRef.current.get(s.id) !== pushesAtStart.get(s.id)
-        );
+        const pushed = pushedSessionsSince(prev, sessionPushesRef.current, pushesAtStart);
         return [
-          ...activeRes.map((s) => pushed.find((p) => p.id === s.id) ?? s),
+          ...overlayPushedSessions(activeRes, pushed),
           ...pushed.filter((p) => !activeRes.some((s) => s.id === p.id))
         ];
       });
@@ -1123,7 +1129,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
   // SignalR subscriptions
   useEffect(() => {
     const handleSessionCreated = (session: DaemonSessionCreatedEvent) => {
-      sessionPushesRef.current.set(session.id, (sessionPushesRef.current.get(session.id) ?? 0) + 1);
+      recordSessionPush(sessionPushesRef.current, session.id);
       setActiveSessions((prev) => {
         if (prev.some((s) => s.id === session.id)) return prev;
         return [...prev, session as DaemonSessionDto];
@@ -1131,7 +1137,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
     };
 
     const handleSessionUpdated = (session: DaemonSessionUpdatedEvent) => {
-      sessionPushesRef.current.set(session.id, (sessionPushesRef.current.get(session.id) ?? 0) + 1);
+      recordSessionPush(sessionPushesRef.current, session.id);
       setActiveSessions((prev) =>
         prev.map((s) => (s.id === session.id ? (session as DaemonSessionDto) : s))
       );
@@ -1566,8 +1572,8 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
                       label: t('management.prefillSessions.statusFilters.active')
                     },
                     {
-                      value: 'Terminated',
-                      label: t('management.prefillSessions.statusFilters.terminated')
+                      value: 'Canceled',
+                      label: t('status.words.canceled')
                     },
                     {
                       value: 'Orphaned',
@@ -1581,7 +1587,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
                 }
                 value={statusFilter}
                 onChange={(value: string) => {
-                  // Dropdown values are fixed to '' | 'Active' | 'Terminated' | 'Orphaned' | 'Cleaned'
+                  // Dropdown values are fixed to '' | 'Active' | 'Canceled' | 'Orphaned' | 'Cleaned'
                   // (see options above) - narrow to PrefillSessionStatus for the typed state setter.
                   setStatusFilter(value as PrefillSessionStatus | '');
                   setPage(1);
@@ -1790,7 +1796,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
             count: guestActiveSessions.length
           })}
         </p>
-        <Alert color="yellow" icon={null}>
+        <Alert color="warning" icon={null}>
           <p className="text-sm">{t('management.prefillSessions.modals.terminateAll.warning')}</p>
         </Alert>
       </ConfirmationModal>
@@ -1821,7 +1827,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
             className="focus-ring prefill-input"
           />
         </div>
-        <Alert color="red" icon={null}>
+        <Alert color="error" icon={null}>
           <p className="text-sm">{t('management.prefillSessions.modals.ban.warning')}</p>
         </Alert>
       </ConfirmationModal>

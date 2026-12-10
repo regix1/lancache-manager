@@ -21,73 +21,32 @@ public sealed class PrefillCachedBadgeRemovalTests
     private const long KeptAppId = 730;
 
     /// <summary>
-    /// The predicate the single-entity eviction removal runs for <c>EvictionScope.Steam</c>.
-    /// </summary>
-    [Fact]
-    public async Task SteamScopedRemoval_TakesOnlyTheRemovedAppsBadgeRowsAsync()
-    {
-        await using var database = await TestDatabase.CreateAsync();
-
-        await using (var setup = new AppDbContext(database.Options))
-        {
-            setup.PrefillCachedDepots.AddRange(
-                NewCachedDepot(RemovedAppId, depotId: 251571),
-                NewCachedDepot(RemovedAppId, depotId: 251572),
-                NewCachedDepot(KeptAppId, depotId: 731));
-            await setup.SaveChangesAsync();
-        }
-
-        await using (var context = new AppDbContext(database.Options))
-        {
-            var deleted = await context.PrefillCachedDepots
-                .Where(depot => depot.AppId == RemovedAppId)
-                .ExecuteDeleteAsync();
-
-            Assert.Equal(2, deleted);
-        }
-
-        await using (var assertContext = new AppDbContext(database.Options))
-        {
-            var remaining = await assertContext.PrefillCachedDepots
-                .Select(depot => depot.AppId)
-                .ToListAsync();
-
-            Assert.Equal(KeptAppId, Assert.Single(remaining));
-        }
-    }
-
-    /// <summary>
-    /// The predicate the bulk eviction removal runs: badge rows go for every app whose downloads
-    /// are being deleted because their cache files are gone, and a game still holding files keeps
-    /// its badge.
+    /// The predicate the eviction removals run (<see cref="PrefillCacheService.EvictedCachedDepots"/>): badge rows go
+    /// for every app whose downloads were all evicted after the badge was recorded, and a game still holding files
+    /// keeps its badge.
     /// </summary>
     [Fact]
     public async Task BulkEvictionRemoval_TakesTheBadgeRowsOfEvictedGamesOnlyAsync()
     {
         await using var database = await TestDatabase.CreateAsync();
+        var evictedAtUtc = DateTime.UtcNow;
 
         await using (var setup = new AppDbContext(database.Options))
         {
             setup.Downloads.AddRange(
-                NewDownload(RemovedAppId, isEvicted: true),
-                NewDownload(KeptAppId, isEvicted: false));
-            setup.PrefillCachedDepots.AddRange(
-                NewCachedDepot(RemovedAppId, depotId: 251571),
-                NewCachedDepot(KeptAppId, depotId: 731));
+                NewDownload(RemovedAppId, evictedAtUtc),
+                NewDownload(KeptAppId, evictedAtUtc),
+                NewDownload(KeptAppId, evictedAtUtc: null));
+            var removedBadge = NewCachedDepot(RemovedAppId, depotId: 251571);
+            var keptBadge = NewCachedDepot(KeptAppId, depotId: 731);
+            removedBadge.CachedAtUtc = keptBadge.CachedAtUtc = evictedAtUtc.AddHours(-1);
+            setup.PrefillCachedDepots.AddRange(removedBadge, keptBadge);
             await setup.SaveChangesAsync();
         }
 
         await using (var context = new AppDbContext(database.Options))
         {
-            var evictedGameAppIds = await context.Downloads
-                .Where(d => d.IsEvicted && d.SteamAppId != null && d.SteamAppId > 0)
-                .Select(d => d.SteamAppId!.Value)
-                .Distinct()
-                .ToListAsync();
-
-            var deleted = await context.PrefillCachedDepots
-                .Where(depot => evictedGameAppIds.Contains(depot.AppId))
-                .ExecuteDeleteAsync();
+            var deleted = await PrefillCacheService.EvictedCachedDepots(context).ExecuteDeleteAsync();
 
             Assert.Equal(1, deleted);
         }
@@ -103,8 +62,8 @@ public sealed class PrefillCachedBadgeRemovalTests
     }
 
     /// <summary>
-    /// The removals above run inside methods that drive Rust binaries and a full operation
-    /// lifecycle, so the queries are exercised directly. These read the sources instead, to catch
+    /// The eviction removals run inside methods that drive Rust binaries and a full operation
+    /// lifecycle, so their predicate is called directly above. These read the sources instead, to catch
     /// the badge cleanup being dropped out of a removal path again.
     /// </summary>
     [Theory]
@@ -117,8 +76,27 @@ public sealed class PrefillCachedBadgeRemovalTests
     {
         var source = ReadCacheServiceSource(fileName);
 
-        Assert.True(source.Contains("PrefillCachedApps", StringComparison.Ordinal)
-            || source.Contains("MatchingCachedApps", StringComparison.Ordinal));
+        if (fileName == "CacheManagementService.ServiceRemoval.cs")
+        {
+            Assert.Contains("DeleteServiceDetectionAsync(serviceName", source, StringComparison.Ordinal);
+            Assert.Matches(@"_gameCacheDetectionService\s*\.RemoveServiceFromCacheAsync\(", source);
+            var detectionRemoval = File.ReadAllText(Path.Combine(
+                FindRepositoryRoot(),
+                "Api",
+                "LancacheManager",
+                "Core",
+                "Services",
+                "Detection",
+                "GameCacheDetectionDataService.Removal.cs"));
+            Assert.Contains("PrefillCachedApps", detectionRemoval, StringComparison.Ordinal);
+            Assert.Contains("PrefillCachedDepots", detectionRemoval, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.True(source.Contains("PrefillCachedApps", StringComparison.Ordinal)
+                || source.Contains("MatchingCachedApps", StringComparison.Ordinal));
+        }
+
         Assert.Contains("SignalREvents.PrefillCacheChanged", source, StringComparison.Ordinal);
     }
 
@@ -191,13 +169,14 @@ public sealed class PrefillCachedBadgeRemovalTests
                 cancellationToken,
                 onProgress,
                 operationId);
+        Func<CancellationToken, Task> preflightAsync = _ => Task.CompletedTask;
         Func<long, Task> onSuccess = appId => Task.CompletedTask;
 
         var operationId = await (Task<Guid>)typeof(GamesController)
             .GetMethod("StartRemovalAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(
                 controller,
-                [steamAppId.ToString(), "Dota 2", "Game Removal: Dota 2", steamAppId, "steam", null, null, null, removeFunc, onSuccess])!;
+                [steamAppId.ToString(), "Dota 2", "Game Removal: Dota 2", steamAppId, "steam", null, null, null, removeFunc, preflightAsync, onSuccess])!;
         var terminal = await harness.WaitForTerminalAsync(operationId);
 
         Assert.Equal(OperationStatus.Completed, terminal.Status);
@@ -208,7 +187,7 @@ public sealed class PrefillCachedBadgeRemovalTests
             .CountAsync(app => app.Platform == PrefillPlatform.Steam && app.AppId == "570"));
     }
 
-    private static Download NewDownload(long steamAppId, bool isEvicted) => new()
+    private static Download NewDownload(long steamAppId, DateTime? evictedAtUtc) => new()
     {
         Service = "steam",
         ClientIp = steamAppId.ToString(),
@@ -217,7 +196,8 @@ public sealed class PrefillCachedBadgeRemovalTests
         StartTimeUtc = DateTime.UtcNow.AddMinutes(-1),
         EndTimeUtc = DateTime.UtcNow,
         CacheHitBytes = 1024,
-        IsEvicted = isEvicted
+        IsEvicted = evictedAtUtc != null,
+        EvictedAtUtc = evictedAtUtc
     };
 
     private static PrefillCachedDepot NewCachedDepot(long appId, long depotId) => new()

@@ -53,7 +53,7 @@ public sealed class CacheClearBesideSteamPrefillRunTests
                     clearGoesOn.TrySetResult();
                     var run = await prefill.StartAsync("10");
                     var answer = await controller.ClearAllCacheAsync(CancellationToken.None);
-                    if (answer is not AcceptedResult { Value: OperationStartResponse { Status: OperationStartStatus.Waiting, OperationId: var waitingId } })
+                    if (answer is not AcceptedResult { Value: OperationStartResponse { Status: OperationStartStatus.Queued, OperationId: var waitingId } })
                     {
                         wrong.Add($"{order}: Clear All Cache asked for while a Steam prefill run ran answered {Describe(answer)} "
                             + "instead of waiting, so the clear deletes the files the run already downloaded and the run then "
@@ -61,10 +61,10 @@ public sealed class CacheClearBesideSteamPrefillRunTests
                         break;
                     }
 
-                    prefill.Client.Set(run, "completed", 100, "success");
+                    prefill.Client.Set(run, "completed", 100, "completed");
                     await prefill.RefreshAsync();
                     var promoted = await WaitToLeaveWaitingAsync(harness, waitingId);
-                    if (promoted?.Status == OperationStatus.Waiting)
+                    if (promoted?.Status == OperationStatus.Queued)
                         wrong.Add($"{order}: the clear that waited for the Steam prefill run was still waiting after the run ended");
                     await RemovalBesideSteamPrefillRunTests.WaitForTerminalAsync(harness, waitingId);
                     break;
@@ -121,18 +121,18 @@ public sealed class CacheClearBesideSteamPrefillRunTests
         var run = await prefill.StartAsync("10");
         var answer = await controller.ClearDatasourceCacheAsync("alpha", CancellationToken.None);
         Assert.True(
-            answer is AcceptedResult { Value: OperationStartResponse { Status: OperationStartStatus.Waiting } },
+            answer is AcceptedResult { Value: OperationStartResponse { Status: OperationStartStatus.Queued } },
             $"Clearing datasource alpha while a Steam prefill run ran answered {Describe(answer)} instead of waiting, so "
             + "the clear deletes the run's Cached records and files while the run still records games");
         var waitingId = ((OperationStartResponse)((AcceptedResult)answer).Value!).OperationId;
         var parked = harness.Tracker.GetOperation(waitingId, followHandoff: true);
-        Assert.True(parked?.Status == OperationStatus.Waiting,
-            $"the datasource clear answered Waiting but shows no waiting card (operation {Ending(parked)})");
+        Assert.True(parked?.Status == OperationStatus.Queued,
+            $"the datasource clear answered Queued but shows no queued card (operation {Ending(parked)})");
 
-        prefill.Client.Set(run, "completed", 100, "success");
+        prefill.Client.Set(run, "completed", 100, "completed");
         await prefill.RefreshAsync();
         var promoted = await WaitToLeaveWaitingAsync(harness, waitingId);
-        Assert.True(promoted is not null && promoted.Status != OperationStatus.Waiting,
+        Assert.True(promoted is not null && promoted.Status != OperationStatus.Queued,
             "the datasource clear that waited for the Steam prefill run did not start after the run ended "
             + $"(operation {Ending(promoted)})");
         // The clear writes under the harness's folder until it ends, so the test waits for that before the folder goes.
@@ -177,7 +177,7 @@ public sealed class CacheClearBesideSteamPrefillRunTests
         for (var attempt = 0; attempt < 400; attempt++)
         {
             operation = harness.Tracker.GetOperation(operationId, followHandoff: true);
-            if (operation is not null && operation.Status != OperationStatus.Waiting)
+            if (operation is not null && operation.Status != OperationStatus.Queued)
                 return operation;
             await Task.Delay(25);
         }

@@ -180,6 +180,9 @@ public sealed class DockerPrefillContainerGateway : IPrefillContainerGateway
     public Task RemoveVolumeAsync(string name, bool force, CancellationToken cancellationToken)
         => WithinLimitAsync(limitedToken => Client.Volumes.RemoveAsync(name, force, limitedToken), cancellationToken);
 
+    public Task<VolumeResponse> InspectVolumeAsync(string name, CancellationToken cancellationToken)
+        => WithinLimitAsync(limitedToken => Client.Volumes.InspectAsync(name, limitedToken), cancellationToken);
+
     public async Task CreateImageAsync(ImagesCreateParameters parameters, AuthConfig? authConfig, IProgress<JSONMessage> progress, CancellationToken cancellationToken)
     {
         using var silence = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

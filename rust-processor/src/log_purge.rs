@@ -808,7 +808,10 @@ where
                     .path
                     .parent()
                     .context("Failed to get file directory")?;
-                let temp_file = NamedTempFile::new_in(file_dir)?;
+                let temp_file = tempfile::Builder::new()
+                    .prefix(".lancache-purge-")
+                    .suffix(".tmp")
+                    .tempfile_in(file_dir)?;
 
                 let mut lines_total_rewrite: u64 = 0;
                 let mut lines_removed: u64 = 0;

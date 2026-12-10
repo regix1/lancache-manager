@@ -14,6 +14,8 @@ import { getIntegrationReasonKey } from '../../../../types';
 import XboxGameMappings from './XboxGameMappings';
 import XboxMappingLoginModal from './XboxMappingLoginModal';
 import { useXboxMappingAuth } from '@hooks/useXboxMappingAuth';
+import { useActiveExpiry } from '@hooks/useActiveExpiry';
+import { parseUtcDate } from '@utils/timezone';
 
 // Xbox mapping is login-required (Microsoft account device-code). An admin signs in HERE — on the
 // mapping admin card — to discover their library and populate the shared mapping table WITHOUT
@@ -134,13 +136,14 @@ const XboxDaemonStatus: React.FC<XboxDaemonStatusProps> = ({ mockMode, onError, 
       ? null
       : t('errors.integration.statusUnavailable');
 
+  const normalizedExpiresAtUtc =
+    authStatus?.expiresAtUtc != null ? parseUtcDate(authStatus.expiresAtUtc).toISOString() : null;
+  useActiveExpiry(normalizedExpiresAtUtc, isAuthenticated);
+
+  const remainingMs =
+    normalizedExpiresAtUtc != null ? Date.parse(normalizedExpiresAtUtc) - Date.now() : null;
   const loginExpiresInDays =
-    authStatus?.expiresAtUtc != null
-      ? Math.max(
-          0,
-          Math.ceil((new Date(authStatus.expiresAtUtc).getTime() - Date.now()) / 86_400_000)
-        )
-      : null;
+    remainingMs !== null && remainingMs > 0 ? Math.ceil(remainingMs / 86_400_000) : null;
 
   return (
     <>
@@ -196,13 +199,22 @@ const XboxDaemonStatus: React.FC<XboxDaemonStatusProps> = ({ mockMode, onError, 
         }
         extraDetail={
           isAuthenticated &&
-          loginExpiresInDays !== null && (
+          (loginExpiresInDays !== null ? (
             <p className="text-xs text-themed-muted mt-1">
               {t('management.sections.integrations.xboxDaemonStatus.loginExpiresInDays', {
                 count: loginExpiresInDays
               })}
             </p>
-          )
+          ) : (
+            // The server's estimate has passed while it still counts the sign-in as valid, so the
+            // card says it may no longer work rather than dropping the line.
+            remainingMs !== null &&
+            remainingMs <= 0 && (
+              <p className="text-xs text-themed-warning mt-1">
+                {t('management.sections.integrations.xboxDaemonStatus.loginEstimatePassed')}
+              </p>
+            )
+          ))
         }
         auth={{
           enabled: !mockMode,

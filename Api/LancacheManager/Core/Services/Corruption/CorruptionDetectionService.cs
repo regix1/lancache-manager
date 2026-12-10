@@ -1150,7 +1150,7 @@ public class CorruptionDetectionService
             }
             catch (Exception ex)
             {
-                await transaction.RollbackAsync(CancellationToken.None);
+                await DatabaseService.TryRollbackAsync(transaction);
                 _logger.LogError(ex, "[CorruptionDetection] Failed to persist scan {ScanId}; rolling back", scanId);
                 throw;
             }
@@ -1446,7 +1446,7 @@ public class CorruptionDetectionService
             }
             catch (Exception ex)
             {
-                await transaction.RollbackAsync(CancellationToken.None);
+                await DatabaseService.TryRollbackAsync(transaction);
                 if (ex is not NotFoundException)
                 {
                     _logger.LogError(
@@ -1722,7 +1722,7 @@ public class CorruptionDetectionService
             }
             catch (DbUpdateConcurrencyException)
             {
-                await transaction.RollbackAsync(CancellationToken.None);
+                await DatabaseService.TryRollbackAsync(transaction);
                 throw new ConflictException("The corruption scan changed. Reload results and try again")
                 {
                     StageKey = "errors.corruption.scanChanged"
@@ -1730,7 +1730,7 @@ public class CorruptionDetectionService
             }
             catch
             {
-                await transaction.RollbackAsync(CancellationToken.None);
+                await DatabaseService.TryRollbackAsync(transaction);
                 throw;
             }
         });
@@ -2126,7 +2126,7 @@ public class CorruptionDetectionService
             }
             catch
             {
-                await transaction.RollbackAsync(CancellationToken.None);
+                await DatabaseService.TryRollbackAsync(transaction);
                 throw;
             }
         });

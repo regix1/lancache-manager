@@ -21,8 +21,13 @@ const ActiveEventBorder: React.FC<ActiveEventBorderProps> = ({ children, enabled
   const activeEvent = enabled && activeEvents.length > 0 ? activeEvents[0] : null;
   const additionalCount = activeEvents.length - 1;
 
+  // The same element in both states, so the page under it stays mounted when an event starts or ends.
   if (!activeEvent) {
-    return <>{children}</>;
+    return (
+      <EventFrame active={false} color="" label="" allEvents={[]}>
+        {children}
+      </EventFrame>
+    );
   }
 
   // Build label: "Event Name" or "Event Name +2"
@@ -43,6 +48,7 @@ const ActiveEventBorder: React.FC<ActiveEventBorderProps> = ({ children, enabled
 
   return (
     <EventFrame
+      active
       color={getEventColorVar(activeEvent.colorIndex)}
       label={label}
       allEvents={allEventsForFrame}

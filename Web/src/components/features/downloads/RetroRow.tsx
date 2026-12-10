@@ -303,7 +303,7 @@ const RetroRow: React.FC<RetroRowProps> = memo(
                     href={`https://steamdb.info/depot/${data.depotId}/`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="retro-mono-value text-[var(--theme-primary)] hover:underline"
+                    className="retro-mono-value text-[var(--theme-text-accent)] hover:underline"
                   >
                     {data.depotId}
                   </a>
@@ -409,7 +409,7 @@ const RetroRow: React.FC<RetroRowProps> = memo(
                             href={`https://steamdb.info/depot/${data.depotId}/`}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="text-[var(--theme-primary)] hover:underline"
+                            className="text-[var(--theme-text-accent)] hover:underline"
                           >
                             {data.depotId}
                           </a>

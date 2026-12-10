@@ -51,7 +51,6 @@ interface AuthContextType {
   refreshAuth: () => Promise<void>;
   setAuthMode: (mode: AuthMode) => void;
   prefillEnabled: boolean;
-  prefillTimeRemaining: number | null;
   steamPrefillEnabled: boolean;
   epicPrefillEnabled: boolean;
   battlenetPrefillEnabled: boolean;

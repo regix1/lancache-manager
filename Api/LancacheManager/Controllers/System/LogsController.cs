@@ -3,6 +3,7 @@ using System.Text.Json;
 using LancacheManager.Models;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
@@ -130,13 +131,13 @@ public class LogsController : ControllerBase
             var counts = await GetServiceCountsForDatasourceAsync(ds, cancellationToken);
             // Asked only of a mount that answered the count; one that stops answering here is a row
             // that could not be read, not a read-only one.
-            bool? writable = null;
+            DirectoryWriteAccess? writeAccess = null;
             if (counts != null)
             {
                 try
                 {
-                    writable = await LogMount.AskAsync(
-                        () => _pathResolver.IsDirectoryWritable(ds.LogPath),
+                    writeAccess = await LogMount.AskAsync(
+                        () => PathResolverBase.ProbeWriteAccess(_pathResolver, ds.LogPath),
                         ds.LogPath,
                         cancellationToken);
                 }
@@ -150,9 +151,10 @@ public class LogsController : ControllerBase
             {
                 Datasource = ds.Name,
                 LogsPath = ds.LogPath,
-                LogsWritable = writable == true,
+                LogsWritable = writeAccess == DirectoryWriteAccess.Writable,
+                LogsDiskFull = writeAccess == DirectoryWriteAccess.DiskFull,
                 Enabled = ds.Enabled,
-                CountFailed = writable == null,
+                CountFailed = writeAccess == null,
                 ServiceCounts = counts ?? new Dictionary<string, ulong>()
             });
         }
@@ -355,7 +357,7 @@ public class LogsController : ControllerBase
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.LogProcessing, ConflictScope.Bulk(), "Log Processing",
             () => _rustLogProcessorService.StartAllInBackgroundAsync(), cancellationToken, OperationRequestKey.Plain);
-        if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
         }
@@ -397,7 +399,7 @@ public class LogsController : ControllerBase
             OperationType.LogProcessing, ConflictScope.Bulk(), $"Log Processing ({datasourceName})",
             () => _rustLogProcessorService.StartInBackgroundAsync(datasource.LogPath, datasourceName: datasourceName),
             cancellationToken, OperationRequestKey.Plain, target: datasourceName);
-        if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
         }
@@ -638,9 +640,10 @@ public class LogsController : ControllerBase
 
         datasourceName = datasource.Name;
 
-        if (!datasource.LogsWritable)
+        var logsAccess = datasource.LogsWriteAccess;
+        if (logsAccess != DirectoryWriteAccess.Writable)
         {
-            return BadRequest(LogsReadOnly(datasourceName));
+            return BadRequest(LogsReadOnly(datasourceName, logsAccess));
         }
 
         // Refused, not parked, like the other log actions during an unmapped removal. One that
@@ -657,7 +660,7 @@ public class LogsController : ControllerBase
             OperationType.LogRemoval, ConflictScope.Service(service),
             $"Log Removal ({service} @ {datasourceName})", StartDatasourceLogRemovalAsync, cancellationToken,
                 OperationRequestKey.Plain, target: $"{service} @ {datasourceName}");
-        if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
         }
@@ -696,9 +699,11 @@ public class LogsController : ControllerBase
 
         datasourceName = datasource.Name;
 
-        if (!datasource.LogsWritable)
+        // A delete needs no free space and is how a full logs disk gets space back, so only a denial refuses it.
+        var logsAccess = datasource.LogsWriteAccess;
+        if (!ResolvedDatasource.FilesRemovable(logsAccess == DirectoryWriteAccess.Writable, logsAccess))
         {
-            return BadRequest(LogsReadOnly(datasourceName));
+            return BadRequest(LogsReadOnly(datasourceName, logsAccess));
         }
 
         // The listing can move LogPath, so access.log is looked for in the directory it lists.
@@ -876,6 +881,8 @@ public class LogsController : ControllerBase
         }
 
         var chosenFileKept = false;
+        var positionsNotSaved = false;
+        var totalLinesNotSaved = false;
         LogRotationResult reopen;
         try
         {
@@ -971,8 +978,33 @@ public class LogsController : ControllerBase
                         positions.Remove(stem);
                     }
                 }
-                _stateRepository.SetLogSourcePositions(datasourceName, positions);
-                _stateRepository.SetLogTotalLines(datasourceName, surviving.Sum(LinesIn));
+                // The log files are already deleted; a state-file save failure is reported as a warning
+                // rather than failing the request with "your change was not saved". Each write is caught on
+                // its own so the warning names the one that failed.
+                try
+                {
+                    _stateRepository.SetLogSourcePositions(datasourceName, positions);
+                }
+                catch (ServiceUnavailableException ex)
+                {
+                    positionsNotSaved = true;
+                    _logger.LogWarning(
+                        ex,
+                        "Log file(s) deleted for datasource '{Datasource}', but updated log positions could not be saved",
+                        datasourceName);
+                }
+                try
+                {
+                    _stateRepository.SetLogTotalLines(datasourceName, surviving.Sum(LinesIn));
+                }
+                catch (ServiceUnavailableException ex)
+                {
+                    totalLinesNotSaved = true;
+                    _logger.LogWarning(
+                        ex,
+                        "Log file(s) deleted for datasource '{Datasource}', but the updated log line total could not be saved",
+                        datasourceName);
+                }
             }
         }
         finally
@@ -1014,12 +1046,21 @@ public class LogsController : ControllerBase
             }
             deleteFailure.Throw();
         }
+        // Unsaved positions make the next import skip lines, so they are the ones named when both saves fail.
+        var warningStageKey = positionsNotSaved
+            ? "common.notifications.warnings.logFilePositionsNotSaved"
+            : totalLinesNotSaved
+                ? "common.notifications.warnings.logFileTotalLinesNotSaved"
+                : null;
         if (chosenFileKept)
         {
             throw new ConflictException(
                 "logrotate moved access.log while it was being deleted, so the new access.log nginx had just opened was deleted instead. The file you chose was kept as a rotated file.")
             {
-                StageKey = "errors.logs.fileMovedDuringDelete"
+                StageKey = "errors.logs.fileMovedDuringDelete",
+                Context = warningStageKey is null
+                    ? null
+                    : new Dictionary<string, object?> { ["warningStageKey"] = warningStageKey }
             };
         }
 
@@ -1029,11 +1070,12 @@ public class LogsController : ControllerBase
             deleteTarget,
             deletion!.BytesDeleted);
 
-        // The file is gone either way; a failed reopen is named on an amber card rather than failing the request.
+        // The file is gone either way; a failed reopen or position save is named on an amber card rather than failing the request.
         return Ok(new LogFileDeleteResponse
         {
             Message = $"Log file deleted successfully for datasource '{datasourceName}'",
-            ReopenError = reopen.Success ? null : reopen.ErrorMessage
+            ReopenError = reopen.Success ? null : reopen.ErrorMessage,
+            WarningStageKey = warningStageKey
         });
     }
 
@@ -1058,10 +1100,32 @@ public class LogsController : ControllerBase
         StageKey = "errors.logs.processingActive"
     };
 
-    private static ErrorResponse LogsReadOnly(string datasourceName) => new()
+    private static ErrorResponse LogsReadOnly(string datasourceName, DirectoryWriteAccess logsAccess) => logsAccess switch
     {
-        Error = $"Logs directory is read-only for datasource '{datasourceName}'",
-        StageKey = "errors.logs.directoryReadOnly",
-        Context = new Dictionary<string, object?> { ["datasource"] = datasourceName }
+        // Rewriting a log writes a new file, which a full disk refuses; that needs space, not an ownership change.
+        DirectoryWriteAccess.DiskFull => new ErrorResponse
+        {
+            Error = $"Cannot rewrite the logs of datasource '{datasourceName}': the logs directory has no free disk space. " +
+                "Free some space, then try again; no ownership (PUID/PGID) change is needed.",
+            StageKey = "errors.cache.diskFull"
+        },
+        // A missing folder needs its mount or path fixed, not a change to the mount's :ro flag.
+        DirectoryWriteAccess.DirectoryMissing => new ErrorResponse
+        {
+            Error = $"Logs directory does not exist for datasource '{datasourceName}'",
+            StageKey = "errors.logs.directoryMissing",
+            Context = new Dictionary<string, object?> { ["datasource"] = datasourceName }
+        },
+        // Only an ownership or mode denial is fixed by matching PUID/PGID, and a folder the probe could not check is
+        // named as unchecked; a read-only mount keeps the :ro text below.
+        DirectoryWriteAccess.OwnershipOrModeDenied or DirectoryWriteAccess.Indeterminate => CacheRouteGuards.WriteRefusal(
+            $"Cannot rewrite the logs of datasource '{datasourceName}': logs directory {CacheRouteGuards.FolderRefusal(logsAccess)}.",
+            [logsAccess]),
+        _ => new ErrorResponse
+        {
+            Error = $"Logs directory is read-only for datasource '{datasourceName}'",
+            StageKey = "errors.logs.directoryReadOnly",
+            Context = new Dictionary<string, object?> { ["datasource"] = datasourceName }
+        }
     };
 }

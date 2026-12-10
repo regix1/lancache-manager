@@ -17,6 +17,7 @@ namespace LancacheManager.Tests;
 /// writes the credentials file the app signs in with on its next start, so when one save is held between its two
 /// writes while the other runs, the file and the role must still end on the same password.
 /// </summary>
+[Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class ConcurrentSetupCredentialsTests : IDisposable
 {
     private const string FirstPassword = "Alpha-Setup-2026x";

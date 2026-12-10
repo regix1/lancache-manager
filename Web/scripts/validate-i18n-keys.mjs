@@ -3,7 +3,8 @@
  * validate-i18n-keys.mjs
  *
  * CI script that checks every translation key passed to t() resolves in BOTH
- * en.json and zh.json.
+ * en.json and zh.json. It also compares the two locales' leaf keys, so a key
+ * only one locale holds fails even when no call site names it.
  *
  * Why resolution and not "no inline fallback": a string second argument such as
  *   t('management.cache.cachedScan', 'Cached scan')
@@ -58,7 +59,7 @@ import { readFileSync, readdirSync, existsSync } from 'fs';
 import { join, resolve, dirname, relative, sep } from 'path';
 import { fileURLToPath } from 'url';
 import ts from 'typescript';
-import { isTranslationCall, unwrap } from './source-contracts.mjs';
+import { collectLeafPaths, isTranslationCall, unwrap } from './source-contracts.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = resolve(__dirname, '..');
@@ -170,6 +171,18 @@ function isObjectIn(tree, key) {
 }
 
 const locales = Object.fromEntries(LOCALES.map((name) => [name, loadLocale(name)]));
+
+// A key read through a template or sent by the server is never checked at a call site, so the
+// two locales are compared whole. Chinese has no singular form: i18next reads only key_other
+// there, so an English key_one whose key_other is in zh.json is not missing.
+const [enKeys, zhKeys] = LOCALES.map((name) => collectLeafPaths(locales[name]));
+const parityErrors = [
+  ...[...enKeys]
+    .filter((key) => !zhKeys.has(key))
+    .filter((key) => !(key.endsWith('_one') && zhKeys.has(`${key.slice(0, -'_one'.length)}_other`)))
+    .map((key) => ({ key, missing: 'zh.json' })),
+  ...[...zhKeys].filter((key) => !enKeys.has(key)).map((key) => ({ key, missing: 'en.json' }))
+];
 const SECTIONS = new Set(Object.keys(locales['en.json']));
 
 // ── Parsing ───────────────────────────────────────────────────────────────────
@@ -699,9 +712,15 @@ if (errors.length > 0) {
   );
 }
 
-if (cappedSites.length > 0 || errors.length > 0) {
+if (parityErrors.length > 0) {
+  console.error(`\nI18N KEY LINT: ${parityErrors.length} key(s) are in one locale only:\n`);
+  for (const error of parityErrors) console.error(`  ${error.key}  missing from: ${error.missing}`);
+  console.error('\nFix: add the key to every locale in src/i18n/locales.\n');
+}
+
+if (cappedSites.length > 0 || errors.length > 0 || parityErrors.length > 0) {
   process.exit(1);
 }
 
-console.log('i18n key lint: PASS (every key resolves in en and zh)');
+console.log('i18n key lint: PASS (every key resolves in en and zh, and both hold the same keys)');
 process.exit(0);

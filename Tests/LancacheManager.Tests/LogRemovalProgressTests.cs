@@ -320,13 +320,13 @@ public class LogRemovalProgressTests
         }
     }
 
-    // A logs folder that turned read-only after the request was accepted refuses the start at once with
-    // its key and the datasource, so the card says why instead of waiting and ending skipped.
+    // A logs folder that is gone after the request was accepted refuses the start at once with its key
+    // and the datasource, so the card says why instead of waiting and ending skipped.
     [Fact]
-    public async Task ARemovalOverAReadOnlyLogsFolderIsRefusedWithItsKeyAsync()
+    public async Task ARemovalOverAMissingLogsFolderIsRefusedWithItsKeyAsync()
     {
         var root = Path.Combine(Path.GetTempPath(), "log-removal-refused-" + Guid.NewGuid().ToString("N"));
-        // No logs folder: the datasource reads it as not writable.
+        // No logs folder: the datasource reads it as missing.
         Directory.CreateDirectory(Path.Combine(root, "cache"));
         try
         {
@@ -336,7 +336,7 @@ public class LogRemovalProgressTests
                 () => removal.StartRemovalForDatasourceInBackgroundAsync("steam", "default")
                     .WaitAsync(TimeSpan.FromSeconds(2)));
 
-            Assert.Equal("errors.logs.directoryReadOnly", refusal.StageKey);
+            Assert.Equal("errors.logs.directoryMissing", refusal.StageKey);
             Assert.Equal("default", refusal.Context!["datasource"]);
             Assert.False(removal.IsProcessing);
         }

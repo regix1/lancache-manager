@@ -126,7 +126,7 @@ public class CacheSizeScanNotificationFlagTests
         }
     }
 
-    private static UnifiedOperationTracker NewTracker() =>
+    internal static UnifiedOperationTracker NewTracker() =>
         new(new ProcessManager(NullLogger<ProcessManager>.Instance), NullLogger<UnifiedOperationTracker>.Instance);
 
     /// <summary>

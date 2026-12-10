@@ -213,6 +213,19 @@
     }
   }
 
+  /* Below 1024px a flow-mode body drops its 12 px rail gutter, so the header matches the row padding. */
+  @media (max-width: 1023.98px) {
+    .data-table:has(> .csb--flow) > .data-table-header.data-table-header--scrolled-body {
+      padding-right: 1rem;
+    }
+  }
+
+  @media (max-width: 639px) {
+    .data-table:has(> .csb--flow) > .data-table-header.data-table-header--scrolled-body {
+      padding-right: 0.5rem;
+    }
+  }
+
   /* Striped rows */
   .data-table-striped .data-table-row:nth-child(even) {
     background-color: var(--theme-bg-tertiary-muted);

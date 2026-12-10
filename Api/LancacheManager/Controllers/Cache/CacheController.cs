@@ -2,6 +2,7 @@ using LancacheManager.Models;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
@@ -307,21 +308,37 @@ public class CacheController : ControllerBase
             return true;
         }, string.Join(", ", _datasourceService.GetDatasources().Select(source => source.LogPath)), cancellationToken);
         var datasources = _datasourceService.GetDatasources().Where(source => source.Enabled).ToList();
-        var blockedDatasource = datasources.FirstOrDefault(source =>
-            !Directory.Exists(source.CachePath) || !source.CacheWritable);
-        if (datasources.Count == 0 || blockedDatasource is not null)
+        if (datasources.Count == 0)
         {
-            var errorMessage = "Cannot clear cache: cache directory is read-only. " +
-                "This is typically caused by incorrect PUID/PGID settings in your docker-compose.yml. " +
-                $"The LANCache container is configured to run as UID/GID {ContainerEnvironment.UidGid} (configured via PUID/PGID environment variables).";
-
-            _logger.LogWarning("[ClearAllCache] Permission check failed: {Error}", errorMessage);
+            _logger.LogWarning("[ClearAllCache] Refused: no datasource is enabled");
             return BadRequest(new ErrorResponse
             {
-                Error = errorMessage,
-                StageKey = "errors.cache.readOnly",
-                Context = new Dictionary<string, object?> { ["uidGid"] = ContainerEnvironment.UidGid }
+                Error = "No enabled datasource is configured for cache clearing",
+                StageKey = "signalr.cacheClear.noDatasources"
             });
+        }
+
+        // A missing folder needs its mount or path fixed, which no ownership change does, so it is told apart from a
+        // read-only one.
+        var missingDatasource = datasources.FirstOrDefault(source => !Directory.Exists(source.CachePath));
+        if (missingDatasource is not null)
+        {
+            _logger.LogWarning("[ClearAllCache] Cache folder of {Datasource} does not exist: {Path}",
+                missingDatasource.Name, missingDatasource.CachePath);
+            return BadRequest(CacheFolderMissing(missingDatasource));
+        }
+
+        // One read of each folder's access, and every refused one decides the reason, so the refusal names what the
+        // removals name for the same folders.
+        var refusedAccess = datasources
+            .Select(source => source.CacheWriteAccess)
+            .Where(access => !ResolvedDatasource.FilesRemovable(access == DirectoryWriteAccess.Writable, access))
+            .ToList();
+        if (refusedAccess.Count > 0)
+        {
+            var refusal = CacheNotRemovable("clear cache", refusedAccess);
+            _logger.LogWarning("[ClearAllCache] Permission check failed: {Error}", refusal.Error);
+            return BadRequest(refusal);
         }
 
         // Read now: the request's services are gone when the wait-queue starts a parked clear.
@@ -341,7 +358,7 @@ public class CacheController : ControllerBase
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.CacheClearing, ConflictScope.Bulk(), "Cache Clear (All)",
             StartClearAllAsync, cancellationToken, OperationRequestKey.Plain);
-        if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
         }
@@ -386,14 +403,19 @@ public class CacheController : ControllerBase
 
         name = datasource.Name;
 
-        if (!Directory.Exists(datasource.CachePath) || !datasource.CacheWritable)
+        if (!Directory.Exists(datasource.CachePath))
         {
-            var errorMessage = $"Cannot clear cache for datasource '{name}': cache directory is read-only. " +
-                "This is typically caused by incorrect PUID/PGID settings in your docker-compose.yml. " +
-                $"The lancache container is configured to run as UID/GID {ContainerEnvironment.UidGid} (configured via PUID/PGID environment variables).";
+            _logger.LogWarning("[ClearDatasourceCache] Cache folder of {Datasource} does not exist: {Path}",
+                name, datasource.CachePath);
+            return BadRequest(CacheFolderMissing(datasource));
+        }
 
-            _logger.LogWarning("[ClearDatasourceCache] Permission check failed for {Datasource}: {Error}", name, errorMessage);
-            return BadRequest(ApiResponse.Error(errorMessage));
+        var cacheAccess = datasource.CacheWriteAccess;
+        if (!ResolvedDatasource.FilesRemovable(cacheAccess == DirectoryWriteAccess.Writable, cacheAccess))
+        {
+            var refusal = CacheNotRemovable($"clear cache for datasource '{name}'", [cacheAccess]);
+            _logger.LogWarning("[ClearDatasourceCache] Permission check failed for {Datasource}: {Error}", name, refusal.Error);
+            return BadRequest(refusal);
         }
 
         // Read now: the request's services are gone when the wait-queue starts a parked clear.
@@ -414,7 +436,7 @@ public class CacheController : ControllerBase
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.CacheClearing, ConflictScope.Bulk(), $"Cache Clear ({name})",
             StartClearDatasourceAsync, cancellationToken, OperationRequestKey.Plain, target: name);
-        if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
         }
@@ -428,6 +450,35 @@ public class CacheController : ControllerBase
             Status = OperationStatus.Running
         });
     }
+
+    /// <summary>
+    /// The refusal for a clear whose datasource cache folder does not exist. It names the folder, keyed as the clear
+    /// run keys a blocked datasource, instead of the PUID/PGID advice, which cannot fix a missing folder.
+    /// </summary>
+    private static ErrorResponse CacheFolderMissing(ResolvedDatasource datasource) => new()
+    {
+        Error = $"Cannot clear cache: the cache folder of datasource '{datasource.Name}' does not exist ({datasource.CachePath}).",
+        StageKey = "signalr.cacheClear.datasourceBlocked",
+        Context = new Dictionary<string, object?> { ["datasource"] = datasource.Name }
+    };
+
+    /// <summary>
+    /// The refusal of a clear whose cache folders cannot be deleted in. An ownership or mode denial keeps the clear's
+    /// own key, which shows the container's UID/GID; any other reason is named as the removals name it.
+    /// </summary>
+    private static ErrorResponse CacheNotRemovable(string clear, IReadOnlyCollection<DirectoryWriteAccess> refused) =>
+        refused.Contains(DirectoryWriteAccess.OwnershipOrModeDenied)
+            ? new ErrorResponse
+            {
+                Error = $"Cannot {clear}: cache directory is read-only. " +
+                    "This is typically caused by incorrect PUID/PGID settings in your docker-compose.yml. " +
+                    $"The LANCache container is configured to run as UID/GID {ContainerEnvironment.UidGid} (configured via PUID/PGID environment variables).",
+                StageKey = "errors.cache.readOnly",
+                Context = new Dictionary<string, object?> { ["uidGid"] = ContainerEnvironment.UidGid }
+            }
+            : CacheRouteGuards.WriteRefusal(
+                $"Cannot {clear}: cache directory {string.Join(" and ", refused.Distinct().Select(CacheRouteGuards.FolderRefusal))}.",
+                refused);
 
     /// <summary>
     /// Returns the cache-clearing operations currently tracked.
@@ -721,7 +772,7 @@ public class CacheController : ControllerBase
             CorruptionDetectionService.DetectionOperationName(method, structuralScanMode),
             StartDetectionAsync, cancellationToken,
             new CorruptionDetectionRequestKey(structuralScanMode, threshold, lookbackDays));
-        if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
         }
@@ -953,7 +1004,7 @@ public class CacheController : ControllerBase
             var parkedKey = (service, previewSelection.DetectionMethod);
             Guid? joinedId = null;
             if (_parkedCorruptionRemovals.TryGetValue(parkedKey, out var parked)
-                && _operationTracker.GetOperation(parked.WaitingId)?.Status == OperationStatus.Waiting)
+                && _operationTracker.GetOperation(parked.WaitingId)?.Status == OperationStatus.Queued)
             {
                 parked.Request.Merge(scanId, previewSelection.ScanStartedUtc);
                 joinedId = parked.WaitingId;
@@ -965,7 +1016,7 @@ public class CacheController : ControllerBase
                 new CorruptionRemovalRequestKey(previewSelection.DetectionMethod), target: service);
             // A request that joined the parked card leaves that card's request in place; only a newly parked one
             // records its own.
-            if (queueResponse.Status == OperationStartStatus.Waiting && queueResponse.OperationId != joinedId)
+            if (queueResponse.Status == OperationStartStatus.Queued && queueResponse.OperationId != joinedId)
             {
                 _parkedCorruptionRemovals[parkedKey] = (queueResponse.OperationId, request);
             }
@@ -975,7 +1026,7 @@ public class CacheController : ControllerBase
             _parkedCorruptionRemovalGate.Release();
         }
 
-        if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
         }
@@ -1441,13 +1492,13 @@ public class CacheController : ControllerBase
             await _waitingRemoveAllGate.WaitAsync(cancellationToken);
             gateHeld = true;
             if (_waitingRemoveAllRequests.TryGetValue(requestKey, out var waiting)
-                && _operationTracker.GetOperation(waiting.WaitingId)?.Status == OperationStatus.Waiting)
+                && _operationTracker.GetOperation(waiting.WaitingId)?.Status == OperationStatus.Queued)
             {
                 removeAllWaiterRecorded = true;
                 return Accepted(new OperationStartResponse
                 {
                     OperationId = waiting.WaitingId,
-                    Status = OperationStartStatus.Waiting
+                    Status = OperationStartStatus.Queued
                 });
             }
             // The queue checks the first service; the start checks every service and parks the run on
@@ -1456,7 +1507,7 @@ public class CacheController : ControllerBase
                 OperationType.CorruptionRemoval, ConflictScope.Service(servicesToRemove[0]),
                 "Corruption Removal (all services)", StartAllCorruptionRemovalAsync, cancellationToken,
                 new CorruptionRemovalRequestKey(cachedDetection.DetectionMethod));
-            if (queueResponse.Status != OperationStartStatus.Waiting)
+            if (queueResponse.Status != OperationStartStatus.Queued)
             {
                 return Accepted(new CacheOperationResponse
                 {
@@ -1533,7 +1584,7 @@ public class CacheController : ControllerBase
         foreach (var entry in _waitingRemoveAllRequests)
         {
             if (entry.Key.StartsWith(prefix, StringComparison.Ordinal)
-                && _operationTracker.GetOperation(entry.Value.WaitingId)?.Status == OperationStatus.Waiting)
+                && _operationTracker.GetOperation(entry.Value.WaitingId)?.Status == OperationStatus.Queued)
             {
                 return true;
             }
@@ -1834,36 +1885,46 @@ public class CacheController : ControllerBase
     {
         foreach (ResolvedDatasource datasource in datasources)
         {
-            var cacheWritable = datasource.CacheWritable;
+            // One read of each folder's access: a refresh that lands during the check must not give a gate, a text
+            // and a key from two different states.
+            var cacheAccess = datasource.CacheWriteAccess;
+            var logsAccess = datasource.LogsWriteAccess;
             var logsRequired = RequiresLogMutation(selections, datasource.Name);
-            var logsWritable = !logsRequired || datasource.LogsWritable;
 
-            if (!HasRequiredWritePermissions(datasource, selections))
+            if (!HasRequiredWritePermissions(cacheAccess, logsAccess, logsRequired))
             {
+                var cacheRemovable = ResolvedDatasource.FilesRemovable(cacheAccess == DirectoryWriteAccess.Writable, cacheAccess);
+                var logsWritable = !logsRequired || logsAccess == DirectoryWriteAccess.Writable;
+                var refused = new List<DirectoryWriteAccess>();
                 var errors = new List<string>();
-                if (!cacheWritable) errors.Add($"cache directory is read-only ({datasource.CachePath})");
-                if (!logsWritable) errors.Add($"logs directory is read-only ({datasource.LogPath})");
+                // The removal only deletes in the cache folder, which a full disk allows; its log rewrite writes a new file.
+                if (!cacheRemovable)
+                {
+                    refused.Add(cacheAccess);
+                    errors.Add($"cache directory {CacheRouteGuards.FolderRefusal(cacheAccess)} ({datasource.CachePath})");
+                }
+                if (!logsWritable)
+                {
+                    refused.Add(logsAccess);
+                    errors.Add($"logs directory {CacheRouteGuards.FolderRefusal(logsAccess)} ({datasource.LogPath})");
+                }
 
-                var errorMessage = $"Cannot remove corrupted chunks for datasource '{datasource.Name}': {string.Join(" and ", errors)}. " +
-                    "This is typically caused by incorrect PUID/PGID settings in your docker-compose.yml. " +
-                    $"The lancache container is configured to run as UID/GID {ContainerEnvironment.UidGid} (configured via PUID/PGID environment variables).";
+                var refusal = CacheRouteGuards.WriteRefusal(
+                    $"Cannot remove corrupted chunks for datasource '{datasource.Name}': {string.Join(" and ", errors)}.", refused);
 
                 if (service != null)
                 {
                     _logger.LogWarning("[CorruptionRemoval] Permission check failed for service {Service} on datasource {Datasource}: {Error}",
-                        service, datasource.Name, errorMessage);
+                        service, datasource.Name, refusal.Error);
                 }
                 else
                 {
                     _logger.LogWarning("[CorruptionRemoval] Permission check failed on datasource {Datasource}: {Error}",
-                        datasource.Name, errorMessage);
+                        datasource.Name, refusal.Error);
                 }
 
                 // No values: a removal refused when the queue starts it keeps only the key on its card.
-                return new ValidationException(errorMessage)
-                {
-                    StageKey = "errors.corruption.datasourceNotWritable"
-                };
+                return new ValidationException(refusal.Error) { StageKey = refusal.StageKey };
             }
         }
 
@@ -1878,10 +1939,11 @@ public class CacheController : ControllerBase
             && pair.Value.Any(candidate => candidate.Evidence is RepeatedMissCorruptionEvidence)));
 
     internal static bool HasRequiredWritePermissions(
-        ResolvedDatasource datasource,
-        IReadOnlyCollection<CorruptionRemovalSelection> selections) =>
-        datasource.CacheWritable
-        && (!RequiresLogMutation(selections, datasource.Name) || datasource.LogsWritable);
+        DirectoryWriteAccess cacheAccess,
+        DirectoryWriteAccess logsAccess,
+        bool logsRequired) =>
+        ResolvedDatasource.FilesRemovable(cacheAccess == DirectoryWriteAccess.Writable, cacheAccess)
+        && (!logsRequired || logsAccess == DirectoryWriteAccess.Writable);
 
     private static CorruptionRemovalCounts CopyRemovalCounts(CorruptionRemovalCounts counts) =>
         new()
@@ -2662,6 +2724,56 @@ public class CacheController : ControllerBase
     }
 
     /// <summary>
+    /// Returns the subset of <paramref name="names"/> whose removal path under the current
+    /// cache-removal mode is <see cref="ServiceRemovalPath.NoLog"/>.
+    /// </summary>
+    [Authorize(Policy = "AccountHolder")]
+    [HttpGet("services/no-log")]
+    [ProducesResponseType(typeof(NoLogServicesResponse), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetNoLogServicesAsync(
+        [FromQuery] string[]? names,
+        CancellationToken requestCt)
+    {
+        var mode = _stateService.GetCacheRemovalMode();
+        if (names is null || names.Length == 0 || mode == CacheRemovalMode.Fast)
+        {
+            return Ok(new NoLogServicesResponse { Services = [] });
+        }
+
+        var noLogServices = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var rawName in names)
+        {
+            if (string.IsNullOrWhiteSpace(rawName))
+            {
+                continue;
+            }
+
+            var serviceName = rawName.Trim();
+            if (!seen.Add(serviceName))
+            {
+                continue;
+            }
+
+            try
+            {
+                var path = await _cacheService.RemovalPaths.DecideAsync(serviceName, mode, requestCt);
+                if (path == ServiceRemovalPath.NoLog)
+                {
+                    noLogServices.Add(serviceName);
+                }
+            }
+            catch (ConflictException ex) when (ex.StageKey == "signalr.serviceRemove.noLogRefused")
+            {
+                // Refused names stay in the batch and fail with their refusal reason on removal.
+            }
+        }
+
+        return Ok(new NoLogServicesResponse { Services = noLogServices });
+    }
+
+    /// <summary>
     /// Removes every cached file for one service across all datasources.
     /// </summary>
     /// <remarks>
@@ -2675,7 +2787,12 @@ public class CacheController : ControllerBase
     [HttpDelete("services/{name}")]
     [ProducesResponseType(typeof(CacheOperationResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
-    public async Task<IActionResult> ClearServiceCacheAsync(string name, CancellationToken requestCt, [FromQuery] string? scope = null)
+    public async Task<IActionResult> ClearServiceCacheAsync(
+        string name,
+        CancellationToken requestCt,
+        [FromQuery] string? scope = null,
+        [FromQuery] long? maxFiles = null,
+        [FromQuery] long? maxBytes = null)
     {
         var scopeError = EnsureCacheFileScopeDeclared(_logger, scope, $"[ClearServiceCache] service '{name}':");
         if (scopeError != null)
@@ -2698,11 +2815,27 @@ public class CacheController : ControllerBase
             return permissionError;
         }
 
+        if (maxFiles.HasValue != maxBytes.HasValue
+            || (maxFiles.HasValue && (maxFiles.Value < 0 || maxBytes!.Value < 0)))
+        {
+            return BadRequest(ApiResponse.Error("maxFiles and maxBytes must both be provided and at least 0."));
+        }
+
         // Read now: the request's services are gone when the wait-queue starts a parked removal, and the
         // daemon is a singleton that outlives them.
         var prefillDaemon = name.ToPrefillPlatform() is { } prefillPlatform
             ? PrefillDaemonServiceBase.ResolveDaemon(_services, prefillPlatform)
             : null;
+
+        if (maxFiles.HasValue)
+        {
+            await _cacheService.RemovalPaths.RequirePathAsync(name, ServiceRemovalPath.NoLog, requestCt);
+            return await EnqueueUnmappedFileRemovalAsync(
+                new UnmappedFilesLimits(maxFiles.Value, maxBytes!.Value),
+                ConflictScope.Service(name).Key,
+                prefillDaemon,
+                requestCt);
+        }
 
         // The whole start path lives in this local function so the wait-queue can run it
         // verbatim at promotion time.
@@ -2714,6 +2847,7 @@ public class CacheController : ControllerBase
 
         _logger.LogInformation("Starting background service removal for: {Service}", name);
 
+        CacheRemovalMode mode = default;
         var metadata = CreateServiceRemovalMetrics(name);
         return await TrackedRemovalOperationRunner.StartAsync(
             _operationTracker,
@@ -2800,14 +2934,20 @@ public class CacheController : ControllerBase
                             context,
                             filesDeleted,
                             bytesFreed)),
-                    opId),
+                    opId,
+                    mode),
                 BuildRepair: id => _cacheService.BuildRemovalRepair(
                     id,
                     OperationType.ServiceRemoval,
                     $"Service removal: {name}",
                     metadata,
                     new CacheRepairTarget { Service = name }),
-                PrepareRepairAsync: _cacheService.PrepareRepairAsync,
+                PrepareRepairAsync: async (repair, ct) =>
+                {
+                    mode = await _cacheService.EnsureServiceRemovalAllowedAsync(name, ct);
+                    await _cacheService.PreflightServiceRemovalAsync(name, ct);
+                    await _cacheService.PrepareRepairAsync(repair, ct);
+                },
                 FinishRepairAsync: _cacheService.FinishRemovalRepairAsync,
                 ApplyProgressMetrics: (removalMetrics, update) =>
                 {
@@ -2850,7 +2990,7 @@ public class CacheController : ControllerBase
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.ServiceRemoval, ConflictScope.Service(name),
             $"Service Removal ({name})", StartServiceRemovalAsync, requestCt, OperationRequestKey.Plain, target: name);
-        if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
         }
@@ -2878,16 +3018,46 @@ public class CacheController : ControllerBase
     [HttpPost("count/service/{name}")]
     [ProducesResponseType(typeof(CacheOperationResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
-    public Task<IActionResult> StartServiceCacheFileCountAsync(string name, CancellationToken requestCt) =>
-        StartCacheFileCountAsync(
-            ConflictScope.Service(name),
+    public async Task<IActionResult> StartServiceCacheFileCountAsync(string name, CancellationToken requestCt)
+    {
+        ServiceRemovalPath? path = null;
+        try
+        {
+            var mode = _stateService.GetCacheRemovalMode();
+            path = await _cacheService.RemovalPaths.DecideAsync(name, mode, requestCt);
+        }
+        catch (ConflictException)
+        {
+            // A refused name (for example wsus/unknown in Thorough mode) reports its refusal key
+            // from the count worker on the count status endpoint, preserving the 202 Accepted contract.
+        }
+
+        var scope = ConflictScope.Service(name, fullScan: path == ServiceRemovalPath.NoLog);
+        return await StartCacheFileCountAsync(
+            scope,
             "service",
             name.ToLowerInvariant(),
             name,
             "signalr.serviceRemove.counting.starting",
             (operationId, onProgress, ct) =>
-                _cacheService.CountServiceCacheFilesAsync(name, operationId, onProgress, ct),
-            requestCt);
+                _cacheService.CountServiceCacheFilesAsync(name, operationId, onProgress, ct, admittedPath: path),
+            requestCt,
+            resolveLiveScopeAsync: async ct =>
+            {
+                try
+                {
+                    var currentMode = _stateService.GetCacheRemovalMode();
+                    var livePath = await _cacheService.RemovalPaths.DecideAsync(name, currentMode, ct);
+                    path = livePath;
+                    return ConflictScope.Service(name, fullScan: livePath == ServiceRemovalPath.NoLog);
+                }
+                catch (ConflictException)
+                {
+                    path = null;
+                    return ConflictScope.Service(name);
+                }
+            });
+    }
 
     /// <summary>
     /// Starts a background count of the cache files a removal of this Steam game would delete.
@@ -3013,7 +3183,8 @@ public class CacheController : ControllerBase
         string entityName,
         string startingStageKey,
         Func<Guid, Func<double, string, Task>, CancellationToken, Task<int>> countAsync,
-        CancellationToken requestCt)
+        CancellationToken requestCt,
+        Func<CancellationToken, Task<ConflictScope>>? resolveLiveScopeAsync = null)
     {
         var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, requestCt);
         if (capabilityError != null)
@@ -3034,8 +3205,24 @@ public class CacheController : ControllerBase
             });
         }
 
-        Task<Guid?> StartCountAsync()
+        var activeScope = scope;
+        async Task<Guid?> StartCountAsync()
         {
+            var effectiveScope = activeScope;
+            if (resolveLiveScopeAsync is not null)
+            {
+                var liveScope = await resolveLiveScopeAsync(CancellationToken.None);
+                if (liveScope.FullScan != activeScope.FullScan)
+                {
+                    activeScope = liveScope;
+                    if (await _conflictChecker.CheckAsync(OperationType.CacheFileCount, liveScope, CancellationToken.None) is { } liveConflict)
+                    {
+                        throw new OperationBlockedException(liveScope, liveConflict);
+                    }
+                    effectiveScope = liveScope;
+                }
+            }
+
             var cts = new CancellationTokenSource();
             var countOperationId = _operationTracker.RegisterOperation(
                 OperationType.CacheFileCount,
@@ -3047,7 +3234,8 @@ public class CacheController : ControllerBase
                 {
                     EntityKey = entityKey,
                     EntityName = entityName,
-                    EntityKind = entityKind
+                    EntityKind = entityKind,
+                    FullScan = effectiveScope.FullScan
                 },
                 notice: new RunNotice(NotificationMode.Hidden, RunTrigger.Manual),
                 target: entityName);
@@ -3116,7 +3304,7 @@ public class CacheController : ControllerBase
                 }
             }, CancellationToken.None);
 
-            return Task.FromResult<Guid?>(countOperationId);
+            return countOperationId;
         }
 
         // The queue checks and starts under one lock, so a count and a waiting job sent at the same
@@ -3130,7 +3318,12 @@ public class CacheController : ControllerBase
             OperationRequestKey.Plain,
             notice: new RunNotice(NotificationMode.Hidden, RunTrigger.Manual),
             target: entityName);
-        if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+        if (queueResponse.Status == OperationStartStatus.Queued)
+        {
+            cacheService?.RecordParkedCountTarget(queueResponse.OperationId, scope);
+        }
+
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
         }
@@ -3151,17 +3344,23 @@ public class CacheController : ControllerBase
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public IActionResult KeepCacheFileCountInBackground(Guid operationId)
     {
+        var hasParkedTarget = _cacheService.TryGetParkedCountTarget(operationId, out var parkedScope);
         var operation = _cacheService.ResolveCountOperation(operationId, out var isLive);
         if (isLive
-            && operation is
-            {
-                Canceled: false,
-                Metadata: RemovalMetrics { EntityKind: { Length: > 0 } entityKind } metrics
-            }
-            && operation.Status != OperationStatus.Canceling
-            && _cacheService.TryKeepCountInBackground(operationId, operation.Id, entityKind, metrics.EntityKey))
+            && operation is { Canceled: false }
+            && operation.Status != OperationStatus.Canceling)
         {
-            return NoContent();
+            if (hasParkedTarget
+                && _cacheService.TryKeepCountInBackground(operationId, operation.Id, parkedScope.Kind, parkedScope.Key))
+            {
+                return NoContent();
+            }
+
+            if (operation.Metadata is RemovalMetrics { EntityKind: { Length: > 0 } entityKind } metrics
+                && _cacheService.TryKeepCountInBackground(operationId, operation.Id, entityKind, metrics.EntityKey))
+            {
+                return NoContent();
+            }
         }
 
         if (isLive)
@@ -3170,11 +3369,22 @@ public class CacheController : ControllerBase
         }
 
         if (!isLive
-            && operation is { Type: OperationType.CacheFileCount, Canceled: false }
+            && operation is
+            {
+                Type: OperationType.CacheFileCount,
+                Canceled: false,
+                Metadata: RemovalMetrics { EntityKind: { Length: > 0 } finishedKind } finishedMetrics
+            }
             && operation.Status != OperationStatus.Canceling
-            && (Volatile.Read(ref operation.CompletedFlag) != 0 || operation.CompletedAt != null))
+            && (Volatile.Read(ref operation.CompletedFlag) != 0 || operation.CompletedAt != null)
+            && _cacheService.TryKeepCountInBackground(
+                operationId,
+                operation.Id,
+                finishedKind,
+                finishedMetrics.EntityKey,
+                allowRestoredFinished: true))
         {
-            _cacheService.RestoreRecentlyReadCount(operationId, operation.Id);
+            return NoContent();
         }
 
         throw new ConflictException("The cache file count is no longer running.")
@@ -3300,7 +3510,9 @@ public class CacheController : ControllerBase
                 PercentComplete = 100,
                 CacheFilesFound = published.CacheFilesFound,
                 BytesFound = published.BytesFound,
-                UnmappedServices = published.UnmappedServices
+                UnmappedServices = published.UnmappedServices,
+                ExpiresAt = published.ExpiresAt,
+                RemovalPath = published.RemovalPath
             };
         }
 
@@ -3311,7 +3523,8 @@ public class CacheController : ControllerBase
             {
                 IsProcessing = false,
                 OperationId = operationId,
-                StageKey = published.EndingKey
+                StageKey = published.EndingKey,
+                ExpiresAt = published.ExpiresAt
             };
         }
 
@@ -3364,20 +3577,41 @@ public class CacheController : ControllerBase
             return BadRequest(ApiResponse.Error("maxFiles must be at least 1 and maxBytes at least 0."));
         }
 
+        return await EnqueueUnmappedFileRemovalAsync(
+            new UnmappedFilesLimits(maxFiles, maxBytes),
+            service: null,
+            prefillDaemon: null,
+            requestCt);
+    }
+
+    private async Task<IActionResult> EnqueueUnmappedFileRemovalAsync(
+        UnmappedFilesLimits limits,
+        string? service,
+        PrefillDaemonServiceBase? prefillDaemon,
+        CancellationToken requestCt)
+    {
         // Memory reads only, so the dialog shows the refusal at once; the logs-behind count runs
         // inside the run.
         _cacheService.EnsureUnmappedFileRemovalAllowed();
 
-        // The start and the request key read one value, so the work asked for is the work the key names.
-        var limits = new UnmappedFilesLimits(maxFiles, maxBytes);
-        Task<Guid?> StartRemovalAsync() => _cacheService.StartUnmappedFileRemovalAsync(limits);
+        Task<Guid?> StartRemovalAsync()
+        {
+            // A scoped unmapped removal deletes the platform's prefill cached records on a clean finish,
+            // so it waits for a prefill run of that platform to end first.
+            prefillDaemon?.BlockWhileRunning(ConflictScope.Bulk());
+            return _cacheService.StartUnmappedFileRemovalAsync(limits, service);
+        }
 
         var queueResponse = await _operationQueue.EnqueueAsync(
-            OperationType.UnmappedFileRemoval, ConflictScope.Bulk(),
-            "Unmapped File Removal", StartRemovalAsync, requestCt,
-            // Other limits are other work: that request waits on its own card instead of joining this one.
-            new UnmappedFileRemovalRequestKey(limits));
-        if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+            OperationType.UnmappedFileRemoval,
+            ConflictScope.Bulk(),
+            "Unmapped File Removal",
+            StartRemovalAsync,
+            requestCt,
+            // Other limits or another service are other work: that request waits on its own card instead of joining this one.
+            new UnmappedFileRemovalRequestKey(limits, service),
+            target: service);
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
         }
@@ -3674,7 +3908,7 @@ public class CacheController : ControllerBase
             OperationType.EvictionRemoval, conflictScope,
             $"Evicted Data Removal ({scopeLower}: {key})", StartScopedEvictedRemovalAsync, cancellationToken,
             OperationRequestKey.Plain, target: key);
-        if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
         }
@@ -3753,7 +3987,7 @@ public class CacheController : ControllerBase
             OperationType.EvictionRemoval, conflictScope,
             $"Evicted Data Removal (named: {serviceLower}:{gameName})", StartScopedEvictedRemovalAsync, cancellationToken,
             OperationRequestKey.Plain, target: gameName);
-        if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
         }

@@ -152,7 +152,6 @@ const BUSY_BUTTON_SITES = [
     state: {
       authenticating: true,
       credentialsFilled: true,
-      resetStatus: { isResetting: false },
       accountMode: 'apiKeyPassword',
       usesOidc: () => false
     }
@@ -241,7 +240,7 @@ const BUSY_BUTTON_SITES = [
     label: 'ThemeManager browse files',
     match: "'management.themes.browseFiles'",
     state: {
-      isLoading: true,
+      isUploading: true,
       fileInputRef: { current: null }
     }
   },

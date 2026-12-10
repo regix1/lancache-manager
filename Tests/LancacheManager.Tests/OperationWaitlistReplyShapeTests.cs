@@ -38,9 +38,9 @@ public sealed class OperationWaitlistReplyShapeTests
         // A removal of evicted data blocks a scan, so the request waits, and the same request joins its card.
         var blocker = tracker.RegisterOperation(OperationType.EvictionRemoval, "Evicted Data Removal (all)", new CancellationTokenSource());
         var waiting = await EnqueueScanAsync(queue, StartScanAsync);
-        AssertReply(waiting, "waiting");
+        AssertReply(waiting, "queued");
         var joined = await EnqueueScanAsync(queue, StartScanAsync);
-        AssertReply(joined, "waiting");
+        AssertReply(joined, "queued");
         Assert.Equal(waiting.GetProperty("operationId").GetGuid(), joined.GetProperty("operationId").GetGuid());
 
         tracker.CancelOperation(waiting.GetProperty("operationId").GetGuid());

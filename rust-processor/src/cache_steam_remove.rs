@@ -80,6 +80,14 @@ struct Args {
     /// Operation that owns the durable cache-root receipt.
     #[arg(long = "operation-id")]
     operation_id: Option<String>,
+
+    /// How cache slices behind an eviction hole are found: "thorough" (default) | "fast"
+    #[arg(long = "removal-mode", value_enum, default_value = "thorough")]
+    removal_mode: removal_core::RemovalMode,
+
+    /// Per-datasource KEY-header index file shared across Thorough counts and removals.
+    #[arg(long = "key-index")]
+    key_index: Option<PathBuf>,
 }
 
 /// Steam removal stage keys (`signalr.gameRemove.*`). Only the per-file cache progress
@@ -124,13 +132,16 @@ async fn get_game_name_from_db(pool: &PgPool, steam_app_id: u32) -> Result<Strin
 }
 
 /// Query the database for all URLs (and their depot ids) owned by this Steam game.
-/// Returns: HashMap<URL, (service_lowercase, max_bytes_served, depot_ids)>. The depot
-/// set rides along for the final report; cache-file deletion uses only (service, url).
+/// Returns: (HashMap<URL, (service_lowercase, max_bytes_served, depot_ids)>, HashMap<URL, distinct non-empty HttpRange>).
+/// The depot set rides along for the final report; cache-file deletion uses only (service, url) and logged ranges in Fast mode.
 async fn get_game_urls_from_db(
     pool: &PgPool,
     steam_app_id: u32,
     safe_depot_ids: &HashSet<u32>,
-) -> Result<HashMap<String, (String, i64, HashSet<u32>)>> {
+) -> Result<(
+    HashMap<String, (String, i64, HashSet<u32>)>,
+    HashMap<String, Vec<String>>,
+)> {
     eprintln!("Querying database for game URLs and depot IDs...");
 
     // Query 1: Mapped games - join LogEntries to SteamDepotMappings via DepotId.
@@ -160,7 +171,7 @@ async fn get_game_urls_from_db(
     // so cache-file scope and log-purge scope still cannot drift: they are now literally one value.
     let safe_depots: Vec<i64> = safe_depot_ids.iter().map(|id| *id as i64).collect();
     let rows = sqlx::query(
-        "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"DepotId\", le.\"BytesServed\"
+        "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"DepotId\", le.\"BytesServed\", le.\"HttpRange\"
          FROM \"LogEntries\" le
          INNER JOIN \"SteamDepotMappings\" sdm ON le.\"DepotId\" = sdm.\"DepotId\"
          WHERE sdm.\"AppId\" = $1 AND le.\"Url\" IS NOT NULL
@@ -173,12 +184,25 @@ async fn get_game_urls_from_db(
 
     // Build service_urls map just like the detector does
     let mut service_urls: HashMap<String, HashMap<String, (i64, HashSet<u32>)>> = HashMap::new();
+    let mut range_sets: HashMap<String, HashSet<String>> = HashMap::new();
 
     for row in rows {
         let service: String = row.get("Service");
         let url: String = row.get("Url");
         let depot_id_opt: Option<i64> = row.get("DepotId");
         let bytes_served: i64 = row.get("BytesServed");
+        let http_range: Option<String> = row.get("HttpRange");
+
+        if let Some(range) = http_range
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && *value != "-")
+        {
+            range_sets
+                .entry(url.clone())
+                .or_default()
+                .insert(range.to_string());
+        }
 
         // Lowercase service name to match cache file format (same as detector)
         let service_lower = service.to_lowercase();
@@ -204,7 +228,7 @@ async fn get_game_urls_from_db(
     // Uses Option A (DownloadId FK) - no .sqlx offline cache present, DownloadId FK is populated
     // by the log processor for all ingest paths; runtime sqlx::query() used throughout this crate.
     let downloads_fk_rows = sqlx::query(
-        "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"DepotId\", le.\"BytesServed\"
+        "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"DepotId\", le.\"BytesServed\", le.\"HttpRange\"
          FROM \"LogEntries\" le
          INNER JOIN \"Downloads\" d ON le.\"DownloadId\" = d.\"Id\"
          WHERE d.\"SteamAppId\" = $1 AND le.\"Url\" IS NOT NULL",
@@ -218,7 +242,19 @@ async fn get_game_urls_from_db(
         let url: String = row.get("Url");
         let depot_id_opt: Option<i64> = row.get("DepotId");
         let bytes_served: i64 = row.get("BytesServed");
+        let http_range: Option<String> = row.get("HttpRange");
         let service_lower = service.to_lowercase();
+
+        if let Some(range) = http_range
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && *value != "-")
+        {
+            range_sets
+                .entry(url.clone())
+                .or_default()
+                .insert(range.to_string());
+        }
 
         let url_map = service_urls.entry(service_lower.clone()).or_default();
 
@@ -242,12 +278,17 @@ async fn get_game_urls_from_db(
         }
     }
 
+    let logged_ranges: HashMap<String, Vec<String>> = range_sets
+        .into_iter()
+        .map(|(url, ranges)| (url, ranges.into_iter().collect()))
+        .collect();
+
     eprintln!(
         "  Found {} unique URLs for game AppID {}",
         url_data.len(),
         steam_app_id
     );
-    Ok(url_data)
+    Ok((url_data, logged_ranges))
 }
 
 async fn get_game_depot_ids(pool: &PgPool, steam_app_id: u32) -> Result<HashSet<u32>> {
@@ -379,7 +420,10 @@ async fn main() -> Result<()> {
         anyhow::bail!("{}", msg);
     }
     // A sample read error stops the removal here, before it touches anything.
-    let slice_sizes = cache_utils::slice_sizes_for_run(&cache_dir, manual_slice_size)?;
+    let slice_sample = cache_utils::sample_slice_sizes(&cache_dir)?;
+    let slice_sizes = cache_utils::cache_slice_sizes(manual_slice_size, &slice_sample.sizes);
+    let one_slice_size =
+        cache_utils::cache_holds_one_slice_size(manual_slice_size, &slice_sample.sizes);
 
     let pool = db::create_pool().await?;
 
@@ -438,7 +482,11 @@ async fn main() -> Result<()> {
 
     // Query database directly for URLs - much faster than scanning logs!
     removal_core::write_progress(&progress_path, &reporter, "querying_database", "signalr.gameRemove.db.collectingUrls", json!({}), 8.0, 0, 0)?;
-    let url_data = get_game_urls_from_db(&pool, steam_app_id, &safe_depot_ids).await?;
+    let (url_data, logged_ranges) = get_game_urls_from_db(&pool, steam_app_id, &safe_depot_ids).await?;
+    let key_index = args
+        .key_index
+        .as_deref()
+        .map(|path| (path, args.datasource.as_str()));
 
     // A count run stops here. It walks the same list a removal would walk, reports how many of
     // those files exist on disk, and returns before the cache sweep and the directory cleanup
@@ -463,9 +511,14 @@ async fn main() -> Result<()> {
             &game_name,
             cache_utils::active_key_scheme(),
             &slice_sizes,
-            removal_core::SliceReach::ForwardWalkIsComplete,
+            removal_core::slice_reach(
+                args.removal_mode,
+                &logged_ranges,
+                "signalr.gameRemove.cache.sweeping",
+                one_slice_size,
+                key_index,
+            ),
             &collection_progress,
-            None,
         )?;
         removal_core::write_progress(&progress_path, &reporter, "completed", "signalr.gameRemove.counting.complete", json!({ "files": cache_files_found, "gameName": game_name }), 100.0, cache_files_found, cache_files_found)?;
         return Ok(());
@@ -529,9 +582,15 @@ async fn main() -> Result<()> {
             ProgressCadence::OnPercentAdvanceOrEveryEighth,
             cache_utils::active_key_scheme(),
             &slice_sizes,
-            // A Steam depot chunk is one or two slices, so the forward walk cannot miss one,
-            // and a game's millions of URLs make a per-file header sweep the wrong trade.
-            removal_core::SliceReach::ForwardWalkIsComplete,
+            // Reach behind eviction holes is governed by --removal-mode (Fast probes logged ranges
+            // and Content-Range totals; Thorough sweeps KEY headers or reuses a datasource key index).
+            removal_core::slice_reach(
+                args.removal_mode,
+                &logged_ranges,
+                "signalr.gameRemove.cache.sweeping",
+                one_slice_size,
+                key_index,
+            ),
             // Another app's download of a shared depot, or this game's downloaded again, can start
             // using a chunk while the sweep runs; its files stay.
             Some(&late_holders),
@@ -767,5 +826,123 @@ mod tests {
         let shared = set(&[1, 2, 3]);
         let safe = compute_safe_depot_ids(&valid, &shared);
         assert!(safe.is_empty());
+    }
+
+    #[test]
+    fn removal_mode_and_key_index_arguments_parse() {
+        let base = [
+            "cache_steam_remove",
+            "/logs",
+            "/cache",
+            "440",
+            "report.json",
+            "progress.json",
+            "--datasource",
+            "default",
+        ];
+        let defaults = Args::try_parse_from(base).unwrap();
+        assert_eq!(defaults.removal_mode, removal_core::RemovalMode::Thorough);
+        assert!(defaults.key_index.is_none());
+
+        let mut fast = base.to_vec();
+        fast.extend(["--removal-mode", "fast", "--key-index", "/ops/index.txt"]);
+        let parsed = Args::try_parse_from(fast).unwrap();
+        assert_eq!(parsed.removal_mode, removal_core::RemovalMode::Fast);
+        assert_eq!(
+            parsed.key_index.as_deref(),
+            Some(std::path::Path::new("/ops/index.txt"))
+        );
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn mapped_and_delisted_queries_collect_logged_ranges_for_fast_probing(pool: PgPool) {
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE "SteamDepotMappings" (
+                "AppId" bigint NOT NULL,
+                "DepotId" bigint NOT NULL
+            );
+            CREATE TABLE "Downloads" (
+                "Id" bigint PRIMARY KEY,
+                "SteamAppId" bigint
+            );
+            CREATE TABLE "LogEntries" (
+                "Id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                "DownloadId" bigint REFERENCES "Downloads"("Id"),
+                "Service" text NOT NULL,
+                "Url" text NOT NULL,
+                "DepotId" bigint,
+                "BytesServed" bigint NOT NULL,
+                "HttpRange" text
+            );
+            INSERT INTO "SteamDepotMappings" ("AppId", "DepotId") VALUES (440, 441);
+            INSERT INTO "Downloads" ("Id", "SteamAppId") VALUES (1, 440), (2, 373680);
+            INSERT INTO "LogEntries" ("DownloadId", "Service", "Url", "DepotId", "BytesServed", "HttpRange") VALUES
+                (1, 'steam', '/depot/441/chunk/mapped', 441, 1048576, 'bytes=12582912-13631487'),
+                (1, 'steam', '/depot/441/chunk/mapped', 441, 1048576, 'bytes=12582912-13631487'),
+                (1, 'steam', '/depot/441/chunk/mapped', 441, 512, NULL),
+                (2, 'steam', '/depot/373681/chunk/delisted', NULL, 1048576, 'bytes=12582912-13631487'),
+                (2, 'steam', '/depot/373681/chunk/delisted', NULL, 1024, '-');
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .expect("create fixture tables");
+
+        // Mapped-depot query collects HttpRange.
+        let safe_depots = set(&[441]);
+        let (mapped_urls, mapped_ranges) = get_game_urls_from_db(&pool, 440, &safe_depots)
+            .await
+            .expect("query mapped steam urls");
+        assert!(mapped_urls.contains_key("/depot/441/chunk/mapped"));
+        assert_eq!(
+            mapped_ranges.get("/depot/441/chunk/mapped"),
+            Some(&vec!["bytes=12582912-13631487".to_string()])
+        );
+
+        // Delisted app (no SteamDepotMappings row, reached only via Downloads-FK query) gets its
+        // logged range collected and probed by Fast mode behind a 9+ slice gap.
+        let (delisted_urls, delisted_ranges) =
+            get_game_urls_from_db(&pool, 373680, &HashSet::new())
+                .await
+                .expect("query delisted steam urls");
+        assert!(delisted_urls.contains_key("/depot/373681/chunk/delisted"));
+        assert_eq!(
+            delisted_ranges.get("/depot/373681/chunk/delisted"),
+            Some(&vec!["bytes=12582912-13631487".to_string()])
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let base = cache_utils::object_key_base("steam", "/depot/373681/chunk/delisted").unwrap();
+        let slice_12_key = format!("{base}bytes={}-{}", 12 * one_mib, 13 * one_mib - 1);
+        let slice_12_digest = cache_utils::calculate_md5_digest(&slice_12_key);
+        let slice_12_path = cache_utils::cache_path_for_digest(&root, slice_12_digest);
+        fs::create_dir_all(slice_12_path.parent().unwrap()).unwrap();
+        fs::write(&slice_12_path, format!("KEY: {slice_12_key}\nbody")).unwrap();
+
+        let urls_for_collect: HashMap<String, (String, i64)> = delisted_urls
+            .iter()
+            .map(|(url, (service, bytes, _))| (url.clone(), (service.clone(), *bytes)))
+            .collect();
+        let collected = removal_core::collect_cache_digests(
+            &root,
+            &urls_for_collect,
+            cache_utils::CacheKeyScheme::Monolithic,
+            &[one_mib],
+            removal_core::slice_reach(
+                removal_core::RemovalMode::Fast,
+                &delisted_ranges,
+                "signalr.gameRemove.cache.sweeping",
+                true,
+                None,
+            ),
+            None,
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(collected.files.len(), 1);
+        assert_eq!(collected.files[0].0, slice_12_digest);
     }
 }

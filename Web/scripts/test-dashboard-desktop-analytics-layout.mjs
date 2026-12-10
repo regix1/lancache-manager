@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CARD as RECENT_CARD, openDemo } from './downloads-demo.mjs';
-import { dashboardBatch, snapshot } from './live-refetch-harness.mjs';
+import { dashboardBatch, idleSpeeds } from './live-refetch-harness.mjs';
 import { BODY, legendRows, openDashboard, showView } from './service-analytics-page.mjs';
 import { answers, openTab, resize, showCardTab, showing, showTab } from './tab-page.mjs';
 import { declaredValue, server, settle, withBrowser } from './transpile-module.mjs';
@@ -204,13 +204,6 @@ test(
       },
       detection
     };
-    const idleSpeeds = snapshot({
-      hasActiveDownloads: false,
-      totalBytesPerSecond: 0,
-      gameSpeeds: [],
-      clientSpeeds: [],
-      entriesInWindow: 0
-    });
 
     await withBrowser(async (browser) => {
       const short = [];

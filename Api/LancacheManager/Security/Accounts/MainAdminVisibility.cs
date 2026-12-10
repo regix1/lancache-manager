@@ -11,6 +11,23 @@ namespace LancacheManager.Security;
 internal static class MainAdminVisibility
 {
     /// <summary>
+    /// Whether the caller may see the account that owns the installation: the owner themselves,
+    /// and a caller with no account row (API key only, or authentication off).
+    /// </summary>
+    public static async Task<bool> MaySeeMainAdminAsync(
+        AppDbContext context,
+        UserSession? caller,
+        CancellationToken cancellationToken = default)
+    {
+        if (caller?.AccountId is not { } callerAccountId)
+        {
+            return true;
+        }
+
+        return await OwnsInstallationAsync(context, callerAccountId, cancellationToken);
+    }
+
+    /// <summary>
     /// The owner's account id when the caller must not see that account, or null when nothing is
     /// hidden: the owner themselves, and a caller with no account row (API key only, or
     /// authentication off).
@@ -20,12 +37,7 @@ internal static class MainAdminVisibility
         UserSession? caller,
         CancellationToken cancellationToken = default)
     {
-        if (caller?.AccountId is not { } callerAccountId)
-        {
-            return null;
-        }
-
-        if (await OwnsInstallationAsync(context, callerAccountId, cancellationToken))
+        if (await MaySeeMainAdminAsync(context, caller, cancellationToken))
         {
             return null;
         }

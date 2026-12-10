@@ -171,7 +171,7 @@ const PrefillTrafficPane: React.FC<PrefillTrafficPaneProps> = ({
           {/* Only a stored rule is affected by a run it cannot see; a draft has done nothing yet. */}
           {setting.stored.length > 0 &&
             unmeasuredPrefillPlatforms.map((platform: PersistentPrefillServiceId) => (
-              <Alert key={platform} color="yellow" className="max-w-md">
+              <Alert key={platform} color="warning" className="max-w-md">
                 <span className="text-sm">
                   {t('management.sections.clients.prefill.lastRunUnmeasured', {
                     service: serviceNames([platform], t)
@@ -186,7 +186,7 @@ const PrefillTrafficPane: React.FC<PrefillTrafficPaneProps> = ({
           saving={saving}
           failure={
             reviewNeeded ? (
-              <Alert color="yellow">
+              <Alert color="warning">
                 <span className="text-sm">
                   {t('management.sections.clients.pane.reviewChangedRules')}
                 </span>

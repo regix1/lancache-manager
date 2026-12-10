@@ -6,7 +6,6 @@ import test from 'node:test';
 import ts from 'typescript';
 import {
   bindLifted,
-  compileToUrl,
   findSoleNode,
   liftConstArrow,
   loadNotificationModules,
@@ -17,6 +16,30 @@ import {
   prefillRunFields,
   pushRun
 } from './transpile-module.mjs';
+import {
+  button,
+  elements,
+  forceStopFor,
+  getNotificationVariant,
+  h,
+  initializer,
+  isTerminalNotificationStatus,
+  itemBindings,
+  itemSource,
+  jsx,
+  makeStrip,
+  mount,
+  notice,
+  NOTIFICATION_TITLE_KEYS,
+  renderItem,
+  segment,
+  spinnerSizes,
+  STATUS_ICONS,
+  STATUS_SURFACE_CLASSES,
+  stripSource,
+  textOf,
+  VARIANT_BY_STATUS
+} from './status-word-mounts.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = resolve(__dirname, '..');
@@ -60,287 +83,9 @@ const barSource = parseSource(
   'src/components/common/UniversalNotificationBar.tsx',
   ts.ScriptKind.TSX
 );
-const stripSource = parseSource(
-  'src/components/common/CondensedNotificationStrip.tsx',
-  ts.ScriptKind.TSX
-);
-const exitSource = parseSource('src/hooks/useExitPresence.ts');
 const constantsSource = parseSource('src/contexts/notifications/constants.ts');
-const initializer = (source, name) =>
-  findSoleNode(
-    source,
-    name,
-    (node) => ts.isVariableDeclaration(node) && node.name.getText(source) === name
-  ).initializer.getText(source);
-const exitFunction = findSoleNode(
-  exitSource,
-  'useExitPresence',
-  (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'useExitPresence'
-)
-  .getText(exitSource)
-  .replace(/^export\s+/, '');
-
-// Commits settle layout work; passive work is deliberately a separate observable phase.
-const mount = (source, name, extra = {}) => {
-  const slots = [];
-  const passive = new Map();
-  const layout = new Map();
-  const timers = new Map();
-  let cursor = 0;
-  let dirty = false;
-  let tree;
-  let props = {};
-  let now = 0;
-  let nextTimer = 0;
-  const equal = (a, b) =>
-    a !== undefined &&
-    b !== undefined &&
-    a.length === b.length &&
-    a.every((value, index) => Object.is(value, b[index]));
-  const useState = (initial) => {
-    const index = cursor++;
-    slots[index] ??= { value: typeof initial === 'function' ? initial() : initial };
-    return [
-      slots[index].value,
-      (update) => {
-        const value = typeof update === 'function' ? update(slots[index].value) : update;
-        if (!Object.is(value, slots[index].value)) {
-          slots[index].value = value;
-          dirty = true;
-        }
-      }
-    ];
-  };
-  const useRef = (initial) => {
-    const index = cursor++;
-    slots[index] ??= { current: initial };
-    return slots[index];
-  };
-  const effect = (queue) => (setup, deps) => {
-    const index = cursor++;
-    const slot = (slots[index] ??= {});
-    if (!equal(slot.deps, deps)) {
-      slot.deps = deps;
-      queue.set(index, setup);
-    }
-  };
-  const useCallback = (callback, deps) => {
-    const index = cursor++;
-    const slot = (slots[index] ??= {});
-    if (!equal(slot.deps, deps)) Object.assign(slot, { deps, callback });
-    return slot.callback;
-  };
-  const target = () => {
-    const listeners = new Map();
-    return {
-      listeners,
-      addEventListener: (name, callback) => {
-        if (!listeners.has(name)) listeners.set(name, new Set());
-        listeners.get(name).add(callback);
-      },
-      removeEventListener: (name, callback) => listeners.get(name)?.delete(callback),
-      dispatch: (name, event) =>
-        [...(listeners.get(name) ?? [])].forEach((callback) => callback(event))
-    };
-  };
-  const setTimeout = (callback, delay) => {
-    const id = ++nextTimer;
-    timers.set(id, { callback, due: now + delay });
-    return id;
-  };
-  const clearTimeout = (id) => timers.delete(id);
-  const setInterval = (callback, delay) => {
-    const id = setTimeout(callback, delay);
-    timers.get(id).interval = delay;
-    return id;
-  };
-  const window = {
-    ...target(),
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval: clearTimeout
-  };
-  const document = { ...target(), documentElement: target(), visibilityState: 'visible' };
-  class Node {
-    constructor(parent = null) {
-      this.parent = parent;
-    }
-    contains(node) {
-      for (let current = node; current; current = current.parent) if (current === this) return true;
-      return false;
-    }
-  }
-  const host = new Node();
-  host.hovered = false;
-  host.matches = () => host.hovered;
-  const trigger = new Node(host);
-  const action = new Node(host);
-  const outside = new Node();
-  document.body = outside;
-  document.activeElement = outside;
-  document.hit = outside;
-  document.elementFromPoint = () => document.hit;
-  trigger.focusCalls = [];
-  trigger.focus = (options) => {
-    trigger.focusCalls.push(options);
-    document.activeElement = trigger;
-  };
-  host.querySelector = () => trigger;
-  const React = {
-    createElement: (type, attributes, ...children) => {
-      children = children.flat(Infinity);
-      const keys = children.filter((child) => child?.key != null).map((child) => child.key);
-      assert.equal(
-        new Set(keys).size,
-        keys.length,
-        'sibling keys stay unique before layout effects'
-      );
-      return {
-        type,
-        key: attributes?.key ?? null,
-        props: { ...attributes, children }
-      };
-    },
-    // The setup wizard's log step reads its refs through `React.useRef`.
-    useRef
-  };
-  const bindings = {
-    React,
-    useState,
-    useRef,
-    useCallback,
-    useEffect: effect(passive),
-    useLayoutEffect: effect(layout),
-    window,
-    document,
-    setTimeout,
-    clearTimeout,
-    Node,
-    Date: { now: () => now },
-    ...extra
-  };
-  bindings.useExitPresence = bindLifted(exitFunction, bindings);
-  const component = bindLifted(initializer(source, name), bindings, { jsx: ts.JsxEmit.React });
-  const run = (queue) => {
-    const pending = [...queue];
-    queue.clear();
-    for (const [index, setup] of pending) {
-      slots[index].cleanup?.();
-      slots[index].cleanup = setup();
-    }
-  };
-  const commit = () => {
-    let passes = 0;
-    do {
-      assert.ok(++passes < 30, 'layout updates settle');
-      dirty = false;
-      cursor = 0;
-      tree = component(props);
-      if (tree?.props.ref) tree.props.ref.current = host;
-      run(layout);
-    } while (dirty);
-    return tree;
-  };
-  const flushPassive = () => {
-    let passes = 0;
-    while (passive.size || dirty) {
-      assert.ok(++passes < 30, 'passive updates settle');
-      run(passive);
-      if (dirty) commit();
-    }
-    return tree;
-  };
-  return {
-    get tree() {
-      return tree;
-    },
-    window,
-    document,
-    timers,
-    host,
-    trigger,
-    action,
-    outside,
-    render(next = props) {
-      flushPassive();
-      props = next;
-      return commit();
-    },
-    event(callback) {
-      flushPassive();
-      callback();
-      return commit();
-    },
-    flushPassive,
-    advance(ms) {
-      flushPassive();
-      const end = now + ms;
-      for (;;) {
-        const next = [...timers].sort((a, b) => a[1].due - b[1].due || a[0] - b[0])[0];
-        if (!next || next[1].due > end) break;
-        now = next[1].due;
-        if (next[1].interval) next[1].due += next[1].interval;
-        else timers.delete(next[0]);
-        next[1].callback();
-        if (dirty) commit();
-        flushPassive();
-      }
-      now = end;
-      return tree;
-    },
-    dispose() {
-      flushPassive();
-      slots.forEach((slot) => slot.cleanup?.());
-      passive.clear();
-      layout.clear();
-    }
-  };
-};
-
-const elements = (tree) =>
-  !tree || typeof tree !== 'object'
-    ? []
-    : [tree, ...(tree.props?.children ?? []).flatMap(elements)];
 const panel = (tree) =>
   elements(tree).find((node) => node.props.className?.split(' ').includes('condensed-strip-panel'));
-const button = (tree) => elements(tree).find((node) => node.type === 'button');
-const notice = (id = 'one') => ({
-  id,
-  type: 'game_detection',
-  status: 'running',
-  message: 'Detecting games',
-  startedAt: new Date(0),
-  progress: 10
-});
-const segment = (key = 'one') => ({
-  key,
-  notification: notice(key),
-  variant: 'success'
-});
-
-const { cancelUnreachable, isTerminalNotificationStatus } = await import(
-  await compileToUrl('../src/contexts/notifications/notificationStatus.ts')
-);
-// The real variant function, so the bar and card tests read the class a card is drawn with.
-const cancelSource = parseSource('src/components/common/notificationCancel.ts');
-const { VARIANT_BY_STATUS } = await import(await compileToUrl('../src/utils/statusVariant.ts'));
-const getNotificationVariant = bindLifted(initializer(cancelSource, 'getNotificationVariant'), {
-  VARIANT_BY_STATUS
-});
-// The real force-stop test, over a cancel config the caller names.
-const forceStopFor = (CANCEL_CONFIG_BY_TYPE) =>
-  bindLifted(initializer(cancelSource, 'willForceStop'), { CANCEL_CONFIG_BY_TYPE });
-// A plain element factory for components lifted outside the mount harness.
-const jsx = { jsx: ts.JsxEmit.React };
-const h = {
-  createElement: (type, attributes, ...children) => ({
-    type,
-    key: attributes?.key ?? null,
-    props: { ...attributes, children: children.flat(Infinity) }
-  }),
-  Fragment: 'Fragment'
-};
 
 const makeBar = (
   initial = [],
@@ -509,7 +254,7 @@ test('silent mapping refreshes stay inside the compact strip under the Compact d
 });
 
 test('background controls follow their schedule style, then the global default', () => {
-  for (const status of ['waiting', 'running', 'canceling']) {
+  for (const status of ['queued', 'running', 'canceling']) {
     for (const mode of [undefined, 'condensed', 'full']) {
       for (const defaultMode of ['full', 'condensed']) {
         const card = { ...notice(), controlOnly: true, status };
@@ -949,103 +694,6 @@ test('a card with nothing kept on the server closes here without a request', asy
     bar.dispose();
   }
 });
-
-const makeStrip = (canHover = false, bindings = {}) => {
-  const preference = { reduced: false };
-  const constants = Object.fromEntries(
-    ['PANEL_EXIT_MS', 'LINE_EXIT_MS', 'SEG_EXIT_MS', 'HOVER_OPEN_DELAY_MS'].map((name) => [
-      name,
-      bindLifted(`() => (${initializer(stripSource, name)})`, {})()
-    ])
-  );
-  const t = (key) => key;
-  const runner = mount(stripSource, 'CondensedNotificationStrip', {
-    ...constants,
-    useTranslation: () => ({ t }),
-    useMediaQuery: () => preference.reduced,
-    StripSegment: 'StripSegment',
-    ...bindings
-  });
-  const props = {
-    segments: [segment()],
-    canHover,
-    children: 'cards'
-  };
-  return Object.assign(runner, {
-    preference,
-    props,
-    start() {
-      return runner.render(props);
-    },
-    toggle(detail = 1) {
-      return runner.event(() =>
-        button(runner.tree).props.onClick({
-          detail,
-          target: runner.trigger,
-          currentTarget: runner.trigger
-        })
-      );
-    },
-    focus(next) {
-      return runner.event(() => {
-        const previous = runner.document.activeElement;
-        runner.document.activeElement = next;
-        if (runner.host.contains(previous))
-          runner.tree?.props.onBlur?.({
-            target: previous,
-            currentTarget: runner.host,
-            relatedTarget: next
-          });
-      });
-    },
-    key(key, target = runner.document.activeElement) {
-      return runner.event(() =>
-        runner.document.dispatch('keydown', { key, target, currentTarget: runner.document })
-      );
-    },
-    pointer(target = runner.outside) {
-      return runner.event(() => runner.document.dispatch('pointerdown', { target }));
-    },
-    enter(pointerMoved = true) {
-      return runner.event(() => {
-        runner.host.hovered = true;
-        runner.document.hit = runner.trigger;
-        runner.tree.props.onMouseEnter?.();
-        if (pointerMoved)
-          runner.document.dispatch('pointermove', {
-            clientX: 2,
-            clientY: 3,
-            target: runner.trigger
-          });
-      });
-    },
-    /** A pointer move landing on `target`, with no mouseleave (a panel shrank under it). */
-    move(target) {
-      return runner.event(() => {
-        runner.host.hovered = runner.host.contains(target);
-        runner.document.hit = target;
-        runner.document.dispatch('pointermove', { clientX: 2, clientY: 90, target });
-      });
-    },
-    leave(documentBoundary = false) {
-      return runner.event(() => {
-        runner.host.hovered = false;
-        runner.document.hit = runner.outside;
-        if (documentBoundary) runner.document.documentElement.dispatch('mouseleave', {});
-        else runner.tree.props.onMouseLeave();
-      });
-    },
-    segments(segments) {
-      props.segments = segments;
-      return runner.render(props);
-    },
-    reduced(value) {
-      return runner.event(() => {
-        preference.reduced = value;
-      });
-    }
-  });
-};
 
 test('a live bar renders on its first commit before passive effects', () => {
   for (const initial of [[], [notice()]]) {
@@ -1940,86 +1588,6 @@ test('an Escape keeps an open tooltip hidden when the pointer reached its contro
 
 // ── One card layout for every run type (criteria 14, 43, 50) ────────────────
 
-const itemSource = parseSource(
-  'src/components/common/UnifiedNotificationItem.tsx',
-  ts.ScriptKind.TSX
-);
-const { NOTIFICATION_TITLE_KEYS } = await import(
-  await compileToUrl('../src/contexts/notifications/notificationTitleKeys.ts', {
-    './constants': await compileToUrl('../src/contexts/notifications/constants.ts')
-  })
-);
-const ICONS = ['CheckCircle', 'AlertCircle', 'X', 'XCircle', 'Info', 'Clock', 'MinusCircle'];
-const STATUS_ICONS = new Set([...ICONS.filter((name) => name !== 'X'), 'LoadingSpinner']);
-const iconBindings = Object.fromEntries(ICONS.map((name) => [name, name]));
-const spinnerSizes = bindLifted(
-  `() => (${initializer(parseSource('src/components/common/LoadingSpinner.tsx', ts.ScriptKind.TSX), 'sizeClasses')})`,
-  {}
-)();
-const liftItemPart = (name, bindings) =>
-  bindLifted(initializer(itemSource, name), { React: h, ...bindings }, jsx);
-/** Everything the card reads from its module, except React and its own state. */
-const itemBindings = (cancelConfig) => ({
-  useTranslation: () => ({
-    t: (key, values) => (values ? `${key}:${JSON.stringify(values)}` : key)
-  }),
-  useSteamWebApiStatus: () => ({ status: { hasApiKey: true } }),
-  formatBytes: (bytes) => `${bytes} B`,
-  Tooltip: 'Tooltip',
-  Badge: 'Badge',
-  Button: 'Button',
-  LoadingSpinner: 'LoadingSpinner',
-  ...iconBindings,
-  cancelUnreachable,
-  isTerminalNotificationStatus,
-  NOTIFICATION_TITLE_KEYS,
-  CANCEL_CONFIG_BY_TYPE: cancelConfig,
-  getNotificationVariant,
-  willForceStop: forceStopFor(cancelConfig),
-  getNotificationIcon: liftItemPart('getNotificationIcon', {
-    ...iconBindings,
-    LoadingSpinner: 'LoadingSpinner'
-  }),
-  renderCompletionDetails: liftItemPart('renderCompletionDetails', { formatCount: String }),
-  renderProgressBar: liftItemPart('renderProgressBar', {}),
-  useNotificationAnnouncement: () => '',
-  FORCE_KILL_TOOLTIP_KEY: 'common.notifications.forceKillOperation'
-});
-const renderItem = (
-  notification,
-  isAnimatingOut = false,
-  connectionLost = false,
-  onCancel,
-  onRetryRepair,
-  cancelConfig = {}
-) =>
-  bindLifted(
-    findSoleNode(
-      itemSource,
-      'UnifiedNotificationItem function',
-      (node) => ts.isFunctionExpression(node) && node.name?.text === 'UnifiedNotificationItem'
-    ).getText(itemSource),
-    {
-      React: h,
-      useState: (initial) => [initial, () => undefined],
-      ...itemBindings(cancelConfig)
-    },
-    jsx
-  )({
-    notification,
-    onDismiss: () => undefined,
-    onCancel,
-    onRetryRepair,
-    isAnimatingOut,
-    connectionLost
-  });
-
-const textOf = (node) =>
-  typeof node === 'string' || typeof node === 'number'
-    ? String(node)
-    : node && typeof node === 'object'
-      ? node.props.children.map(textOf).join('')
-      : '';
 /** The card body's slots in order, named by what each one holds. */
 const slotsOf = (tree) => {
   const column = elements(tree).find((node) => node.props?.className === 'flex-1 min-w-0');
@@ -2113,16 +1681,7 @@ test('every run type draws the same slots in the same places', () => {
 });
 
 test('every status holds the same 16 px icon slot, so the text starts at the same x', () => {
-  const statuses = [
-    'pending',
-    'running',
-    'canceling',
-    'waiting',
-    'completed',
-    'failed',
-    'canceled',
-    'skipped'
-  ];
+  const statuses = ['queued', 'running', 'canceling', 'completed', 'failed', 'canceled', 'skipped'];
   const layouts = statuses.map((status) => {
     const tree = renderItem({
       ...notice(status),
@@ -2153,11 +1712,9 @@ test('every status holds the same 16 px icon slot, so the text starts at the sam
 
 test('the card title, the silent row and the strip name every run type from its one title key', () => {
   const statuses = [
-    'pending',
+    'queued',
     'running',
     'canceling',
-    'waiting',
-    'alreadyRunning',
     'repairing',
     'completed',
     'failed',
@@ -2171,17 +1728,28 @@ test('the card title, the silent row and the strip name every run type from its 
       const label = `${type} ${status}`;
       const notification = { ...notice(type), type, status, details: { operationId: type } };
 
-      const heading = elements(renderItem(notification)).find((node) =>
-        node.props?.className?.startsWith('mb-1.5 font-mono')
+      const heading = elements(renderItem(notification)).find(
+        (node) =>
+          node.props?.className?.startsWith('mb-1.5 font-mono') ||
+          node.props?.className?.startsWith('font-mono text-[11px]')
       );
       assert.equal(heading ? textOf(heading) : '', title, `${label}: card title`);
 
       // A silent row draws only while its run is live; an ended one draws the full card.
       if (!isTerminalNotificationStatus(status)) {
-        const name = elements(renderItem({ ...notification, controlOnly: true })).find((node) =>
+        const silentTree = renderItem({ ...notification, controlOnly: true });
+        const name = elements(silentTree).find((node) =>
           node.props?.className?.startsWith('background-task-control-row__name')
         );
         assert.equal(textOf(name), title, `${label}: silent row`);
+        if (status === 'queued') {
+          const statusNode = elements(silentTree).find((node) => node.props?.role === 'status');
+          assert.match(
+            textOf(statusNode),
+            /status\.words\.queued/,
+            `${label}: waiting control row uses queued key`
+          );
+        }
       }
 
       // The strip speaks only when a segment's status changes while it is closed.
@@ -2189,7 +1757,7 @@ test('the card title, the silent row and the strip name every run type from its 
         NOTIFICATION_TITLE_KEYS,
         useTranslation: () => ({ t })
       });
-      const before = status === 'running' ? 'pending' : 'running';
+      const before = status === 'running' ? 'queued' : 'running';
       strip.props.segments = [
         { key: type, notification: { ...notification, status: before }, variant: 'info' }
       ];
@@ -2200,7 +1768,11 @@ test('the card title, the silent row and the strip name every run type from its 
       });
       strip.flushPassive();
       const live = elements(strip.tree).find((node) => node.props?.className === 'sr-only');
-      const statusLabel = t(`common.notifications.condensedStatus.${status}`);
+      const expectedStatusKey =
+        status === 'skipped' || status === 'repairing'
+          ? `common.notifications.condensedStatus.${status}`
+          : `status.words.${status}`;
+      const statusLabel = t(expectedStatusKey);
       assert.equal(
         textOf(live),
         titleKey
@@ -2290,12 +1862,15 @@ test('a background row that waits says what it waits for, in the sentence case i
     return elements(tree).find((node) => node.props?.role === 'status');
   };
 
-  const waiting = row('waiting', 'Waiting for Cache File Scan to finish...');
-  assert.equal(textOf(waiting), 'Waiting for Cache File Scan to finish...');
+  const waiting = row('queued', 'Waiting for Cache File Scan to finish...');
+  assert.equal(
+    textOf(waiting),
+    'common.notifications.backgroundTaskQueuedDetail:{"status":"status.words.queued","message":"Waiting for Cache File Scan to finish..."}'
+  );
   assert.doesNotMatch(waiting.props.className, /\bcapitalize\b/);
 
   const running = row('running', 'Detecting games');
-  assert.equal(textOf(running), 'common.notifications.condensedStatus.running');
+  assert.equal(textOf(running), 'status.words.running');
   assert.match(running.props.className, /\bcapitalize\b/);
 });
 
@@ -2523,8 +2098,8 @@ test('a strip whose background rows all wait draws its segment in the waiting co
     details: { operationId: id }
   });
   for (const [cards, variant] of [
-    [[control('a', 'waiting'), control('b', 'waiting')], 'waiting'],
-    [[control('a', 'waiting'), control('b', 'running')], 'info']
+    [[control('a', 'queued'), control('b', 'queued')], 'waiting'],
+    [[control('a', 'queued'), control('b', 'running')], 'info']
   ]) {
     const bar = makeBar(cards, {}, {}, { defaultMode: 'condensed' });
     const strip = elements(bar.render()).find((node) => node.type === 'CondensedNotificationStrip');
@@ -2739,6 +2314,8 @@ const mountWizardStep = async () => {
     clearInterval: () => undefined,
     getErrorMessage: (error) => error.message,
     formatCount: String,
+    STATUS_SURFACE_CLASSES,
+    VARIANT_BY_STATUS,
     Button: 'Button',
     ProgressBar: 'ProgressBar',
     Tooltip: 'Tooltip',
@@ -2808,4 +2385,96 @@ test('a run that fails while the wizard asks to force stop does not reopen the d
   await settle();
   assert.deepEqual(forceKills, ['op'], 'the next run still stops through the dialog');
   runner.dispose();
+});
+
+test('bulk card shows neutral badge-count 8 px after its label while items remain and hides it at 0', () => {
+  const waitingBulk = renderItem({
+    ...notice('bulk-wait'),
+    type: 'bulk_removal',
+    status: 'queued',
+    queuedLeft: 2,
+    details: { itemTypes: ['game_removal'] }
+  });
+  const header = elements(waitingBulk).find((node) =>
+    node.props?.className?.includes('flex flex-wrap items-center gap-2')
+  );
+  assert.ok(header, 'header row uses gap-2 (8 px)');
+  const badge = elements(header).find(
+    (node) => node.type === 'Badge' && node.props?.className === 'badge-count'
+  );
+  assert.ok(badge, 'items-left badge rendered when queuedLeft > 0');
+  assert.equal(badge.props.variant, 'neutral');
+  assert.equal(textOf(badge), 'common.notifications.bulkQueuedLeft:{"count":2}');
+  assert.equal(elements(waitingBulk).filter((n) => n.type === 'Clock').length, 1);
+  assert.equal(elements(waitingBulk).filter((n) => n.type === 'LoadingSpinner').length, 0);
+  assert.equal(elements(waitingBulk).filter((n) => n.props?.role === 'progressbar').length, 0);
+
+  const zeroLeft = renderItem({
+    ...notice('bulk-zero'),
+    type: 'bulk_removal',
+    status: 'running',
+    queuedLeft: 0,
+    details: { itemTypes: ['game_removal'] }
+  });
+  assert.equal(
+    elements(zeroLeft).filter(
+      (node) => node.type === 'Badge' && node.props?.className === 'badge-count'
+    ).length,
+    0,
+    'badge hidden at 0'
+  );
+
+  const doneBulk = renderItem({
+    ...notice('bulk-done'),
+    type: 'bulk_removal',
+    status: 'completed',
+    queuedLeft: 2,
+    details: { itemTypes: ['game_removal'] }
+  });
+  assert.equal(
+    elements(doneBulk).filter(
+      (node) => node.type === 'Badge' && node.props?.className === 'badge-count'
+    ).length,
+    0,
+    'badge hidden on terminal bulk card'
+  );
+});
+
+test('completed unmapped_file_removal and reloaded game/service removals render counts from row fields', () => {
+  const unmappedDone = renderItem({
+    ...notice('unmapped-done'),
+    type: 'unmapped_file_removal',
+    status: 'completed',
+    detailMessage: 'Wsus',
+    details: { operationId: 'u1', service: 'wsus', filesDeleted: 6, bytesFreed: 4096 }
+  });
+  assert.match(textOf(unmappedDone), /common\.notifications\.cacheFilesDeleted/);
+  assert.match(textOf(unmappedDone), /4096 B/);
+
+  const unmappedFailed = renderItem({
+    ...notice('unmapped-fail'),
+    type: 'unmapped_file_removal',
+    status: 'failed',
+    details: { operationId: 'u2', service: 'wsus', filesDeleted: 6, bytesFreed: 4096 }
+  });
+  assert.doesNotMatch(textOf(unmappedFailed), /common\.notifications\.cacheFilesDeleted/);
+
+  const reloadedGame = renderItem({
+    ...notice('game-reloaded'),
+    type: 'game_removal',
+    status: 'completed',
+    details: { operationId: 'g1', filesDeleted: 10, bytesFreed: 2048 }
+  });
+  assert.match(textOf(reloadedGame), /common\.notifications\.cacheFilesDeleted/);
+  assert.doesNotMatch(textOf(reloadedGame), /common\.notifications\.logEntriesRemoved/);
+  assert.match(textOf(reloadedGame), /2048 B/);
+
+  const backgroundScoped = renderItem({
+    ...notice('unmapped-bg'),
+    type: 'unmapped_file_removal',
+    controlOnly: true,
+    status: 'running',
+    details: { operationId: 'u3', service: 'wsus' }
+  });
+  assert.match(textOf(backgroundScoped), /Wsus/);
 });

@@ -284,6 +284,18 @@ div:has(> .condensed-strip:last-child) {
   box-shadow: none;
 }
 
+/* While the floating panel is open, hide full cards below it in-place (preserving the bar's exact
+   height so the page below never shifts) so the panel's lower edge never slices through a card. */
+div:has(> .condensed-strip .condensed-strip-panel:not(.is-closing)) {
+  background-color: transparent;
+  box-shadow: none;
+}
+
+.condensed-strip:has(.condensed-strip-panel:not(.is-closing)) + div {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 @keyframes condensedStripPanelIn {
   from {
     opacity: 0;

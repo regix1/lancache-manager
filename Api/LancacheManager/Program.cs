@@ -1087,6 +1087,10 @@ using (var scope = app.Services.CreateScope())
             migrationResult.FilesMoved, migrationResult.DirectoriesMoved);
     }
 
+    // Load or create the API key right after any legacy layout move and before any service reads
+    // encrypted state, so an unreadable key file stops startup before state.json can be reset.
+    app.Services.GetRequiredService<ApiKeyService>().GetApiKey();
+
     // On Windows dev, ensure PostgreSQL Docker container is running before attempting migration.
     // Skip in external mode: the user runs their own DB, we shouldn't auto-create one.
     if (postgresMode != "external")
@@ -1179,6 +1183,13 @@ using (var scope = app.Services.CreateScope())
     {
         logger.LogInformation("Cleaned up {Count} old operation files on startup", cleanedCount);
     }
+
+    var datasourceService = scope.ServiceProvider.GetRequiredService<DatasourceService>();
+    var cleanedDatasourceTempCount = pathResolver.CleanupDatasourceTempFiles(datasourceService.GetDatasources());
+    if (cleanedDatasourceTempCount > 0)
+    {
+        logger.LogInformation("Cleaned up {Count} stale datasource temporary files on startup", cleanedDatasourceTempCount);
+    }
 }
 
 // Build the schedule registry before the hosted services reach their startup runs. It is otherwise
@@ -1195,9 +1206,6 @@ app.Services.GetRequiredService<IServiceScheduleRegistry>();
 
 // First start (no api_key.txt) prints the key. Later restarts only print the file path.
 var apiKeyService = app.Services.GetRequiredService<ApiKeyService>();
-// The flag is only set once the key file has been read or created, and the argument below is read
-// before DisplayApiKey runs that read itself, so without this line a first start masks the key.
-apiKeyService.GetApiKey();
 apiKeyService.DisplayApiKey(revealKey: apiKeyService.WasNewKeyGenerated);
 
 // If a new API key was generated (data folder was deleted), invalidate all old sessions
@@ -1205,11 +1213,14 @@ apiKeyService.DisplayApiKey(revealKey: apiKeyService.WasNewKeyGenerated);
 // cleared live in the database, and this call sits outside every try, so on a setup-only boot
 // an unguarded delete takes the process down before the user can reach the setup screen. No
 // database means there are no sessions to clear, which is the outcome rather than an error.
+// The key file is written before the database is ready, so the fact that the clear is still owed
+// is kept on disk until it has run, and a start that stops first or has no database leaves it to the next.
 if (apiKeyService.WasNewKeyGenerated && databaseAvailable)
 {
     using var startupScope = app.Services.CreateScope();
     var sessionService = startupScope.ServiceProvider.GetRequiredService<SessionService>();
     var cleared = await sessionService.ClearAllSessionsAsync(startupScope.ServiceProvider);
+    apiKeyService.MarkOldSessionsCleared(apiKeyService.GetApiKey());
     if (cleared > 0)
     {
         app.Logger.LogWarning("Cleared {Count} sessions because a new API key was generated", cleared);

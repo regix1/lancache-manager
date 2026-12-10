@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Calendar } from 'lucide-react';
 import { Modal } from '@components/ui/Modal';
+import { ModalScrollLayout } from '@components/ui/ModalScrollLayout';
 import { Tooltip } from '@components/ui/Tooltip';
 import Badge from '@components/ui/Badge';
 import { useEvents } from '@contexts/useEvents';
@@ -17,7 +18,8 @@ import {
   parseUtcDate
 } from '@utils/timezone';
 import { formatEventDateRange } from '@utils/formatters';
-import { sortEventsByStatus, getEventStatus } from '@utils/eventUtils';
+import { sortEventsByStatus, getEventStatus, nextFutureTimestamp } from '@utils/eventUtils';
+import { useActiveExpiry } from '@hooks/useActiveExpiry';
 import CalendarNavigation from './CalendarNavigation';
 
 interface DateRangePickerProps {
@@ -92,8 +94,13 @@ const DateRangePicker: React.FC<DateRangePickerProps> = ({
     onEndDateChange(getDayStartInTimezone(to.year, to.month, to.day, readerZone));
   };
 
+  const nextEventBoundaryUtc = nextFutureTimestamp(
+    events.flatMap((event) => [event.startTimeUtc, event.endTimeUtc])
+  );
+  useActiveExpiry(nextEventBoundaryUtc, events.length > 0);
+
   // Sort events: active first, then upcoming, then past
-  const sortedEvents = useMemo(() => sortEventsByStatus(events), [events]);
+  const sortedEvents = sortEventsByStatus(events);
 
   const handleEventPresetClick = (startUtc: string, endUtc: string) => {
     // This button's tooltip names the event's days on the reader's clock, so the range takes its
@@ -221,6 +228,7 @@ const DateRangePicker: React.FC<DateRangePickerProps> = ({
     <Modal
       opened={true}
       onClose={onClose}
+      bodyFlexLayout
       title={
         <div className="flex items-center gap-2">
           <Calendar className="w-5 h-5 text-[var(--theme-primary)]" />
@@ -229,7 +237,33 @@ const DateRangePicker: React.FC<DateRangePickerProps> = ({
       }
       size="md"
     >
-      <div>
+      <ModalScrollLayout
+        actions={
+          /* Action Buttons */
+          <div className="flex gap-2">
+            <button
+              onClick={() => {
+                onStartDateChange(null);
+                onEndDateChange(null);
+                setHoveredDate(null);
+                setClickCount(0);
+                setLastClickedDate(null);
+                setCurrentMonth(new Date());
+              }}
+              className="flex-1 px-3 py-2 text-sm bg-[var(--theme-bg-tertiary)] text-[var(--theme-text-primary)] rounded-lg hover:bg-[var(--theme-bg-primary)] transition-colors border border-[var(--theme-border-primary)]"
+            >
+              {t('common.clear')}
+            </button>
+            <button
+              onClick={onClose}
+              className="flex-1 px-3 py-2 text-sm bg-[var(--theme-primary)] text-[var(--theme-button-text)] rounded-lg hover:bg-[var(--theme-primary)]/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              disabled={!startDate || !endDate}
+            >
+              {t('common.apply')}
+            </button>
+          </div>
+        }
+      >
         <CalendarNavigation
           currentMonth={currentMonth}
           startYear={startYear}
@@ -444,31 +478,7 @@ const DateRangePicker: React.FC<DateRangePickerProps> = ({
             </div>
           </div>
         )}
-
-        {/* Action Buttons */}
-        <div className="flex gap-2 mt-4">
-          <button
-            onClick={() => {
-              onStartDateChange(null);
-              onEndDateChange(null);
-              setHoveredDate(null);
-              setClickCount(0);
-              setLastClickedDate(null);
-              setCurrentMonth(new Date());
-            }}
-            className="flex-1 px-3 py-2 text-sm bg-[var(--theme-bg-tertiary)] text-[var(--theme-text-primary)] rounded-lg hover:bg-[var(--theme-bg-primary)] transition-colors border border-[var(--theme-border-primary)]"
-          >
-            {t('common.clear')}
-          </button>
-          <button
-            onClick={onClose}
-            className="flex-1 px-3 py-2 text-sm bg-[var(--theme-primary)] text-[var(--theme-button-text)] rounded-lg hover:bg-[var(--theme-primary)]/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            disabled={!startDate || !endDate}
-          >
-            {t('common.apply')}
-          </button>
-        </div>
-      </div>
+      </ModalScrollLayout>
     </Modal>
   );
 };

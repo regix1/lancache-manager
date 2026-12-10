@@ -18,6 +18,9 @@ public enum DirectoryWriteAccess
     /// <summary>Writes are denied by ownership or file mode (commonly a PUID/PGID mismatch).</summary>
     OwnershipOrModeDenied,
 
+    /// <summary>The disk or the quota has no space left, so no ownership change would help.</summary>
+    DiskFull,
+
     /// <summary>Write access could not be determined.</summary>
     Indeterminate
 }

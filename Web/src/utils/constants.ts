@@ -53,6 +53,8 @@ export const APP_EVENTS = {
   TOOLTIPS_CHANGE: 'tooltipschange',
   /** Depot mapping failed in a way that requires a full scan; prompts the modal. */
   SHOW_FULL_SCAN_MODAL: 'show-full-scan-modal',
+  /** A finished count card asked to open the Remove dialog for its target. */
+  OPEN_REMOVE_FOR_TARGET: 'open-remove-for-target',
   /** The auth session token changed; SignalR reconnects (or drops) on the new credentials. */
   AUTH_SESSION_UPDATED: 'auth-session-updated',
   /** Auth state changed (e.g. a 401 cleared it); consumers re-evaluate access. */

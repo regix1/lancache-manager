@@ -233,7 +233,7 @@ internal sealed class ForceStoppedOwnerHost : IAsyncDisposable
         var status = (await answer).Status;
         return (status switch
         {
-            OperationStartStatus.Waiting => Waits,
+            OperationStartStatus.Queued => Waits,
             OperationStartStatus.Skipped => "skipped with nothing shown",
             _ => $"answered {status} without calling the job's start"
         }, started.Task);

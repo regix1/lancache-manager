@@ -312,9 +312,6 @@ public class PersistentLoginDualChannelChallengeTests
         public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public Task<CacheStatusResult> CheckCacheStatusAsync(List<uint> appIds, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
         public Task ShutdownAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
         public void ClearPendingChallenges() { }

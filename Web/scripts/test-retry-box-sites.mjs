@@ -413,6 +413,9 @@ test('events: the box stays through Retry until the pair of reads answers', asyn
   const read = held();
   const refreshEvents = bindLifted(liftHookCallback(path, 'useCallback', 'getActiveEvents()'), {
     refreshRequestIdRef: { current: 0 },
+    boundaryRequestIdRef: { current: 0 },
+    storedBoundaryIdRef: { current: 0 },
+    setListReadFailed: noop,
     hasLoadedRef: { current: true },
     setLoading: noop,
     setError: errors.set,

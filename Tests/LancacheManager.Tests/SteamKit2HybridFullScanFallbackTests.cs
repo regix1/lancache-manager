@@ -177,7 +177,7 @@ public sealed class SteamKit2HybridFullScanFallbackTests
             string? target = null)
         {
             if (type == OperationType.DepotMapping) DepotMappingRequests.Add(requestKey);
-            return Task.FromResult(new OperationStartResponse { Status = OperationStartStatus.Waiting });
+            return Task.FromResult(new OperationStartResponse { Status = OperationStartStatus.Queued });
         }
 
         public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct) => section();

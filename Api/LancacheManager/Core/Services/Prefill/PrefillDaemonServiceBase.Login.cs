@@ -110,6 +110,7 @@ public abstract partial class PrefillDaemonServiceBase
                 return LoginAttemptOutcome.Authenticated;
             }
 
+            bool settledBeforeTry;
             lock (session.PrefillLock)
             {
                 // A person canceled the last sign-in, so the container stays signed out until someone signs in. Read
@@ -123,6 +124,7 @@ public abstract partial class PrefillDaemonServiceBase
                 // Unsettled only once a sign-in is really sent: a try that returns before it leaves the session as it
                 // found it, so a pending image update still applies. The login lock this try holds already keeps
                 // the image update away until here.
+                settledBeforeTry = session.LoginSettled;
                 session.LoginSettled = false;
                 session.SuppressLoginChallengePublication = true;
                 session.SigningInAutomatically = true;
@@ -143,14 +145,38 @@ public abstract partial class PrefillDaemonServiceBase
                 // The Xbox daemon erases its saved login when a cancel-login meets a login it is still running, so a
                 // sent Xbox login runs to its outcome and a person's sign-in waits for it; the takeover stops only the
                 // preflight read above.
-                var result = await StartLoginCoreAsync(
-                    session,
-                    session.Id,
-                    timeout: null,
-                    abandonedLoginCleanup,
-                    onCommandDispatched: null,
-                    Platform == PrefillPlatform.Xbox ? cancellationToken : loginStop,
-                    loginId: null);
+                var authStateBeforeLogin = session.AuthState;
+                LoginAttemptResult result;
+                try
+                {
+                    result = await StartLoginCoreAsync(
+                        session,
+                        session.Id,
+                        timeout: null,
+                        abandonedLoginCleanup,
+                        onCommandDispatched: null,
+                        Platform == PrefillPlatform.Xbox ? cancellationToken : loginStop,
+                        loginId: null);
+                }
+                catch (Exception ex) when (ex is not (OperationCanceledException or ConflictException))
+                {
+                    // A login whose connect or send failed has no outcome, and a cancel-login over the same socket would
+                    // fail the same way, so none is sent and no outcome is waited for. It ends signed out and settled, as
+                    // every saved sign-in ending is, the next Log in cancels it first in case it reached the daemon, and
+                    // the caller's retry runs.
+                    _logger.LogWarning(ex,
+                        "Headless self-auth for persistent {ServiceName} session {SessionId} could not send its login; ending it signed out",
+                        ServiceName, session.Id);
+                    await EndUnansweredLoginAsync(session, authStateBeforeLogin, settledBeforeLogin: true);
+                    return LoginAttemptOutcome.NoResponse;
+                }
+                catch (ConflictException)
+                {
+                    // A cancel still running refused this try before it sent anything, so the session stays as it was
+                    // found; the caller retries.
+                    await EndUnansweredLoginAsync(session, authStateBeforeLogin, settledBeforeTry);
+                    throw;
+                }
                 // The Xbox status read says only whether the daemon is signed in, so a saved-login sign-in that is still
                 // running (up to six Microsoft calls of 20 s each) reads like no response, and canceling it would erase
                 // the saved login. The daemon's own push of the outcome ends the wait; the bound is above that worst case.
@@ -368,7 +394,7 @@ public abstract partial class PrefillDaemonServiceBase
         lock (session.PrefillLock)
         {
             // An errored session is replaced at its next start; it gets no more sign-in commands.
-            if (session.Status == DaemonSessionStatus.Error)
+            if (session.Status == DaemonSessionStatus.Failed)
             {
                 return;
             }
@@ -514,7 +540,7 @@ public abstract partial class PrefillDaemonServiceBase
                 lock (session.PrefillLock)
                 {
                     // An errored session gets no more sign-in commands, even from a retry it started before it errored.
-                    if (session.Status == DaemonSessionStatus.Error)
+                    if (session.Status == DaemonSessionStatus.Failed)
                     {
                         return;
                     }
@@ -581,7 +607,7 @@ public abstract partial class PrefillDaemonServiceBase
             }
             if (outcome == LoginAttemptOutcome.ChallengeIssued
                 || !IsSessionLive(session)
-                || session.Status == DaemonSessionStatus.Error)
+                || session.Status == DaemonSessionStatus.Failed)
             {
                 return;
             }
@@ -673,7 +699,7 @@ public abstract partial class PrefillDaemonServiceBase
     // The session list words errorKey in the reader's language.
     private async Task MarkLoginCancelUnconfirmedAsync(DaemonSession session, string errorKey)
     {
-        session.Status = DaemonSessionStatus.Error;
+        session.Status = DaemonSessionStatus.Failed;
         session.LoginSettled = false;
         session.ErrorMessage = errorKey;
         try
@@ -706,7 +732,7 @@ public abstract partial class PrefillDaemonServiceBase
         lock (session.PrefillLock)
         {
             // An unconfirmed cancel, a dropped socket or a teardown errored this daemon; it gets no more sign-in commands.
-            if (session.Status == DaemonSessionStatus.Error)
+            if (session.Status == DaemonSessionStatus.Failed)
             {
                 throw new ConflictException($"Persistent session {session.Id} needs to be started again.")
                 {
@@ -833,25 +859,28 @@ public abstract partial class PrefillDaemonServiceBase
             return null;
         }
 
-        var signInCount = session.SignInCount;
-        var signOutCount = session.SignOutCount;
+        int signInCount;
+        int signOutCount;
+        lock (session.PrefillLock)
+        {
+            signInCount = session.SignInCount;
+            signOutCount = session.SignOutCount;
+        }
         var status = await session.Client.GetStatusAsync(cancellationToken);
         if (status is not null)
         {
             // A sign-in in flight reads the daemon's idle "awaiting-login" until the daemon itself reports
-            // the result, so only a logged-in reply may change the session's sign-in state from here. A
-            // signed-out reply read before a sign-in finished is older than that sign-in.
-            if ((session.LoginOperationId is null || status.Status == "logged-in")
-                && (status.Status == "logged-in" || session.SignInCount == signInCount))
-                await ApplyStatusAsync(session, status, signOutCount);
+            // the result, so only a logged-in reply may change the session's sign-in state from here.
+            if (session.LoginOperationId is null || status.Status == "logged-in")
+                await ApplyStatusAsync(session, status, signOutCount, signInCount);
             await RecoverRunsAsync(session, status, cancellationToken);
         }
         else if (!session.Runs.IsEmpty)
         {
-            session.Recovering = true;
+            MarkSessionRecovering(session);
             foreach (var run in session.Runs.Values.Where(run => run.TerminalCompletedFlag == 0))
                 MarkRunRecovering(session, run);
-            await SendRecoveryUpdateAsync(session);
+            await SendRecoveryUpdateAsync(session, CacheStatusClock.GetUtcNow().UtcDateTime);
         }
         return status;
     }
@@ -991,7 +1020,7 @@ public abstract partial class PrefillDaemonServiceBase
     /// A resumed login (the modal closed and reopened, so the core answers with the cached challenge)
     /// keeps the card it already has instead of raising a second one for the same attempt.
     /// </summary>
-    private void RegisterLoginOperation(DaemonSession session, Guid ownerSessionId)
+    private void RegisterLoginOperation(DaemonSession session, Guid ownerSessionId, bool mainAdminOnly = false)
     {
         if (_operationTracker is null ||
             session.LoginOperationId is not null ||
@@ -1011,7 +1040,7 @@ public abstract partial class PrefillDaemonServiceBase
             $"{ServiceName} Prefill Sign-In",
             loginCancellation,
             metadata: Platform,
-            notice: new RunNotice(NotificationMode.All, RunTrigger.Manual),
+            notice: new RunNotice(NotificationMode.All, RunTrigger.Manual) { MainAdminOnly = mainAdminOnly },
             ownerSessionId: ownerSessionId);
         session.LoginExpiresAtUtc = DateTime.UtcNow.AddSeconds(GetAbandonedLoginTimeoutSeconds());
         // A new sign-in starts with no stop reason, so one a sweep left on an ended sign-in never colors this one.
@@ -1399,37 +1428,64 @@ public abstract partial class PrefillDaemonServiceBase
                 await SaveLoginStateAsync(session);
             }
             session.PreserveLoginExpiry = false;
+            var settledBeforeLogin = session.LoginSettled;
             session.LoginSettled = false;
             // A hub session is created for the caller's own auth session, so its UserId names the
             // caller; the persistent entry points pass the caller explicitly.
-            RegisterLoginOperation(session, ownerSessionId ?? session.UserId);
+            var loginOwnerSessionId = ownerSessionId ?? session.UserId;
+            var mainAdminLogin = await _sessionService.IsAuthSessionOwnedByMainAdminAsync(loginOwnerSessionId);
+            RegisterLoginOperation(session, loginOwnerSessionId, mainAdminOnly: mainAdminLogin);
             loginRegistered = true;
 
             CredentialChallenge? challenge;
-            if (reuseIntegration)
+            var authStateBeforeLogin = session.AuthState;
+            try
             {
-                challenge = await ReuseIntegrationLoginCoreAsync(
-                    session,
-                    accountId,
-                    onCommandDispatched
-                        ?? throw new ArgumentNullException(nameof(onCommandDispatched)),
-                    cancellationToken,
-                    lease!,
-                    loginId);
+                if (reuseIntegration)
+                {
+                    challenge = await ReuseIntegrationLoginCoreAsync(
+                        session,
+                        accountId,
+                        onCommandDispatched
+                            ?? throw new ArgumentNullException(nameof(onCommandDispatched)),
+                        cancellationToken,
+                        lease!,
+                        loginId);
+                }
+                else
+                {
+                    // Public interactive behavior remains unchanged: callers receive the challenge
+                    // (or null for authenticated / failed-fast / no-response).
+                    LoginAttemptResult result;
+                    try
+                    {
+                        result = await StartLoginCoreAsync(
+                            session,
+                            sessionId,
+                            timeout,
+                            abandonedLoginCleanup,
+                            onCommandDispatched,
+                            cancellationToken,
+                            loginId);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        await EndUnansweredLoginAsync(session, authStateBeforeLogin, settledBeforeLogin);
+                        throw;
+                    }
+                    if (result.Outcome == LoginAttemptOutcome.NoResponse)
+                    {
+                        await EndUnansweredLoginAsync(session, authStateBeforeLogin, settledBeforeLogin);
+                    }
+                    challenge = result.Challenge;
+                }
             }
-            else
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && session.LoginCancelTask is null)
             {
-                // Public interactive behavior remains unchanged: callers receive the challenge
-                // (or null for authenticated / failed-fast / no-response).
-                var result = await StartLoginCoreAsync(
-                    session,
-                    sessionId,
-                    timeout,
-                    abandonedLoginCleanup,
-                    onCommandDispatched,
-                    cancellationToken,
-                    loginId);
-                challenge = result.Challenge;
+                // The caller's request went away and no cancel of this sign-in is running to end it, so it ends like one
+                // the daemon never answered.
+                await EndUnansweredLoginAsync(session, authStateBeforeLogin, settledBeforeLogin);
+                throw;
             }
 
             // The challenge is the one object both interactive entry paths already hand the browser,
@@ -2123,6 +2179,39 @@ public abstract partial class PrefillDaemonServiceBase
             }
 
             throw;
+        }
+    }
+
+    // A Log in or saved sign-in whose login could not be sent, or that the daemon never answered, must not stay
+    // LoggingIn: the auth-state funnel ends its card only on a finished state, and a pending image update waits
+    // while the session reads LoggingIn or unsettled. A login that may have reached the daemon can still run there,
+    // so the next Log in cancels it first. A state the daemon moved the session to during the wait is its answer
+    // and stays.
+    private async Task EndUnansweredLoginAsync(
+        DaemonSession session, DaemonAuthState authStateBeforeLogin, bool settledBeforeLogin)
+    {
+        bool mayBeRunning;
+        lock (session.PrefillLock)
+        {
+            mayBeRunning = session.AuthState == DaemonAuthState.LoggingIn;
+            if (!mayBeRunning && session.AuthState != authStateBeforeLogin)
+            {
+                // A state the daemon moved the session to is its answer. The session is settled as it was before,
+                // unless that answer settled it.
+                session.LoginSettled = settledBeforeLogin || session.LoginSettled;
+                return;
+            }
+            if (mayBeRunning)
+            {
+                // The same state a login that never reached the daemon goes back to.
+                session.AuthState = DaemonAuthState.NotAuthenticated;
+                session.LoginLeftRunning = true;
+            }
+            session.LoginSettled = settledBeforeLogin;
+        }
+        if (mayBeRunning)
+        {
+            await NotifyAuthStateChangeAsync(session);
         }
     }
 
@@ -2847,16 +2936,19 @@ public abstract partial class PrefillDaemonServiceBase
         }
 
         var client = session.Client;
+        bool settledBeforeLogout;
         lock (session.PrefillLock)
         {
             EnsureCurrentSession(session);
+            settledBeforeLogout = session.LoginSettled;
             session.LoginSettled = false;
             session.AdmissionClosed = true;
             session.LoggingOut = true;
         }
 
         // A logout that did not finish reopens what it closed, under the lock its readers hold, so none of them
-        // sees admission closed without the logout that closed it.
+        // sees admission closed without the logout that closed it. A session the daemon had not yet told its sign-in
+        // state stays unsettled; a status the daemon reported during the logout keeps the settle it made.
         void ReopenAdmission()
         {
             lock (session.PrefillLock)
@@ -2864,7 +2956,7 @@ public abstract partial class PrefillDaemonServiceBase
                 if (!IsSessionLive(session) || !ReferenceEquals(session.Client, client)) return;
                 session.AdmissionClosed = false;
                 session.LoggingOut = false;
-                session.LoginSettled = true;
+                session.LoginSettled = settledBeforeLogout || session.LoginSettled;
             }
         }
 
@@ -2889,7 +2981,7 @@ public abstract partial class PrefillDaemonServiceBase
                 // get-operation page wait at most 10 s, DaemonClientBase.cs), and a command that hits its limit
                 // throws to the second catch below, which answers "not confirmed" at once. The container keeps
                 // running on that path.
-                var startedUtc = DateTime.UtcNow;
+                var startedUtc = CacheStatusClock.GetUtcNow().UtcDateTime;
                 var waited = session.Runs.Values.Where(run => run.IsActive)
                     .Select(run => (Run: run, StallTimeout: GetRunStallTimeout(run)))
                     .ToArray();
@@ -2897,7 +2989,7 @@ public abstract partial class PrefillDaemonServiceBase
                 while (!all.IsCompleted)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var nowUtc = DateTime.UtcNow;
+                    var nowUtc = CacheStatusClock.GetUtcNow().UtcDateTime;
                     var unended = 0;
                     var allSilent = true;
                     var allEnding = true;
@@ -3025,7 +3117,9 @@ public abstract partial class PrefillDaemonServiceBase
     /// used by the admin "clear all logins" endpoint (<c>POST .../persistent/clear-logins</c>) to
     /// forget a STOPPED service's stored login even though there is no live session/socket to send a
     /// <c>logout</c> command to. Returns a typed result when the volume is missing, still attached to a
-    /// container, or Docker does not answer in time; throws on any other Docker error.
+    /// container, or Docker does not answer in time; throws on any other Docker error, and throws
+    /// <see cref="ServiceUnavailableException"/> when state.json cannot be written while the volume name
+    /// is resolved.
     /// </summary>
     // virtual: the escalation in ForgetRunningPersistentLoginAsync calls this, and unit tests override
     // it to exercise the hard-remove path without a live Docker daemon.
@@ -3037,23 +3131,35 @@ public abstract partial class PrefillDaemonServiceBase
             return PersistentVolumeClearResult.DockerUnavailable;
         }
 
-        // With deterministic naming a STOPPED
-        // {ContainerPrefix}persistent container keeps this service's named auth volume ATTACHED, so the
-        // force:false remove below 409s -> InUse and "clear stored logins" silently no-ops. Reap the
-        // lingering stopped container first so the volume can actually be removed. A still-RUNNING
-        // container is left untouched: the remove below then reports InUse, preserving the existing
-        // refuse-while-running behavior instead of tearing down a live login.
+        string volumeName;
+        try
+        {
+            volumeName = await ResolvePersistentConfigVolumeNameAsync(cancellationToken);
+        }
+        catch (TimeoutException ex)
+        {
+            _logger.LogWarning(ex, "Docker did not answer while resolving persistent {ServiceName} auth volume", ServiceName);
+            return PersistentVolumeClearResult.DockerUnavailable;
+        }
+
+        // With deterministic naming a STOPPED persistent container keeps this service's named auth
+        // volume ATTACHED, so the force:false remove below 409s -> InUse and "clear stored logins"
+        // silently no-ops. Reap the lingering stopped container owned by this install first so the
+        // volume can actually be removed. A still-RUNNING container is left untouched: the remove
+        // below then reports InUse, preserving the existing refuse-while-running behavior instead of
+        // tearing down a live login.
         await RemoveStoppedPersistentContainersAsync(cancellationToken);
 
-        var volumeName = GetPersistentConfigVolumeName();
         try
         {
             await _containerGateway.RemoveVolumeAsync(volumeName, force: false, cancellationToken);
+            SwitchStoredPersistentVolumeToScoped();
             _logger.LogInformation("Cleared persistent {ServiceName} auth volume {Volume}", ServiceName, volumeName);
             return PersistentVolumeClearResult.Removed;
         }
         catch (DockerApiException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
         {
+            SwitchStoredPersistentVolumeToScoped();
             _logger.LogInformation("Persistent {ServiceName} auth volume {Volume} does not exist; nothing to clear", ServiceName, volumeName);
             return PersistentVolumeClearResult.NotFound;
         }
@@ -3064,6 +3170,22 @@ public abstract partial class PrefillDaemonServiceBase
         }
         catch (TimeoutException ex)
         {
+            try
+            {
+                await _containerGateway.InspectVolumeAsync(volumeName, cancellationToken);
+            }
+            catch (DockerApiException inspectEx) when (inspectEx.StatusCode == HttpStatusCode.NotFound)
+            {
+                SwitchStoredPersistentVolumeToScoped();
+                _logger.LogInformation("Persistent {ServiceName} auth volume {Volume} is gone after remove timed out", ServiceName, volumeName);
+                return PersistentVolumeClearResult.Removed;
+            }
+            catch (Exception inspectEx) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(inspectEx, "Docker did not answer while checking persistent {ServiceName} auth volume {Volume} after remove timed out", ServiceName, volumeName);
+                return PersistentVolumeClearResult.DockerUnavailable;
+            }
+
             _logger.LogWarning(ex, "Docker did not answer the removal of persistent {ServiceName} auth volume {Volume}", ServiceName, volumeName);
             return PersistentVolumeClearResult.DockerUnavailable;
         }
@@ -3192,7 +3314,6 @@ public abstract partial class PrefillDaemonServiceBase
             return;
         }
 
-        var containerName = $"{ContainerPrefix}persistent";
         IList<ContainerListResponse> matches;
         try
         {
@@ -3203,7 +3324,7 @@ public abstract partial class PrefillDaemonServiceBase
                     All = true,
                     Filters = new Dictionary<string, IDictionary<string, bool>>
                     {
-                        ["name"] = new Dictionary<string, bool> { [containerName] = true }
+                        ["name"] = new Dictionary<string, bool> { [ContainerPrefix] = true }
                     }
                 },
                 cancellationToken);
@@ -3216,20 +3337,27 @@ public abstract partial class PrefillDaemonServiceBase
             return;
         }
 
-        // Docker's name filter is a substring match, so re-assert an EXACT name match (same shape as
-        // ForceRemoveContainersByExactNameAsync) to avoid touching an unrelated container.
-        foreach (var match in matches.Where(c => (c.Names ?? new List<string>()).Any(n => n.TrimStart('/') == containerName)))
+        // Docker's name filter is a substring match, so re-assert an EXACT name match against this
+        // install's persistent container name (or the legacy name for an upgraded install) and verify
+        // ownership before touching any container.
+        foreach (var match in matches.Where(c => (c.Names ?? new List<string>()).Any(n => IsPersistentContainerNameForThisInstall(n.TrimStart('/')))))
         {
-            if (string.Equals(match.State, "running", StringComparison.OrdinalIgnoreCase))
-            {
-                _logger.LogWarning(
-                    "Persistent {ServiceName} container {Name} is still running; not removing it before clearing its auth volume",
-                    ServiceName, containerName);
-                continue;
-            }
-
             try
             {
+                if (!await IsOwnedContainerAsync(match, cancellationToken))
+                {
+                    continue;
+                }
+
+                var matchedName = match.Names?.FirstOrDefault()?.TrimStart('/') ?? GetLegacyPersistentContainerName();
+                if (string.Equals(match.State, "running", StringComparison.OrdinalIgnoreCase))
+                {
+                    _logger.LogWarning(
+                        "Persistent {ServiceName} container {Name} is still running; not removing it before clearing its auth volume",
+                        ServiceName, matchedName);
+                    continue;
+                }
+
                 if (await RemoveContainerForceAsync(match.ID, cancellationToken) == ContainerRemovalOutcome.Removed)
                 {
                     _logger.LogInformation(
@@ -3240,6 +3368,12 @@ public abstract partial class PrefillDaemonServiceBase
             catch (ServiceUnavailableException)
             {
                 // Logged by the helper; the volume remove reports whether the container still holds the volume.
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(ex,
+                    "Failed to verify or remove stopped persistent {ServiceName} container {Id} while clearing auth volume; leaving the volume remove to report its own result",
+                    ServiceName, ShortContainerId(match.ID));
             }
         }
     }
@@ -3335,7 +3469,20 @@ public abstract partial class PrefillDaemonServiceBase
                     await daemon.TerminateSessionAsync(failedStop.Id);
                 }
 
-                var volumeResult = await daemon.ClearPersistentAuthVolumeAsync(cancellationToken);
+                PersistentVolumeClearResult volumeResult;
+                await daemon._persistentStartLock.WaitAsync(cancellationToken);
+                try
+                {
+                    // A concurrent Start may have registered a live persistent session while this clear waited
+                    // for the start lock; report InUse instead of clearing or switching its volume out from under it.
+                    volumeResult = daemon.GetActivePersistentSession() is not null
+                        ? PersistentVolumeClearResult.InUse
+                        : await daemon.ClearPersistentAuthVolumeAsync(cancellationToken);
+                }
+                finally
+                {
+                    daemon._persistentStartLock.Release();
+                }
                 results.Add(new ClearPersistentLoginServiceResultDto
                 {
                     Service = service,

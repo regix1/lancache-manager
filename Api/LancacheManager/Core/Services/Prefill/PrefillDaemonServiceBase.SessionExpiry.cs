@@ -45,8 +45,7 @@ public abstract partial class PrefillDaemonServiceBase
                 // A scheduled run stalls on the schedule's own timeout, the one its watch uses; a run restored with
                 // no watch is still ended, only not sooner than the admin allowed.
                 var stallTimeout = GetRunStallTimeout(run);
-                var ticks = Volatile.Read(ref run.LastProgressTicksUtc);
-                if (ticks == 0 || nowUtc - new DateTime(ticks, DateTimeKind.Utc) <= stallTimeout)
+                if (run.SilentFor(nowUtc) is not { } silentFor || silentFor <= stallTimeout)
                     continue;
                 try
                 {
@@ -60,6 +59,15 @@ public abstract partial class PrefillDaemonServiceBase
                 }
             }
             stalledFailed += await EndOverdueReconnectingRunsAsync(session, nowUtc);
+            try
+            {
+                if (RefreshStalled(session, nowUtc))
+                    await SendRecoveryUpdateAsync(session, nowUtc);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not send stall update for session {SessionId}", session.Id);
+            }
             // A cancel the daemon has not ended within the run's own stall timeout is ended here, because no daemon
             // event will end it.
             foreach (var run in session.Runs.Values.Where(run => run.TerminalCompletedFlag == 0 && run.CancelRequested
@@ -232,8 +240,7 @@ public abstract partial class PrefillDaemonServiceBase
                 || run.PrefillScheduleId != scheduleId || run.CancelRequested
                 || run.Recovering || session.Recovering)
                 return false;
-            var ticks = Volatile.Read(ref run.LastProgressTicksUtc);
-            if (ticks == 0 || nowUtc - new DateTime(ticks, DateTimeKind.Utc) <= stallThreshold)
+            if (run.SilentFor(nowUtc) is not { } silentFor || silentFor <= stallThreshold)
                 return false;
             await _sessionService.SetRunCancellationAsync(run.PrefillRunId, CancellationToken.None, "stalled");
             run.CancelReason = "stalled";
@@ -256,14 +263,19 @@ public abstract partial class PrefillDaemonServiceBase
             ? _stateService.GetScheduledPrefillConfig().StallTimeout
             : TimeSpan.FromSeconds(GetStallTimeoutSeconds());
 
+    private void ResetRunReconnectDeadline(DaemonRun run, DateTime nowUtc)
+    {
+        run.ReconnectDeadlineUtc = nowUtc + GetRunStallTimeout(run);
+        Interlocked.Exchange(ref run.FailedRecoveryChecks, 0);
+    }
+
     // The deadline is set once, when the run starts reconnecting, and stays while it reconnects.
     private void MarkRunRecovering(DaemonSession session, DaemonRun run)
     {
         if (!run.Recovering)
         {
             run.Recovering = true;
-            run.ReconnectDeadlineUtc = DateTime.UtcNow + GetRunStallTimeout(run);
-            Interlocked.Exchange(ref run.FailedRecoveryChecks, 0);
+            ResetRunReconnectDeadline(run, CacheStatusClock.GetUtcNow().UtcDateTime);
         }
         // A run restored at startup is flagged before its session is live, so its first failed read starts the check.
         StartRecoveryChecks(session);
@@ -281,6 +293,96 @@ public abstract partial class PrefillDaemonServiceBase
     private static bool HasReconnectingRun(DaemonSession session)
         => session.Runs.Values.Any(run => run.Recovering && run.TerminalCompletedFlag == 0);
 
+    // On a non-concurrent daemon with an authenticated client, Recovering only mirrors an active run rather than a drop.
+    // Checking IsAuthenticated keeps a session reconnecting while AuthenticateAsync is still in flight.
+    private static bool IsReconnecting(DaemonSession session)
+        => session.Recovering && (session.Client is DaemonClientBase { IsAuthenticated: false }
+            || session.Capabilities?.SupportsConcurrentPrefill == true);
+
+    private static void ClearReconnectClock(DaemonSession session)
+    {
+        session.RecoveringSinceUtc = null;
+        if (session.Capabilities is { SupportsConcurrentPrefill: false }
+            && session.Client is DaemonClientBase client)
+            session.RecoveringAuthenticatedConnection = client.LastAuthenticatedConnection;
+    }
+
+    // On a known non-concurrent daemon, an authenticated connection that occurred after the current reconnect stamp
+    // ended the earlier drop, so any later drop starts a fresh session clock and run recovery deadline while drops
+    // from attempts that never authenticated keep the earlier drop's stamp.
+    private void ResetNonConcurrentReconnectIfReconnected(DaemonSession session, DateTime nowUtc)
+    {
+        if (session.Capabilities is not { SupportsConcurrentPrefill: false }
+            || session.Client is not DaemonClientBase client)
+            return;
+        var authenticatedConnection = client.LastAuthenticatedConnection;
+        if (authenticatedConnection == 0 || authenticatedConnection == session.RecoveringAuthenticatedConnection)
+            return;
+        if (session.RecoveringSinceUtc is null)
+        {
+            session.RecoveringAuthenticatedConnection = authenticatedConnection;
+            return;
+        }
+        ClearReconnectClock(session);
+        foreach (var run in session.Runs.Values)
+        {
+            if (run.TerminalCompletedFlag == 0 && run.Recovering)
+                ResetRunReconnectDeadline(run, nowUtc);
+        }
+    }
+
+    // Starts the reconnect clock when the session enters a reconnecting state, under the same lock RefreshStalled uses.
+    private void MarkSessionRecovering(DaemonSession session)
+    {
+        lock (session.PrefillLock)
+        {
+            session.Recovering = true;
+            if (IsReconnecting(session))
+            {
+                var nowUtc = CacheStatusClock.GetUtcNow().UtcDateTime;
+                ResetNonConcurrentReconnectIfReconnected(session, nowUtc);
+                session.RecoveringSinceUtc ??= nowUtc;
+            }
+        }
+    }
+
+    private static readonly TimeSpan _reconnectStallThreshold = TimeSpan.FromSeconds(30);
+
+    internal bool RefreshStalled(DaemonSession session, DateTime nowUtc)
+    {
+        lock (session.PrefillLock)
+        {
+            var reconnecting = IsReconnecting(session);
+            if (reconnecting)
+            {
+                ResetNonConcurrentReconnectIfReconnected(session, nowUtc);
+                session.RecoveringSinceUtc ??= nowUtc;
+            }
+            else
+                ClearReconnectClock(session);
+
+            var stalled = reconnecting && nowUtc - session.RecoveringSinceUtc!.Value >= _reconnectStallThreshold;
+            if (!stalled)
+            {
+                foreach (var run in session.Runs.Values)
+                {
+                    if (run.CompletedAtUtc.HasValue) continue;
+                    if (run.CancelRequested && run.CancelReason is not ("stalled" or "runtime-exceeded")) continue;
+                    if (run.Recovering && reconnecting) continue;
+                    if (run.SilentFor(nowUtc) is { } silentFor && silentFor > GetRunStallTimeout(run) / 2)
+                    {
+                        stalled = true;
+                        break;
+                    }
+                }
+            }
+
+            if (session.Stalled == stalled) return false;
+            session.Stalled = stalled;
+            return true;
+        }
+    }
+
     // The sweep reads a session once a minute; a reconnecting run's checks start _recoveryCheckInterval apart and a
     // read still waiting when the next check is due is a failed check, so RecoveryCheckLimit failed checks end the
     // run 60-70 s after it started reconnecting, even when a stopped daemon's connect would wait 30 s.
@@ -297,7 +399,7 @@ public abstract partial class PrefillDaemonServiceBase
                 if (wait > TimeSpan.Zero) await Task.Delay(wait, CacheStatusClock, sessionEnded);
                 nextCheck = CacheStatusClock.GetUtcNow() + _recoveryCheckInterval;
                 await RefreshRunsAsync(session.Id, sessionEnded, _recoveryCheckInterval);
-                await EndOverdueReconnectingRunsAsync(session, DateTime.UtcNow);
+                await EndOverdueReconnectingRunsAsync(session, CacheStatusClock.GetUtcNow().UtcDateTime);
             }
         }
         catch (OperationCanceledException) when (sessionEnded.IsCancellationRequested)

@@ -2288,6 +2288,7 @@ fn emit_inspection_checkpoint(
 fn run_parallel_inspection<F: FnMut() -> bool>(
     root: &Path,
     scan_started_utc: DateTime<Utc>,
+    fs_now: SystemTime,
     progress_path: Option<&Path>,
     total: usize,
     coverage: &mut StructuralCoverage,
@@ -2301,7 +2302,7 @@ fn run_parallel_inspection<F: FnMut() -> bool>(
     cancellation_requested: &mut F,
 ) -> Result<(bool, PipelineTelemetry)> {
     let config = config.normalized();
-    let now = SystemTime::from(scan_started_utc);
+    let now = fs_now;
     let phase_started_at = clock.elapsed();
     let mut progress_telemetry = InspectionTelemetry::new(phase_started_at);
     update_progress(
@@ -2747,6 +2748,28 @@ pub fn scan(
     scan_with_cancellation(root, scan_started_utc, progress_path, cancel::is_canceled)
 }
 
+pub fn scan_with_filesystem_now(
+    root: &Path,
+    scan_started_utc: DateTime<Utc>,
+    fs_now: SystemTime,
+    progress_path: Option<&Path>,
+) -> Result<StructuralScanResult> {
+    let config = StructuralScanConfig::production(root);
+    let clock = RealScanClock::new();
+    let mut cancellation_requested = cancel::is_canceled;
+    scan_with_runtime_options(
+        root,
+        scan_started_utc,
+        Some(fs_now),
+        progress_path,
+        config,
+        &clock,
+        None,
+        None,
+        &mut cancellation_requested,
+    )
+}
+
 pub fn scan_with_state(
     root: &Path,
     scan_started_utc: DateTime<Utc>,
@@ -2760,6 +2783,7 @@ pub fn scan_with_state(
     scan_with_runtime_options(
         root,
         scan_started_utc,
+        None,
         progress_path,
         config,
         &clock,
@@ -2777,17 +2801,20 @@ fn scan_with_cancellation<F: FnMut() -> bool>(
 ) -> Result<StructuralScanResult> {
     let config = StructuralScanConfig::production(root);
     let clock = RealScanClock::new();
-    scan_with_runtime(
+    scan_with_runtime_options(
         root,
         scan_started_utc,
+        None,
         progress_path,
         config,
         &clock,
+        None,
         None,
         &mut cancellation_requested,
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn scan_with_runtime<F: FnMut() -> bool>(
     root: &Path,
@@ -2801,6 +2828,7 @@ fn scan_with_runtime<F: FnMut() -> bool>(
     scan_with_runtime_options(
         root,
         scan_started_utc,
+        Some(SystemTime::from(scan_started_utc)),
         progress_path,
         config,
         clock,
@@ -2814,6 +2842,7 @@ fn scan_with_runtime<F: FnMut() -> bool>(
 fn scan_with_runtime_options<F: FnMut() -> bool>(
     root: &Path,
     scan_started_utc: DateTime<Utc>,
+    fs_now: Option<SystemTime>,
     progress_path: Option<&Path>,
     config: StructuralScanConfig,
     clock: &dyn ScanClock,
@@ -2839,6 +2868,10 @@ fn scan_with_runtime_options<F: FnMut() -> bool>(
     if canonical_root != root.canonicalize()? {
         bail!("structural cache root changed during setup");
     }
+    let fs_now = fs_now.unwrap_or_else(|| {
+        cache_utils::FilesystemClock::probe(&canonical_root)
+            .map_or_else(|_| SystemTime::from(scan_started_utc), |clock| clock.now())
+    });
 
     let (mut state, mut scan_summary) = if let Some((mode, state_scope)) = state_options {
         if state_scope.trim().is_empty() {
@@ -2977,6 +3010,7 @@ fn scan_with_runtime_options<F: FnMut() -> bool>(
         let result = run_parallel_inspection(
             root,
             scan_started_utc,
+            fs_now,
             progress_path,
             total,
             &mut coverage,
@@ -3305,6 +3339,7 @@ mod tests {
         scan_with_runtime_options(
             root,
             scan_started,
+            Some(SystemTime::from(scan_started)),
             None,
             test_config(2, 2),
             &clock,
@@ -3702,6 +3737,7 @@ mod tests {
         let (canceled, telemetry) = run_parallel_inspection(
             &root,
             started,
+            SystemTime::from(started),
             None,
             256,
             &mut coverage,
@@ -4207,6 +4243,7 @@ mod tests {
         let canceled = scan_with_runtime_options(
             &root,
             fixed_scan_started(),
+            Some(SystemTime::from(fixed_scan_started())),
             None,
             test_config(parallelism, parallelism),
             &clock,
@@ -4775,6 +4812,7 @@ mod tests {
             run_parallel_inspection(
                 root,
                 scan_started_utc,
+                SystemTime::from(scan_started_utc),
                 None,
                 fixture_count,
                 &mut parallel_coverage,

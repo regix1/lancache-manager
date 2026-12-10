@@ -302,7 +302,7 @@ public sealed class ReconnectingRunCheckTests
         {
             case "sweepFirst":
                 database.Recover(new TestDbContextFactory(fixture.Options));
-                await fixture.Daemon.ProcessSessionExpiryAsync(DateTime.UtcNow);
+                await fixture.Daemon.ProcessSessionExpiryAsync(clock.GetUtcNow().UtcDateTime);
                 Assert.False(run.Completion.Task.IsCompleted,
                     "The minute sweep ended a run whose daemon answered every check, once the database came back.");
                 RunOneCheck();
@@ -310,7 +310,7 @@ public sealed class ReconnectingRunCheckTests
             case "checkFirst":
                 database.Recover(new TestDbContextFactory(fixture.Options));
                 RunOneCheck();
-                await fixture.Daemon.ProcessSessionExpiryAsync(DateTime.UtcNow);
+                await fixture.Daemon.ProcessSessionExpiryAsync(clock.GetUtcNow().UtcDateTime);
                 break;
             default:
                 // The test holds the run, so the sixth check waits between its failed database read and any end of

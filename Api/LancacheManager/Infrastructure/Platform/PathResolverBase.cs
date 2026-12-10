@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Data;
 
 namespace LancacheManager.Infrastructure.Platform;
@@ -132,6 +133,11 @@ public abstract class PathResolverBase : IPathResolver
                 }
             }
 
+            foreach (var pattern in new[] { "cache-key-index-*.txt", ".tmp*" })
+            {
+                deletedCount += DeleteFilesMatchingOlderThan(operationsDir, pattern, cutoffTime);
+            }
+
             if (deletedCount > 0)
             {
                 _logger.LogInformation("Cleaned up {Count} old operation files from {Dir}", deletedCount, operationsDir);
@@ -140,6 +146,55 @@ public abstract class PathResolverBase : IPathResolver
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Error cleaning up operations directory: {Dir}", operationsDir);
+        }
+
+        return deletedCount;
+    }
+
+    public int CleanupDatasourceTempFiles(IReadOnlyList<ResolvedDatasource> datasources)
+    {
+        var deletedCount = 0;
+        var cutoffTime = DateTime.UtcNow.AddHours(-24);
+
+        foreach (var datasource in datasources)
+        {
+            deletedCount += DeleteFilesMatchingOlderThan(datasource.LogPath, ".lancache-purge-*.tmp", cutoffTime);
+            deletedCount += DeleteFilesMatchingOlderThan(datasource.CachePath, ".lancache-repair-*.tmp", cutoffTime);
+        }
+
+        return deletedCount;
+    }
+
+    private int DeleteFilesMatchingOlderThan(string directory, string pattern, DateTime cutoffTime)
+    {
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+        {
+            return 0;
+        }
+
+        var deletedCount = 0;
+        try
+        {
+            foreach (var file in Directory.GetFiles(directory, pattern))
+            {
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(file) < cutoffTime)
+                    {
+                        File.Delete(file);
+                        deletedCount++;
+                        _logger.LogDebug("Deleted old temporary file: {File}", file);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to delete temporary file: {File}", file);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Error cleaning up temporary files matching {Pattern} in {Dir}", pattern, directory);
         }
 
         return deletedCount;
@@ -439,10 +494,33 @@ public abstract class PathResolverBase : IPathResolver
             _logger.LogDebug("Directory is not writable, cannot create files: {Path}", directoryPath);
             return DirectoryWriteAccess.OwnershipOrModeDenied;
         }
-        catch (IOException)
+        catch (IOException ex)
         {
+            // The create can succeed and the write still fail, which would leave the probe behind on every poll.
+            File.Delete(testFilePath);
+
+            // ENOSPC and EDQUOT on Linux; ERROR_DISK_FULL and ERROR_HANDLE_DISK_FULL on Windows.
+            if (ex.HResult is 28 or 122 or unchecked((int)0x80070070) or unchecked((int)0x80070027))
+            {
+                _logger.LogDebug("Directory has no free space or quota left: {Path}", directoryPath);
+                return DirectoryWriteAccess.DiskFull;
+            }
+
             _logger.LogDebug("Directory is not writable or inaccessible: {Path}", directoryPath);
             return DirectoryWriteAccess.OwnershipOrModeDenied;
         }
     }
+
+    /// <summary>
+    /// Typed write access through any resolver. The path resolvers answer it on this base; a resolver that does not
+    /// derive from it answers only whether the directory is writable.
+    /// </summary>
+    internal static DirectoryWriteAccess ProbeWriteAccess(IPathResolver resolver, string directoryPath)
+        => resolver is PathResolverBase typed
+            ? typed.GetDirectoryWriteAccess(directoryPath)
+            : !Directory.Exists(directoryPath)
+                ? DirectoryWriteAccess.DirectoryMissing
+                : resolver.IsDirectoryWritable(directoryPath)
+                    ? DirectoryWriteAccess.Writable
+                    : DirectoryWriteAccess.Indeterminate;
 }

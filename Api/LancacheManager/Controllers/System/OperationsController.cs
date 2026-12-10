@@ -42,10 +42,16 @@ public class OperationsController : ControllerBase
     /// </remarks>
     [HttpGet("{id}")]
     [ProducesResponseType(typeof(OperationStatusResponse), StatusCodes.Status200OK)]
-    public ActionResult<OperationStatusResponse> GetOperationStatus(Guid id)
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
+    public async Task<ActionResult<OperationStatusResponse>> GetOperationStatus(Guid id)
     {
+        var maySeeMainAdmin = MaySeeMainAdmin(await IntegrationLease.ResolveCallerAsync(HttpContext));
         var active = _operationTracker.GetActiveOperations().Any(o => o.Id == id);
         var op = _operationTracker.GetOperation(id);
+        if (op is { MainAdminOnly: true } && !maySeeMainAdmin)
+        {
+            return NotFound(ApiResponse.NotFound("Operation", id));
+        }
         var next = _operationTracker.GetOperation(id, followHandoff: true);
         var response = new OperationStatusResponse
         {
@@ -72,7 +78,7 @@ public class OperationsController : ControllerBase
         {
             response.Status = _operationTracker.GetReapedStatus(id);
         }
-        if (next != null && next.Id != id)
+        if (next != null && next.Id != id && (maySeeMainAdmin || !next.MainAdminOnly))
         {
             lock (next)
             {
@@ -93,9 +99,12 @@ public class OperationsController : ControllerBase
     /// </remarks>
     [HttpGet("waiting")]
     [ProducesResponseType(typeof(List<WaitingOperationResponse>), StatusCodes.Status200OK)]
-    public ActionResult<List<WaitingOperationResponse>> GetWaitingOperations()
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
+    public async Task<ActionResult<List<WaitingOperationResponse>>> GetWaitingOperations()
     {
+        var maySeeMainAdmin = MaySeeMainAdmin(await IntegrationLease.ResolveCallerAsync(HttpContext));
         var waiting = _operationTracker.GetWaitingOperations()
+            .Where(op => maySeeMainAdmin || !op.MainAdminOnly)
             .OrderBy(op => op.StartedAt)
             .Select(op => new WaitingOperationResponse
             {
@@ -126,7 +135,9 @@ public class OperationsController : ControllerBase
     /// </remarks>
     [HttpGet("runs")]
     [ProducesResponseType(typeof(OperationRunsSnapshot), StatusCodes.Status200OK)]
-    public ActionResult<OperationRunsSnapshot> GetRuns() => Ok(_operationTracker.GetRuns());
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
+    public async Task<ActionResult<OperationRunsSnapshot>> GetRuns() =>
+        Ok(_operationTracker.GetRuns(includeMainAdminOnly: MaySeeMainAdmin(await IntegrationLease.ResolveCallerAsync(HttpContext))));
 
     /// <summary>
     /// Cancels a running operation.
@@ -150,7 +161,7 @@ public class OperationsController : ControllerBase
         // and answer "already finished" for a run the cancel actually reached.
         var caller = await IntegrationLease.ResolveCallerAsync(HttpContext);
         var operation = _operationTracker.GetOperation(id, followHandoff: true);
-        if (operation == null)
+        if (operation == null || (operation.MainAdminOnly && !MaySeeMainAdmin(caller)))
         {
             return NotFound(ApiResponse.NotFound("Operation", id));
         }
@@ -232,8 +243,11 @@ public class OperationsController : ControllerBase
     /// </remarks>
     [HttpPost("{id}/close")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
-    public IActionResult CloseRun(Guid id) =>
-        _operationTracker.CloseRun(id) ? NoContent() : NotFound(ApiResponse.NotFound("Operation", id));
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
+    public async Task<IActionResult> CloseRun(Guid id) =>
+        await HiddenFromCallerAsync(id) || !_operationTracker.CloseRun(id)
+            ? NotFound(ApiResponse.NotFound("Operation", id))
+            : NoContent();
 
     /// <summary>
     /// Runs a repair again after it failed three times.
@@ -245,7 +259,9 @@ public class OperationsController : ControllerBase
     [HttpPost("{id}/retry-repair")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> RetryRepairAsync(Guid id) =>
-        await _operationStateService.RetryRepairAsync(id) ? NoContent() : NotFound(ApiResponse.NotFound("Operation", id));
+        !await HiddenFromCallerAsync(id) && await _operationStateService.RetryRepairAsync(id)
+            ? NoContent()
+            : NotFound(ApiResponse.NotFound("Operation", id));
 
     /// <summary>
     /// Force-kills a running operation when cancel alone does not unblock the UI.
@@ -262,8 +278,8 @@ public class OperationsController : ControllerBase
         try
         {
             var caller = await IntegrationLease.ResolveCallerAsync(HttpContext);
-            var killed = await _cancellationService.ForceKillAsync(id, caller);
-            if (!killed)
+            var hidden = _operationTracker.GetOperation(id, followHandoff: true) is { MainAdminOnly: true } && !MaySeeMainAdmin(caller);
+            if (hidden || !await _cancellationService.ForceKillAsync(id, caller))
             {
                 return NotFound(ApiResponse.Error("Operation not found or already completed"));
             }
@@ -279,4 +295,13 @@ public class OperationsController : ControllerBase
             return Ok(new OperationForceKillResponse { OperationId = id });
         }
     }
+
+    // A run only the installation's owner may see (the owner's prefill sign-in carries the owner's session) is
+    // withheld from every other account holder, as its live updates are: to them it reads as not found. API-key and
+    // authentication-off callers have no account and see every run.
+    private static bool MaySeeMainAdmin(IntegrationCaller caller) => caller.AccountId is null || caller.OwnsInstallation;
+
+    private async Task<bool> HiddenFromCallerAsync(Guid id) =>
+        _operationTracker.GetOperation(id) is { MainAdminOnly: true }
+        && !MaySeeMainAdmin(await IntegrationLease.ResolveCallerAsync(HttpContext));
 }

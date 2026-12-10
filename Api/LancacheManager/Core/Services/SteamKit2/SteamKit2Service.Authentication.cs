@@ -277,18 +277,37 @@ public partial class SteamKit2Service
             }
             if (reporter is not null) await reporter.DisposeAsync();
             // A browser that lost this sign-in's answer reads how it ended, or the code prompt it was kept for, when this arrives.
-            if (admitted)
-            {
-                try
-                {
-                    await _notifications.NotifyAllAsync(SignalREvents.IntegrationLoginEnded, new IntegrationLoginEnded(login.AttemptId));
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogDebug(ex, "Failed to send the Steam sign-in ending for {AttemptId}", login.AttemptId);
-                }
-            }
+            if (admitted) await NotifyLoginEndedAsync(login);
+            // A kept attempt no request ends when nobody sends its code, so its window end is announced on its own. Only
+            // the request that began the attempt starts it, so the codes that follow add no second announcement.
+            if (admitted && keepPendingLoginOwner && !continuation) _ = AnnounceLoginWindowEndAsync(login);
         }
+    }
+
+    // A browser that lost this sign-in's answer, or another browser showing it as in progress, reads its ending when this
+    // arrives.
+    private async Task NotifyLoginEndedAsync(IntegrationLogin login)
+    {
+        try
+        {
+            await _notifications.NotifyAllAsync(SignalREvents.IntegrationLoginEnded, new IntegrationLoginEnded(login.AttemptId));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Failed to send the Steam sign-in ending for {AttemptId}", login.AttemptId);
+        }
+    }
+
+    // The delay runs on a monotonic timer while the attempt's window is judged by the wall clock, so a host clock that
+    // stepped back meanwhile is waited out: the push goes only once the wall clock is past the window's end. The added
+    // second keeps the loop from waking just short of it.
+    private async Task AnnounceLoginWindowEndAsync(IntegrationLogin login)
+    {
+        TimeSpan remaining;
+        // Task.Delay refuses more than about 49.7 days, so a clock stepped back further than that is waited out a day at a time.
+        while ((remaining = login.ExpiresAtUtc - DateTime.UtcNow) >= TimeSpan.Zero)
+            await Task.Delay(TimeSpan.FromTicks(Math.Min((remaining + TimeSpan.FromSeconds(1)).Ticks, TimeSpan.FromDays(1).Ticks)));
+        await NotifyLoginEndedAsync(login);
     }
 
     /// <summary>
@@ -360,30 +379,43 @@ public partial class SteamKit2Service
     /// <summary>Trusted shutdown cancellation; HTTP callers use the actor-bound overload.</summary>
     public void CancelLogin()
     {
-        lock (_loginOwnerLock)
-        {
-            if (_loginAttempt is { } login)
-            {
-                // Recorded before the attempt stops counting as running, so a status read in between reads the cancel.
-                _steamAuthRepository.RecordIntegrationLoginEnding(login, new IntegrationLoginEnding(
-                    login.AttemptId, OperationStatus.Canceled, "errors.steam.signInCanceled"));
-                _steamAuthRepository.FinishIntegrationLogin(login);
-            }
-            _hasPendingLoginOwner = false;
-            _pendingLoginUsername = null;
-            _pendingLoginPrompt = null;
-            _loginAttempt = null;
-            var reporter = _loginReporter;
-            _loginReporter = null;
-            Interlocked.Exchange(ref _loginActive, 0);
-            reporter?.RequestCancellation();
-        }
+        IntegrationLogin? kept;
+        lock (_loginOwnerLock) kept = CancelLoginLocked();
+        if (kept is not null) _ = NotifyLoginEndedAsync(kept);
     }
 
     public void CancelLogin(IntegrationCaller caller, Guid? attemptId)
     {
+        IntegrationLogin? kept = null;
         lock (_loginOwnerLock)
-            _steamAuthRepository.CancelIntegrationLogin(caller, attemptId, CancelLogin);
+            _steamAuthRepository.CancelIntegrationLogin(caller, attemptId, () => kept = CancelLoginLocked());
+        if (kept is not null) _ = NotifyLoginEndedAsync(kept);
+    }
+
+    /// <summary>
+    /// Cancels the current attempt. Returns the attempt when it was kept between requests, since no request's end then
+    /// announces it; a running request announces its own end. The caller holds <c>_loginOwnerLock</c> and sends the
+    /// announcement after releasing it.
+    /// </summary>
+    private IntegrationLogin? CancelLoginLocked()
+    {
+        var kept = _loginReporter is null ? _loginAttempt : null;
+        if (_loginAttempt is { } login)
+        {
+            // Recorded before the attempt stops counting as running, so a status read in between reads the cancel.
+            _steamAuthRepository.RecordIntegrationLoginEnding(login, new IntegrationLoginEnding(
+                login.AttemptId, OperationStatus.Canceled, "errors.steam.signInCanceled"));
+            _steamAuthRepository.FinishIntegrationLogin(login);
+        }
+        _hasPendingLoginOwner = false;
+        _pendingLoginUsername = null;
+        _pendingLoginPrompt = null;
+        _loginAttempt = null;
+        var reporter = _loginReporter;
+        _loginReporter = null;
+        Interlocked.Exchange(ref _loginActive, 0);
+        reporter?.RequestCancellation();
+        return kept;
     }
 
     /// <summary>
@@ -557,20 +589,28 @@ public partial class SteamKit2Service
         {
             _intentionalDisconnect = true;
             await DisconnectAsync();
-            _steamAuthRepository.CompleteIntegrationRelease(release, auth =>
+            // The session signs out even when the file write fails, so a kept file never lets the old
+            // credential log back on until a restart.
+            try
             {
-                auth.OwnerAccountId = null;
-                auth.RefreshToken = null;
-                auth.Username = null;
-                auth.LastAuthenticated = null;
-                auth.Mode = SteamAuthMode.Anonymous.ToWireString();
-            });
-            lock (_loginOwnerLock)
-            {
-                _sessionCredential = null;
-                _isLoggedOn = false;
+                _steamAuthRepository.CompleteIntegrationRelease(release, auth =>
+                {
+                    auth.OwnerAccountId = null;
+                    auth.RefreshToken = null;
+                    auth.Username = null;
+                    auth.LastAuthenticated = null;
+                    auth.Mode = SteamAuthMode.Anonymous.ToWireString();
+                });
             }
-            ReportSteamIntegrationAuthenticated();
+            finally
+            {
+                lock (_loginOwnerLock)
+                {
+                    _sessionCredential = null;
+                    _isLoggedOn = false;
+                }
+                ReportSteamIntegrationAuthenticated();
+            }
         }
         finally { _sessionGate.Release(); }
     }

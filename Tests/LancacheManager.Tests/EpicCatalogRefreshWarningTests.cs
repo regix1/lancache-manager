@@ -141,9 +141,7 @@ public sealed class EpicCatalogRefreshWarningTests
                 tracker,
                 services.GetRequiredService<IServiceScopeFactory>(),
                 DispatchProxy.Create<IStateService, NullReturningProxy>());
-            typeof(EpicMappingService)
-                .GetField("_isAuthenticated", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .SetValue(service, true);
+            StateTestMethods.SignIn(service);
             typeof(EpicMappingService)
                 .GetField("_currentTokens", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .SetValue(service, new EpicOAuthTokens

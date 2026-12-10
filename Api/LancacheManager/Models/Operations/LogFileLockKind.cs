@@ -19,5 +19,12 @@ public enum LogFileLockKind
     /// the speed tracker keep running; it waits for a step that holds the logs and keeps new steps out
     /// while it signals, because a reopen inside a delete step makes nginx recreate the deleted file.
     /// </summary>
-    Reopen
+    Reopen,
+
+    /// <summary>
+    /// A read-only log scan that changes no file, row or position. It never blocks live log ingestion
+    /// or log reopens, and coordinates only with log rewrite/row steps so a reader does not hold a log
+    /// file open while a step replaces it.
+    /// </summary>
+    Read
 }

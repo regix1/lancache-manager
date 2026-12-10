@@ -63,7 +63,7 @@ public class FirstAdminSessionResetService : IHostedService
                     if (accountCount > 0 && access.GetModeState().ModeFromEnvironment)
                     {
                         var deleted = await access.DeleteEveryAccountAsync(null, null, scope.ServiceProvider);
-                        _logger.LogWarning("Deleted {Count} accounts because sign-in is off", deleted);
+                        _logger.LogWarning("Deleted {Count} accounts because sign-in is off", deleted.Deleted);
                     }
                     else if (accountCount > 0)
                     {

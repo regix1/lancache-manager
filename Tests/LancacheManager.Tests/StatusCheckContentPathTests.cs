@@ -626,7 +626,7 @@ public sealed class StatusCheckContentPathTests
                 probedTarget = sample.Target;
                 return Task.FromResult(Edge(address.ToString(), "redirectToHttps", "content"));
             },
-            new FixedTimeProvider(Now),
+            new CacheStatusClock(Now),
             NullLogger<ContentPathCheckService>.Instance);
 
         var result = await service.ProbeHostAsync("cdn.example.com", CancellationToken.None);
@@ -649,7 +649,7 @@ public sealed class StatusCheckContentPathTests
             (_, _) => Task.FromResult(scan),
             (_, _) => Task.FromResult(new DohResolutionResult(addresses, addresses.Length, false, null)),
             (sample, address, _) => Task.FromResult(Edge(address.ToString(), "denied", "content")),
-            new FixedTimeProvider(Now),
+            new CacheStatusClock(Now),
             NullLogger<ContentPathCheckService>.Instance);
 
         var report = await service.CheckAsync(
@@ -683,7 +683,7 @@ public sealed class StatusCheckContentPathTests
             (_, _) => Task.FromResult(scan),
             (_, _) => Task.FromResult(new DohResolutionResult(addresses, addresses.Length, false, null)),
             (sample, address, _) => Task.FromResult(Edge(address.ToString(), "content", "content")),
-            new FixedTimeProvider(Now),
+            new CacheStatusClock(Now),
             NullLogger<ContentPathCheckService>.Instance);
 
         var report = await service.CheckAsync(
@@ -714,7 +714,7 @@ public sealed class StatusCheckContentPathTests
                 probeCalls++;
                 throw new InvalidOperationException();
             },
-            new FixedTimeProvider(Now),
+            new CacheStatusClock(Now),
             NullLogger<ContentPathCheckService>.Instance);
 
         var report = await service.CheckAsync(
@@ -745,7 +745,7 @@ public sealed class StatusCheckContentPathTests
                 probeCalls++;
                 throw new InvalidOperationException();
             },
-            new FixedTimeProvider(Now),
+            new CacheStatusClock(Now),
             NullLogger<ContentPathCheckService>.Instance);
 
         var report = await service.CheckAsync(
@@ -770,7 +770,7 @@ public sealed class StatusCheckContentPathTests
             (_, token) => throw new OperationCanceledException(token),
             (_, _) => Task.FromResult(new DohResolutionResult(Array.Empty<IPAddress>(), 0, false, null)),
             (_, _, _) => throw new InvalidOperationException(),
-            new FixedTimeProvider(Now),
+            new CacheStatusClock(Now),
             NullLogger<ContentPathCheckService>.Instance);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.CheckAsync(
@@ -952,10 +952,5 @@ public sealed class StatusCheckContentPathTests
             _bytesRead = Math.Max(_bytesRead, checked((int)base.Position));
             return read;
         }
-    }
-
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
     }
 }

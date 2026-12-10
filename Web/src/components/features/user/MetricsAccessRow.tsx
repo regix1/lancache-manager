@@ -103,10 +103,10 @@ const MetricsAccessRow: React.FC = () => {
             <span className="text-skeleton skeleton-shimmer w-32" />
           </span>
           <div className="metrics-toggle-row cluster" aria-hidden="true">
-            <span className="flex h-10 w-[12.25rem] items-center justify-center">
+            <span className="flex h-10 max-sm:h-11 w-[12.25rem] items-center justify-center">
               <LoadingSpinner inline size="sm" className="text-themed-accent" />
             </span>
-            <span className="metrics-reset-button h-10 rounded-lg skeleton-shimmer" />
+            <span className="metrics-reset-button h-10 max-sm:h-11 rounded-lg skeleton-shimmer" />
           </div>
         </>
       ) : (

@@ -81,26 +81,45 @@ public sealed partial class PrefillContainerOrchestrationTests
         var client = new ScriptedLoginDaemonClient();
         using var s = await StartSignedInSteamAsync(client);
         await s.Client.RaiseStatusAsync(LogOffStatus(s.Instance));
-        client.StatusHandler = _ =>
+        // The Log in's first status read while it signs in is held, so its sign-in is still running when the cancel lands.
+        var readHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdRead = true;
+        client.StatusHandler = async _ =>
         {
+            if (holdRead && s.Session.AuthState == DaemonAuthState.LoggingIn)
+            {
+                holdRead = false;
+                readHeld.TrySetResult();
+                await releaseRead.Task.WaitAsync(TestTimeout);
+            }
             var status = SteamStatus(s.Instance, false);
             status.ErrorCode = null;
-            return Task.FromResult<DaemonStatus?>(status);
+            return status;
         };
         UseOperationTracker(s.Daemon);
         client.NeverAuthenticates = true;
-        await s.Daemon.StartPersistentLoginAsync(s.Session.Id, TimeSpan.FromSeconds(30), () => { }, Guid.NewGuid());
-        Assert.NotNull(s.Session.LoginOperationId);
-        var attempt = s.Session.LoginAttempt;
+        var login = s.Daemon.StartPersistentLoginAsync(s.Session.Id, TimeSpan.FromSeconds(30), () => { }, Guid.NewGuid());
+        try
+        {
+            await readHeld.Task.WaitAsync(TestTimeout);
+            Assert.NotNull(s.Session.LoginOperationId);
+            var attempt = s.Session.LoginAttempt;
 
-        client.CancelAcknowledged = false;
-        var refusal = await Assert.ThrowsAsync<ConflictException>(
-            () => s.Daemon.CancelLoginAsync(s.Session.Id, loginAttempt: attempt).WaitAsync(TestTimeout));
+            client.CancelAcknowledged = false;
+            var refusal = await Assert.ThrowsAsync<ConflictException>(
+                () => s.Daemon.CancelLoginAsync(s.Session.Id, loginAttempt: attempt).WaitAsync(TestTimeout));
 
-        Assert.Equal("errors.prefill.loginCancelUnconfirmed", refusal.StageKey);
-        Assert.Equal(DaemonSessionStatus.Error, s.Session.Status);
-        Assert.Equal(OperationStatus.Failed, s.Session.LastLoginEnding!.Status);
-        Assert.Equal("errors.prefill.loginCancelUnconfirmed", s.Session.LastLoginEnding.StageKey);
+            Assert.Equal("errors.prefill.loginCancelUnconfirmed", refusal.StageKey);
+            Assert.Equal(DaemonSessionStatus.Failed, s.Session.Status);
+            Assert.Equal(OperationStatus.Failed, s.Session.LastLoginEnding!.Status);
+            Assert.Equal("errors.prefill.loginCancelUnconfirmed", s.Session.LastLoginEnding.StageKey);
+        }
+        finally
+        {
+            releaseRead.TrySetResult();
+            await Record.ExceptionAsync(() => login.WaitAsync(TestTimeout));
+        }
     }
 
     // On Xbox a person's Log in during the container start's saved-login sign-in waits for that sign-in instead of
@@ -326,7 +345,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         daemon.AddSubscriber(session.Id, "connection-1");
 
         await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "OnDisconnectedAsync", session, session.Client);
-        await WaitUntilAsync(() => session.Status == DaemonSessionStatus.Terminated);
+        await WaitUntilAsync(() => session.Status == DaemonSessionStatus.Canceled);
 
         Assert.DoesNotContain(daemon.GetAllSessions(), s => s.Id == session.Id);
         Assert.False(gateway.ContainsContainer(container.Id));
@@ -1379,7 +1398,7 @@ public sealed partial class PrefillContainerOrchestrationTests
 
     private static string[] XboxSessionUpdates(EventRecordingNotificationsProxy recorder)
         => recorder.Arguments
-            .Where(call => call is [SignalREvents.XboxDaemonSessionUpdated, not null])
+            .Where(call => call is [SignalREvents.XboxDaemonSessionUpdated, not null, ..])
             .Select(call => JsonSerializer.Serialize(call[1]))
             .ToArray();
 

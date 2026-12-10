@@ -107,7 +107,7 @@ public sealed class OperationWaitlistRequestKeyTests
         Assert.False(started);
     }
 
-    private static (UnifiedOperationTracker Tracker, OperationWaitlistService Queue) CreateQueue()
+    internal static (UnifiedOperationTracker Tracker, OperationWaitlistService Queue) CreateQueue()
     {
         var tracker = new UnifiedOperationTracker(
             new ProcessManager(NullLogger<ProcessManager>.Instance), NullLogger<UnifiedOperationTracker>.Instance);
@@ -121,7 +121,7 @@ public sealed class OperationWaitlistRequestKeyTests
     private static OperationStartResponse Waiting(IActionResult result)
     {
         var response = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(result).Value);
-        Assert.Equal(OperationStartStatus.Waiting, response.Status);
+        Assert.Equal(OperationStartStatus.Queued, response.Status);
         return response;
     }
 }

@@ -32,17 +32,17 @@ public sealed class DatabaseResetPrefillSessionsTests
         {
             seed.PrefillSessions.AddRange(
                 NewSession("active-session", PrefillSessionStatus.Active, now),
-                NewSession("ended-session", PrefillSessionStatus.Terminated, now));
+                NewSession("ended-session", PrefillSessionStatus.Canceled, now));
             seed.PrefillRuns.AddRange(
                 NewRun(finishedRunId, "active-session", now, completedAtUtc: now.AddMinutes(-5)),
                 NewRun(runningRunId, "active-session", now, completedAtUtc: null),
                 NewRun(endedSessionRunId, "ended-session", now, completedAtUtc: now.AddMinutes(-20)));
             seed.PrefillHistoryEntries.AddRange(
                 NewEntry("entry-of-finished-run", "active-session", finishedRunId, PrefillHistoryEntryStatus.Completed, now),
-                NewEntry("entry-of-running-run", "active-session", runningRunId, PrefillHistoryEntryStatus.InProgress, now),
+                NewEntry("entry-of-running-run", "active-session", runningRunId, PrefillHistoryEntryStatus.Running, now),
                 NewEntry("entry-of-ended-session-run", "ended-session", endedSessionRunId, PrefillHistoryEntryStatus.Completed, now),
                 NewEntry("runless-finished", "active-session", null, PrefillHistoryEntryStatus.Completed, now),
-                NewEntry("runless-in-progress", "active-session", null, PrefillHistoryEntryStatus.InProgress, now));
+                NewEntry("runless-in-progress", "active-session", null, PrefillHistoryEntryStatus.Running, now));
             await seed.SaveChangesAsync();
         }
 
@@ -70,10 +70,10 @@ public sealed class DatabaseResetPrefillSessionsTests
         await using (var seed = new AppDbContext(database.Options))
         {
             seed.PrefillSessions.AddRange(
-                Persistent(NewSession("steam-older", PrefillSessionStatus.Terminated, now.AddHours(-2)), PrefillPlatform.Steam),
-                Persistent(NewSession("steam-newest", PrefillSessionStatus.Terminated, now), PrefillPlatform.Steam),
-                NewSession("steam-guest", PrefillSessionStatus.Terminated, now.AddHours(1)),
-                Persistent(NewSession("epic-newest", PrefillSessionStatus.Terminated, now.AddHours(-1)), PrefillPlatform.Epic));
+                Persistent(NewSession("steam-older", PrefillSessionStatus.Canceled, now.AddHours(-2)), PrefillPlatform.Steam),
+                Persistent(NewSession("steam-newest", PrefillSessionStatus.Canceled, now), PrefillPlatform.Steam),
+                NewSession("steam-guest", PrefillSessionStatus.Canceled, now.AddHours(1)),
+                Persistent(NewSession("epic-newest", PrefillSessionStatus.Canceled, now.AddHours(-1)), PrefillPlatform.Epic));
             await seed.SaveChangesAsync();
         }
 
@@ -163,6 +163,6 @@ public sealed class DatabaseResetPrefillSessionsTests
         RunId = runId,
         Status = status,
         StartedAtUtc = now.AddMinutes(-25),
-        CompletedAtUtc = status == PrefillHistoryEntryStatus.InProgress ? null : now.AddMinutes(-6)
+        CompletedAtUtc = status == PrefillHistoryEntryStatus.Running ? null : now.AddMinutes(-6)
     };
 }

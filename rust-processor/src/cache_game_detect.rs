@@ -93,6 +93,10 @@ struct Args {
     #[arg(long = "max-bytes", requires = "unmapped_files")]
     max_bytes: Option<u64>,
 
+    /// Narrow an unmapped-files count or remove run to one lowercase service label
+    #[arg(long = "unmapped-service", requires = "unmapped_files")]
+    unmapped_service: Option<String>,
+
     /// Emit JSON progress events to stdout
     #[arg(short, long)]
     progress: bool,
@@ -532,7 +536,8 @@ fn detect_unmapped_services(
     // Eligible files carry the position of their service in this list until the bucket is
     // sorted, when the positions are remapped to the bucket's.
     let mut eligible_services: Vec<String> = Vec::new();
-    let now = SystemTime::now();
+    let fs_clock = cache_utils::FilesystemClock::probe(cache_dir).ok();
+    let now = fs_clock.map_or_else(SystemTime::now, |clock| clock.now());
     for (digest, size_bytes) in unmapped {
         // Cooperative cancel: check between key reads, one disk read each
         if cancel::is_canceled() {
@@ -734,6 +739,14 @@ fn detect_unmapped_services(
     Ok(Some(bucket))
 }
 
+fn retain_unmapped_service(
+    eligible: &mut Vec<EligibleFile>,
+    bucket: &[UnmappedService],
+    service: &str,
+) {
+    eligible.retain(|file| bucket[file.service as usize].service == service);
+}
+
 /// Counts the eligible files per service and, when `remove_limits` is set, deletes them.
 ///
 /// Never runs detection: `eligible` and `bucket` come from `detect_unmapped_services`. A
@@ -811,6 +824,7 @@ fn run_unmapped_files(
         // A sample may name the file that just left.
         group.sample_urls.clear();
     };
+    let fs_clock = cache_utils::FilesystemClock::probe(cache_dir).ok();
     let mut processed = 0usize;
     for file in eligible {
         if cancel::is_canceled() {
@@ -881,7 +895,8 @@ Cancel requested - stopping unmapped file removal after {}/{} files",
             }
         };
         // A file rewritten since the pass listed it is being fetched again.
-        if !stable_age(&stat, SystemTime::now()) {
+        let now = fs_clock.map_or_else(SystemTime::now, |clock| clock.now());
+        if !stable_age(&stat, now) {
             continue;
         }
         match fs::remove_file(&path) {
@@ -1709,6 +1724,9 @@ async fn main() -> Result<()> {
         let bucket = unmapped_services
             .as_mut()
             .context("Cache file index missing during unmapped files run")?;
+        if let Some(service) = args.unmapped_service.as_deref() {
+            retain_unmapped_service(&mut eligible, bucket, service);
+        }
         let is_remove = remove_limits.is_some();
         let mut outcome = run_unmapped_files(
             &cache_dir,
@@ -2224,7 +2242,14 @@ mod tests {
                     let Ok(text) = fs::read_to_string(&progress) else {
                         continue;
                     };
-                    let written: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    let Ok(written) = serde_json::from_str::<serde_json::Value>(&text) else {
+                        // On Windows this read's own open handle makes the writer's rename fail,
+                        // and `write_file_atomic` then copies over the file, which truncates it
+                        // before writing, so a read can land on a cut file. A rename on Unix
+                        // replaces the file whole, so a cut read there is a fault.
+                        assert!(cfg!(windows), "a progress read saw a cut file: {text:?}");
+                        continue;
+                    };
                     assert_eq!(written["stageKey"], "signalr.gameDetect.scan.counting");
                     assert_eq!(written["percentComplete"], 5.0);
                     assert!(written["context"]["gbScanned"].is_f64(), "{written}");
@@ -2748,5 +2773,279 @@ mod tests {
         let total_files: u64 = bucket.iter().map(|group| group.file_count).sum();
         assert_eq!(total_files, 1);
         assert!(bucket.iter().all(|group| group.service != "unknown"));
+    }
+
+    #[test]
+    fn unmapped_service_flag_requires_unmapped_files_and_accepts_zero_limits() {
+        let missing_action = [
+            "cache_game_detect",
+            "/cache",
+            "out.json",
+            "--unmapped-service",
+            "steam",
+        ];
+        assert!(Args::try_parse_from(missing_action).is_err());
+
+        let zero_limits = [
+            "cache_game_detect",
+            "/cache",
+            "out.json",
+            "--unmapped-files",
+            "remove",
+            "--unmapped-service",
+            "steam",
+            "--max-files",
+            "0",
+            "--max-bytes",
+            "0",
+        ];
+        let parsed = Args::try_parse_from(zero_limits).unwrap();
+        assert_eq!(parsed.unmapped_service.as_deref(), Some("steam"));
+        assert_eq!(parsed.max_files, Some(0));
+        assert_eq!(parsed.max_bytes, Some(0));
+    }
+
+    #[test]
+    fn unmapped_service_removes_only_target_label_and_preserves_other_labels_in_bucket() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let steam_a = write_aged_file(&root, "steam/depot/1/chunk/a", "aaa");
+        let steam_b = write_aged_file(&root, "steam/depot/1/chunk/b", "bbbbb");
+        let epic_a = write_aged_file(&root, "epicgames/Builds/e", "ccccccc");
+        let (mut eligible, mut bucket) =
+            detect_eligible(&root, &[steam_a, steam_b, epic_a], &HashSet::new());
+
+        let (epic_files, epic_bytes, epic_samples) = {
+            let group = bucket.iter().find(|g| g.service == "epicgames").unwrap();
+            (group.file_count, group.total_bytes, group.sample_urls.clone())
+        };
+        let (steam_files, steam_bytes) = {
+            let group = bucket.iter().find(|g| g.service == "steam").unwrap();
+            (group.file_count, group.total_bytes)
+        };
+
+        retain_unmapped_service(&mut eligible, &bucket, "steam");
+
+        // Count mode reports only the filtered label's group.
+        let count_outcome = run_unmapped_files(
+            &root,
+            &eligible,
+            &mut bucket,
+            None,
+            None,
+            &ProgressReporter::new(false),
+        )
+        .unwrap();
+        assert_eq!(count_outcome.eligible_groups.len(), 1);
+        assert_eq!(count_outcome.eligible_groups[0].service, "steam");
+        assert_eq!(count_outcome.eligible_groups[0].file_count, 2);
+
+        // Limits one file below the label's count report over_limit and delete nothing.
+        let over_limit_outcome = run_unmapped_files(
+            &root,
+            &eligible,
+            &mut bucket,
+            Some(RemoveLimits {
+                max_files: 1,
+                max_bytes: steam_bytes,
+            }),
+            None,
+            &ProgressReporter::new(false),
+        )
+        .unwrap();
+        assert!(over_limit_outcome.over_limit);
+        assert_eq!(over_limit_outcome.removal.deleted_files, 0);
+        assert!(cache_utils::cache_path_for_digest(&root, steam_a).exists());
+        assert!(cache_utils::cache_path_for_digest(&root, steam_b).exists());
+        assert!(cache_utils::cache_path_for_digest(&root, epic_a).exists());
+
+        // Remove with limits equal to the label's count and bytes deletes only that label's files.
+        let remove_outcome = run_unmapped_files(
+            &root,
+            &eligible,
+            &mut bucket,
+            Some(RemoveLimits {
+                max_files: steam_files,
+                max_bytes: steam_bytes,
+            }),
+            None,
+            &ProgressReporter::new(false),
+        )
+        .unwrap();
+        assert!(!remove_outcome.over_limit);
+        assert_eq!(
+            remove_outcome.removal.deleted_files as u64,
+            count_outcome.eligible_groups[0].file_count
+        );
+        assert!(!cache_utils::cache_path_for_digest(&root, steam_a).exists());
+        assert!(!cache_utils::cache_path_for_digest(&root, steam_b).exists());
+        assert!(cache_utils::cache_path_for_digest(&root, epic_a).exists());
+
+        // The remaining bucket keeps the other label with its exact count, bytes, and samples.
+        assert_eq!(bucket.len(), 1);
+        assert_eq!(bucket[0].service, "epicgames");
+        assert_eq!(bucket[0].file_count, epic_files);
+        assert_eq!(bucket[0].total_bytes, epic_bytes);
+        assert_eq!(bucket[0].sample_urls, epic_samples);
+    }
+
+    #[test]
+    fn unscoped_unmapped_count_group_matches_filtered_count_and_limits_single_service_remove() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let steam_a = write_aged_file(&root, "steam/depot/1/chunk/a", "aaa");
+        let steam_b = write_aged_file(&root, "steam/depot/1/chunk/b", "bbbbb");
+        let epic_a = write_aged_file(&root, "epicgames/Builds/e", "ccccccc");
+
+        let (unscoped_eligible, mut unscoped_bucket) =
+            detect_eligible(&root, &[steam_a, steam_b, epic_a], &HashSet::new());
+        let unscoped_count = run_unmapped_files(
+            &root,
+            &unscoped_eligible,
+            &mut unscoped_bucket,
+            None,
+            None,
+            &ProgressReporter::new(false),
+        )
+        .unwrap();
+        let unscoped_steam = unscoped_count
+            .eligible_groups
+            .iter()
+            .find(|group| group.service == "steam")
+            .unwrap();
+
+        let (mut filtered_eligible, mut filtered_bucket) =
+            detect_eligible(&root, &[steam_a, steam_b, epic_a], &HashSet::new());
+        retain_unmapped_service(&mut filtered_eligible, &filtered_bucket, "steam");
+        let filtered_count = run_unmapped_files(
+            &root,
+            &filtered_eligible,
+            &mut filtered_bucket,
+            None,
+            None,
+            &ProgressReporter::new(false),
+        )
+        .unwrap();
+        assert_eq!(filtered_count.eligible_groups.len(), 1);
+        assert_eq!(
+            (
+                unscoped_steam.file_count,
+                unscoped_steam.total_bytes,
+            ),
+            (
+                filtered_count.eligible_groups[0].file_count,
+                filtered_count.eligible_groups[0].total_bytes,
+            )
+        );
+
+        let remove_outcome = run_unmapped_files(
+            &root,
+            &filtered_eligible,
+            &mut filtered_bucket,
+            Some(RemoveLimits {
+                max_files: unscoped_steam.file_count,
+                max_bytes: unscoped_steam.total_bytes,
+            }),
+            None,
+            &ProgressReporter::new(false),
+        )
+        .unwrap();
+        assert!(!remove_outcome.over_limit);
+        assert_eq!(
+            remove_outcome.removal.deleted_files as u64,
+            unscoped_steam.file_count
+        );
+        assert!(!cache_utils::cache_path_for_digest(&root, steam_a).exists());
+        assert!(!cache_utils::cache_path_for_digest(&root, steam_b).exists());
+        assert!(cache_utils::cache_path_for_digest(&root, epic_a).exists());
+    }
+
+    #[test]
+    fn unmapped_service_zero_limits_and_missing_label_behavior() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let steam = write_aged_file(&root, "steam/depot/1/chunk/only", "body");
+        let (mut eligible, mut bucket) = detect_eligible(&root, &[steam], &HashSet::new());
+        let bucket_before: Vec<(String, u64, u64)> = bucket
+            .iter()
+            .map(|g| (g.service.clone(), g.file_count, g.total_bytes))
+            .collect();
+
+        // Zero limits on a label with one eligible file: reports over_limit and deletes nothing.
+        let (mut steam_eligible, mut steam_bucket) =
+            detect_eligible(&root, &[steam], &HashSet::new());
+        retain_unmapped_service(&mut steam_eligible, &steam_bucket, "steam");
+        let one_file_zero_limit = run_unmapped_files(
+            &root,
+            &steam_eligible,
+            &mut steam_bucket,
+            Some(RemoveLimits {
+                max_files: 0,
+                max_bytes: 0,
+            }),
+            None,
+            &ProgressReporter::new(false),
+        )
+        .unwrap();
+        assert!(one_file_zero_limit.over_limit);
+        assert_eq!(one_file_zero_limit.removal.deleted_files, 0);
+        assert!(cache_utils::cache_path_for_digest(&root, steam).exists());
+
+        // Zero limits on a label with no files: finishes clean and leaves every other group unchanged.
+        retain_unmapped_service(&mut eligible, &bucket, "origin");
+        let empty_label_outcome = run_unmapped_files(
+            &root,
+            &eligible,
+            &mut bucket,
+            Some(RemoveLimits {
+                max_files: 0,
+                max_bytes: 0,
+            }),
+            None,
+            &ProgressReporter::new(false),
+        )
+        .unwrap();
+        assert!(!empty_label_outcome.over_limit);
+        assert_eq!(empty_label_outcome.removal.deleted_files, 0);
+        assert!(cache_utils::cache_path_for_digest(&root, steam).exists());
+        let bucket_after: Vec<(String, u64, u64)> = bucket
+            .iter()
+            .map(|g| (g.service.clone(), g.file_count, g.total_bytes))
+            .collect();
+        assert_eq!(bucket_after, bucket_before);
+    }
+
+    #[test]
+    fn unmapped_service_leaves_young_and_misnamed_files_under_target_label() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let long_ago = SystemTime::now() - Duration::from_secs(MIN_STABLE_AGE_SECONDS + 1);
+
+        let aged_ok = write_aged_file(&root, "steam/depot/1/chunk/aged", "body");
+
+        // Young file (written now) under the target label: excluded by eligibility guard.
+        let young_key = "steam/depot/1/chunk/young";
+        let young_digest = cache_utils::calculate_md5_digest(young_key);
+        write_cache_file(&root, young_digest, young_key, "body");
+        let young_path = cache_utils::cache_path_for_digest(&root, young_digest);
+
+        // Misnamed file (digest != md5(key)) under the target label: excluded by eligibility guard.
+        let misnamed_digest = 42u128;
+        write_cache_file(&root, misnamed_digest, "steam/depot/1/chunk/misnamed", "body");
+        let misnamed_path = cache_utils::cache_path_for_digest(&root, misnamed_digest);
+        set_age(&misnamed_path, long_ago);
+
+        let (mut eligible, mut bucket) = detect_eligible(
+            &root,
+            &[aged_ok, young_digest, misnamed_digest],
+            &HashSet::new(),
+        );
+        retain_unmapped_service(&mut eligible, &bucket, "steam");
+        let outcome = remove_everything(&root, &eligible, &mut bucket);
+
+        assert_eq!(outcome.removal.deleted_files, 1);
+        assert!(!cache_utils::cache_path_for_digest(&root, aged_ok).exists());
+        assert!(young_path.exists(), "young file under label must not be deleted");
+        assert!(misnamed_path.exists(), "misnamed file under label must not be deleted");
     }
 }

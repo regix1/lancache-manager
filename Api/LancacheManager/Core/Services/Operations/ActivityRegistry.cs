@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
 using LancacheManager.Models;
@@ -19,7 +20,10 @@ public class ActivityRegistry : IActivityRegistry
     // Active entries keyed by (domain, key, aspect) - a value tuple with structural equality, so no
     // composite string key is needed. Guarded by _gate; never read/written outside it.
     private readonly Dictionary<(string Domain, string Key, string Aspect), ActivityItem> _active = new();
+    private readonly HashSet<(string Domain, string Key, string Aspect)> _mainAdminOnly = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
+    // Counts the reports and replaces of each (domain, aspect). Written under _gate; read without it by pollers.
+    private readonly ConcurrentDictionary<(string Domain, string Aspect), long> _scopeVersions = new();
     private long _revision;
     private Func<DownloadSpeedSnapshot>? _readDownloads;
     private string _downloadStreamId = string.Empty;
@@ -40,14 +44,17 @@ public class ActivityRegistry : IActivityRegistry
         }
     }
 
-    public async Task ReportAsync(string domain, string key, string aspect, bool isActive, int activeCount = 1)
+    public async Task ReportAsync(string domain, string key, string aspect, bool isActive, int activeCount = 1, bool mainAdminOnly = false)
     {
         var downloads = CaptureDownloads();
         await _gate.WaitAsync();
         try
         {
+            // Counted even when nothing changes: an absent report for an entry not yet listed still outdates a
+            // poller's set read before it.
+            _scopeVersions.AddOrUpdate((domain, aspect), 1, (_, version) => version + 1);
             var changed = ApplyDownloadsLocked(downloads);
-            if (ApplyLocked(domain, key, aspect, isActive, activeCount))
+            if (ApplyLocked(domain, key, aspect, isActive, activeCount, mainAdminOnly: mainAdminOnly))
             {
                 changed = true;
             }
@@ -63,12 +70,18 @@ public class ActivityRegistry : IActivityRegistry
         }
     }
 
-    public async Task ReplaceAsync(string domain, string aspect, IReadOnlyDictionary<string, int> activeKeys)
+    public async Task ReplaceAsync(string domain, string aspect, IReadOnlyDictionary<string, int> activeKeys, IReadOnlySet<string>? mainAdminOnlyKeys = null, long? ifUnchangedSince = null)
     {
         var downloads = CaptureDownloads();
         await _gate.WaitAsync();
         try
         {
+            if (ifUnchangedSince is { } version && _scopeVersions.GetValueOrDefault((domain, aspect)) != version)
+            {
+                return;
+            }
+
+            _scopeVersions.AddOrUpdate((domain, aspect), 1, (_, current) => current + 1);
             var changed = ApplyDownloadsLocked(downloads);
 
             // Drop any key currently active in this (domain, aspect) that is no longer present.
@@ -78,12 +91,14 @@ public class ActivityRegistry : IActivityRegistry
             foreach (var id in stale)
             {
                 _active.Remove(id);
+                _mainAdminOnly.Remove(id);
                 changed = true;
             }
 
             foreach (var (key, count) in activeKeys)
             {
-                if (ApplyLocked(domain, key, aspect, count > 0, count <= 0 ? 1 : count))
+                var isMainAdminOnly = mainAdminOnlyKeys?.Contains(key) == true;
+                if (ApplyLocked(domain, key, aspect, count > 0, count <= 0 ? 1 : count, mainAdminOnly: isMainAdminOnly))
                 {
                     changed = true;
                 }
@@ -99,6 +114,8 @@ public class ActivityRegistry : IActivityRegistry
             _gate.Release();
         }
     }
+
+    public long GetScopeVersion(string domain, string aspect) => _scopeVersions.GetValueOrDefault((domain, aspect));
 
     public async Task ReplaceDownloadsAsync(DownloadSpeedSnapshot snapshot)
     {
@@ -116,7 +133,7 @@ public class ActivityRegistry : IActivityRegistry
         }
     }
 
-    public async Task<ActivitySnapshot> GetSnapshotAsync()
+    public async Task<ActivitySnapshot> GetSnapshotAsync(bool includeMainAdminOnly = true)
     {
         var downloads = CaptureDownloads();
         await _gate.WaitAsync();
@@ -127,7 +144,7 @@ public class ActivityRegistry : IActivityRegistry
                 _revision++;
             }
 
-            return SnapshotLocked();
+            return SnapshotLocked(includeMainAdminOnly);
         }
         finally
         {
@@ -205,14 +222,19 @@ public class ActivityRegistry : IActivityRegistry
         string aspect,
         bool isActive,
         int activeCount,
-        DateTime? activeUntilUtc = null)
+        DateTime? activeUntilUtc = null,
+        bool mainAdminOnly = false)
     {
         var id = (domain, key, aspect);
         if (isActive && activeCount > 0)
         {
+            var visibilityChanged = mainAdminOnly
+                ? _mainAdminOnly.Add(id)
+                : _mainAdminOnly.Remove(id);
             if (_active.TryGetValue(id, out var existing) &&
                 existing.ActiveCount == activeCount &&
-                existing.ActiveUntilUtc == activeUntilUtc)
+                existing.ActiveUntilUtc == activeUntilUtc &&
+                !visibilityChanged)
             {
                 return false;
             }
@@ -229,12 +251,15 @@ public class ActivityRegistry : IActivityRegistry
             return true;
         }
 
+        _mainAdminOnly.Remove(id);
         return _active.Remove(id);
     }
 
-    private ActivitySnapshot SnapshotLocked()
+    private ActivitySnapshot SnapshotLocked(bool includeMainAdminOnly = true)
     {
-        var activities = _active.Values
+        var activities = _active
+            .Where(kvp => includeMainAdminOnly || !_mainAdminOnly.Contains(kvp.Key))
+            .Select(kvp => kvp.Value)
             .OrderBy(v => v.Domain, StringComparer.Ordinal)
             .ThenBy(v => v.Key, StringComparer.Ordinal)
             .ThenBy(v => v.Aspect, StringComparer.Ordinal)
@@ -265,10 +290,23 @@ public class ActivityRegistry : IActivityRegistry
     private async Task BroadcastLockedAsync()
     {
         _revision++;
-        var snapshot = SnapshotLocked();
+        var snapshot = SnapshotLocked(includeMainAdminOnly: true);
         try
         {
-            await _notifications.NotifyAdminAsync(SignalREvents.ActivityUpdated, snapshot);
+            await _notifications.NotifyGroupAsync(
+                DownloadHub.MainAdminGroup, SignalREvents.ActivityUpdated, snapshot);
+        }
+        catch (Exception ex)
+        {
+            // Non-fatal: a failed presence broadcast must never break the domain work that reported it.
+            _logger.LogWarning(ex, "Failed to broadcast {Event} snapshot to main admins", SignalREvents.ActivityUpdated);
+        }
+
+        try
+        {
+            var otherAdminSnapshot = SnapshotLocked(includeMainAdminOnly: false);
+            await _notifications.NotifyGroupAsync(
+                DownloadHub.OtherAdminGroup, SignalREvents.ActivityUpdated, otherAdminSnapshot);
         }
         catch (Exception ex)
         {

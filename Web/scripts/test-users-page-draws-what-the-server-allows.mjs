@@ -127,6 +127,7 @@ const mountUsersPage = async ({ viewer, sessions, stored, guestsLocked, pick }) 
     useIsDesktop: () => true,
     useErrorHandler: () => ({ notifyError: () => undefined }),
     useReconnectRefetch: () => undefined,
+    useActiveExpiry: () => null,
     useHeldValue: (value) => value,
     useCopyFeedback: () => [false, () => undefined],
     useFormattedDateTime: (value) => String(value ?? ''),

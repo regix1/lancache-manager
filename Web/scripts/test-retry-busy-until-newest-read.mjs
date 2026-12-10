@@ -191,7 +191,7 @@ test('session preferences: a Retry clicked while a switch is saving stays busy u
         SaveBar,
         ApiService: quietApi({
           getSessionPreferences: reads.start,
-          saveSessionPreferences: writes.start,
+          updateSessionPreference: writes.start,
           setSessionRefreshRate: writes.start
         })
       }
@@ -207,7 +207,7 @@ test('session preferences: a Retry clicked while a switch is saving stays busy u
     await pane.settle();
     assert.ok(pane.retry(), 'the failed reload draws no Retry');
 
-    // A switch is flipped and saved; its save reads the stored row, then its write is held.
+    // A switch is flipped and saved; its per-key write is held.
     const sharpCorners = elementsOf(pane.tree()).find(
       (element) =>
         typeof element.props.onChange === 'function' &&
@@ -221,8 +221,6 @@ test('session preferences: a Retry clicked while a switch is saving stays busy u
     );
     assert.ok(save, 'the pane draws no Save button');
     save.props.onSave();
-    await pane.settle();
-    reads.out.shift().succeed({ ...DEFAULT_PREFERENCES });
     await pane.settle();
     assert.equal(writes.out.length, 1, 'the switch save is not being written');
 

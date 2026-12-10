@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import React from 'react';
-import { hookStore } from './component-hooks.mjs';
+import { hookStore, turns } from './component-hooks.mjs';
 import { elementsIn, inert, withStubs } from './component-tree.mjs';
 import { failedAttempt } from './failure-attempt.mjs';
 import { deferred } from './login-hook-drivers.mjs';
-import { compileTree, make } from './transpile-module.mjs';
+import { compileTree, make, operationBusyFor } from './transpile-module.mjs';
 
 /**
  * The bindings the Corruption and Log Removal managers are drawn with in a test, and the timers
@@ -121,6 +121,134 @@ export const corruptionManagerOn = (hooks, timers, bindings) =>
     })
   );
 
+/** The last results the Corruption card reads: a repeated-miss scan. */
+export const cachedCorruptionScan = {
+  hasCachedResults: true,
+  contractVersion: 4,
+  scanId: '11111111-2222-4333-8444-555555555555',
+  detectionMethod: 'repeated_miss',
+  settings: { threshold: 3, lookbackDays: 30 },
+  detectionCounts: { repeated_miss: 6 },
+  corruptionCounts: { steam: 4, epic: 2 },
+  totalServicesWithCorruption: 2,
+  totalCorruptedChunks: 6,
+  lastDetectionTime: '2026-11-28T00:00:00Z'
+};
+
+/**
+ * The Corruption card drawn over `runs`, with the shipped `useOperationBusy` and a repeated-miss scan as its last
+ * results, once its reads have settled; returns every element of the drawn tree. `bindings` replace any of its
+ * stand-ins, as `corruptionManagerOn`'s do.
+ */
+export const drawCorruptionCard = async (runs, bindings = {}) => {
+  const { hooks, draw, unmount } = hookStore();
+  const Manager = corruptionManagerOn(hooks, heldTimers(), {
+    useNotifications: () => ({
+      runs,
+      isAnyRemovalRunning: false,
+      addNotification: () => undefined
+    }),
+    useOperationBusy: (options) => operationBusyFor(options, runs),
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ running: false }) }),
+    API_BASE: '/api',
+    ApiService: {
+      getCachedCorruptionDetection: async () => cachedCorruptionScan,
+      getFetchOptions: (options) => options ?? {}
+    },
+    ...bindings
+  });
+  const render = () => draw(() => Manager({ authMode: 'authenticated', mockMode: false }));
+  try {
+    render();
+    for (let step = 0; step < 6; step += 1) {
+      await turns(1);
+      render();
+    }
+    return elementsIn(render(), () => undefined);
+  } finally {
+    unmount();
+  }
+};
+
+/** The scan spinner in a drawn tree's `elements`. */
+export const spinnerIn = (elements) =>
+  elements.find(
+    (element) => element.type?.name === 'LoadingState' && element.props.variant === 'spinner'
+  );
+
+const DETECTOR = 'src/components/features/management/game-detection/GameCacheDetector.tsx';
+
+/**
+ * GameCacheDetector on `hooks` with the stand-ins every game detection card test draws it with; `bindings` give each
+ * test's cached detection read (`ApiService` and `loadCachedDetectionSnapshot`), `useSignalR`, `useNotifications`
+ * and timers, and replace any stand-in.
+ */
+export const detectorOn = (hooks, bindings) =>
+  make(DETECTOR, 'GameCacheDetector', {
+    ...withStubs(DETECTOR, {}),
+    globalThis: {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined
+    },
+    APP_EVENTS: { OPEN_REMOVE_FOR_TARGET: 'open-remove-for-target' },
+    readRemoveJump: () => null,
+    clearRemoveJump: () => undefined,
+    getNginxReopenGate: () => ({ available: true }),
+    React: { ...React, ...hooks },
+    ...hooks,
+    CACHED_DETECTION_RELOAD_DELAY_MS: 10,
+    LOADED_RESULTS_SESSION_KEY: 'loaded-results',
+    useTranslation: () => ({ t: (key) => key }),
+    useAuth: () => ({ isAdmin: true, authMode: 'authenticated' }),
+    useMockMode: () => ({ mockMode: false }),
+    useSetupStatus: () => ({
+      setupStatus: { hasProcessedLogs: true },
+      isSetupStatusKnown: true,
+      isLoading: false,
+      refreshSetupStatus: () => undefined
+    }),
+    useDirectoryPermissionsContext: () => ({
+      cacheReadOnly: false,
+      logsReadOnly: false,
+      cacheDiskFull: false,
+      logsDiskFull: false,
+      cacheExist: true,
+      logsExist: true,
+      checkingPermissions: false
+    }),
+    useInvalidateImages: () => () => undefined,
+    useSectionExpanded: () => [true, () => undefined],
+    useBulkRemoval: () => ({
+      runCacheRemoval: async () => undefined
+    }),
+    useSelectionSet: () => ({
+      isSelected: () => false,
+      toggle: () => undefined,
+      clear: () => undefined,
+      selectAll: () => undefined,
+      selected: new Set(),
+      selectedIds: new Set(),
+      count: 0
+    }),
+    useCacheScanBlocked: () => ({ blocked: false, reason: null }),
+    useDiskObjectCapability: () => ({ available: true, denialMessage: '' }),
+    isCardDiskActionBlocked: () => false,
+    getNginxReopenGateForEntities: () => ({ blocked: false }),
+    useSteamWebApiStatus: () => ({ status: { isFullyOperational: true } }),
+    useErrorHandler: () => ({ notifyError: () => undefined }),
+    useConfig: () => ({ config: { dataSources: [] } }),
+    useFormattedDateTime: () => '',
+    useReconnectRefetch: () => undefined,
+    useScheduledRemovalRefresh: (fn) => fn,
+    sessionStore: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined },
+    getActiveGames: (items) => items,
+    getActiveServices: (items) => items,
+    getErrorMessage: (err) => String(err),
+    isSkippedRun: () => false,
+    failedResetIncludes: () => false,
+    ...bindings
+  });
+
 /**
  * LogRemovalManager on `hooks` and `timers` with the stand-ins every Log Removal card test draws it
  * with (no run listed, no batch running); `bindings` give each test's `ApiService` and hooks, and
@@ -139,10 +267,27 @@ export const logRemovalManagerOn = (hooks, timers, bindings) =>
         isAnyRemovalRunning: false,
         addNotification: () => undefined
       }),
-      useBulkRemoval: () => ({ isBatchRunning: false, enqueueLogBatch: () => undefined }),
+      useBulkRemoval: () => ({ runLogRemoval: async () => undefined, isLogRemovalRunning: false }),
       ...bindings
     })
   );
+
+/** The Log Removal card drawn once its counts read answers with `rows`; returns the drawn tree. */
+export const drawLogRemoval = async (rows) => {
+  const { hooks, draw, unmount } = hookStore();
+  const Manager = logRemovalManagerOn(hooks, heldTimers(), {
+    ApiService: { getServiceLogCountsByDatasource: async () => rows }
+  });
+  const render = () =>
+    draw(() => Manager({ authMode: 'authenticated', mockMode: false, onError: () => undefined }));
+  try {
+    render();
+    await turns(4);
+    return render();
+  } finally {
+    unmount();
+  }
+};
 
 /** A removal request held until the test answers it; `calls` counts the requests sent. */
 export const heldRequest = () => {
@@ -189,18 +334,7 @@ export const mountCorruptionPage = (failedRead) => {
       clearTimeout: timers.clearTimeout
     }),
     ApiService: {
-      getCachedCorruptionDetection: async () => ({
-        hasCachedResults: true,
-        contractVersion: 4,
-        scanId: '11111111-2222-4333-8444-555555555555',
-        detectionMethod: 'repeated_miss',
-        settings: { threshold: 3, lookbackDays: 30 },
-        detectionCounts: { repeated_miss: 6 },
-        corruptionCounts: { steam: 4, epic: 2 },
-        totalServicesWithCorruption: 2,
-        totalCorruptedChunks: 6,
-        lastDetectionTime: '2026-11-28T00:00:00Z'
-      }),
+      getCachedCorruptionDetection: async () => cachedCorruptionScan,
       removeAllCorruptedChunks: async () => ({
         started: true,
         operationId: 'remove-all-run'

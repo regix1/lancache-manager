@@ -223,9 +223,9 @@ export function ScheduleHistory() {
   ];
   const statusOptions = [
     { value: '', label: t('management.prefillSessions.statusFilters.all') },
-    { value: 'completed', label: t('management.schedules.history.status.completed') },
-    { value: 'failed', label: t('management.schedules.history.status.failed') },
-    { value: 'canceled', label: t('management.schedules.history.status.canceled') },
+    { value: 'completed', label: t('status.words.completed') },
+    { value: 'failed', label: t('status.words.failed') },
+    { value: 'canceled', label: t('status.words.canceled') },
     { value: 'skipped', label: t('management.schedules.history.status.skipped') }
   ];
   const pageSizeOptions = ([20, 50, 100] as const).map((pageSize) => ({
@@ -372,6 +372,11 @@ export function ScheduleHistory() {
                     ? translateStageKeyMessage(execution.detail)
                     : null;
 
+              const statusLabel =
+                execution.status === 'skipped'
+                  ? t('management.schedules.history.status.skipped')
+                  : t(`status.words.${execution.status}`);
+
               return (
                 <div key={execution.id} className="schedule-history-row">
                   <div
@@ -392,12 +397,12 @@ export function ScheduleHistory() {
                     <Badge
                       variant={
                         execution.status === 'completed' && execution.warning
-                          ? 'warning'
+                          ? VARIANT_BY_STATUS.warning
                           : VARIANT_BY_STATUS[execution.status]
                       }
-                      ariaLabel={t(`management.schedules.history.status.${execution.status}`)}
+                      ariaLabel={statusLabel}
                     >
-                      {t(`management.schedules.history.status.${execution.status}`)}
+                      {statusLabel}
                     </Badge>
                     <span className="schedule-history-time">
                       <FormattedTimestamp timestamp={execution.startedAt} />

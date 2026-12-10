@@ -679,10 +679,10 @@ export const NotificationsProvider: React.FC<NotificationsProviderProps> = ({ ch
     [version]
   );
 
-  // True while any removal runs or cancels (they share a backend lock, held until the cancel ends). Do not
-  // use it to disable buttons whose actions queue behind a running removal. It is used by the delete-mode
-  // switch, the clear tooltip on the cache page, the corruption scan, load and refresh, the scan history
-  // delete, and the log file delete.
+  // True while any removal in REMOVAL_TYPES (cache-mutating removals plus log removal and cache
+  // clearing) is running or canceling. Used to gate the cache delete-mode switch, show the queue
+  // tooltip on datasource cache clear, lock corruption scan/load/refresh/history delete controls,
+  // and disable log-file refresh and deletion.
   const isAnyRemovalRunning = useMemo(
     () =>
       runs.some(

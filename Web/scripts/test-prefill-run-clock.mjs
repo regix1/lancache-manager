@@ -5,12 +5,15 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import {
   bindLifted,
+  compileToUrl,
   compileTree,
   findSoleNode,
   liftConstArrow,
   moduleUrl,
   parseSource
 } from './transpile-module.mjs';
+
+const { VARIANT_BY_STATUS } = await import(await compileToUrl('../src/utils/statusVariant.ts'));
 
 const timezoneUrl = await compileTree('../src/utils/timezone.ts');
 const { setServerTimezone } = await import(timezoneUrl);
@@ -78,6 +81,7 @@ const cardScope = {
   CollapsibleRegion: content,
   ProgressBar: () => null,
   Badge: content,
+  VARIANT_BY_STATUS,
   ChevronDown: () => null,
   Download: () => null,
   LoadingSpinner: () => null,

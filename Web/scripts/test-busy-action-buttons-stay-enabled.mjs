@@ -76,9 +76,9 @@ const BUSY_BUTTON_SITES = [
     file: 'src/components/features/prefill/GameSelectionModal.tsx',
     label: 'GameSelectionModal rescan',
     tag: 'Button',
-    match: 'onClick={onRescan}',
+    match: 'onClick={handleRescan}',
     state: {
-      isLoading: true
+      isRescanning: true
     }
   },
   {

@@ -1994,8 +1994,10 @@ const activityRun = (runId, state, patch = {}) => ({
     ...patch.snapshot
   }
 });
+const { VARIANT_BY_STATUS } = await import(await compileToUrl('../src/utils/statusVariant.ts'));
 const activityBindings = {
   baseKey,
+  VARIANT_BY_STATUS,
   useTranslation: primitives.useTranslation,
   useConnectionLost: () => false,
   useReaderClock: () => ({}),
@@ -4930,4 +4932,48 @@ test('a signed-in container past its date tells the person to log out, then log 
   assert.equal(zh.prefill.persistent.logOut, '退出登录');
   assert.equal(en.prefill.persistent.needsRelogin, 'Login expired. Log out, then log in again.');
   assert.equal(zh.prefill.persistent.needsRelogin, '登录已过期。请先退出登录，再重新登录。');
+});
+
+test('scheduled prefill status facts render shared status words for containers while keeping Checking for accounts', () => {
+  const platformUiPath =
+    'src/components/features/management/schedules/scheduled-prefill/scheduledPrefillPlatformUi.ts';
+  const statusFact = bindLifted(liftConstArrow(platformUiPath, 'getScheduledPrefillStatusFact'), {
+    VARIANT_BY_STATUS
+  });
+  for (const [lang, locale] of [
+    ['en', en],
+    ['zh', zh]
+  ]) {
+    const t = (key) => key.split('.').reduce((acc, part) => acc?.[part], locale) ?? key;
+    assert.equal(
+      statusFact('checking', undefined, t, 'container').label,
+      locale.status.words.running,
+      `${lang}: container checking`
+    );
+    assert.equal(
+      statusFact('checking', undefined, t, 'account').label,
+      locale.management.schedules.services.scheduledPrefill.config.serviceStatus.checking,
+      `${lang}: account checking`
+    );
+    assert.equal(
+      statusFact('starting', undefined, t, 'container').label,
+      locale.status.words.running,
+      `${lang}: container starting`
+    );
+    assert.equal(
+      statusFact('stopping', undefined, t, 'container').label,
+      locale.status.words.canceling,
+      `${lang}: container stopping`
+    );
+    assert.equal(
+      statusFact('stopped', undefined, t, 'container').label,
+      locale.status.words.canceled,
+      `${lang}: container stopped`
+    );
+    assert.equal(
+      statusFact('running', undefined, t, 'container').label,
+      locale.status.words.running,
+      `${lang}: container running`
+    );
+  }
 });

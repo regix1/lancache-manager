@@ -76,6 +76,6 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.Null(daemon.GetSession(session.Id));
         Assert.Null(daemon.GetFailedTeardownSession(session.Id));
         Assert.DoesNotContain(daemon.GetAllSessions(includeTerminating: true), listed => listed.Id == session.Id);
-        Assert.Equal(PrefillSessionStatus.Terminated, (await sessionService.GetSessionAsync(session.Id))!.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await sessionService.GetSessionAsync(session.Id))!.Status);
     }
 }

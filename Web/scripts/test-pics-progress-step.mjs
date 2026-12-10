@@ -53,7 +53,8 @@ const { PicsProgressStep } = await import(
       '@utils/error': moduleUrl('export const getErrorMessage = (error) => String(error);'),
       '@utils/failureAttempt': moduleUrl(
         'let n = 0; export const failedAttempt = (text) => ({ attempt: ++n, text });'
-      )
+      ),
+      '@utils/statusVariant': await compileToUrl('../src/utils/statusVariant.ts')
     },
     { jsx: typescript.JsxEmit.React }
   )

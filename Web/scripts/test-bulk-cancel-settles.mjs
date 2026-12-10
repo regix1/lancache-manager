@@ -113,7 +113,7 @@ const startRun = (hook, notifications, items) => {
         // Stand-in for the completion wait. If the hook ever hands the item a cancel
         // signal that settles it early again, this resolves on the click instead of on
         // the terminal event, and the finalize-ordering assertions below catch it.
-        ctx.signal?.addEventListener?.('abort', () => resolve(), { once: true });
+        ctx.signal?.addEventListener?.('abort', () => resolve(false), { once: true });
       });
     },
     finalize: (args) => {
@@ -121,7 +121,7 @@ const startRun = (hook, notifications, items) => {
     }
   });
 
-  return { runPromise, finalizeCalls, itemContexts, settleCurrentItem: () => settleItem() };
+  return { runPromise, finalizeCalls, itemContexts, settleCurrentItem: () => settleItem(false) };
 };
 
 const clickCancel = (notifications, effects) => {
@@ -206,7 +206,7 @@ test('an uncanceled run still finalizes with its full tally', async () => {
       });
       return 'bulk';
     },
-    processItem: () => Promise.resolve(),
+    processItem: () => Promise.resolve(true),
     finalize: (args) => {
       finalizeCalls.push(args);
     }
@@ -280,7 +280,7 @@ test('a kept failure stays folded inside a batch that is then canceled', async (
 
   await new Promise((resolve) => setImmediate(resolve));
   clickCancel(notifications, react.__effects);
-  settleSecond();
+  settleSecond(false);
   await runPromise;
 
   const card = notifications.find((n) => n.id === 'bulk');
@@ -413,7 +413,7 @@ test('an item that failed before the server answered keeps its amber batch card'
     processItem: (item, ctx) => {
       if (item === 'a') return Promise.reject(new Error('request refused'));
       ctx.setOperationId('op-b');
-      return Promise.resolve();
+      return Promise.resolve(true);
     },
     finalize: finalizeWith(updateNotification)
   });

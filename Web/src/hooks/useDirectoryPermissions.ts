@@ -18,6 +18,8 @@ export const useDirectoryPermissions = (): DirectoryPermissions => {
   const { on, off, isConnected } = useSignalR();
   const [logsReadOnly, setLogsReadOnly] = useState(false);
   const [cacheReadOnly, setCacheReadOnly] = useState(false);
+  const [logsDiskFull, setLogsDiskFull] = useState(false);
+  const [cacheDiskFull, setCacheDiskFull] = useState(false);
   const [logsExist, setLogsExist] = useState(true);
   const [cacheExist, setCacheExist] = useState(true);
   const [cacheWritable, setCacheWritable] = useState(false);
@@ -50,6 +52,8 @@ export const useDirectoryPermissions = (): DirectoryPermissions => {
       setError(null);
       setLogsReadOnly(data.logs.readOnly);
       setCacheReadOnly(data.cache.readOnly);
+      setLogsDiskFull(data.logs.diskFull);
+      setCacheDiskFull(data.cache.diskFull);
       setLogsExist(data.logs.exists);
       setCacheExist(data.cache.exists);
       setCacheWritable(data.cache.writable);
@@ -70,6 +74,8 @@ export const useDirectoryPermissions = (): DirectoryPermissions => {
       // Fallback values on error
       setLogsReadOnly(false);
       setCacheReadOnly(false);
+      setLogsDiskFull(false);
+      setCacheDiskFull(false);
       setLogsExist(true);
       setCacheExist(true);
       setCacheWritable(false);
@@ -109,6 +115,8 @@ export const useDirectoryPermissions = (): DirectoryPermissions => {
   return {
     logsReadOnly,
     cacheReadOnly,
+    logsDiskFull,
+    cacheDiskFull,
     logsExist,
     cacheExist,
     cacheWritable,

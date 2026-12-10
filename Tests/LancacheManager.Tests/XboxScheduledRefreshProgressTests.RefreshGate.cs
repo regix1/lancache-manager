@@ -123,7 +123,7 @@ public partial class XboxScheduledRefreshProgressTests
             // Parked at the gate: Microsoft was never asked whether the code is approved.
             Assert.DoesNotContain(harness.Notifications.EventsFor(SignalREvents.XboxMappingAuthStateChanged)
                     .OfType<SignalRNotifications.XboxMappingAuthStateChanged>(),
-                state => state.Status == OperationStatus.Waiting);
+                state => state.Status == OperationStatus.Queued);
             Assert.True(harness.Service.GetAuthStatus().LoginInProgress,
                 "a sign-in waiting for the refresh gate is not reported as in progress");
 
@@ -157,8 +157,7 @@ public partial class XboxScheduledRefreshProgressTests
             RefreshToken = "original",
             DeviceKeyPkcs8 = signer.ExportPkcs8Base64()
         });
-        typeof(XboxCatalogMappingService).GetField("_isAuthenticated", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(harness.Service, true);
+        StateTestMethods.SignIn(harness.Service);
 
         var refresh = harness.Service.RefreshNowAsync(CancellationToken.None, trigger);
         await auth.FirstHarvestReached.WaitAsync(TimeSpan.FromSeconds(20));

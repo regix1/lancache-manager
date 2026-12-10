@@ -61,6 +61,8 @@ interface AccessSetupResponse {
   requiresLoginTest: boolean;
   pendingLoginId: string | null;
   callbackUrls: string[];
+  /** i18n key for an account or sessions the switch to sign-in off could not remove; else null. */
+  stageKey: string | null;
 }
 export type SessionType = 'admin' | 'user' | 'guest';
 

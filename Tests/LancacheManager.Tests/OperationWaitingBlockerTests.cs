@@ -103,7 +103,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
     {
         var tracker = CreateTracker();
         var controller = CreateController(tracker);
-        var waiter = tracker.RegisterOperation(OperationType.EvictionScan, "Scan", new CancellationTokenSource(), initialStatus: OperationStatus.Waiting);
+        var waiter = tracker.RegisterOperation(OperationType.EvictionScan, "Scan", new CancellationTokenSource(), initialStatus: OperationStatus.Queued);
         var cts = new CancellationTokenSource();
         var token = cts.Token;
         var successor = tracker.RegisterOperation(OperationType.EvictionScan, "Scan", cts);
@@ -114,7 +114,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         tracker.CompleteOperation(waiter, true);
         if (reapWaiter) Reap(tracker, waiter);
         Assert.Equal(successor, tracker.GetOperation(waiter, followHandoff: true)!.Id);
-        var status = Assert.IsType<OperationStatusResponse>(Assert.IsType<OkObjectResult>(controller.GetOperationStatus(waiter).Result).Value);
+        var status = Assert.IsType<OperationStatusResponse>(Assert.IsType<OkObjectResult>((await controller.GetOperationStatus(waiter)).Result).Value);
         Assert.Equal(waiter, status.Id);
         Assert.False(status.Active);
         Assert.Equal(100, status.PercentComplete);
@@ -150,7 +150,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         Reap(tracker, waiter);
         Reap(tracker, successor);
         Assert.Null(tracker.GetOperation(waiter, followHandoff: true));
-        var missing = Assert.IsType<OperationStatusResponse>(Assert.IsType<OkObjectResult>(controller.GetOperationStatus(waiter).Result).Value);
+        var missing = Assert.IsType<OperationStatusResponse>(Assert.IsType<OkObjectResult>((await controller.GetOperationStatus(waiter)).Result).Value);
         Assert.Null(missing.NextOperationId);
         Assert.IsType<NotFoundObjectResult>((await controller.CancelOperation(waiter)).Result);
         Assert.IsType<NotFoundObjectResult>((await controller.ForceKillAsync(waiter)).Result);
@@ -159,7 +159,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
     }
 
     [Fact]
-    public void ReapingIntermediateRowsRetainsTheChainUntilTheFinalTargetIsReaped()
+    public async Task ReapingIntermediateRowsRetainsTheChainUntilTheFinalTargetIsReaped()
     {
         var tracker = CreateTracker();
         var first = tracker.RegisterOperation(OperationType.EvictionScan, "Scan", new CancellationTokenSource());
@@ -175,7 +175,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         Assert.Equal(last, tracker.GetOperation(first, true)!.Id);
         tracker.CompleteOperation(last, false, "Disk read failed");
         var controller = CreateController(tracker);
-        var response = Assert.IsType<OperationStatusResponse>(Assert.IsType<OkObjectResult>(controller.GetOperationStatus(last).Result).Value);
+        var response = Assert.IsType<OperationStatusResponse>(Assert.IsType<OkObjectResult>((await controller.GetOperationStatus(last)).Result).Value);
         Assert.Equal(OperationStatus.Failed, response.Status);
         Assert.Equal("Disk read failed", response.Error);
         Assert.Null(response.Message);
@@ -190,7 +190,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
     [Theory]
     [InlineData(OperationStatus.Completed)]
     [InlineData(OperationStatus.Canceled)]
-    public void ADroppedRunStillAnswersHowItEnded(OperationStatus ended)
+    public async Task ADroppedRunStillAnswersHowItEnded(OperationStatus ended)
     {
         var tracker = CreateTracker();
         var controller = CreateController(tracker);
@@ -198,13 +198,13 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         tracker.CompleteOperation(id, success: ended == OperationStatus.Completed, canceled: ended == OperationStatus.Canceled);
         Reap(tracker, id);
         Assert.Null(tracker.GetOperation(id));
-        var status = Assert.IsType<OperationStatusResponse>(Assert.IsType<OkObjectResult>(controller.GetOperationStatus(id).Result).Value);
+        var status = Assert.IsType<OperationStatusResponse>(Assert.IsType<OkObjectResult>((await controller.GetOperationStatus(id)).Result).Value);
         Assert.False(status.Active);
         Assert.Equal(ended, status.Status);
     }
 
     [Fact]
-    public void AFailedLogProcessingRunAnswersTheDatasourceItsErrorKeyNames()
+    public async Task AFailedLogProcessingRunAnswersTheDatasourceItsErrorKeyNames()
     {
         var tracker = CreateTracker();
         var controller = CreateController(tracker);
@@ -218,7 +218,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
                 operation.FailedDatasource = "alpha";
                 operation.DatabaseError = "pool timed out";
             });
-        var status = Assert.IsType<OperationStatusResponse>(Assert.IsType<OkObjectResult>(controller.GetOperationStatus(id).Result).Value);
+        var status = Assert.IsType<OperationStatusResponse>(Assert.IsType<OkObjectResult>((await controller.GetOperationStatus(id)).Result).Value);
         Assert.Equal(OperationStatus.Failed, status.Status);
         Assert.Equal("signalr.logProcessing.failedForDatasourceWithError", status.Error);
         var wire = System.Text.Json.JsonSerializer.SerializeToElement(status);
@@ -260,35 +260,35 @@ public sealed class OperationWaitingBlockerTests : IDisposable
     }
 
     [Fact]
-    public void AWaitingItemAnswersItsSuccessorsCanceledEndingAfterBothDrop()
+    public async Task AWaitingItemAnswersItsSuccessorsCanceledEndingAfterBothDrop()
     {
         var tracker = CreateTracker();
         var controller = CreateController(tracker);
-        var waitingRun = tracker.RegisterOperation(OperationType.EvictionScan, "Scan", new CancellationTokenSource(), initialStatus: OperationStatus.Waiting);
+        var waitingRun = tracker.RegisterOperation(OperationType.EvictionScan, "Scan", new CancellationTokenSource(), initialStatus: OperationStatus.Queued);
         var successor = tracker.RegisterOperation(OperationType.EvictionScan, "Scan", new CancellationTokenSource());
         tracker.RecordHandoff(waitingRun, successor);
         tracker.CompleteOperation(waitingRun, true);
         Reap(tracker, waitingRun);
         tracker.CompleteOperation(successor, success: false, canceled: true);
         Reap(tracker, successor);
-        var status = Assert.IsType<OperationStatusResponse>(Assert.IsType<OkObjectResult>(controller.GetOperationStatus(waitingRun).Result).Value);
+        var status = Assert.IsType<OperationStatusResponse>(Assert.IsType<OkObjectResult>((await controller.GetOperationStatus(waitingRun)).Result).Value);
         Assert.Equal(OperationStatus.Canceled, status.Status);
         Assert.Null(status.NextOperationId);
     }
 
     [Fact]
-    public void AWaitingItemReapedAfterItsSuccessorKeepsTheSuccessorsCanceledEnding()
+    public async Task AWaitingItemReapedAfterItsSuccessorKeepsTheSuccessorsCanceledEnding()
     {
         var tracker = CreateTracker();
         var controller = CreateController(tracker);
-        var waitingRun = tracker.RegisterOperation(OperationType.EvictionScan, "Scan", new CancellationTokenSource(), initialStatus: OperationStatus.Waiting);
+        var waitingRun = tracker.RegisterOperation(OperationType.EvictionScan, "Scan", new CancellationTokenSource(), initialStatus: OperationStatus.Queued);
         var successor = tracker.RegisterOperation(OperationType.EvictionScan, "Scan", new CancellationTokenSource());
         tracker.RecordHandoff(waitingRun, successor);
         tracker.CompleteOperation(waitingRun, true);
         tracker.CompleteOperation(successor, success: false, canceled: true);
         Reap(tracker, successor);
         Reap(tracker, waitingRun);
-        var status = Assert.IsType<OperationStatusResponse>(Assert.IsType<OkObjectResult>(controller.GetOperationStatus(waitingRun).Result).Value);
+        var status = Assert.IsType<OperationStatusResponse>(Assert.IsType<OkObjectResult>((await controller.GetOperationStatus(waitingRun)).Result).Value);
         Assert.Equal(OperationStatus.Canceled, status.Status);
         Assert.Null(status.NextOperationId);
     }
@@ -336,7 +336,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         var accepted = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
             () => { starts++; return Task.FromResult<Guid?>(Guid.NewGuid()); }, CancellationToken.None, OperationRequestKey.Plain);
         Assert.Equal(OperationStartStatus.AlreadyRunning, accepted.Status);
-        Assert.NotEqual(OperationStartStatus.Waiting, accepted.Status);
+        Assert.NotEqual(OperationStartStatus.Queued, accepted.Status);
         Assert.Equal(parent, accepted.OperationId);
         Assert.Empty(tracker.GetWaitingOperations());
         Assert.Equal(0, starts);
@@ -354,7 +354,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             NullLogger<OperationWaitlistService>.Instance);
         var removal = await removalQueue.EnqueueAsync(OperationType.GameRemoval, ConflictScope.Bulk(), "Remove Game",
             () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain);
-        Assert.Equal(OperationStartStatus.Waiting, removal.Status);
+        Assert.Equal(OperationStartStatus.Queued, removal.Status);
         Assert.NotEqual(OperationStartStatus.AlreadyRunning, removal.Status);
     }
 
@@ -375,7 +375,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         Assert.NotEqual(first.OperationId, second.OperationId);
         Assert.NotEqual(OperationStartStatus.AlreadyRunning, second.Status);
         tracker.CancelOperation(first.OperationId);
-        Assert.Equal(OperationStatus.Waiting, tracker.GetOperation(second.OperationId)!.Status);
+        Assert.Equal(OperationStatus.Queued, tracker.GetOperation(second.OperationId)!.Status);
 
         tracker.CancelOperation(second.OperationId);
         tracker.CompleteOperation(blocker, success: true);
@@ -394,7 +394,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         var renamed = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Scan (renamed)",
             () => { starts++; return Task.FromResult<Guid?>(Guid.NewGuid()); }, CancellationToken.None, OperationRequestKey.Plain);
         Assert.Equal(waitingRun.OperationId, renamed.OperationId);
-        Assert.Equal(OperationStartStatus.Waiting, renamed.Status);
+        Assert.Equal(OperationStartStatus.Queued, renamed.Status);
         var gate = Assert.IsType<SemaphoreSlim>(typeof(OperationWaitlistService).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(queue));
         await gate.WaitAsync();
         Guid active;
@@ -429,7 +429,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             NullLogger<OperationWaitlistService>.Instance);
         var scan = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource());
         var card = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         var notice = new RunNotice(NotificationMode.All, RunTrigger.Manual);
         notice.Attach(tracker, card);
 
@@ -458,17 +458,17 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance),
             NullLogger<OperationWaitlistService>.Instance);
         var card = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         var notice = new RunNotice(NotificationMode.All, RunTrigger.Manual);
         notice.Attach(tracker, card);
 
         var parked = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
             () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain, notice: notice);
 
-        Assert.Equal(OperationStartStatus.Waiting, parked.Status);
+        Assert.Equal(OperationStartStatus.Queued, parked.Status);
         Assert.NotEqual(OperationStartStatus.AlreadyRunning, parked.Status);
         Assert.NotEqual(card, parked.OperationId);
-        Assert.Equal(OperationStatus.Waiting, tracker.GetOperation(parked.OperationId)!.Status);
+        Assert.Equal(OperationStatus.Queued, tracker.GetOperation(parked.OperationId)!.Status);
         Assert.Equal(parked.OperationId, tracker.GetOperation(card, followHandoff: true)!.Id);
         Assert.NotEqual(OperationStatus.Skipped, tracker.GetOperation(card)!.Status);
     }
@@ -486,14 +486,14 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         var waiterNotice = new RunNotice(NotificationMode.All, RunTrigger.Manual);
         var first = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
             () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain, notice: waiterNotice);
-        Assert.Equal(OperationStartStatus.Waiting, first.Status);
+        Assert.Equal(OperationStartStatus.Queued, first.Status);
         waiterNotice.Cancel(null, Guid.Empty);
 
         var second = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
             () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain,
             notice: new RunNotice(NotificationMode.All, RunTrigger.Manual));
 
-        Assert.Equal(OperationStartStatus.Waiting, second.Status);
+        Assert.Equal(OperationStartStatus.Queued, second.Status);
         Assert.NotEqual(OperationStartStatus.AlreadyRunning, second.Status);
         Assert.NotEqual(first.OperationId, second.OperationId);
     }
@@ -527,7 +527,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         // The pass that refused the join holds the gate until it is done with the waiter.
         await gate.WaitAsync();
         gate.Release();
-        Assert.Equal(OperationStatus.Waiting, tracker.GetOperation(waitingRun.OperationId)!.Status);
+        Assert.Equal(OperationStatus.Queued, tracker.GetOperation(waitingRun.OperationId)!.Status);
         Assert.Equal(waitingRun.OperationId, tracker.GetOperation(waitingRun.OperationId, followHandoff: true)!.Id);
         Assert.Equal(0, Volatile.Read(ref starts));
 
@@ -553,10 +553,10 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         var repeat = await queue.EnqueueAsync(OperationType.CacheClearing, ConflictScope.Bulk(), "Cache Clear (renamed)",
             () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain);
 
-        Assert.Equal(OperationStartStatus.Waiting, all.Status);
-        Assert.Equal(OperationStartStatus.Waiting, one.Status);
+        Assert.Equal(OperationStartStatus.Queued, all.Status);
+        Assert.Equal(OperationStartStatus.Queued, one.Status);
         Assert.NotEqual(all.OperationId, one.OperationId);
-        Assert.Equal(OperationStartStatus.Waiting, repeat.Status);
+        Assert.Equal(OperationStartStatus.Queued, repeat.Status);
         Assert.Equal(all.OperationId, repeat.OperationId);
     }
 
@@ -577,10 +577,10 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         var repeat = await queue.EnqueueAsync(OperationType.CorruptionRemoval, ConflictScope.Service("steam"),
             "renamed", () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss), target: "steam");
 
-        Assert.Equal(OperationStartStatus.Waiting, one.Status);
-        Assert.Equal(OperationStartStatus.Waiting, all.Status);
+        Assert.Equal(OperationStartStatus.Queued, one.Status);
+        Assert.Equal(OperationStartStatus.Queued, all.Status);
         Assert.NotEqual(one.OperationId, all.OperationId);
-        Assert.Equal(OperationStartStatus.Waiting, repeat.Status);
+        Assert.Equal(OperationStartStatus.Queued, repeat.Status);
         Assert.Equal(one.OperationId, repeat.OperationId);
     }
 
@@ -601,10 +601,10 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         var repeat = await queue.EnqueueAsync(OperationType.LogProcessing, ConflictScope.Bulk(), "Log Processing (renamed)",
             () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain);
 
-        Assert.Equal(OperationStartStatus.Waiting, all.Status);
-        Assert.Equal(OperationStartStatus.Waiting, one.Status);
+        Assert.Equal(OperationStartStatus.Queued, all.Status);
+        Assert.Equal(OperationStartStatus.Queued, one.Status);
         Assert.NotEqual(all.OperationId, one.OperationId);
-        Assert.Equal(OperationStartStatus.Waiting, repeat.Status);
+        Assert.Equal(OperationStartStatus.Queued, repeat.Status);
         Assert.Equal(all.OperationId, repeat.OperationId);
     }
 
@@ -625,10 +625,10 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         var sameAsWaiting = await queue.EnqueueAsync(OperationType.CorruptionDetection, ConflictScope.Bulk(), "Other",
             () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new CorruptionDetectionRequestKey(StructuralScanMode.Incremental, 3, 30));
 
-        Assert.Equal(OperationStartStatus.Waiting, incremental.Status);
+        Assert.Equal(OperationStartStatus.Queued, incremental.Status);
         Assert.Equal(OperationStartStatus.AlreadyRunning, sameAsRunning.Status);
         Assert.Equal(full, sameAsRunning.OperationId);
-        Assert.Equal(OperationStartStatus.Waiting, sameAsWaiting.Status);
+        Assert.Equal(OperationStartStatus.Queued, sameAsWaiting.Status);
         Assert.Equal(incremental.OperationId, sameAsWaiting.OperationId);
 
         // A repeated-miss scan has no mode; its miss threshold and lookback tell scans apart.
@@ -648,10 +648,10 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         var sameAsMissRun = await missQueue.EnqueueAsync(OperationType.CorruptionDetection, ConflictScope.Bulk(), "Scan",
             () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new CorruptionDetectionRequestKey(null, 3, 30));
 
-        Assert.Equal(OperationStartStatus.Waiting, higherThreshold.Status);
-        Assert.Equal(OperationStartStatus.Waiting, shorterLookback.Status);
+        Assert.Equal(OperationStartStatus.Queued, higherThreshold.Status);
+        Assert.Equal(OperationStartStatus.Queued, shorterLookback.Status);
         Assert.NotEqual(higherThreshold.OperationId, shorterLookback.OperationId);
-        Assert.Equal(OperationStartStatus.Waiting, higherThresholdAgain.Status);
+        Assert.Equal(OperationStartStatus.Queued, higherThresholdAgain.Status);
         Assert.Equal(higherThreshold.OperationId, higherThresholdAgain.OperationId);
         Assert.Equal(running, sameAsMissRun.OperationId);
         Assert.Equal(OperationStartStatus.AlreadyRunning, sameAsMissRun.Status);
@@ -678,7 +678,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         var incremental = await queue.EnqueueAsync(OperationType.GameDetection, ConflictScope.Bulk(), "Game Detection",
             () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Incremental));
 
-        Assert.Equal(OperationStartStatus.Waiting, full.Status);
+        Assert.Equal(OperationStartStatus.Queued, full.Status);
         Assert.NotEqual(OperationStartStatus.AlreadyRunning, full.Status);
         Assert.Equal(OperationStartStatus.AlreadyRunning, incremental.Status);
         Assert.Equal(running, incremental.OperationId);
@@ -721,7 +721,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         var waitingRun = await queue.EnqueueAsync(OperationType.GameDetection, ConflictScope.Bulk(), "Game Detection",
             () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
 
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         var row = Assert.Single(tracker.GetRuns().Runs, run => run.OperationId == waitingRun.OperationId);
         Assert.Equal(OperationType.CacheClearing.ToWireString(), row.BlockedByOperationType);
         Assert.True(row.BlockedByFullRepair);
@@ -741,7 +741,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         var request = await queue.EnqueueAsync(OperationType.LogProcessing, ConflictScope.Bulk(), "Log Processing",
             () => { Interlocked.Increment(ref starts); return Task.FromResult<Guid?>(Guid.NewGuid()); }, CancellationToken.None, OperationRequestKey.Plain);
 
-        Assert.Equal(OperationStartStatus.Waiting, request.Status);
+        Assert.Equal(OperationStartStatus.Queued, request.Status);
         Assert.NotEqual(OperationStartStatus.AlreadyRunning, request.Status);
         Assert.NotEqual(pass, request.OperationId);
         tracker.CompleteOperation(pass, success: true);
@@ -756,7 +756,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
     {
         var tracker = CreateTracker();
         var card = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         // The card has joined a run; its completion has not landed yet, so it still reads Waiting.
         var joining = CreateProxy<IUnifiedOperationTracker>((method, args) =>
             method.Name == nameof(IUnifiedOperationTracker.CancelOperation) ? (object)answer : method.Invoke(tracker, args));
@@ -780,7 +780,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             Assert.IsType<OkObjectResult>((await controller.CancelOperation(card)).Result).Value);
 
         Assert.Equal(alreadyFinished, response.AlreadyFinished);
-        Assert.Equal(OperationStatus.Waiting, tracker.GetOperation(card)!.Status);
+        Assert.Equal(OperationStatus.Queued, tracker.GetOperation(card)!.Status);
     }
 
     [Fact]
@@ -788,7 +788,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
     {
         var tracker = CreateTracker();
         var card = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         // The tracker answers a force stop on a card that has joined without touching it.
         var joining = CreateProxy<IUnifiedOperationTracker>((method, args) =>
             method.Name == nameof(IUnifiedOperationTracker.ForceKillOperation) ? (object)true : method.Invoke(tracker, args));
@@ -798,7 +798,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         Assert.True(await cancellation.ForceKillAsync(card));
 
         var waiting = tracker.GetOperation(card)!;
-        Assert.Equal(OperationStatus.Waiting, waiting.Status);
+        Assert.Equal(OperationStatus.Queued, waiting.Status);
         Assert.False(waiting.Canceled);
         Assert.Equal(0, waiting.CompletedFlag);
 
@@ -891,7 +891,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         Assert.Equal(waitingRun.OperationId, Assert.Single(tracker.GetWaitingOperations()).Id);
         Assert.Same(notice, tracker.GetOperation(waitingRun.OperationId)!.Notice);
         var row = Assert.Single(tracker.GetRuns().Runs, run => run.OperationId == waitingRun.OperationId);
-        Assert.Equal("waiting", row.Status);
+        Assert.Equal("queued", row.Status);
         Assert.Equal(visibility, row.Visibility);
     }
 
@@ -913,9 +913,9 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             () => Task.FromResult<Guid?>(Guid.NewGuid()),
             CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
 
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         var row = Assert.Single(tracker.GetRuns().Runs, run => run.OperationId == waitingRun.OperationId);
-        Assert.Equal("waiting", row.Status);
+        Assert.Equal("queued", row.Status);
         Assert.Equal("Cache File Scan", row.BlockedByName);
         Assert.Equal(OperationType.CacheSizeScan.ToWireString(), row.BlockedByOperationType);
         Assert.Equal("steam", row.BlockedByTarget);
@@ -949,7 +949,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
                 return Task.FromResult<Guid?>(Guid.NewGuid());
             },
             CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
 
         // A second conflicting operation is already active when the first blocker finishes, so
         // the promotion pass must keep the waiter parked and its row must name who blocks it NOW.
@@ -958,7 +958,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         tracker.CompleteOperation(firstBlockerId, success: true);
 
         var waiting = await WaitForOperationAsync(tracker, waitingRun.OperationId, operation => operation.BlockedByName == "Eviction Scan");
-        Assert.Equal(OperationStatus.Waiting, waiting.Status);
+        Assert.Equal(OperationStatus.Queued, waiting.Status);
         Assert.Equal("Game Detection", waiting.Name);
         Assert.Equal(0, startCalls);
         var row = Assert.Single(tracker.GetRuns().Runs, run => run.OperationId == waitingRun.OperationId);
@@ -998,7 +998,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full),
             notice: new RunNotice(NotificationMode.Silent, RunTrigger.Scheduled));
 
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         Assert.Equal(RunVisibility.Background, Assert.Single(tracker.GetRuns().Runs, run => run.OperationId == waitingRun.OperationId).Visibility);
 
         // The blocker changes hands; the silent run's row records the new blocker and stays a
@@ -1040,8 +1040,8 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             CancellationToken.None, OperationRequestKey.Plain,
             notice: new RunNotice(NotificationMode.Silent, RunTrigger.Scheduled));
 
-        Assert.Equal(OperationStartStatus.Waiting, announced.Status);
-        Assert.Equal(OperationStartStatus.Waiting, silent.Status);
+        Assert.Equal(OperationStartStatus.Queued, announced.Status);
+        Assert.Equal(OperationStartStatus.Queued, silent.Status);
 
         var controller = new OperationsController(
             tracker,
@@ -1050,11 +1050,22 @@ public sealed class OperationWaitingBlockerTests : IDisposable
                 new ProcessManager(NullLogger<ProcessManager>.Instance),
                 OperationConflictTestServices.Owner,
                 NullLogger<OperationCancellationService>.Instance),
-            OperationConflictTestServices.Owner);
+            OperationConflictTestServices.Owner)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    RequestServices = new ServiceCollection()
+                        .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build())
+                        .BuildServiceProvider()
+                }
+            }
+        };
 
         // Both runs are parked, so the endpoint lists both; how each is drawn comes from its run row.
         var rows = Assert.IsType<List<WaitingOperationResponse>>(
-            Assert.IsType<OkObjectResult>(controller.GetWaitingOperations().Result).Value);
+            Assert.IsType<OkObjectResult>((await controller.GetWaitingOperations()).Result).Value);
         Assert.Equal(2, rows.Count);
         Assert.All(rows, item => Assert.Equal("Cache File Scan", item.BlockedByName));
         // The blocker's type comes typed, so a reader names it in its own language.
@@ -1080,7 +1091,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             "Game Detection",
             () => throw new InvalidOperationException("datasource evidence is ambiguous"),
             CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
 
         tracker.CompleteOperation(blockerId, success: true);
 
@@ -1189,7 +1200,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
                 started.TrySetResult(Volatile.Read(ref terminals));
                 return Task.FromResult<Guid?>(Guid.NewGuid());
             }, CancellationToken.None, OperationRequestKey.Plain);
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
 
         release.TrySetResult();
 

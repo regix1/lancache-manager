@@ -40,13 +40,15 @@ export const OPERATION_WIRE_TYPE_TO_NOTIFICATION_TYPE: Record<string, Notificati
   cacheFileCount: 'cache_file_count'
 };
 
-/** Removal/clearing operation types that share the backend _cacheLock. */
+/** Removal/clearing operation types that mutate cache or log files (matches server IsCacheMutatingRemoval plus log removal and cache clearing). */
 export const REMOVAL_TYPES: readonly NotificationType[] = [
   'log_removal',
   'game_removal',
   'service_removal',
   'corruption_removal',
-  'cache_clearing'
+  'cache_clearing',
+  'eviction_removal',
+  'unmapped_file_removal'
 ];
 
 /**

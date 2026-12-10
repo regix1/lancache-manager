@@ -129,7 +129,7 @@ test('depot pushes, retry clicks, and mock mode switches keep progress reads con
     const cachedFailure = {
       ...running,
       isProcessing: false,
-      status: 'error',
+      status: 'failed',
       crawlIntervalHours: 1,
       crawlIncrementalMode: true,
       startTime: '2026-11-28T00:00:00Z'

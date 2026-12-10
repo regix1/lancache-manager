@@ -59,6 +59,9 @@ export const useUserAccounts = (): UserAccountsState => {
 
   const scheduleReload = useTimeoutCallback(RELOAD_DEBOUNCE_MS);
   const accountsRequestRef = useRef(0);
+  // Counts committed writes so an older list read still on the wire cannot paint over a save while
+  // still clearing its own loading state through markLoaded().
+  const accountsWriteRef = useRef(0);
   // Account ids whose disable or enable request is out: a repeat click on that account is ignored,
   // another account's click still sends.
   const setDisabledInProgressRef = useRef(new Set<string>());
@@ -74,6 +77,7 @@ export const useUserAccounts = (): UserAccountsState => {
       // Mount, reconnect, account events and Retry can overlap; only the newest request writes
       // the rows, the error or the loading state.
       const request = ++accountsRequestRef.current;
+      const writesBefore = accountsWriteRef.current;
       // These are real accounts. Mock mode shows none rather than listing them on a screen the
       // reader turned on to see generated data.
       if (mockMode) {
@@ -89,7 +93,15 @@ export const useUserAccounts = (): UserAccountsState => {
         const response = await fetch(`${API_BASE}/accounts`, ApiService.getFetchOptions({}));
         const loadedAccounts = await ApiService.handleResponse<UserAccount[]>(response);
         if (request !== accountsRequestRef.current) return;
-        setAccounts(loadedAccounts);
+        if (accountsWriteRef.current === writesBefore) {
+          setAccounts(loadedAccounts);
+        } else {
+          // A save landed while this read was out, and the dropped answer may hold another
+          // session's change: read again now that the save is in the list. The dropped answer
+          // is not a load, so the list stays loading until the re-read answers.
+          void loadAccounts(false);
+          return;
+        }
         setLoadError(null);
         markLoaded();
       } catch (err: unknown) {
@@ -145,10 +157,11 @@ export const useUserAccounts = (): UserAccountsState => {
     );
     const saved = await ApiService.handleResponse<UserAccount>(response);
 
+    accountsWriteRef.current += 1;
     setAccounts((prev: UserAccount[]) =>
       (open.account
         ? prev.map((account: UserAccount) => (account.id === saved.id ? saved : account))
-        : [...prev, saved]
+        : [...prev.filter((account: UserAccount) => account.id !== saved.id), saved]
       ).sort((a: UserAccount, b: UserAccount) => a.username.localeCompare(b.username))
     );
   };
@@ -165,6 +178,7 @@ export const useUserAccounts = (): UserAccountsState => {
         ApiService.getJsonFetchOptions({ disabled }, { method: 'PUT' })
       );
       const saved = await ApiService.handleResponse<UserAccount>(response);
+      accountsWriteRef.current += 1;
       setAccounts((prev: UserAccount[]) =>
         prev.map((existing: UserAccount) => (existing.id === saved.id ? saved : existing))
       );
@@ -185,6 +199,7 @@ export const useUserAccounts = (): UserAccountsState => {
       ApiService.getFetchOptions({ method: 'DELETE' })
     );
     await ApiService.handleResponse<{ message: string }>(response);
+    accountsWriteRef.current += 1;
     setAccounts((prev: UserAccount[]) =>
       prev.filter((existing: UserAccount) => existing.id !== account.id)
     );

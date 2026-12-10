@@ -81,6 +81,31 @@
   height: 100%;
 }
 
+/* Size containment lets the loading box hide trailing skeleton rows that would clip against its
+   bottom border when a narrow phone viewport shrinks the list area, without changing the box's
+   height or adding a scrollbar. */
+.game-selection-modal__loading {
+  container-type: size;
+}
+
+@container (max-height: 20.12rem) {
+  .game-selection-modal__loading > :nth-child(n + 5) {
+    display: none;
+  }
+}
+
+@container (max-height: 15.99rem) {
+  .game-selection-modal__loading > :nth-child(n + 4) {
+    display: none;
+  }
+}
+
+@container (max-height: 11.87rem) {
+  .game-selection-modal__loading > :nth-child(n + 3) {
+    display: none;
+  }
+}
+
 .game-selection-modal__whole-empty {
   display: flex;
   align-items: center;

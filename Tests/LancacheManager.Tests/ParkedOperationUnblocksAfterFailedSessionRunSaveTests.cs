@@ -56,6 +56,7 @@ public sealed class ParkedOperationUnblocksAfterFailedSessionRunSaveTests
             }
             else if (kind == ParkedOperationKind.ServiceRemoval)
             {
+                await RemovalBesideSteamPrefillRunTests.SeedLoggedServiceUrlAsync(harness.Rust.Contexts);
                 var cacheController = harness.CreateCacheController(requestServices);
                 RemovalBesideSteamPrefillRunTests.UseQueue(cacheController, queue);
                 cacheController.ControllerContext = new ControllerContext
@@ -86,7 +87,7 @@ public sealed class ParkedOperationUnblocksAfterFailedSessionRunSaveTests
 
             var accepted = Assert.IsType<AcceptedResult>(answer);
             var start = Assert.IsType<OperationStartResponse>(accepted.Value);
-            Assert.Equal(OperationStartStatus.Waiting, start.Status);
+            Assert.Equal(OperationStartStatus.Queued, start.Status);
             var waitingId = start.OperationId;
 
             var sessionService = (PrefillSessionService)typeof(PrefillDaemonServiceBase)
@@ -102,14 +103,14 @@ public sealed class ParkedOperationUnblocksAfterFailedSessionRunSaveTests
             for (var attempt = 0; attempt < 80; attempt++)
             {
                 observed = harness.Tracker.GetOperation(waitingId, followHandoff: true);
-                if (observed is null || observed.Status != OperationStatus.Waiting)
+                if (observed is null || observed.Status != OperationStatus.Queued)
                 {
                     break;
                 }
                 await Task.Delay(25);
             }
 
-            if (observed is null || observed.Status == OperationStatus.Waiting)
+            if (observed is null || observed.Status == OperationStatus.Queued)
             {
                 var currentStatus = observed is null ? "missing" : observed.Status.ToString();
                 wrong.Add($"{kind}: remained {currentStatus} (HasActiveRun={prefill.Daemon.HasActiveRun()}) after stopping temporary session whose FinishRunAsync save failed");
@@ -122,6 +123,14 @@ public sealed class ParkedOperationUnblocksAfterFailedSessionRunSaveTests
                 {
                     var endedStatus = ended is null ? "missing" : ended.Status.ToString();
                     wrong.Add($"{kind}: promoted after session stop but ended {endedStatus}");
+                }
+                // The clear's paths hold no cache_cleaner binary, so a clear that ran stops at that check; a
+                // Canceled or any other ending means the promoted clear never ran.
+                else if (kind == ParkedOperationKind.CacheClear
+                    && (ended?.Status != OperationStatus.Failed || ended.Message != "signalr.cacheClear.cleanerMissing"))
+                {
+                    var endedStatus = ended is null ? "missing" : $"{ended.Status} ({ended.Message})";
+                    wrong.Add($"{kind}: promoted after session stop but ended {endedStatus} instead of running to the missing cleaner");
                 }
             }
         }

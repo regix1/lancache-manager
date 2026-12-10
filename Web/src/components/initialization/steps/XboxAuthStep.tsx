@@ -42,6 +42,9 @@ export const XboxAuthStep: React.FC<XboxAuthStepProps> = ({
 
   const succeededForCaller =
     succeeded === identity || (authStatus?.canManage === true && authStatus.isAuthenticated);
+  const signedInStatus =
+    authStatus?.isAuthenticated === true &&
+    (authStatus.canManage === true || authStatus.ownershipReason === 'login-in-progress');
   const reason =
     state.canAuthenticate === false
       ? state.accessUnavailable
@@ -53,6 +56,10 @@ export const XboxAuthStep: React.FC<XboxAuthStepProps> = ({
   useEffect(() => {
     setError(null);
   }, [identity]);
+
+  useEffect(() => {
+    if (signedInStatus) setError(null);
+  }, [signedInStatus]);
 
   useEffect(() => {
     // Xbox has no code-paste step: once the device code is issued the server actively polls

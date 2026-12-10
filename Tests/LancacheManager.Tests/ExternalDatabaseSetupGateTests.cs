@@ -43,6 +43,7 @@ namespace LancacheManager.Tests;
 /// The controller is exercised directly rather than through the pipeline, so the returned
 /// <see cref="ObjectResult"/> carries the same status and body in every hosting environment.
 /// </summary>
+[Collection(nameof(EndpointAuthorizationCollection))]
 public class ExternalDatabaseSetupGateTests : IDisposable
 {
     /// <summary>

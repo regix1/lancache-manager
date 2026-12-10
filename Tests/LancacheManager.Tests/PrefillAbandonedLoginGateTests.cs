@@ -59,7 +59,7 @@ public class PrefillAbandonedLoginGateTests
     }
 
     [Fact]
-    public void ShouldCancelAbandonedLogin_ReturnsTrue_WhenTheChallengeExpiryHasPassed()
+    public void ShouldCancelAbandonedLogin_ReturnsTrue_WhenLoginDeadlinePassed()
     {
         var nowUtc = DateTime.UtcNow;
         var session = MakeLoggingInSession(
@@ -67,7 +67,7 @@ public class PrefillAbandonedLoginGateTests
             pendingChallenge: new CredentialChallenge
             {
                 CredentialType = "device-code",
-                ExpiresAt = nowUtc - TimeSpan.FromSeconds(1),
+                ExpiresAt = nowUtc + TimeSpan.FromSeconds(120),
             });
 
         var result = PrefillSessionExpiryGates.ShouldCancelAbandonedLogin(session, nowUtc);
@@ -76,7 +76,7 @@ public class PrefillAbandonedLoginGateTests
     }
 
     [Fact]
-    public void ShouldCancelAbandonedLogin_ReturnsFalse_WhenTheChallengeExpiryIsStillAhead()
+    public void ShouldCancelAbandonedLogin_ReturnsFalse_WhenLoginDeadlineIsAhead()
     {
         var nowUtc = DateTime.UtcNow;
         var session = MakeLoggingInSession(
@@ -84,7 +84,7 @@ public class PrefillAbandonedLoginGateTests
             pendingChallenge: new CredentialChallenge
             {
                 CredentialType = "device-code",
-                ExpiresAt = nowUtc + TimeSpan.FromSeconds(120),
+                ExpiresAt = nowUtc - TimeSpan.FromSeconds(1),
             });
 
         var result = PrefillSessionExpiryGates.ShouldCancelAbandonedLogin(session, nowUtc);
@@ -148,7 +148,7 @@ public class PrefillAbandonedLoginGateTests
         var nowUtc = DateTime.UtcNow;
         var session = MakeLoggingInSession(
             loginExpiresAtUtc: nowUtc - TimeSpan.FromSeconds(60),
-            status: DaemonSessionStatus.Terminated);
+            status: DaemonSessionStatus.Canceled);
 
         var result = PrefillSessionExpiryGates.ShouldCancelAbandonedLogin(session, nowUtc);
 

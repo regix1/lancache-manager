@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Brush, Bell, Database } from 'lucide-react';
 import { SettingRow } from '@components/ui/SettingRow';
@@ -9,7 +9,11 @@ import themeService from '@services/theme.service';
 import { useSessionPreferences } from '@contexts/useSessionPreferences';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { APP_EVENTS } from '@utils/constants';
-import { dropPendingPreference, setPendingPreference } from '@utils/pendingPreferences';
+import {
+  dropPendingPreference,
+  getPendingValue,
+  setPendingPreference
+} from '@utils/pendingPreferences';
 import type { OptimisticToggleKey } from '@/types/userPreferences';
 
 /** One switch's write: what it is called, what it shows now, and how to put a new value up. */
@@ -76,6 +80,9 @@ const DisplayPreferences: React.FC = () => {
     return () => window.removeEventListener(APP_EVENTS.PREFERENCE_CHANGED, handlePreferenceChange);
   }, []);
 
+  // The value each switch's server row holds as of its newest answered save; see writePreference.
+  const confirmedRef = useRef(new Map<OptimisticToggleKey, { value: boolean }>());
+
   // Handlers for each preference.
   //
   // Each one tells the context the new value as well as its own state. Without that the two
@@ -88,24 +95,43 @@ const DisplayPreferences: React.FC = () => {
   // context's own state is not what a broadcast overwrites - the broadcast rebuilds the whole row
   // from the server, and only a key the store is holding survives that. It is released either way
   // once the save answers, so a real server change is never ignored for longer than one round trip.
+  //
+  // A refused newest click goes back to the value the server last took for that switch, not to the
+  // click before it, which may have been refused too. Saves of one key answer in order, so that
+  // value is the one held before the saves still out, moved by each save they take.
   const writePreference = useCallback(
     async (write: DisplayPreferenceWrite, checked: boolean) => {
+      // No hold on the key means none of its saves is out, so this click starts a new run.
+      const running = confirmedRef.current.get(write.key);
+      const confirmed =
+        running !== undefined && getPendingValue(write.key) !== null
+          ? running
+          : { value: write.previous };
+      confirmedRef.current.set(write.key, confirmed);
       write.setLocal(checked);
       setOptimisticPreference(write.key, checked);
-      setPendingPreference(write.key, checked);
+      const click = setPendingPreference(write.key, checked);
 
       try {
-        if (await write.save(checked)) return;
+        if (await write.save(checked)) {
+          confirmed.value = checked;
+          return;
+        }
 
-        // The save was refused, so the switch is showing a preference the server never took.
-        write.setLocal(write.previous);
-        setOptimisticPreference(write.key, write.previous);
+        // The save was refused, so put the switch back unless a newer click already superseded it.
+        if (dropPendingPreference(write.key, click)) {
+          write.setLocal(confirmed.value);
+          setOptimisticPreference(write.key, confirmed.value);
+          // Another session may have saved this switch while the save was out; its broadcast was
+          // held back by the pending pick, so the card reads the server row again.
+          void resyncPreferences();
+        }
         notifyError(t('management.sections.displayPreferences.saveFailed'));
       } finally {
-        dropPendingPreference(write.key);
+        dropPendingPreference(write.key, click);
       }
     },
-    [setOptimisticPreference, notifyError, t]
+    [setOptimisticPreference, notifyError, t, resyncPreferences]
   );
 
   const handleSharpCornersChange = useCallback(

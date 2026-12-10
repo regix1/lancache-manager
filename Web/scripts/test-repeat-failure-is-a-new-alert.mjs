@@ -30,6 +30,7 @@ const drawn = async (path, name, props) => {
     useHeldValue: (value) => value,
     formatBytes: (bytes) => `${bytes} B`,
     formatCount: (count) => String(count),
+    formatPercent: (value) => `${value}%`,
     formatServiceLabel: (service) => service
   });
   return draw(() => drawTree(Root(props)));

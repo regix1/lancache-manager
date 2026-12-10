@@ -30,7 +30,7 @@ test('a count that started queued offers Count in background once the queue star
   for (const dialog of DIALOGS) {
     const backgrounds = [];
     const cancels = [];
-    const start = () => Promise.resolve({ operationId: 'count-queued-1', status: 'waiting' });
+    const start = () => Promise.resolve({ operationId: 'count-queued-1', status: 'queued' });
     const api = {
       startNamedGameCacheFileCount: start,
       startServiceCacheFileCount: start,

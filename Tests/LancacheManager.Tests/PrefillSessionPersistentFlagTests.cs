@@ -117,7 +117,7 @@ public class PrefillSessionPersistentFlagTests
             SessionId = "sess-1",
             CreatedBySessionId = Guid.NewGuid(),
             ContainerName = "steam-daemon-persistent",
-            Status = PrefillSessionStatus.Terminated,
+            Status = PrefillSessionStatus.Canceled,
             IsPersistent = true,
             CreatedAtUtc = DateTime.UtcNow,
             ExpiresAtUtc = DateTime.UtcNow.AddHours(1)
@@ -159,7 +159,7 @@ public class PrefillSessionPersistentFlagTests
             SessionId = "sess-3",
             CreatedBySessionId = Guid.NewGuid(),
             ContainerName = "steam-daemon-a1b2c3d4e5f6a1b2",
-            Status = PrefillSessionStatus.Terminated,
+            Status = PrefillSessionStatus.Canceled,
             IsPersistent = false,
             CreatedAtUtc = DateTime.UtcNow,
             ExpiresAtUtc = DateTime.UtcNow.AddHours(1)

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { ModalScrollLayout } from './component-tree.mjs';
 import { LoadingSpinner } from './markup-shape.mjs';
 import { builtStyles, compileTree, make, translator, withBrowser } from './transpile-module.mjs';
 
@@ -59,6 +60,7 @@ test(
         useTranslation: () => ({ t: translate }),
         AlertTriangle: icon,
         Modal,
+        ModalScrollLayout,
         Button,
         LoadingSpinner
       }

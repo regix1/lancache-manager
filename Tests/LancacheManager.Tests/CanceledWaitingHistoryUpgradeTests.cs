@@ -130,7 +130,7 @@ public class CanceledWaitingHistoryUpgradeTests
         {
             var outcome = await queue.EnqueueAsync(
                 type, scope, displayName, start, ct, requestKey, reportRefusal, notice, target);
-            if (_passThrough || outcome.Status != OperationStartStatus.Waiting)
+            if (_passThrough || outcome.Status != OperationStartStatus.Queued)
             {
                 return outcome;
             }

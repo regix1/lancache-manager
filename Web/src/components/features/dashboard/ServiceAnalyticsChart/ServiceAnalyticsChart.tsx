@@ -24,6 +24,7 @@ import type { ServiceAnalyticsChartProps, TabId, LegendItem } from './types';
 import { TAB_DESCRIPTION_KEYS, ALL_GAME_SERVICES, DEFAULT_GAME_SERVICE } from './constants';
 import { APP_EVENTS } from '@utils/constants';
 import { useMediaQuery } from '@hooks/useMediaQuery';
+import { useHeldHeight } from '@hooks/useHeldHeight';
 
 interface TabOption {
   value: TabId;
@@ -55,6 +56,18 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
     const handleToggleList = useCallback(() => {
       setShowList((prev) => !prev);
     }, []);
+
+    const { anchorRef, holdHeight } = useHeldHeight();
+
+    const handleTabChange = useCallback(
+      (next: TabId) => {
+        if (!loading) {
+          holdHeight();
+        }
+        setActiveTab(next);
+      },
+      [loading, holdHeight]
+    );
 
     const games = useMemo(() => getChartGames(gameDetectionData), [gameDetectionData]);
 
@@ -205,7 +218,7 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
     return (
       <Card glassmorphism={glassmorphism} className="service-chart-panel">
         {/* Header */}
-        <div className="service-analytics-header">
+        <div ref={anchorRef} className="service-analytics-header">
           <div className="service-analytics-heading">
             <h3 className="dash-panel-title">{t('dashboard.serviceAnalytics.title')}</h3>
             <HelpPopover width={320} aria-label={t('common.help')}>
@@ -268,14 +281,16 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
             )}
           </div>
 
-          {/* Both view pickers are rendered and CSS picks one by width: the dropdown on phones,
-              the strip of labeled tabs everywhere else. The hidden one is display:none, so only
-              the picker on screen is in the accessibility tree. */}
+          {/* Both view pickers are rendered and CSS picks one by width: the dropdown on phones
+              (<=639.98px) and in the narrow two-column range (1024px to 1179.98px), where the five
+              tabs do not fit beside the settings menu, and the strip of labeled tabs everywhere
+              else (640px to 1023.98px and >=1180px). The hidden one is display:none, so only the
+              picker on screen is in the accessibility tree. */}
           <div className="service-analytics-controls">
             <EnhancedDropdown
               options={tabs}
               value={activeTab}
-              onChange={(next: string) => setActiveTab(next as TabId)}
+              onChange={(next: string) => handleTabChange(next as TabId)}
               size="md"
               variant="button"
               className="service-analytics-view-select"
@@ -283,7 +298,7 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
             <SegmentedControl
               options={tabs}
               value={activeTab}
-              onChange={(next) => setActiveTab(next as TabId)}
+              onChange={(next) => handleTabChange(next as TabId)}
               size="md"
               showLabels
             />
@@ -328,7 +343,7 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
                       maxHeight="100%"
                       paddingMode="none"
                       radius="none"
-                      className="legend-scroll"
+                      className="legend-scroll csb--flow"
                     >
                       <div className="analytics-compare-list">
                         {compareServices.map((service) => (
@@ -410,9 +425,21 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
               </div>
             )}
           </div>
-        ) : loadError !== null ? null : (
-          // Held in the body's box, so an empty view keeps the card the height of the others.
-          <div className="service-analytics-body">
+        ) : loadError !== null ? (
+          batchFailed ? (
+            <div className="service-analytics-body service-analytics-body--placeholder">
+              <div className="well-surface dash-well p-3 flex flex-1">
+                <EmptyState
+                  variant="panel"
+                  icon={PieChart}
+                  title={t('dashboard.serviceAnalytics.loadFailed')}
+                />
+              </div>
+            </div>
+          ) : null
+        ) : (
+          // Empty state keeps the body's full height so the placeholder matches neighboring cards.
+          <div className="service-analytics-body service-analytics-body--placeholder">
             <div className="well-surface dash-well p-3 flex flex-1">
               <EmptyState
                 variant="panel"

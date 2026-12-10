@@ -81,6 +81,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [currentTheme, setCurrentTheme] = useState('dark-default');
   const { isLoading, setLoading, hasInitiallyLoaded, markLoaded } = useManagerLoading(false);
+  const [isUploading, setIsUploading] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const previewTheme = useThemePreview();
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -574,6 +575,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
   };
 
   const handleFile = async (file: File) => {
+    if (isUploading) return;
     if (!file.name.endsWith('.toml')) {
       addNotification({
         type: 'generic',
@@ -594,6 +596,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       return;
     }
 
+    setIsUploading(true);
     setLoading(true);
     try {
       const formData = new FormData();
@@ -614,6 +617,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
     } catch (error: unknown) {
       notifyError(t('management.themes.notifications.uploadFailed'), error);
     } finally {
+      setIsUploading(false);
       setLoading(false);
     }
   };
@@ -786,7 +790,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
           >
             <div className="space-y-6">
               {authService.authMode === 'guest' && (
-                <Alert color="blue">
+                <Alert color="info">
                   <div>
                     <p className="text-sm font-medium mb-1">
                       {t('management.themes.guestMode.title')}
@@ -980,7 +984,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
                       color="primary"
                       size="sm"
                       onClick={() => fileInputRef.current?.click()}
-                      loading={isLoading}
+                      loading={isUploading}
                     >
                       {t('management.themes.browseFiles')}
                     </Button>
@@ -988,7 +992,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
                 </div>
               )}
 
-              {!isAdmin && <Alert color="yellow">{t('management.themes.authRequired')}</Alert>}
+              {!isAdmin && <Alert color="warning">{t('management.themes.authRequired')}</Alert>}
             </div>
           </AccordionSection>
 
@@ -1007,7 +1011,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
             onToggle={() => setCustomizeExpanded((prev) => !prev)}
           >
             <div className="space-y-4">
-              <Alert color="blue">{t('management.themes.customize.selectThemeHint')}</Alert>
+              <Alert color="info">{t('management.themes.customize.selectThemeHint')}</Alert>
 
               <div className="p-4 rounded-lg border bg-themed-tertiary border-themed-secondary">
                 <h4 className="text-sm font-semibold text-themed-primary mb-3">
@@ -1062,10 +1066,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
                   {colorGroups.map((group) => {
                     const Icon = group.icon;
                     return (
-                      <div
-                        key={group.name}
-                        className="flex items-start gap-3 p-3 rounded-lg transition-colors hover:bg-themed-hover"
-                      >
+                      <div key={group.name} className="flex items-start gap-3 p-3 rounded-lg">
                         <div className="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 bg-themed-secondary">
                           <Icon className="w-4 h-4 text-themed-accent" />
                         </div>
@@ -1126,7 +1127,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
             components={{ strong: <strong /> }}
           />
         </p>
-        <Alert color="yellow" icon={null}>
+        <Alert color="warning" icon={null}>
           <p className="text-sm">{t('modals.theme.delete.warning')}</p>
         </Alert>
       </ConfirmationModal>
@@ -1146,7 +1147,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
             components={{ strong: <strong /> }}
           />
         </p>
-        <Alert color="yellow" icon={null}>
+        <Alert color="warning" icon={null}>
           <p className="text-sm">{t('modals.theme.delete.warning')}</p>
         </Alert>
       </ConfirmationModal>

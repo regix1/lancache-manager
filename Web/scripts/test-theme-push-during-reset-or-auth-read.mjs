@@ -48,13 +48,12 @@ const READS = [
 ];
 
 test('a theme pushed while a reset or the sign-in read is out stays on screen', async () => {
-  const shippedDocument = globalThis.document;
-  globalThis.document = {
-    documentElement: { setAttribute: () => undefined },
-    getElementById: () => null
-  };
   try {
     await withBrowserGlobals(async () => {
+      globalThis.document = {
+        documentElement: { setAttribute: () => undefined },
+        getElementById: () => null
+      };
       const wrong = [];
       for (const read of READS) {
         const page = await themePage({
@@ -89,7 +88,6 @@ test('a theme pushed while a reset or the sign-in read is out stays on screen', 
       assert.deepEqual(wrong, [], wrong.join('\n'));
     });
   } finally {
-    globalThis.document = shippedDocument;
     delete globalThis.__preferencesRead;
   }
 });

@@ -61,6 +61,11 @@ public class DaemonSessionDto
     /// </summary>
     public bool NeedsRelogin { get; set; }
 
+    /// <summary>
+    /// Live health of the container, derived from its current status, stall reading, and sign-in state.
+    /// </summary>
+    public DaemonSessionHealth Health { get; set; }
+
     // Client info for admin visibility
 
     /// <summary>
@@ -107,6 +112,9 @@ public class DaemonSessionDto
     public static DaemonSessionDto FromSession(DaemonSession session)
     {
         var capabilities = session.Capabilities is { SupportsConcurrentPrefill: true } negotiated ? negotiated : null;
+        // A stop in progress keeps Failed inside the server so every guard refuses work; it is not a failure.
+        var status = session.IsStopping && session.Status == DaemonSessionStatus.Failed
+            ? DaemonSessionStatus.Canceled : session.Status;
         return new DaemonSessionDto
         {
             Id = session.Id,
@@ -119,9 +127,7 @@ public class DaemonSessionDto
             Recovering = session.Recovering,
             UserId = session.UserId,
             ContainerName = session.ContainerName,
-            // A stop in progress keeps Error inside the server so every guard refuses work; it is not a failure.
-            Status = (session.IsStopping && session.Status == DaemonSessionStatus.Error
-                ? DaemonSessionStatus.Terminated : session.Status).ToString(),
+            Status = status.ToString(),
             ErrorMessage = session.ErrorMessage,
             AuthState = session.AuthState.ToString(),
             LoginEnding = session.LastLoginEnding,
@@ -132,6 +138,11 @@ public class DaemonSessionDto
             IsTemporary = session.IsTemporary,
             IsPersistent = session.IsPersistent,
             NeedsRelogin = session.NeedsRelogin,
+            Health = status == DaemonSessionStatus.Failed ? DaemonSessionHealth.Failed
+                : session.Stalled ? DaemonSessionHealth.Stalled
+                : session.NeedsRelogin || (session.IsPersistent && session.AuthState != DaemonAuthState.Authenticated
+                    && session.Platform.ToPrefillPlatform()!.Value.RequiresLogin()) ? DaemonSessionHealth.NeedsSignIn
+                : DaemonSessionHealth.Running,
             IpAddress = session.IpAddress,
             OperatingSystem = session.OperatingSystem,
             Browser = session.Browser,

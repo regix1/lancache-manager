@@ -48,6 +48,15 @@ internal static class StateTestMethods
             })
             .Build();
 
+    internal static ApiKeyService NewApiKeyService(IConfiguration configuration) =>
+        new(NullLogger<ApiKeyService>.Instance, configuration, pathResolver: null!);
+
+    /// <summary>The signed-in state a finished sign-in leaves, which needs the provider's servers to reach otherwise.</summary>
+    internal static void SignIn(object process)
+        => (process.GetType().GetField("_isAuthenticated", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException($"{process.GetType().Name} no longer has _isAuthenticated."))
+            .SetValue(process, true);
+
     /// <summary>
     /// Saves a Cache Size scan, in the file the given cache service reads, at the used space its card
     /// reads now, so the used space alone does not mark it outdated. Returns why a case proves nothing

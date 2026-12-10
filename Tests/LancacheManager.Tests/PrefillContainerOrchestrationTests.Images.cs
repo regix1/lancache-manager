@@ -141,7 +141,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.Single(gateway.Removals, removal => removal.Id == oldContainer.Id);
         Assert.False(gateway.Removals.Single(removal => removal.Id == oldContainer.Id).Parameters.RemoveVolumes);
         Assert.Equal(0, client.LogoutCount);
-        Assert.Equal(PrefillSessionStatus.Terminated, (await GetRowAsync(options, oldSessionId))!.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await GetRowAsync(options, oldSessionId))!.Status);
     }
 
     [Fact]
@@ -375,7 +375,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.True(successor.NeedsRelogin);
         Assert.Equal(0, client.LogoutCount);
         Assert.Contains(
-            $"lancache-prefill-persistent-steam:/app/Config",
+            $"{ScopedSteamVolumeName}:/app/Config",
             Assert.Single(gateway.CreatedParameters).HostConfig.Binds);
     }
 
@@ -511,7 +511,7 @@ public sealed partial class PrefillContainerOrchestrationTests
 
     // An image update ends the old session without a person, so an Orphaned row stays Orphaned and a
     // FullPersistence restart can still recreate from it. A person's Stop of the successor ends its row
-    // as Terminated and erases the login in every mode.
+    // as Canceled and erases the login in every mode.
     [Theory]
     [InlineData(PersistenceMode.KillOnRestart)]
     [InlineData(PersistenceMode.KeepAcrossRestart)]
@@ -557,7 +557,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         await daemon.StopPersistentSessionAsync(successor.Id, "admin");
 
         var stopped = (await GetRowAsync(options, successor.Id))!;
-        Assert.Equal(PrefillSessionStatus.Terminated, stopped.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, stopped.Status);
         Assert.Equal("admin", stopped.TerminatedBy);
         Assert.Equal(1, client.LogoutCount);
         Assert.Equal(PrefillSessionStatus.Orphaned, (await GetRowAsync(options, session.Id))!.Status);
@@ -608,7 +608,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         await daemon.StopAsync(CancellationToken.None);
 
         var restartGateway = new RecordingContainerGateway { ResolvedImageId = "sha256:image-b" };
-        if (scenario.Gateway.FindByName(SteamPersistentContainerName) is { } survivor)
+        if (scenario.Gateway.FindByName(ScopedSteamContainerName) is { } survivor)
         {
             restartGateway.AddContainer(survivor);
         }
@@ -626,7 +626,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         if (mode == PersistenceMode.KillOnRestart)
         {
             Assert.Null(restarted.GetActivePersistentSession());
-            Assert.Equal(PrefillSessionStatus.Terminated, successorRow.Status);
+            Assert.Equal(PrefillSessionStatus.Canceled, successorRow.Status);
             Assert.Equal(0, restartClient.StartLoginCallCount);
             return;
         }
@@ -671,7 +671,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         await daemon.StopAsync(CancellationToken.None);
 
         var restartGateway = new RecordingContainerGateway { ResolvedImageId = "sha256:image-b" };
-        if (!containerGone && scenario.Gateway.FindByName(SteamPersistentContainerName) is { } survivor)
+        if (!containerGone && scenario.Gateway.FindByName(ScopedSteamContainerName) is { } survivor)
         {
             restartGateway.AddContainer(survivor);
         }
@@ -722,7 +722,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var attemptId = Assert.Single(scenario.Gateway.CreatedParameters).Labels[SessionIdLabel];
         if (containerGone)
         {
-            scenario.Gateway.FindByName(SteamPersistentContainerName)!.Running = false;
+            scenario.Gateway.FindByName(ScopedSteamContainerName)!.Running = false;
         }
 
         StateOf(daemon).SetAdminPersistentLoginValidityDays(7);
@@ -782,7 +782,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     }
 
     // A person's Stop while an image update waits on its new container ends that container's row as
-    // Terminated, so the next Start erases the saved login in every mode.
+    // Canceled, so the next Start erases the saved login in every mode.
     [Theory]
     [InlineData(PersistenceMode.KillOnRestart)]
     [InlineData(PersistenceMode.KeepAcrossRestart)]
@@ -803,7 +803,7 @@ public sealed partial class PrefillContainerOrchestrationTests
 
         var successorRow = await GetRowAsync(scenario.Options, successorId);
         Assert.NotNull(successorRow);
-        Assert.Equal(PrefillSessionStatus.Terminated, successorRow.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, successorRow.Status);
         Assert.Equal("admin", successorRow.TerminatedBy);
         await daemon.StartPersistentSessionAsync(PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId());
         if (daemon.LastHeadlessSelfAuthAttempt is { } attempt)
@@ -837,7 +837,7 @@ public sealed partial class PrefillContainerOrchestrationTests
 
         var successor = Assert.Single(SessionsOf(daemon).Values, current => current.IsPersistent);
         Assert.Equal(removedAttemptId, successor.Id);
-        Assert.Equal(2, scenario.Gateway.CountOf($"Create:{SteamPersistentContainerName}"));
+        Assert.Equal(2, scenario.Gateway.CountOf($"Create:{ScopedSteamContainerName}"));
         await using var context = new AppDbContext(scenario.Options);
         var updateRow = Assert.Single(await context.PrefillSessions.AsNoTracking()
             .Where(row => row.IsPersistent && row.SessionId != scenario.Session.Id)
@@ -878,7 +878,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var successor = Assert.Single(SessionsOf(daemon).Values, current => current.IsPersistent);
         Assert.False((await GetRowAsync(scenario.Options, successor.Id))!.LoginCanceledByPerson);
         Assert.NotEqual(stopped.Id, successor.Id);
-        Assert.Equal(PrefillSessionStatus.Terminated, (await GetRowAsync(scenario.Options, stopped.Id))!.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await GetRowAsync(scenario.Options, stopped.Id))!.Status);
     }
 
     // A scheduled run during an image update whose new image exits as soon as it starts fails with the key
@@ -920,7 +920,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         scenario.Gateway.HoldStartContainer = false;
         await daemon.StopPersistentSessionAsync(scenario.Session.Id, "admin");
 
-        Assert.Equal(PrefillSessionStatus.Terminated, (await GetRowAsync(scenario.Options, scenario.Session.Id))!.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await GetRowAsync(scenario.Options, scenario.Session.Id))!.Status);
     }
 
     // A Stop retried after a pending image update's Stop failed finds that session, so the Stop route
@@ -1083,7 +1083,7 @@ public sealed partial class PrefillContainerOrchestrationTests
                 Assert.Null(restarted.GetActivePersistentSession());
             }
             var stopped = (await sessions.GetSessionAsync(session.Id))!;
-            Assert.Equal(PrefillSessionStatus.Terminated, stopped.Status);
+            Assert.Equal(PrefillSessionStatus.Canceled, stopped.Status);
             Assert.Equal("admin", stopped.TerminatedBy);
             await daemon.ReconcilePersistentImageAsync(CancellationToken.None);
         }
@@ -1095,7 +1095,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.False(daemon.HasPersistentImageWork);
         Assert.Equal(0, gateway.CountOf("Create:"));
         var row = (await sessions.GetSessionAsync(session.Id))!;
-        Assert.Equal(PrefillSessionStatus.Terminated, row.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, row.Status);
         Assert.Equal("admin", row.TerminatedBy);
         Assert.Null(daemon.GetFailedTeardownSession(session.Id));
         Assert.True(client.Disposed);
@@ -1152,7 +1152,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         using var answer = JsonDocument.Parse(body.ToArray());
         Assert.Equal("errors.prefill.dockerUnavailable", answer.RootElement.GetProperty("stageKey").GetString());
         Assert.False(gateway.ContainsContainer(session.ContainerId));
-        Assert.Equal(PrefillSessionStatus.Terminated, (await sessions.GetSessionAsync(session.Id))!.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await sessions.GetSessionAsync(session.Id))!.Status);
     }
 
     // A shutdown that cannot finish a pending image update still stops every other session's container.
@@ -1205,7 +1205,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         await daemon.StopAsync(CancellationToken.None);
 
         Assert.False(gateway.ContainsContainer("guest-container"));
-        Assert.Equal(PrefillSessionStatus.Terminated, (await GetRowAsync(options, guestId))!.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await GetRowAsync(options, guestId))!.Status);
     }
 
     [Fact]
@@ -1242,9 +1242,9 @@ public sealed partial class PrefillContainerOrchestrationTests
         await daemon.StopPersistentSessionAsync(session.Id, "admin");
         await daemon.ReconcilePersistentImageAsync(CancellationToken.None);
 
-        Assert.Contains("RemoveVolume:lancache-prefill-persistent-steam", gateway.Calls);
+        Assert.Contains($"RemoveVolume:{ScopedSteamVolumeName}", gateway.Calls);
         Assert.Empty(SessionsOf(daemon));
-        Assert.Equal(1, gateway.CountOf($"Create:{SteamPersistentContainerName}"));
+        Assert.Equal(1, gateway.CountOf($"Create:{ScopedSteamContainerName}"));
     }
 
     [Fact]
@@ -1279,7 +1279,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             () => daemon.ReconcilePersistentImageAsync(CancellationToken.None));
         await daemon.ReconcilePersistentImageAsync(CancellationToken.None);
 
-        Assert.Equal(2, gateway.CountOf($"Create:{SteamPersistentContainerName}"));
+        Assert.Equal(2, gateway.CountOf($"Create:{ScopedSteamContainerName}"));
         Assert.Single(SessionsOf(daemon).Values, current => current.IsPersistent);
     }
 
@@ -1537,7 +1537,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         await daemon.AttemptHeadlessPersistentSelfAuthAsync(scenario.Session);
         await daemon.ReconcilePersistentImageAsync(CancellationToken.None);
 
-        Assert.Equal(DaemonSessionStatus.Error, scenario.Session.Status);
+        Assert.Equal(DaemonSessionStatus.Failed, scenario.Session.Status);
         Assert.False(scenario.Session.LoginSettled);
         Assert.Equal(0, scenario.Gateway.DestructiveCallCount);
     }
@@ -1708,7 +1708,7 @@ public sealed partial class PrefillContainerOrchestrationTests
 
         await daemon.ReconcilePersistentImageAsync(CancellationToken.None);
 
-        Assert.Equal(2, gateway.CountOf($"Create:{SteamPersistentContainerName}"));
+        Assert.Equal(2, gateway.CountOf($"Create:{ScopedSteamContainerName}"));
         Assert.Single(SessionsOf(daemon).Values, current => current.IsPersistent);
         Assert.Equal("sha256:image-b", Assert.Single(SessionsOf(daemon).Values).ImageId);
     }
@@ -1731,7 +1731,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.Equal(pendingRetained, daemon.HasPersistentImageWork);
         if (!pendingRetained)
         {
-            Assert.Contains("RemoveVolume:lancache-prefill-persistent-steam", gateway.Calls);
+            Assert.Contains($"RemoveVolume:{ScopedSteamVolumeName}", gateway.Calls);
         }
     }
 

@@ -58,6 +58,8 @@ public interface IPrefillContainerGateway : IDisposable
 
     Task RemoveVolumeAsync(string name, bool force, CancellationToken cancellationToken);
 
+    Task<VolumeResponse> InspectVolumeAsync(string name, CancellationToken cancellationToken);
+
     Task CreateImageAsync(ImagesCreateParameters parameters, AuthConfig? authConfig, IProgress<JSONMessage> progress, CancellationToken cancellationToken);
 
     Task<ImageInspectResponse> InspectImageAsync(string name, CancellationToken cancellationToken);

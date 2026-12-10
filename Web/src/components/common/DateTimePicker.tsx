@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Calendar, Clock } from 'lucide-react';
 import { Button } from '@components/ui/Button';
 import { Modal } from '@components/ui/Modal';
+import { ModalScrollLayout } from '@components/ui/ModalScrollLayout';
 import { EnhancedDropdown, type DropdownOption } from '@components/ui/EnhancedDropdown';
 import { SegmentedControl } from '@components/ui/SegmentedControl';
 import { useTimezone } from '@contexts/useTimezone';
@@ -214,6 +215,7 @@ const DateTimePicker: React.FC<DateTimePickerProps> = ({
     <Modal
       opened={opened}
       onClose={onClose}
+      bodyFlexLayout
       title={
         <div className="flex items-center gap-2">
           <Calendar className="w-5 h-5 text-[var(--theme-primary)]" />
@@ -222,7 +224,43 @@ const DateTimePicker: React.FC<DateTimePickerProps> = ({
       }
       size="md"
     >
-      <div>
+      <ModalScrollLayout
+        actions={
+          /* Action Buttons */
+          <div className="flex gap-2">
+            <Button
+              variant="filled"
+              color="secondary"
+              size="md"
+              className="max-sm:min-h-11"
+              onClick={() => {
+                const now = new Date();
+                now.setSeconds(0, 0);
+                const clampedNow = clampToMinDate(now);
+                setSelectedDate(clampedNow);
+                setHours(clampedNow.getHours());
+                setMinutes(clampedNow.getMinutes());
+                setAmPm(clampedNow.getHours() >= 12 ? 'PM' : 'AM');
+                setCurrentMonth(new Date(clampedNow.getFullYear(), clampedNow.getMonth(), 1));
+              }}
+              fullWidth
+            >
+              {t('common.dateTimePicker.now')}
+            </Button>
+            <Button
+              variant="filled"
+              color="primary"
+              size="md"
+              className="max-sm:min-h-11"
+              onClick={handleApply}
+              disabled={!selectedDate}
+              fullWidth
+            >
+              {t('common.apply')}
+            </Button>
+          </div>
+        }
+      >
         <CalendarNavigation
           currentMonth={currentMonth}
           startYear={startYear}
@@ -345,41 +383,7 @@ const DateTimePicker: React.FC<DateTimePickerProps> = ({
             </span>
           </div>
         </div>
-
-        {/* Action Buttons */}
-        <div className="flex gap-2 mt-4">
-          <Button
-            variant="filled"
-            color="secondary"
-            size="md"
-            className="max-sm:min-h-11"
-            onClick={() => {
-              const now = new Date();
-              now.setSeconds(0, 0);
-              const clampedNow = clampToMinDate(now);
-              setSelectedDate(clampedNow);
-              setHours(clampedNow.getHours());
-              setMinutes(clampedNow.getMinutes());
-              setAmPm(clampedNow.getHours() >= 12 ? 'PM' : 'AM');
-              setCurrentMonth(new Date(clampedNow.getFullYear(), clampedNow.getMonth(), 1));
-            }}
-            fullWidth
-          >
-            {t('common.dateTimePicker.now')}
-          </Button>
-          <Button
-            variant="filled"
-            color="primary"
-            size="md"
-            className="max-sm:min-h-11"
-            onClick={handleApply}
-            disabled={!selectedDate}
-            fullWidth
-          >
-            {t('common.apply')}
-          </Button>
-        </div>
-      </div>
+      </ModalScrollLayout>
     </Modal>
   );
 };

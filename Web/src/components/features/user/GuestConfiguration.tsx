@@ -209,19 +209,20 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     [applyDefaultPrefsChange]
   );
 
-  const applyDefaultPrefsReply = useCallback(
-    (
-      patch: Partial<DefaultGuestPreferences>,
-      pushesBefore: ReadonlyMap<keyof DefaultGuestPreferences, number>
-    ) => {
-      const unpushed: Partial<DefaultGuestPreferences> = {};
-      for (const key of Object.keys(patch) as (keyof DefaultGuestPreferences)[])
-        if (defaultPrefsPushesRef.current.get(key) === pushesBefore.get(key))
-          Object.assign(unpushed, { [key]: patch[key] });
-      applyDefaultPrefsChange(unpushed);
-    },
-    [applyDefaultPrefsChange]
-  );
+  // A read sent while a save was out may carry another admin's newer save on either side of the
+  // reply, so the pane then reads again and that read decides.
+  const applyDefaultPrefsReply = (
+    patch: Partial<DefaultGuestPreferences>,
+    pushesBefore: ReadonlyMap<keyof DefaultGuestPreferences, number>,
+    requestBefore: number
+  ) => {
+    const unpushed: Partial<DefaultGuestPreferences> = {};
+    for (const key of Object.keys(patch) as (keyof DefaultGuestPreferences)[])
+      if (defaultPrefsPushesRef.current.get(key) === pushesBefore.get(key))
+        Object.assign(unpushed, { [key]: patch[key] });
+    applyDefaultPrefsChange(unpushed);
+    if (defaultPrefsRequestRef.current !== requestBefore) void loadDefaultGuestPreferences();
+  };
 
   // One setting's request; a failure comes back named by `title` instead of thrown, so one refused
   // setting does not stop the others Save sends.
@@ -244,6 +245,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   // default naming a clock nobody picked, and the next guest session seeds from it.
   const updateDefaultTimeFormat = async (format: TimeSettingValue) => {
     const pushesBefore = new Map(defaultPrefsPushesRef.current);
+    const requestBefore = defaultPrefsRequestRef.current;
     const response = await fetch(
       '/api/system/default-guest-preferences/clock',
       ApiService.getJsonFetchOptions(clockFromTimeSetting(format), { method: 'PATCH' })
@@ -253,7 +255,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     // The server normalizes before storing, so the stored clock is read back off the reply rather
     // than assumed from what was sent.
     const { clock } = (await response.json()) as { clock: ClockPreferences };
-    applyDefaultPrefsReply(clock, pushesBefore);
+    applyDefaultPrefsReply(clock, pushesBefore, requestBefore);
   };
 
   // Get current default time format from the boolean settings behind it.
@@ -345,13 +347,14 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     value: boolean
   ): Promise<void> => {
     const pushesBefore = new Map(defaultPrefsPushesRef.current);
+    const requestBefore = defaultPrefsRequestRef.current;
     const response = await fetch(
       `/api/system/default-guest-preferences/${key}`,
       ApiService.getJsonFetchOptions({ value }, { method: 'PATCH' })
     );
 
     await assertOk(response);
-    applyDefaultPrefsReply({ [key]: value }, pushesBefore);
+    applyDefaultPrefsReply({ [key]: value }, pushesBefore, requestBefore);
   };
 
   const handleDefaultGuestPreferencesChanged = useCallback(
@@ -393,13 +396,14 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   ): Promise<GuestSaveFailure | null> => {
     const listFailure = await attempt(t('user.guest.errors.updateAllowedTimeFormats'), async () => {
       const pushesBefore = new Map(defaultPrefsPushesRef.current);
+      const requestBefore = defaultPrefsRequestRef.current;
       const response = await fetch(
         '/api/system/default-guest-preferences/allowed-time-formats',
         ApiService.getJsonFetchOptions({ formats }, { method: 'PATCH' })
       );
 
       await assertOk(response);
-      applyDefaultPrefsReply({ allowedTimeFormats: formats }, pushesBefore);
+      applyDefaultPrefsReply({ allowedTimeFormats: formats }, pushesBefore, requestBefore);
     });
     if (listFailure !== null) return listFailure;
 
@@ -1203,7 +1207,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       >
         <p className="text-themed-secondary">{t('user.bulkActions.resetModal.message')}</p>
 
-        <Alert color="yellow" icon={null}>
+        <Alert color="warning" icon={null}>
           <p className="text-sm">{t('user.bulkActions.resetModal.summary')}</p>
         </Alert>
       </ConfirmationModal>
@@ -1220,7 +1224,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       >
         <p className="text-themed-secondary">{t('user.bulkActions.clearModal.message')}</p>
 
-        <Alert color="red" icon={null}>
+        <Alert color="error" icon={null}>
           <p className="text-sm">{t('user.bulkActions.clearModal.summary')}</p>
         </Alert>
       </ConfirmationModal>

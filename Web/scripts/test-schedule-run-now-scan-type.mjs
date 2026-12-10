@@ -24,12 +24,12 @@ const detection = (status, scanType) => ({ type: 'game_detection', status, detai
 
 test('a running or waiting detection of the same scan type is the schedule own run', () => {
   assert.equal(hasScheduleScanRun([detection('running', 'full')], 'full'), true);
-  assert.equal(hasScheduleScanRun([detection('waiting', 'incremental')], 'incremental'), true);
+  assert.equal(hasScheduleScanRun([detection('queued', 'incremental')], 'incremental'), true);
 });
 
 test('a detection of the other scan type leaves Run Now clickable', () => {
   assert.equal(hasScheduleScanRun([detection('running', 'incremental')], 'full'), false);
-  assert.equal(hasScheduleScanRun([detection('waiting', 'full')], 'incremental'), false);
+  assert.equal(hasScheduleScanRun([detection('queued', 'full')], 'incremental'), false);
 });
 
 test('an ended detection and a run of another type do not count', () => {
@@ -44,7 +44,7 @@ test('a hybrid schedule blocks Run Now only for the type its next run would requ
   // The server resolves hybrid to one scan type per run and sends it as runNowScanType.
   assert.equal(hasScheduleScanRun([detection('running', 'incremental')], 'incremental'), true);
   assert.equal(hasScheduleScanRun([detection('running', 'full')], 'incremental'), false);
-  assert.equal(hasScheduleScanRun([detection('waiting', 'incremental')], 'full'), false);
+  assert.equal(hasScheduleScanRun([detection('queued', 'incremental')], 'full'), false);
 });
 
 test('a schedule that names no scan type claims no run', () => {
@@ -102,7 +102,7 @@ test('a detection run row carries its scan type to the card, and no other run do
       operationType: 'gameDetection',
       name: 'Game Detection',
       scanMode: 'incremental',
-      status: 'waiting'
+      status: 'queued'
     })
   ]).sort((a, b) => a.id.localeCompare(b.id));
   assert.equal(full.details.scanType, 'full');

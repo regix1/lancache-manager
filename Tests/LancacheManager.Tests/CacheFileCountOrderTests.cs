@@ -51,19 +51,28 @@ public sealed class CacheFileCountOrderTests
         foreach (var removal in removals)
         {
             await using var harness = await CountRunHarness.CreateAsync(reportingTracker: true, "alpha", "beta");
+            await using (var db = await harness.Contexts.CreateDbContextAsync())
+            {
+                db.LogEntries.Add(new LogEntryRecord
+                {
+                    Service = "riot",
+                    Url = "/channels/public/riot.bundle",
+                    ClientIp = "10.0.0.1",
+                    Timestamp = DateTime.UtcNow
+                });
+                await db.SaveChangesAsync();
+            }
+            var events = new List<string>();
             harness.Rust.OnLaunch = (launch, _, _) =>
             {
-                var sweepIndex = launch.ArgumentList.IndexOf("--sweep-file");
                 if (launch.ArgumentList.Contains("--count-only"))
                 {
-                    if (sweepIndex >= 0)
-                    {
-                        File.WriteAllText(launch.ArgumentList[sweepIndex + 1], "{\"files\":[]}");
-                    }
                     WriteCountOutput(launch, 2);
                 }
                 else
                 {
+                    var datasource = launch.ArgumentList[launch.ArgumentList.IndexOf("--datasource") + 1];
+                    events.Add("delete:" + datasource);
                     WriteRemovalOutput(launch, 2);
                 }
                 return Task.FromResult(new ProcessExecutionResult { ExitCode = 0 });
@@ -71,7 +80,11 @@ public sealed class CacheFileCountOrderTests
 
             await removal.Count(harness);
             Assert.Equal(2, harness.Rust.Launches.Count);
-            Assert.All(harness.Rust.Launches, launch => Assert.Contains("--sweep-file", launch.ArgumentList));
+            Assert.All(harness.Rust.Launches, launch =>
+            {
+                Assert.Contains("--key-index", launch.ArgumentList);
+                Assert.DoesNotContain("--sweep-file", launch.ArgumentList);
+            });
             harness.Rust.Launches.Clear();
 
             // A datasource's completion tick comes after its log step, which is where the log step
@@ -79,24 +92,27 @@ public sealed class CacheFileCountOrderTests
             var childStopped = false;
             await removal.Remove(harness, (_, stageKey, _, _, _) =>
             {
-                if (stageKey.Length == 0 && !childStopped)
+                if (stageKey.Length == 0)
                 {
-                    childStopped = true;
-                    CacheScanGateHarness.SetField(harness.SpeedTracker, "_childStoppedForStep", true);
-                    CacheScanGateHarness.SetField(harness.SpeedTracker, "_childStops", 1L);
+                    events.Add("post-log-tick");
+                    if (!childStopped)
+                    {
+                        childStopped = true;
+                        CacheScanGateHarness.SetField(harness.SpeedTracker, "_childStoppedForStep", true);
+                        CacheScanGateHarness.SetField(harness.SpeedTracker, "_childStops", 1L);
+                    }
                 }
                 return Task.CompletedTask;
             });
 
             Assert.True(childStopped, $"{removal.Name}: no datasource reported that it finished");
             Assert.Equal(2, harness.Rust.Launches.Count);
-            for (var index = 0; index < harness.Rust.Launches.Count; index++)
+            Assert.All(harness.Rust.Launches, launch =>
             {
-                Assert.True(
-                    harness.Rust.Launches[index].ArgumentList.Contains("--sweep-file"),
-                    $"{removal.Name}: the delete on datasource {index + 1} of 2 ran after an earlier datasource's log step "
-                    + "stopped the tracker child, so it swept the whole cache again instead of reusing the count's sweep");
-            }
+                Assert.Contains("--key-index", launch.ArgumentList);
+                Assert.DoesNotContain("--sweep-file", launch.ArgumentList);
+            });
+            Assert.Equal(new[] { "delete:alpha", "delete:beta", "post-log-tick", "post-log-tick" }, events);
         }
     }
 
@@ -143,7 +159,7 @@ public sealed class CacheFileCountOrderTests
                     new RemovalMetrics { EntityKind = "named", EntityKey = "riot:valorant", EntityName = "Valorant" },
                     notice: new RunNotice(NotificationMode.Hidden, RunTrigger.Manual),
                     target: "Valorant");
-                service.KeepCountInBackground(countId, countId, "named", "riot:valorant");
+                Assert.True(service.TryKeepCountInBackground(countId, countId, "named", "riot:valorant"));
                 service.PublishCount(new CacheManagementService.CacheFileCountState(countId, null, 7, 7 * 1024, null));
                 harness.Tracker.CompleteOperation(countId, success: true);
                 Assert.Equal(countId, await service.FindBackgroundCountAsync("named", "riot:valorant"));
@@ -356,7 +372,7 @@ public sealed class CacheFileCountOrderTests
             new RemovalMetrics { EntityKind = "named", EntityKey = "riot:valorant", EntityName = "Valorant" },
             notice: new RunNotice(NotificationMode.Hidden, RunTrigger.Manual),
             target: "Valorant");
-        harness.Service.KeepCountInBackground(countId, countId, "named", "riot:valorant");
+        Assert.True(harness.Service.TryKeepCountInBackground(countId, countId, "named", "riot:valorant"));
         harness.Service.PublishCount(new CacheManagementService.CacheFileCountState(
             countId, null, 7, 7 * 1024, null, LogBoundary: 100));
         harness.Tracker.CompleteOperation(countId, success: true);
@@ -441,12 +457,6 @@ public sealed class CacheFileCountOrderTests
             var attempt = Interlocked.Increment(ref launches);
             if (attempt == 1)
             {
-                var sweepIndex = launch.ArgumentList.IndexOf("--sweep-file");
-                if (sweepIndex >= 0)
-                {
-                    await File.WriteAllTextAsync(launch.ArgumentList[sweepIndex + 1], "{\"files\":[\"stale\"]}", CancellationToken.None);
-                }
-
                 firstWalkEntered.TrySetResult();
                 await releaseFirstWalk.Task.WaitAsync(token);
                 WriteCountOutput(launch, 10);
@@ -465,7 +475,6 @@ public sealed class CacheFileCountOrderTests
         try
         {
             Assert.IsType<NoContentResult>(harness.Controller.KeepCacheFileCountInBackground(countId));
-            Assert.True(harness.HasArmedSweep("named:riot:valorant"));
 
             // Write a Riot LogEntry and complete a matching writer while the first walk is in flight.
             await using (var db = await harness.Contexts.CreateDbContextAsync())
@@ -496,14 +505,11 @@ public sealed class CacheFileCountOrderTests
                 writerScope);
             harness.Tracker.CompleteOperation(writerId, success: true);
 
-            Assert.False(harness.HasArmedSweep("named:riot:valorant"));
-
             releaseFirstWalk.TrySetResult();
             var ended = await harness.WaitForEndAsync(countId);
             Assert.Equal(OperationStatus.Completed, ended.Status);
             Assert.Equal(2, harness.Rust.Launches.Count);
-            Assert.DoesNotContain("--sweep-file", harness.Rust.Launches[1].ArgumentList);
-            Assert.False(harness.HasArmedSweep("named:riot:valorant"));
+            Assert.All(harness.Rust.Launches, launch => Assert.DoesNotContain("--sweep-file", launch.ArgumentList));
 
             // Because the recount read a fresh post-writer LogBoundary, reopening Remove joins it
             // and receives the post-writer count (4) rather than the pre-writer count (10).
@@ -554,9 +560,9 @@ public sealed class CacheFileCountOrderTests
     public async Task BackgroundedUnmappedCount_ReopenAfterNewLogEntry_ReturnsNullInsteadOfJoiningStaleCountAsync()
     {
         await using var harness = await CountRunHarness.CreateAsync();
-        await AddLogEntryAsync(harness, "/depot/12345/chunk/before");
+        await RemovalBesideSteamPrefillRunTests.SeedLoggedServiceUrlAsync(harness.Contexts, "steam", "/depot/12345/chunk/before");
         var countId = await StartAndCompleteBackgroundedUnmappedCountAsync(harness);
-        await AddLogEntryAsync(harness, "/depot/12345/chunk/after");
+        await RemovalBesideSteamPrefillRunTests.SeedLoggedServiceUrlAsync(harness.Contexts, "steam", "/depot/12345/chunk/after");
 
         var joined = await harness.Service.FindBackgroundCountAsync("bulk", string.Empty);
         Assert.Null(joined);
@@ -567,7 +573,7 @@ public sealed class CacheFileCountOrderTests
     public async Task BackgroundedUnmappedCount_ReopenWithoutNewLogEntry_JoinsExistingCountAsync()
     {
         await using var harness = await CountRunHarness.CreateAsync();
-        await AddLogEntryAsync(harness, "/depot/12345/chunk/before");
+        await RemovalBesideSteamPrefillRunTests.SeedLoggedServiceUrlAsync(harness.Contexts, "steam", "/depot/12345/chunk/before");
         var countId = await StartAndCompleteBackgroundedUnmappedCountAsync(harness);
 
         var joined = await harness.Service.FindBackgroundCountAsync("bulk", string.Empty);
@@ -591,8 +597,7 @@ public sealed class CacheFileCountOrderTests
         {
             countEntered.TrySetResult();
             await releaseCount.Task.WaitAsync(token);
-            var quotedTokens = launch.Arguments.Split('"');
-            var outputJsonPath = quotedTokens[3];
+            var outputJsonPath = UnmappedFileRemovalTests.Run.QuotedArgument(launch, 1);
             Directory.CreateDirectory(Path.GetDirectoryName(outputJsonPath)!);
             await File.WriteAllTextAsync(
                 outputJsonPath,
@@ -617,23 +622,5 @@ public sealed class CacheFileCountOrderTests
         var ended = await harness.WaitForEndAsync(countId);
         Assert.Equal(OperationStatus.Completed, ended.Status);
         return countId;
-    }
-
-    private static async Task AddLogEntryAsync(CountRunHarness harness, string url)
-    {
-        await using var db = await harness.Contexts.CreateDbContextAsync();
-        db.LogEntries.Add(new LogEntryRecord
-        {
-            Timestamp = DateTime.UtcNow,
-            ClientIp = "10.0.0.5",
-            Service = "steam",
-            Method = "GET",
-            Url = url,
-            StatusCode = 200,
-            BytesServed = 4096,
-            CacheStatus = "MISS",
-            Datasource = "alpha"
-        });
-        await db.SaveChangesAsync();
     }
 }

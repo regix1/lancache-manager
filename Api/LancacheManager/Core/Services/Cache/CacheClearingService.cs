@@ -60,6 +60,7 @@ public class CacheClearingService : ScheduledBackgroundService
         _deleteMode = CacheDeleteMode.Preserve;
 
         LoadStateOverrides(stateService);
+        LoadOperations();
     }
 
     protected override Task OnStartupAsync(CancellationToken stoppingToken)
@@ -78,8 +79,6 @@ public class CacheClearingService : ScheduledBackgroundService
         }
 
         _logger.LogInformation("CacheClearingService initialized with {Count} datasource(s)", _datasourceService.DatasourceCount);
-
-        LoadOperations();
         return Task.CompletedTask;
     }
 
@@ -268,7 +267,7 @@ public class CacheClearingService : ScheduledBackgroundService
             }
 
             var blockedDatasource = datasources.FirstOrDefault(datasource =>
-                !Directory.Exists(datasource.CachePath) || !datasource.CacheWritable);
+                !Directory.Exists(datasource.CachePath) || !datasource.CacheFilesRemovable);
             if (blockedDatasource is not null)
             {
                 _operationTracker.CompleteOperation(operationId, success: false,
@@ -891,7 +890,7 @@ public class CacheClearingService : ScheduledBackgroundService
             }
             catch
             {
-                await transaction.RollbackAsync(CancellationToken.None);
+                await DatabaseService.TryRollbackAsync(transaction);
                 throw;
             }
         });
@@ -1142,7 +1141,7 @@ public class CacheClearingService : ScheduledBackgroundService
     {
         public bool IsProcessing { get; set; }
         public double PercentComplete { get; set; }
-        public OperationStatus Status { get; set; } = OperationStatus.Pending;
+        public OperationStatus Status { get; set; } = OperationStatus.Running;
 
         [System.Text.Json.Serialization.JsonPropertyName("stageKey")]
         public string? StageKey { get; set; }
@@ -1248,16 +1247,27 @@ public class CacheClearingService : ScheduledBackgroundService
 
             foreach (var op in operations)
             {
-                // If operation was running when service stopped, mark it as failed
-                // (We can't resume Rust processes after restart)
-                if (op.Status == OperationStatus.Pending || op.Status == OperationStatus.Running)
+                // Non-terminal operations cannot resume their Rust processes after a restart.
+                if (!op.Status.IsTerminal())
                 {
-                    op.Status = OperationStatus.Failed;
-                    op.Error = "signalr.generic.interruptedByRestart";
-                    op.EndTime = DateTime.UtcNow;
-                    op.Message = op.Error;
-                    modifiedCount++;
-                    _logger.LogWarning($"Cache clear operation {op.Id} was interrupted by restart, marking as failed");
+                    if (op.Status == OperationStatus.Canceling)
+                    {
+                        op.Status = OperationStatus.Canceled;
+                        op.Error = null;
+                        op.EndTime = DateTime.UtcNow;
+                        op.Message = "signalr.cacheClear.canceled";
+                        modifiedCount++;
+                        _logger.LogWarning("Cache clear operation {OperationId} was interrupted while canceling, marking as canceled", op.Id);
+                    }
+                    else
+                    {
+                        op.Status = OperationStatus.Failed;
+                        op.Error = "signalr.generic.interruptedByRestart";
+                        op.EndTime = DateTime.UtcNow;
+                        op.Message = op.Error;
+                        modifiedCount++;
+                        _logger.LogWarning("Cache clear operation {OperationId} was interrupted by restart, marking as failed", op.Id);
+                    }
                 }
             }
 

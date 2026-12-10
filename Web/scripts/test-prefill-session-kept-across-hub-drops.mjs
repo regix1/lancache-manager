@@ -16,7 +16,7 @@ import {
  * - A new session whose subscribe fails because the hub dropped (or the server's reply failed) is
  *   created and kept, and the reconnect subscribes it again, so the page must not go on showing
  *   "Failed to create session" over it.
- * - A held session whose status is Error stays on screen when the server closes the connection and
+ * - A held session whose status is Failed stays on screen when the server closes the connection and
  *   the page builds it again, so the page must not empty the Activity Log that explains it.
  *
  * The shipped `usePrefillSignalR` runs with its real event handlers on the shared hook runtime,
@@ -89,10 +89,10 @@ for (const cause of ['the hub dropped during the subscribe', 'the server failed 
   });
 }
 
-// The session turns Error and the server closes the connection, in either order; both end with the
-// errored session on screen after the page has built the connection again.
-for (const order of ['error before the rebuild', 'error after the rebuild']) {
-  test(`a held session that turns Error keeps its Activity Log when the hub connection is built again (${order})`, async () => {
+// The session turns Failed and the server closes the connection, in either order; both end with the
+// failed session on screen after the page has built the connection again.
+for (const order of ['failed before the rebuild', 'failed after the rebuild']) {
+  test(`a held session that turns Failed keeps its Activity Log when the hub connection is built again (${order})`, async () => {
     const server = hubServer({ listed: [sessionNamed('held-session', 'Active')] });
     const page = await mountPage(server);
     mock.timers.enable({ apis: ['setTimeout'] });
@@ -104,12 +104,12 @@ for (const order of ['error before the rebuild', 'error after the rebuild']) {
       );
       const linesBefore = [...page.activityLog];
       const turnError = async () => {
-        server.listed = [sessionNamed('held-session', 'Error')];
+        server.listed = [sessionNamed('held-session', 'Failed')];
         server.connections.at(-1).deliver('DaemonSessionUpdated', server.listed[0]);
         await page.settle();
       };
 
-      if (order === 'error before the rebuild') await turnError();
+      if (order === 'failed before the rebuild') await turnError();
       await quietConsole(async () => {
         server.connections.at(-1).closeFromServer();
         await page.settle();
@@ -117,9 +117,9 @@ for (const order of ['error before the rebuild', 'error after the rebuild']) {
         await page.settle();
       });
       assert.equal(server.connections.length, 2, 'the page never built the connection again');
-      if (order === 'error after the rebuild') await turnError();
+      if (order === 'failed after the rebuild') await turnError();
 
-      assert.equal(page.shown.session?.status, 'Error', 'the errored session is not on screen');
+      assert.equal(page.shown.session?.status, 'Failed', 'the errored session is not on screen');
       const lost = linesBefore.filter((line) => !page.activityLog.includes(line));
       assert.deepEqual(
         lost,

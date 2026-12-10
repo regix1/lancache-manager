@@ -95,7 +95,7 @@ public class SessionService
 
     // Marks a session present or absent in the unified activity registry. Best-effort: the registry
     // swallows its own broadcast failures, so a presence update never disrupts the session operation.
-    private Task ReportSessionPresenceAsync(Guid sessionId, bool present)
+    private Task ReportSessionPresenceAsync(Guid sessionId, bool present, bool mainAdminOnly = false)
     {
         if (_activityRegistry is null)
         {
@@ -103,7 +103,7 @@ public class SessionService
         }
 
         return _activityRegistry.ReportAsync(
-            ActivityDomains.UserSession, sessionId.ToString(), ActivityAspects.Present, present);
+            ActivityDomains.UserSession, sessionId.ToString(), ActivityAspects.Present, present, mainAdminOnly: mainAdminOnly);
     }
 
     /// <summary>
@@ -170,7 +170,7 @@ public class SessionService
         context.UserSessions.Add(session);
         await context.SaveChangesAsync();
 
-        await ReportSessionPresenceAsync(session.Id, true);
+        await ReportSessionPresenceAsync(session.Id, true, mainAdminOnly: account?.IsMainAdmin == true);
         return (rawToken, session);
     }
 
@@ -471,7 +471,9 @@ public class SessionService
         session.PreviousTokenValidUntilUtc = null;
         session.TokenRenewalDueAtUtc = tokenRenewalDueAtUtc;
 
-        await ReportSessionPresenceAsync(sessionId, true);
+        var mainAdminOnly = persistedSession.AccountId is { } accountId
+            && await MainAdminVisibility.OwnsInstallationAsync(context, accountId);
+        await ReportSessionPresenceAsync(sessionId, true, mainAdminOnly: mainAdminOnly);
         return (rawToken, session);
     }
 
@@ -1088,6 +1090,16 @@ public class SessionService
 
 
     /// <summary>
+    /// Deletes every session row in one statement and returns the rows it deleted, so the caller acts on exactly the
+    /// sessions that ended, a sign-in that landed a moment before included.
+    /// </summary>
+    internal static Task<List<UserSession>> DeleteAllSessionRowsAsync(AppDbContext context, CancellationToken cancellationToken)
+        => context.UserSessions
+            .FromSqlRaw("DELETE FROM \"UserSessions\" RETURNING *")
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+
+    /// <summary>
     /// Deletes all sessions from PostgreSQL. Called when a new API key is generated on startup
     /// (e.g. after data folder deletion) or rotated, when every account is deleted, and on a start that
     /// finds no account, so old browser cookies can no longer authenticate; each caller logs its own
@@ -1099,27 +1111,34 @@ public class SessionService
         var sessions = await context.UserSessions
             .Select(session => new { session.Id, session.SessionType })
             .ToListAsync();
-        var sessionIds = sessions.Select(session => session.Id).ToList();
         var guestIds = sessions.Where(session => session.SessionType == SessionType.Guest).Select(session => session.Id).ToList();
         // A guest loses prefill access with its session, so its new starts are refused from here, as when one guest is revoked.
         foreach (var guestId in guestIds)
             PrefillDaemonServiceBase.GuestGate.EnterStop(guestId);
         try
         {
-            var count = await context.UserSessions.ExecuteDeleteAsync();
+            var deleted = await DeleteAllSessionRowsAsync(context, CancellationToken.None);
+            var count = deleted.Count;
+            var sessionIds = deleted.Select(session => session.Id).ToList();
+            // A guest that signed in after the read above ended with the rest, so its new starts are refused as well.
+            foreach (var guestId in deleted
+                .Where(session => session.SessionType == SessionType.Guest && !guestIds.Contains(session.Id))
+                .Select(session => session.Id))
+            {
+                PrefillDaemonServiceBase.GuestGate.EnterStop(guestId);
+                guestIds.Add(guestId);
+            }
 
             if (count > 0)
             {
                 _logger.LogWarning("Cleared all {Count} sessions from the database. All clients must sign in again.", count);
             }
 
-            // Every session is gone, so clear the entire user-session presence set in one snapshot.
-            if (_activityRegistry is not null)
+            // Exactly the sessions the delete removed are marked absent: a sign-in that reported itself present after
+            // the delete keeps its session.
+            foreach (var sessionId in sessionIds)
             {
-                await _activityRegistry.ReplaceAsync(
-                    ActivityDomains.UserSession,
-                    ActivityAspects.Present,
-                    new Dictionary<string, int>(StringComparer.Ordinal));
+                await ReportSessionPresenceAsync(sessionId, present: false);
             }
             foreach (var sessionId in sessionIds)
             {
@@ -1199,6 +1218,12 @@ public class SessionService
                 hiddenAccountId)
             .OrderByDescending(s => s.RevokedAtUtc ?? s.ExpiresAtUtc)
             .ToListAsync();
+    }
+
+    public async Task<bool> MaySeeMainAdminAsync(UserSession? caller, CancellationToken cancellationToken = default)
+    {
+        using var context = _dbContextFactory.CreateDbContext();
+        return await MainAdminVisibility.MaySeeMainAdminAsync(context, caller, cancellationToken);
     }
 
     /// <summary>

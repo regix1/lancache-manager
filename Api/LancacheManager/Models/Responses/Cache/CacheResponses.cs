@@ -327,3 +327,9 @@ public class EvictionRemovalNamedGameStartResponse
     public string Service { get; set; } = string.Empty;
     public string GameName { get; set; } = string.Empty;
 }
+
+/// <summary>Response for GET /api/cache/services/no-log: requested services that require the no-log removal path.</summary>
+public sealed class NoLogServicesResponse
+{
+    public IReadOnlyList<string> Services { get; init; } = [];
+}

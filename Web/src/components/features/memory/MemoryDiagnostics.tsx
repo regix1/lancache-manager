@@ -77,17 +77,21 @@ const MemoryDiagnostics: React.FC = () => {
         <span className="sr-only">{t('memory.loading')}</span>
         <div className="h-9 w-64 max-w-full rounded skeleton-shimmer mb-6" />
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6" aria-hidden="true">
-          {Array.from({ length: 3 }, (_, cardIndex) => (
+          {[3, 4, 3].map((rowCount, cardIndex) => (
             <div key={cardIndex} className="rounded-lg p-6 border bg-themed-card border-themed">
-              <div className="h-6 w-1/2 rounded skeleton-shimmer mb-6" />
-              <div className="space-y-5">
-                {Array.from({ length: 3 }, (_, rowIndex) => (
-                  <div key={rowIndex} className="space-y-2">
-                    <div className="flex items-center justify-between gap-4">
-                      <div className="h-4 w-2/5 rounded skeleton-shimmer" />
-                      <div className="h-4 w-1/3 rounded skeleton-shimmer" />
+              <div className="text-xl font-semibold mb-4">
+                <span className="text-skeleton skeleton-shimmer w-1/2" />
+              </div>
+              <div className="space-y-4">
+                {Array.from({ length: rowCount }, (_, rowIndex) => (
+                  <div key={rowIndex} className="py-2">
+                    <div className="flex items-center justify-between gap-4 min-h-6">
+                      <span className="text-skeleton skeleton-shimmer w-2/5" />
+                      <span className="text-skeleton skeleton-shimmer w-1/3" />
                     </div>
-                    <div className="h-3 w-3/4 rounded skeleton-shimmer" />
+                    <div className="text-xs mt-1">
+                      <span className="text-skeleton skeleton-shimmer w-3/4" />
+                    </div>
                   </div>
                 ))}
               </div>

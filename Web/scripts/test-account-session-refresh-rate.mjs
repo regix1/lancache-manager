@@ -54,9 +54,9 @@ const mountPane = async ({ session, row, viewer, failWrites = false }) => {
   const api = {
     getFetchOptions: () => ({}),
     getSessionPreferences: async () => ({ ...server.stored }),
-    saveSessionPreferences: (id, body) =>
-      write('saveSessionPreferences', [id, body], () => {
-        server.stored = { ...server.stored, ...body };
+    updateSessionPreference: (id, key, value) =>
+      write('updateSessionPreference', [id, key, value], () => {
+        server.stored = { ...server.stored, [key]: value };
       }),
     setSessionRefreshRate: (id, rate) =>
       write('setSessionRefreshRate', [id, rate], () => {

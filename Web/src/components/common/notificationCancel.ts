@@ -6,7 +6,11 @@ import type { UnifiedNotification } from '@contexts/notifications';
 import type { BadgeVariant } from '@components/ui/Badge.types';
 import { VARIANT_BY_STATUS } from '@utils/statusVariant';
 import { NOTIFICATION_REGISTRY } from '@contexts/notifications/notificationRegistry';
-import type { CancelKind, NotificationsContextType } from '@contexts/notifications/types';
+import type {
+  CancelKind,
+  NotificationsContextType,
+  NotificationStatus
+} from '@contexts/notifications/types';
 import { APP_EVENTS } from '@utils/constants';
 import {
   cancelUnreachable,
@@ -204,6 +208,18 @@ export const handleCancel = async (
 // Notification Helper Functions
 // ============================================================================
 
+/** Typed condensed-status localization key for each notification status, keeping lookups checked per status. */
+export const CONDENSED_STATUS_LABEL_KEYS: Record<NotificationStatus, string> = {
+  queued: 'status.words.queued',
+  running: 'status.words.running',
+  canceling: 'status.words.canceling',
+  completed: 'status.words.completed',
+  failed: 'status.words.failed',
+  canceled: 'status.words.canceled',
+  skipped: 'common.notifications.condensedStatus.skipped',
+  repairing: 'common.notifications.condensedStatus.repairing'
+};
+
 /**
  * The status variant a card and its compact strip segment are drawn in, via the shared status
  * vocabulary so a card and a badge never disagree about the same word. Each variant's color is
@@ -224,7 +240,7 @@ export const getNotificationVariant = (notification: UnifiedNotification): Badge
 
   // `skipped` is gray: the run had nothing to do or was put off. A run that could not start because
   // something is missing ends failed on the server, so it reads red.
-  // `pending` and `canceling` carry no row of their own: both are still in flight, so they
-  // read the way a running run does.
+  // `canceling` carries no row of its own: it is still in flight, so it
+  // reads the way a running run does.
   return VARIANT_BY_STATUS[notification.status] ?? 'info';
 };

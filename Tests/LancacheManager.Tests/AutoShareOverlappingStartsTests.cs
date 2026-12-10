@@ -55,7 +55,7 @@ public sealed class AutoShareOverlappingStartsTests
     /// lookup of the Epic daemon waits until the test releases it. By then the Steam daemon's runs are counted and the
     /// Starts in progress are not yet read.
     /// </summary>
-    private sealed class HeldDaemonLookup(SteamDaemonService steam) : IServiceProvider
+    internal sealed class HeldDaemonLookup(SteamDaemonService steam) : IServiceProvider
     {
         private int _lookups;
 

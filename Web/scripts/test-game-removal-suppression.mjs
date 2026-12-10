@@ -19,8 +19,8 @@ import {
  * run draws no card of its own, and while the item waits the batch card turns purple and names the
  * blocker. A batch must NOT swallow a run it does not own (a different batch, the same batch running
  * a different item type, or a removal started elsewhere). These cases feed run rows to the real run
- * store beside a batch card and read what it draws, for all four batch/item-type pairs: the cache
- * batch's game and service items, the evicted batch, and the log batch.
+ * store beside a batch card and read what it draws, for all five batch/item-type pairs: the cache
+ * batch's game, service, and unmapped items, the evicted batch, and the log batch.
  */
 
 const I18N_STUB = moduleUrl(
@@ -39,6 +39,7 @@ const {
 const ITEM_RUN = {
   game_removal: { operationType: 'gameRemoval', name: 'Game Removal' },
   service_removal: { operationType: 'serviceRemoval', name: 'Service Removal' },
+  unmapped_file_removal: { operationType: 'unmappedFileRemoval', name: 'Unmapped File Removal' },
   eviction_removal: { operationType: 'evictionRemoval', name: 'Eviction Removal' },
   log_removal: { operationType: 'logRemoval', name: 'Log Removal' }
 };
@@ -46,7 +47,7 @@ const ITEM_RUN = {
 const itemCards = (drawn) => drawn.filter((card) => card.type !== 'bulk_removal');
 const batchOf = (drawn) => drawn.find((card) => card.id === 'bulk');
 
-const WAITING_BEHIND_SCAN = { status: 'waiting', blockedByName: 'Cache File Scan' };
+const WAITING_BEHIND_SCAN = { status: 'queued', blockedByName: 'Cache File Scan' };
 
 test('cancel requests serialize clicks and protect replacement operations', async () => {
   const errors = [];
@@ -172,7 +173,7 @@ test('a Storage eviction scan opens no card of its own and is busy only while it
   );
   for (const answer of [
     { operationId: 'scan', status: 'started' },
-    { operationId: 'scan', status: 'waiting' },
+    { operationId: 'scan', status: 'queued' },
     { operationId: 'scan', status: 'alreadyRunning' }
   ]) {
     const starting = [];
@@ -228,6 +229,7 @@ test('all maintenance runs map to their card type and registry cancel contract',
 const CASES = [
   ['game_removal', 'cache batch, game items'],
   ['service_removal', 'cache batch, service items'],
+  ['unmapped_file_removal', 'cache batch, unmapped items'],
   ['eviction_removal', 'evicted batch'],
   ['log_removal', 'log batch']
 ];
@@ -306,7 +308,7 @@ test('a waiting item opens its own waiting card when no owning bulk card is runn
   );
   assert.deepEqual(
     itemCards(drawn).map((card) => card.status),
-    ['waiting'],
+    ['queued'],
     'a waiting item should get its own waiting card when nothing folds it'
   );
   assert.equal(batchOf(drawn).message, batch.message, 'an unrelated batch keeps its own line');
@@ -325,7 +327,7 @@ test('the owning bulk card turns purple and names the blocker while its item wai
     localCards
   );
   assert.deepEqual(itemCards(drawn), [], 'the waiting run stays inside the batch card');
-  assert.equal(batchOf(drawn).status, 'waiting');
+  assert.equal(batchOf(drawn).status, 'queued');
   assert.equal(
     batchOf(drawn).message,
     waitingCardMessage({ ...row, name: 'common.notifications.titles.gameRemoval' }),
@@ -390,7 +392,7 @@ test('the batch card takes the queue wording for the item the batch itself start
     pushRun(notifications, createRunStoreState(), row, localCards),
     localCards
   );
-  assert.equal(batchOf(drawn).status, 'waiting');
+  assert.equal(batchOf(drawn).status, 'queued');
   assert.equal(
     batchOf(drawn).message,
     waitingCardMessage({ ...row, name: 'common.notifications.titles.gameRemoval' })

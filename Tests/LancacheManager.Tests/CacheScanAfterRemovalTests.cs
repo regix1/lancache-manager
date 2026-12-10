@@ -35,6 +35,7 @@ public sealed class CacheScanAfterRemovalTests
         var root = NewRoot("restart");
         await using var harness = await RemovalRepairHarness.CreateProducerAsync(root, OperationType.ServiceRemoval);
         harness.Rust.BetaSucceeds = true;
+        await RemovalBesideSteamPrefillRunTests.SeedLoggedServiceUrlAsync(harness.Rust.Contexts);
         Assert.Null(await StateTestMethods.SaveScanAtTodaysUsageAsync(harness.Manager));
 
         var answer = await harness.CreateCacheController()

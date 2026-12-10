@@ -1,5 +1,9 @@
 import type { ReactNode } from 'react';
-import type { OperationStatus, NotificationVariant } from '../../types/operations';
+import type {
+  OperationStatus,
+  NotificationVariant,
+  DaemonSessionHealth
+} from '../../types/operations';
 import type { SessionType } from '../../services/auth.service';
 import type { CorruptionDetectionMethod, CorruptionScanCoverage } from '../../types';
 import type { ClockPreferences, UserPreferences } from '@/types/userPreferences';
@@ -142,6 +146,7 @@ export const SIGNALR_EVENTS = [
   'DefaultGuestPreferencesChanged',
   'DefaultGuestThemeChanged',
   'CacheSliceSizeChanged',
+  'CacheRemovalModeChanged',
 
   // Auth / Guest Mode
   'GuestModeLockChanged',
@@ -905,6 +910,7 @@ export interface DaemonSessionCreatedEvent {
   accountUsername?: string;
   platform?: string;
   username?: string;
+  health?: DaemonSessionHealth;
 }
 
 export interface DaemonSessionUpdatedEvent {
@@ -922,6 +928,7 @@ export interface DaemonSessionUpdatedEvent {
   accountUsername?: string;
   platform?: string;
   username?: string;
+  health?: DaemonSessionHealth;
 }
 
 export interface DaemonSessionTerminatedEvent {
@@ -1446,6 +1453,18 @@ export interface OperationRun {
   /** ISO timestamp. */
   startedAt: string;
   revision: number;
+  /** True while the run waits for the log file lock with no tracked operation holding it. */
+  waitingForLogLock?: boolean;
+  /** Typed scope kind for the run's target ('steam', 'epic', 'named', or 'service'); null when none. */
+  targetKind?: string | null;
+  /** Typed scope key paired with targetKind; null when targetKind is null. */
+  targetKey?: string | null;
+  /** UTC ISO timestamp until which a finished cache file count's stored result stays usable; null otherwise. */
+  resultExpiresAt?: string | null;
+  /** Cache files deleted by a finished removal run; null while live or when absent. */
+  filesDeleted?: number | null;
+  /** Cache bytes freed by a finished removal run; null while live or when absent. */
+  bytesFreed?: number | null;
 }
 
 /** `GET /api/operations/runs`: every run the server still tracks, captured at `revision`. */

@@ -42,8 +42,8 @@ public sealed record DatabaseResetRequestKey : OperationRequestKey
         Tables?.Aggregate(0, (hash, table) => HashCode.Combine(hash, StringComparer.Ordinal.GetHashCode(table))) ?? 0;
 }
 
-/// <summary>An unmapped-file removal: other limits are other work.</summary>
-public sealed record UnmappedFileRemovalRequestKey(UnmappedFilesLimits Limits) : OperationRequestKey;
+/// <summary>An unmapped-file removal: other limits or another service are other work.</summary>
+public sealed record UnmappedFileRemovalRequestKey(UnmappedFilesLimits Limits, string? Service = null) : OperationRequestKey;
 
 /// <summary>A corruption removal: each detection method keeps its own current scan.</summary>
 public sealed record CorruptionRemovalRequestKey(CorruptionDetectionMethod Method) : OperationRequestKey;

@@ -41,7 +41,7 @@ public sealed class CacheScanGateTests
         var notice = new RunNotice(visible ? NotificationMode.All : NotificationMode.Silent, RunTrigger.Manual);
         // Parked the way the queue parks it: under the same notice the promoted run carries.
         Guid? previous = waitingRun ? tracker.RegisterOperation(OperationType.CacheSizeScan,
-            "Cache File Scan", new CancellationTokenSource(), initialStatus: OperationStatus.Waiting, notice: notice) : null;
+            "Cache File Scan", new CancellationTokenSource(), initialStatus: OperationStatus.Queued, notice: notice) : null;
         if (previous.HasValue) notice.Attach(tracker, previous.Value);
         var notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotifications>();
         var recorder = (RecordingNotifications)(object)notifications;
@@ -104,7 +104,7 @@ public sealed class CacheScanGateTests
         var registered = new TaskCompletionSource<OperationInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
         tracker.OperationTerminal += operation =>
         {
-            if (operation.Type == OperationType.EvictionScan && operation.Status != OperationStatus.Waiting
+            if (operation.Type == OperationType.EvictionScan && operation.Status != OperationStatus.Queued
                 && operation.Notice is not null)
                 registered.TrySetResult(operation);
         };
@@ -113,7 +113,7 @@ public sealed class CacheScanGateTests
         if (blocker.HasValue)
         {
             var waitingRun = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(result.Result).Value);
-            Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+            Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
             admitted = Assert.IsType<RunNotice>(tracker.GetOperation(waitingRun.OperationId)!.Notice);
             var duplicate = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>((await controller.ReconcileAsync(CancellationToken.None)).Result).Value);
             Assert.Equal(waitingRun.OperationId, duplicate.OperationId);
@@ -674,7 +674,7 @@ public sealed class CacheScanGateTests
 
         var waitingRun = await queue.EnqueueAsync(
             OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan", StartScanAsync, CancellationToken.None, OperationRequestKey.Plain);
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
 
         // Nothing was downloading when the request was accepted. The download starts while the
         // request sits in the queue, which is the whole point of asking again at promotion.
@@ -732,7 +732,7 @@ public sealed class CacheScanGateTests
 
         var waitingRun = await queue.EnqueueAsync(
             OperationType.CacheSizeScan, ConflictScope.Bulk(), "Cache File Scan", StartScanAsync, CancellationToken.None, OperationRequestKey.Plain);
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
 
         // Nothing was downloading when Refresh cache size was accepted. The download starts while
         // the request sits in the queue, so only a re-check at promotion can catch it.
@@ -848,7 +848,7 @@ public sealed class CacheScanGateTests
             var blockerId = tracker.RegisterOperation(OperationType.LogProcessing, "Blocker", new CancellationTokenSource());
             var waiting = await queue.EnqueueAsync(type, ConflictScope.Bulk(), "Scan", RefuseAsync, CancellationToken.None,
                 OperationConflictTestServices.RequestKeyFor(type));
-            Assert.Equal(OperationStartStatus.Waiting, waiting.Status);
+            Assert.Equal(OperationStartStatus.Queued, waiting.Status);
             tracker.CompleteOperation(blockerId, success: true);
         }
         else
@@ -1031,7 +1031,7 @@ public sealed class CacheScanGateTests
 
         var waiting = await queue.EnqueueAsync(type, ConflictScope.Bulk(), name, StartAsync, CancellationToken.None,
             OperationConflictTestServices.RequestKeyFor(type));
-        Assert.Equal(OperationStartStatus.Waiting, waiting.Status);
+        Assert.Equal(OperationStartStatus.Queued, waiting.Status);
 
         MakeBusy(snapshot);
         tracker.CompleteOperation(blockerId, success: true);

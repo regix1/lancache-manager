@@ -37,6 +37,12 @@ public class DaemonSession
     /// the other value even when the flag changed back.
     /// </summary>
     public long RecoveringChanges { get; private set; }
+    /// <summary>Whether the session currently reads stalled from a long reconnect or a silent active run.</summary>
+    public bool Stalled { get; set; }
+    /// <summary>When the session was first observed reconnecting; cleared once it is no longer reconnecting.</summary>
+    public DateTime? RecoveringSinceUtc { get; set; }
+    /// <summary>The authenticated connection identity whose drop <see cref="RecoveringSinceUtc"/> tracks, under <see cref="PrefillLock"/>.</summary>
+    internal long RecoveringAuthenticatedConnection { get; set; }
     public bool AdmissionClosed { get; set; }
 
     /// <summary>
@@ -46,8 +52,8 @@ public class DaemonSession
     public bool LoggingOut { get; set; }
 
     /// <summary>
-    /// A stop of this session is in progress. <see cref="Status"/> reads Error meanwhile so every guard refuses
-    /// new work; the session's wire status reads Terminated instead.
+    /// A stop of this session is in progress. <see cref="Status"/> reads Failed meanwhile so every guard refuses
+    /// new work; the session's wire status reads Canceled instead.
     /// </summary>
     public bool IsStopping { get; set; }
 
@@ -80,6 +86,8 @@ public class DaemonSession
     public SemaphoreSlim SessionUpdateSend { get; } = new(1, 1);
     public string Id { get; init; } = string.Empty;
     public Guid UserId { get; init; }
+    /// <summary>Cached result of whether <see cref="UserId"/> belongs to the installation's main admin account.</summary>
+    internal bool? OwnedByMainAdmin { get; set; }
     public string ContainerId { get; set; } = string.Empty;
     public string ContainerName { get; set; } = string.Empty;
     public string ConfiguredImage { get; set; } = string.Empty;
@@ -414,14 +422,8 @@ public class DaemonSession
 /// </summary>
 public enum PrefillState
 {
-    /// <summary>No prefill is active.</summary>
-    Idle,
-
-    /// <summary>Prefill was initiated (start-ack received) but no download tick has arrived yet.</summary>
-    Started,
-
-    /// <summary>Daemon is actively downloading content (a progress tick has been observed).</summary>
-    Downloading,
+    /// <summary>Prefill run is active.</summary>
+    Running,
 
     /// <summary>Prefill run completed successfully.</summary>
     Completed,

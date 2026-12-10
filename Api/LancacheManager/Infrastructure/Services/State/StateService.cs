@@ -2653,6 +2653,7 @@ public class StateService : IStateService
         state.ScheduledPrefillServiceLastRunUtc ??= new Dictionary<string, DateTime>();
         state.ScheduledPrefillServiceLastActualRunUtc ??= new Dictionary<string, DateTime>();
         state.PrefillMarkingCursorsUtc ??= new Dictionary<string, DateTime>();
+        state.PersistentPrefillVolumes ??= new Dictionary<string, string>();
         MigrateScheduledPrefillKeys(state);
 
         // LEGACY: decrypt the migrated-away Steam auth token (present only in a pre-migration file)
@@ -3063,6 +3064,16 @@ public class StateService : IStateService
         UpdateState(state => state.CacheSliceSizeBytes = bytes);
     }
 
+    public CacheRemovalMode GetCacheRemovalMode()
+    {
+        return GetState().CacheRemovalMode;
+    }
+
+    public void SetCacheRemovalMode(CacheRemovalMode mode)
+    {
+        UpdateState(state => state.CacheRemovalMode = mode);
+    }
+
     public string? GetClientHostnameResolver()
     {
         return GetState().ClientHostnameResolver;
@@ -3307,6 +3318,46 @@ public class StateService : IStateService
     public void SetDefaultPrefillMode(string mode) => UpdateState(state => state.DefaultPrefillMode = mode);
 
     public string? GetCacheGeneration() => GetState().CacheGeneration;
+
+    public string? GetPrefillInstallId() => GetState().PrefillInstallId;
+
+    public string GetOrCreatePrefillInstallId()
+    {
+        lock (_lock)
+        {
+            var current = GetState().PrefillInstallId;
+            if (!string.IsNullOrWhiteSpace(current))
+            {
+                return current;
+            }
+
+            var created = Guid.NewGuid().ToString("N")[..12];
+            UpdateState(state => state.PrefillInstallId = created);
+            return created;
+        }
+    }
+
+    public string? GetPersistentPrefillVolume(PrefillPlatform platform)
+    {
+        lock (_lock)
+        {
+            return GetState().PersistentPrefillVolumes.TryGetValue(platform.ToString(), out var volumeName)
+                && !string.IsNullOrWhiteSpace(volumeName)
+                ? volumeName
+                : null;
+        }
+    }
+
+    public void SetPersistentPrefillVolume(PrefillPlatform platform, string volumeName)
+    {
+        UpdateState(state =>
+        {
+            state.PersistentPrefillVolumes = new Dictionary<string, string>(
+                state.PersistentPrefillVolumes,
+                state.PersistentPrefillVolumes.Comparer);
+            state.PersistentPrefillVolumes[platform.ToString()] = volumeName;
+        });
+    }
 
     public async Task BumpCacheGenerationAsync(CancellationToken cancellationToken = default)
     {

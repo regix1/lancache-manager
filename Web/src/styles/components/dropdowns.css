@@ -442,7 +442,7 @@
   }
 
   .ed-option:not(:disabled):hover {
-    background-color: var(--theme-bg-hover) !important;
+    background-color: var(--theme-bg-tertiary) !important;
   }
 
   /* Selected row = the app-wide selected-state tokens (theme.service). The old
@@ -458,7 +458,7 @@
   }
 
   .ed-submenu-option:not(.ed-submenu-selected):hover {
-    background-color: var(--theme-bg-hover) !important;
+    background-color: var(--theme-bg-tertiary) !important;
   }
 
   /* MultiSelectDropdown */
@@ -661,7 +661,7 @@
   }
 
   .github-profile-link:hover {
-    color: var(--theme-primary);
+    color: var(--theme-text-accent);
   }
 
   /* Section Container - moved to bottom with outline styles */
@@ -759,7 +759,7 @@
 
   .github-repo-item:hover,
   .github-repo-item.hovered {
-    background-color: var(--theme-bg-hover);
+    background-color: var(--theme-bg-tertiary);
   }
 
   .github-repo-item:hover::before,

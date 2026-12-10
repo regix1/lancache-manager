@@ -191,11 +191,27 @@ const mountPreferences = ({
     loadGenerations: refs.loadGenerations
   });
 
+  const dispatched = [];
+  const dispatchPreferenceChanged = lift(callbackNamed('dispatchPreferenceChanged'), {
+    APP_EVENTS: { PREFERENCE_CHANGED: 'preference-changed' },
+    CustomEvent: class {
+      constructor(name, init) {
+        this.detail = init.detail;
+      }
+    },
+    window: { dispatchEvent: (event) => dispatched.push(event.detail.key) }
+  });
+  // The context's own announcement, which both the load and the broadcast handler run.
+  const announceChangedPreferences = lift(callbackNamed('announceChangedPreferences'), {
+    dispatchPreferenceChanged
+  });
+
   const loadSessionPreferences = lift(callbackNamed('loadSessionPreferences'), {
     ...shared,
     nextLoadGeneration,
     preferPendingTimezone,
     settlePendingToggles,
+    announceChangedPreferences,
     applyGuestClockChanges,
     ApiService: { getFetchOptions: () => ({}) },
     assertOk: async (response) => {
@@ -233,20 +249,13 @@ const mountPreferences = ({
     DEFAULT_PREFERENCES
   });
 
-  const dispatched = [];
   const handleUserPreferencesUpdated = lift(callbackNamed('handleUserPreferencesUpdated'), {
     ...shared,
     nextLoadGeneration,
     preferPendingTimezone,
     settlePendingToggles,
-    DEFAULT_PREFERENCES,
-    APP_EVENTS: { PREFERENCE_CHANGED: 'preference-changed' },
-    CustomEvent: class {
-      constructor(name, init) {
-        this.detail = init.detail;
-      }
-    },
-    window: { dispatchEvent: (event) => dispatched.push(event.detail.key) }
+    announceChangedPreferences,
+    DEFAULT_PREFERENCES
   });
 
   const handleGuestRefreshRateUpdated = lift(callbackNamed('handleGuestRefreshRateUpdated'), {

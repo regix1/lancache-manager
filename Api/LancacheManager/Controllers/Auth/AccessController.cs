@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Authentication.OAuth;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace LancacheManager.Controllers;
@@ -24,6 +25,7 @@ public sealed class AccessController : ControllerBase
     private readonly SessionService? _sessionService;
     private readonly IOptionsMonitorCache<OpenIdConnectOptions> _oidcOptions;
     private readonly IOptionsMonitorCache<OAuthOptions> _oauthOptions;
+    private readonly ILogger<AccessController> _logger;
 
     public AccessController(
         AccessService accessService,
@@ -32,7 +34,8 @@ public sealed class AccessController : ControllerBase
         OidcChallengeStore challenges,
         IOptionsMonitorCache<OpenIdConnectOptions> oidcOptions,
         IOptionsMonitorCache<OAuthOptions> oauthOptions,
-        SessionService? sessionService = null)
+        SessionService? sessionService = null,
+        ILogger<AccessController>? logger = null)
     {
         _accessService = accessService;
         _apiKeyService = apiKeyService;
@@ -41,6 +44,7 @@ public sealed class AccessController : ControllerBase
         _sessionService = sessionService;
         _oidcOptions = oidcOptions;
         _oauthOptions = oauthOptions;
+        _logger = logger ?? NullLogger<AccessController>.Instance;
     }
 
     [AllowAnonymous]
@@ -81,6 +85,7 @@ public sealed class AccessController : ControllerBase
         // request the save would refuse deletes nothing. A save that fails after the delete leaves sign-in
         // on with no account, the first-admin state; the same Confirm finishes the switch, since with no
         // account left it skips the confirm and the delete.
+        var sessionsKept = false;
         if (request.Mode == AccountMode.Unauthenticated)
         {
             _accessService.ValidateSetupRequest(request);
@@ -88,8 +93,8 @@ public sealed class AccessController : ControllerBase
             // sign in to it, and that login's next sign-in creates it again once sign-in is back on.
             var accountIds = await _accessService.AccountIdsAsync();
             // The confirm names the count it showed. A request with no count, or with a different count
-            // than the table holds now, asks again with the current number, so the person never confirms
-            // a count other than the one deleted.
+            // than the table holds now, asks again with the current number. An account created after this
+            // read is deleted too, by the deletes below: unauthenticated access keeps no accounts.
             if (accountIds.Count > 0 && request.ConfirmedAccountCount != accountIds.Count)
             {
                 return Conflict(new AccountRefusalResponse
@@ -101,7 +106,7 @@ public sealed class AccessController : ControllerBase
             }
             if (accountIds.Count > 0)
             {
-                await _accessService.DeleteEveryAccountAsync(session?.AccountId, session?.Id, HttpContext.RequestServices);
+                sessionsKept = (await _accessService.DeleteEveryAccountAsync(session?.AccountId, session?.Id, HttpContext.RequestServices)).SessionsKept;
             }
         }
 
@@ -109,10 +114,28 @@ public sealed class AccessController : ControllerBase
         // An account that a sign-in or a create saved between the delete and the mode save still exists. Every
         // account write reads the mode again after it saves and takes itself back once sign-in reads off, so a
         // write this load misses is one that saw sign-in off.
-        if (request.Mode == AccountMode.Unauthenticated
-            && (await _accessService.AccountIdsAsync()).Count > 0)
+        if (request.Mode == AccountMode.Unauthenticated)
         {
-            await _accessService.DeleteEveryAccountAsync(session?.AccountId, session?.Id, HttpContext.RequestServices);
+            // The mode is already saved, so a failed delete must not answer as if the switch failed or skip
+            // the claim-window and options steps below.
+            try
+            {
+                if ((await _accessService.AccountIdsAsync()).Count > 0)
+                {
+                    // Each wipe ends every session, so the last one that ran its clear decides whether any are kept.
+                    sessionsKept = (await _accessService.DeleteEveryAccountAsync(session?.AccountId, session?.Id, HttpContext.RequestServices)).SessionsKept;
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "An account saved while sign-in was being switched off could not be deleted");
+                response.StageKey = "management.access.accountsKept";
+            }
+            // Kept sessions are the notice that wins, as in the API key rotation.
+            if (sessionsKept)
+            {
+                response.StageKey = "management.access.sessionsKept";
+            }
         }
         if (!response.RequiresLoginTest
             && _accessService.IsAuthenticationEnabled()

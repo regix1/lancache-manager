@@ -1,5 +1,6 @@
 import { createComponent, eventHub, reactUrl, turn } from './component-hooks.mjs';
-import { compileTree, moduleUrl } from './transpile-module.mjs';
+import { answers } from './tab-page.mjs';
+import { compileTree, fakeHub, moduleUrl, server } from './transpile-module.mjs';
 
 /**
  * The Prefill page hook, the shipped `usePrefillSignalR` with its real event handlers, compiled on
@@ -28,6 +29,134 @@ export const sessionNamed = (id, status) => ({
   expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
   authState: 'NotAuthenticated'
 });
+
+export const SESSION_ID = 'session-steam-1';
+
+/** A signed-in Steam session the hub lists, with no run going. */
+export const session = () => ({
+  ...sessionNamed(SESSION_ID, 'Active'),
+  authState: 'Authenticated',
+  loginAttempt: 1,
+  features: ['concurrentPrefill', 'operationProgress', 'targetedCancel', 'runList'],
+  maxConcurrentRuns: 2,
+  activeRunCount: 0,
+  recovering: false,
+  daemonInstanceId: 'd1',
+  runs: []
+});
+
+/** The page's API answers, with the Steam prefill switched on. */
+export const prefillAnswers = () => {
+  const base = answers();
+  return {
+    ...base,
+    '/api/auth/status': {
+      ...base['/api/auth/status'],
+      prefillEnabled: true,
+      steamPrefillEnabled: true
+    },
+    '/api/system/permissions': {
+      logs: { readOnly: false, exists: true, writable: true, path: '/logs' },
+      cache: { readOnly: false, exists: true, writable: true, path: '/cache' },
+      dockerSocket: { available: true }
+    },
+    '/api/system/prefill-defaults': {
+      operatingSystems: ['windows'],
+      maxConcurrency: 'auto',
+      maxThreadLimit: null,
+      autoMaxConcurrency: 8
+    },
+    [`/api/steam-daemon/sessions/${SESSION_ID}/games`]: []
+  };
+};
+
+export const RUN_ID = 'run-1';
+
+export const runningRun = () => ({
+  runId: RUN_ID,
+  sessionId: SESSION_ID,
+  daemonInstanceId: 'daemon',
+  options: {
+    appIds: ['10'],
+    selection: 'selected',
+    operatingSystems: ['windows'],
+    force: false,
+    maxConcurrency: 4
+  },
+  snapshot: {
+    operationId: RUN_ID,
+    daemonInstanceId: 'daemon',
+    sequence: 1,
+    startedAt: '2026-09-12T10:00:00Z',
+    updatedAt: '2026-09-12T10:01:00Z',
+    state: 'downloading',
+    totalApps: 3,
+    completedApps: 0,
+    cachedApps: 0,
+    failedApps: 0,
+    canceledApps: 0,
+    skippedApps: 0,
+    bytesTransferred: 12,
+    selectionResolved: true
+  },
+  recovering: false,
+  cancelRequested: false,
+  historyIncomplete: false
+});
+
+export const runningSession = () => ({
+  ...sessionNamed(SESSION_ID, 'Active'),
+  userId: 'admin',
+  createdAt: '2026-09-12T09:00:00Z',
+  authState: 'Authenticated',
+  loginAttempt: 1,
+  daemonInstanceId: 'daemon',
+  features: [
+    'concurrentPrefill',
+    'operationProgress',
+    'targetedCancel',
+    'inlineSelection',
+    'activeOperations'
+  ],
+  maxConcurrentRuns: 3,
+  runs: [runningRun()]
+});
+
+export const prefillSessionAnswers = () => ({
+  ...answers(),
+  '/api/prefill-admin/sessions': { sessions: [], totalCount: 0, page: 1, pageSize: 20 },
+  '/api/prefill-admin/bans': [],
+  '/api/system/prefill/persistent/list': [],
+  '/api/system/schedules/scheduledPrefill/config': {
+    version: 6,
+    steam: { schedules: [] },
+    epic: { schedules: [] },
+    xbox: { schedules: [] },
+    battleNet: { schedules: [] },
+    riot: { schedules: [] }
+  }
+});
+
+/**
+ * `serve` (by default `server(prefillAnswers())`), and a faked Steam prefill hub that answers each
+ * call `results` names (by default it lists the session) and every other call with nothing. The
+ * hub is faked from the page's first request, its document, because `openTab` loads the page
+ * before it returns and the hub connects before then.
+ */
+export const steamHubRoute = (
+  serve = server(prefillAnswers()),
+  results = { GetMySessions: [session()] }
+) => {
+  const routed = new WeakSet();
+  return async (route) => {
+    const page = route.request().frame().page();
+    if (!routed.has(page)) {
+      routed.add(page);
+      await fakeHub(page, 'steam-daemon', results);
+    }
+    return serve(route);
+  };
+};
 
 const aliases = {
   react: reactUrl,

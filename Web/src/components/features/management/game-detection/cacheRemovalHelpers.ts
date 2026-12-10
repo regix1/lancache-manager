@@ -44,6 +44,7 @@ interface FinalizeBulkRemovalNotificationArgs {
   canceled: boolean;
   failedAfterCancel: boolean;
   warned: number;
+  failureDetail?: string;
   t: TFunction;
   updateNotification: NotificationsContextType['updateNotification'];
   text: FinalizeBulkRemovalText;
@@ -62,6 +63,7 @@ interface RunTrackedGameRemovalArgs extends SharedRemovalHelpers {
 
 interface RunTrackedServiceRemovalArgs extends SharedRemovalHelpers {
   service: ServiceCacheInfo;
+  limits?: { maxFiles: number; maxBytes: number };
 }
 
 interface UseCompletedRemovalPruningArgs {
@@ -178,13 +180,14 @@ export async function runTrackedGameRemoval({
 
 export async function runTrackedServiceRemoval({
   service,
+  limits,
   notifyError,
   t,
   scheduleRemovalRefresh,
   onDataRefresh
 }: RunTrackedServiceRemovalArgs): Promise<void> {
   try {
-    await ApiService.removeServiceFromCache(service.service_name);
+    await ApiService.removeServiceFromCache(service.service_name, limits);
 
     scheduleRemovalRefresh(onDataRefresh);
   } catch (err: unknown) {
@@ -200,10 +203,18 @@ export const finalizeBulkRemovalNotification = ({
   canceled,
   failedAfterCancel,
   warned,
+  failureDetail,
   t,
   updateNotification,
   text
 }: FinalizeBulkRemovalNotificationArgs): void => {
+  // Items that finished with a warning stay named on every ending, canceled and partly failed included.
+  const warnedDetail =
+    warned > 0 ? t('common.notifications.warnings.bulkItemsWarned', { count: warned }) : undefined;
+  const detailMessage = [failureDetail, warnedDetail]
+    .filter((part): part is string => part !== undefined)
+    .join(' ');
+
   // A canceled batch follows the run ending rules. `details` merges only at the top level, so the
   // function form keeps the item ids that hold the batch's kept failures inside this card. An item
   // that failed after X, or before the server gave it a run, is a failure this card must keep, so
@@ -224,6 +235,7 @@ export const finalizeBulkRemovalNotification = ({
                 count: succeeded,
                 total
               }),
+        ...(detailMessage ? { detailMessage } : {}),
         details: { ...card.details, canceled: !holdsFailure, canceling: false }
       };
     });
@@ -241,6 +253,7 @@ export const finalizeBulkRemovalNotification = ({
         failed,
         total
       }),
+      ...(detailMessage ? { detailMessage } : {}),
       details:
         succeeded > 0 ? { ...card.details, notificationType: 'warning' as const } : card.details
     }));
@@ -255,9 +268,9 @@ export const finalizeBulkRemovalNotification = ({
       count: succeeded,
       total
     }),
-    ...(warned > 0
+    ...(warnedDetail
       ? {
-          detailMessage: t('common.notifications.warnings.bulkItemsWarned', { count: warned }),
+          detailMessage: warnedDetail,
           details: { ...card.details, notificationType: 'warning' as const }
         }
       : {})

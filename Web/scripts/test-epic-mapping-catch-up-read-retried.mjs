@@ -65,10 +65,11 @@ test('a followed Epic mapping whose catch-up read failed once still reads its en
       await settle();
     }
 
-    assert.notEqual(
-      run.phase(),
-      'running',
-      `after the catch-up read failed once, the run stays "running" with ${server.trackedReads.length} read(s) sent, so the setup step holds its progress screen with no control`
+    const phase = run.phase();
+    assert.equal(
+      phase,
+      'done',
+      `after the catch-up read failed once, the run is "${phase}" with ${server.trackedReads.length} read(s) sent, so the setup step did not reach its finished state`
     );
   } finally {
     clock.restore();

@@ -61,7 +61,7 @@ const BESPOKE = [
     storedResult: 'schedules',
     // The initializer opens on Storage instead when the dashboard's stale scan chip left a target
     // behind. No target is the case that reaches the stored value, which is what is under test.
-    scope: { scanJump: null }
+    scope: { scanJump: null, readRemoveJump: () => null }
   }
 ];
 

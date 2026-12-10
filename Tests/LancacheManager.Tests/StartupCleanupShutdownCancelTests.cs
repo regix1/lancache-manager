@@ -57,10 +57,13 @@ public sealed class StartupCleanupShutdownCancelTests
             pathResolver,
             NullLogger<DatasourceService>.Instance);
         using var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
+        await using var repairHarness = await OperationRepairTests.RepairHarness.CreateAsync(root);
         var cacheManagement = (CacheManagementService)RuntimeHelpers.GetUninitializedObject(typeof(CacheManagementService));
         foreach (var (field, value) in new (string, object)[]
                  {
                      ("_cacheLock", new SemaphoreSlim(1, 1)),
+                     ("_logCountLock", new SemaphoreSlim(1, 1)),
+                     ("_operationStateService", repairHarness.Owner),
                      ("_datasourceService", datasources),
                      ("_pathResolver", pathResolver),
                      ("_logger", NullLogger<CacheManagementService>.Instance),
@@ -119,7 +122,11 @@ public sealed class StartupCleanupShutdownCancelTests
                 .Select(entry => $"shutdown {where}: Error \"{entry.Message}\""));
         }
 
-        Directory.Delete(root, recursive: true);
+        await repairHarness.DisposeAsync();
+        if (Directory.Exists(root))
+        {
+            Directory.Delete(root, recursive: true);
+        }
         Assert.True(wrong.Count == 0,
             "a shutdown during the start-up cleanup was logged as an error: " + string.Join("; ", wrong));
     }

@@ -3,6 +3,7 @@ import { Activity, Clock } from 'lucide-react';
 import { type TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { formatBytes, formatPercent, formatSpeed } from '@utils/formatters';
+import { VARIANT_BY_STATUS } from '@utils/statusVariant';
 import { Card } from '@components/ui/Card';
 import { Button } from '@components/ui/Button';
 import Badge from '@components/ui/Badge';
@@ -38,6 +39,7 @@ import { useTimeFilter } from '@contexts/useTimeFilter';
 import { useFormattedDateTime } from '@hooks/useFormattedDateTime';
 import { useConnectionLost } from '@hooks/useConnectionLost';
 import { useMediaQuery } from '@hooks/useMediaQuery';
+import { useHeldHeight } from '@hooks/useHeldHeight';
 import BadgesRow from '../downloads/BadgesRow';
 import EventBadge from '../downloads/EventBadge';
 import { useLiveDownloadPreviews } from '../downloads/useLiveDownloadPreviews';
@@ -173,7 +175,19 @@ const DownloadRow: React.FC<DownloadRowProps> = ({
           <span className="rdl-row-badges">{details}</span>
           {counts && <span className="rdl-row-counts">{counts}</span>}
         </div>
-        <span className="rdl-row-hit-narrow">{hitText}</span>
+        <span
+          className="rdl-row-hit-narrow"
+          onClick={(e: React.MouseEvent) => {
+            if (e.isDefaultPrevented()) e.stopPropagation();
+          }}
+        >
+          <Tooltip
+            content={<span className="rdl-hit-tooltip">{hitTooltip}</span>}
+            className="rdl-hit-trigger pointer-target-44"
+          >
+            {hitText}
+          </Tooltip>
+        </span>
         {hasColumnFacts && (
           <div className="rdl-row-detail-when">
             {hitColumnDetail && <span className="rdl-row-under-hit">{hitColumnDetail}</span>}
@@ -245,7 +259,7 @@ const LiveDownloadItem: React.FC<{
       details={
         <>
           <BadgesRow service={preview.service} showDatasource={false} />
-          <Badge variant="neutral">{t('dashboard.downloadsPanel.inProgress')}</Badge>
+          <Badge variant={VARIANT_BY_STATUS.running}>{t('status.words.running')}</Badge>
         </>
       }
       counts={preview.clientIp && <ClientIpDisplay clientIp={preview.clientIp} />}
@@ -461,6 +475,16 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
   const [selectedService, setSelectedService] = useState<string>('all');
   const [selectedClient, setSelectedClient] = useState<string>('all');
   const [viewMode, setViewMode] = useState<'recent' | 'active'>('recent');
+  const { anchorRef, holdHeight } = useHeldHeight();
+  const handleViewModeChange = useCallback(
+    (next: 'recent' | 'active') => {
+      if (!loading) {
+        holdHeight();
+      }
+      setViewMode(next);
+    },
+    [loading, holdHeight]
+  );
   // Simple rows by default; the header toggle opts into the detailed stats view.
   const [showDetails, setShowDetails] = useState(
     () => storage.getItem(STORAGE_KEYS.RECENT_DOWNLOADS_DETAILED) === 'true'
@@ -640,12 +664,39 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
   const totalSpeed = speedSnapshot?.totalBytesPerSecond ?? 0;
   const hasActiveDownloads = speedSnapshot?.hasActiveDownloads ?? false;
 
-  // Footer readout only appears once there's real data to summarize, so an
-  // empty panel shows no placeholder strip (matches Peak Usage).
+  // Footer readout appears while the Recent tab loads (holding its loaded height) and once there
+  // is real data to summarize; only an empty loaded panel omits the strip.
   const showFooterReadout =
     viewMode === 'active'
       ? hasActiveDownloads && activeGames.length > 0
       : !loading && visibleGroups.length > 0;
+  const showLoadingFooter = viewMode === 'recent' && loading;
+  const hasFooterReadout = showFooterReadout || showLoadingFooter;
+
+  const renderDownloadSkeleton = (detailed: boolean) => (
+    <div role="status" aria-live="polite" aria-busy="true" className="recent-downloads-skeleton">
+      <span className="sr-only">{t('dashboard.downloadsPanel.emptyStates.loading')}</span>
+      {Array.from({ length: 5 }).map((_, i) => (
+        <div key={i} className="rdl-row" aria-hidden="true">
+          <div className="rdl-row-line">
+            <div className="rdl-active-indicator skeleton-shimmer rounded-full" />
+            <div className="rdl-row-name">
+              <div className={`skeleton-shimmer rounded h-3 ${i % 2 === 0 ? 'w-2/5' : 'w-1/2'}`} />
+            </div>
+            <div className="rdl-row-hit">
+              <div className="skeleton-shimmer rounded h-2.5 w-16" />
+            </div>
+            <div className="rdl-row-figure">
+              <div className="skeleton-shimmer rounded h-3 w-12" />
+            </div>
+          </div>
+          <div className={detailed ? 'rdl-row-detail' : 'rdl-row-summary'}>
+            <div className="skeleton-shimmer rounded h-3 w-1/3" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 
   const showsAllLink =
     viewMode === 'recent' && !loading && visibleGroups.length > visibleDbItems.length;
@@ -700,11 +751,32 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
       />
     );
 
+  const isActiveConnectionAlert =
+    !speedLoading &&
+    speedSnapshot !== null &&
+    !speedSnapshot.isAvailable &&
+    !hasActiveDownloads &&
+    connectionLost;
+  const hasActiveRows =
+    !speedLoading && speedSnapshot !== null && hasActiveDownloads && activeGames.length > 0;
+  const isPlaceholder =
+    viewMode === 'active'
+      ? !hasActiveRows && !isActiveConnectionAlert
+      : displayedLivePreviews.length === 0 &&
+        (loading || (visibleDbItems.length === 0 && loadErrorBlock === null));
+
   return (
-    <Card glassmorphism={glassmorphism} className="recent-downloads-panel">
+    <Card
+      glassmorphism={glassmorphism}
+      className={
+        isPlaceholder
+          ? 'recent-downloads-panel recent-downloads-panel--placeholder'
+          : 'recent-downloads-panel'
+      }
+    >
       {/* Header: the title owns the first row; the view switch and the settings menu share the
           second. The title and the switch land on the same baselines as the chart panel beside it. */}
-      <div className="rdl-header">
+      <div ref={anchorRef} className="rdl-header">
         <div className="rdl-title-row">
           <h3 className="dash-panel-title">{t('dashboard.downloadsPanel.title')}</h3>
         </div>
@@ -731,7 +803,7 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
               }
             ]}
             value={viewMode}
-            onChange={(value) => setViewMode(value as 'recent' | 'active')}
+            onChange={(value) => handleViewModeChange(value as 'recent' | 'active')}
             size="md"
             showLabels={true}
           />
@@ -816,57 +888,36 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
       {/* Downloads list: the rows sit in the Dashboard's inner well, a hairline between each; the
           controls above and the Show all link below stay on the card. */}
       <div className="well-surface dash-well rdl-well">
-        <CustomScrollbar maxHeight="380px" paddingMode="none" radius="none" className="rdl-scroll">
+        <CustomScrollbar
+          maxHeight="380px"
+          paddingMode="none"
+          radius="none"
+          className="rdl-scroll csb--flow"
+        >
           <div className="rdl-list divided-list">
             {viewMode === 'active' ? (
               speedLoading ? (
-                <div role="status" aria-live="polite" aria-busy="true">
-                  <span className="sr-only">
-                    {t('dashboard.downloadsPanel.emptyStates.loading')}
-                  </span>
-                  <div className="flex flex-col gap-3 py-2" aria-hidden="true">
-                    {Array.from({ length: 3 }).map((_, i) => (
-                      <div key={i} className="rdl-row">
-                        <div className="rdl-row-line">
-                          <div className="rdl-active-indicator skeleton-shimmer rounded-full" />
-                          <div className="rdl-row-name">
-                            <div
-                              className={`skeleton-shimmer rounded h-3 ${i % 2 === 0 ? 'w-2/5' : 'w-1/2'}`}
-                            />
-                          </div>
-                          <div className="rdl-row-hit">
-                            <div className="skeleton-shimmer rounded h-2.5 w-16" />
-                          </div>
-                          <div className="rdl-row-figure">
-                            <div className="skeleton-shimmer rounded h-3 w-12" />
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : !speedSnapshot || (!speedSnapshot.isAvailable && !hasActiveDownloads) ? (
+                renderDownloadSkeleton(false)
+              ) : isActiveConnectionAlert ? (
                 // During an outage the snapshot is a local copy whose rows aged out, so the panel
                 // says updates stopped rather than that live activity is not tracked.
-                speedSnapshot && connectionLost ? (
-                  <div className="p-3">
-                    <Alert color="yellow" title={t('downloads.activity.unavailableTitle')}>
-                      {t('downloads.activity.unavailableDescription')}
-                    </Alert>
-                  </div>
-                ) : (
-                  <EmptyState
-                    variant="panel"
-                    icon={Activity}
-                    title={t('downloads.activity.waitingTitle')}
-                    subtitle={t('downloads.activity.waitingDescription')}
-                  />
-                )
-              ) : hasActiveDownloads && activeGames.length > 0 ? (
+                <div className="p-3">
+                  <Alert color="warning" title={t('downloads.activity.unavailableTitle')}>
+                    {t('downloads.activity.unavailableDescription')}
+                  </Alert>
+                </div>
+              ) : !speedSnapshot || (!speedSnapshot.isAvailable && !hasActiveDownloads) ? (
+                <EmptyState
+                  variant="panel"
+                  icon={Activity}
+                  title={t('downloads.activity.waitingTitle')}
+                  subtitle={t('downloads.activity.waitingDescription')}
+                />
+              ) : hasActiveRows ? (
                 <>
                   {!speedSnapshot.isAvailable && (
                     <div className="p-3">
-                      <Alert color="yellow" title={t('downloads.activity.unavailableTitle')}>
+                      <Alert color="warning" title={t('downloads.activity.unavailableTitle')}>
                         {t('downloads.activity.unavailableDescription')}
                       </Alert>
                     </div>
@@ -902,22 +953,7 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
                   />
                 ))}
                 {loading ? (
-                  <div className="recent-downloads-skeleton">
-                    {Array.from({ length: 5 }).map((_, i) => (
-                      <div key={i} className="recent-downloads-skeleton-row">
-                        <div className="recent-downloads-skeleton-icon skeleton-shimmer" />
-                        <div className="recent-downloads-skeleton-content">
-                          <div className="recent-downloads-skeleton-title skeleton-shimmer" />
-                          <div className="recent-downloads-skeleton-meta skeleton-shimmer" />
-                        </div>
-                        <div className="recent-downloads-skeleton-stats">
-                          <div className="recent-downloads-skeleton-size skeleton-shimmer" />
-                          <div className="recent-downloads-skeleton-date skeleton-shimmer" />
-                          <div className="recent-downloads-skeleton-hit-rate skeleton-shimmer" />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                  renderDownloadSkeleton(showDetails)
                 ) : visibleDbItems.length > 0 ? (
                   visibleDbItems.map((item) => {
                     const events = Array.from(
@@ -939,15 +975,23 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
                     );
                   })
                 ) : loadError !== null ? (
-                  loadErrorBlock !== null && (
-                    <div className="p-3 empty:hidden">{loadErrorBlock}</div>
+                  batchFailed ? (
+                    <EmptyState
+                      variant="panel"
+                      icon={Clock}
+                      title={t('dashboard.downloadsPanel.loadFailed')}
+                    />
+                  ) : (
+                    loadErrorBlock !== null && (
+                      <div className="p-3 empty:hidden">{loadErrorBlock}</div>
+                    )
                   )
                 ) : displayedLivePreviews.length === 0 ? (
                   // A selection whose rows are all older than the slice held here empties the list
                   // as soon as it is made, and the answer that refills it is a round trip away.
                   // Saying nothing was recorded would be wrong for that stretch.
                   downloadFilterFetching ? (
-                    <div className="flex items-center justify-center gap-2 py-4 text-sm text-themed-muted">
+                    <div className="flex flex-1 items-center justify-center gap-2 py-4 px-3 text-sm text-themed-muted">
                       <LoadingSpinner size="sm" inline />
                       <span>{t('dashboard.downloadsPanel.emptyStates.loading')}</span>
                     </div>
@@ -975,7 +1019,7 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
 
       {/* The rest of the range lives on the Downloads page; the list here holds the newest ten. */}
       {showsAllLink && (
-        <div className="flex justify-center pt-2">
+        <div className="flex justify-center pt-2 shrink-0">
           <Button
             variant="transparent"
             size="sm"
@@ -986,8 +1030,28 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
           </Button>
         </div>
       )}
-      {/* Labeled readout strip, pinned to the card bottom. Only shown once there's real data
-          (no placeholder strip on an empty panel). */}
+      {/* Labeled readout strip, pinned to the card bottom. Drawn as a placeholder while the Recent
+          tab loads so the card keeps its loaded height; only an empty loaded panel omits it. */}
+      {showLoadingFooter && (
+        <div className="dash-readout dash-readout--footer" aria-hidden="true">
+          <div className="dash-readout-item">
+            <div className="dash-readout-value">
+              <div className="skeleton-shimmer rounded h-4 my-[3px] w-14" />
+            </div>
+            <div className="caps-label caps-label--wide dash-readout-label">
+              <div className="skeleton-shimmer rounded h-2.5 my-[2px] w-16" />
+            </div>
+          </div>
+          <div className="dash-readout-item">
+            <div className="dash-readout-value">
+              <div className="skeleton-shimmer rounded h-4 my-[3px] w-12" />
+            </div>
+            <div className="caps-label caps-label--wide dash-readout-label">
+              <div className="skeleton-shimmer rounded h-2.5 my-[2px] w-16" />
+            </div>
+          </div>
+        </div>
+      )}
       {showFooterReadout && (
         <div className="dash-readout dash-readout--footer">
           {viewMode === 'active' ? (
@@ -1043,7 +1107,7 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
       {/* Joins the strip above when there is one, rules the card off itself when there is not. */}
       {badge ? (
         <div
-          className={`dash-range-footer${showFooterReadout ? ' dash-range-footer--seamless' : ''}`}
+          className={`dash-range-footer${hasFooterReadout ? ' dash-range-footer--seamless' : ''}`}
         >
           {badge}
         </div>

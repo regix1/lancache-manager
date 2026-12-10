@@ -59,7 +59,7 @@ public class OperationStatusResponse
 /// </summary>
 public class WaitingOperationResponse
 {
-    public string Status { get; set; } = "waiting";
+    public string Status { get; set; } = "queued";
     public Guid OperationId { get; set; }
     public string OperationType { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;

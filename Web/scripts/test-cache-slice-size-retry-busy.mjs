@@ -38,7 +38,9 @@ const mountCard = (reads) => {
     formatBytes: (bytes) => `${bytes} B`,
     ApiService: {
       getCacheSliceSize: () => reads.shift()(),
-      setCacheSliceSize: async () => undefined
+      setCacheSliceSize: async () => undefined,
+      getCacheRemovalMode: async () => 'thorough',
+      setCacheRemovalMode: async () => undefined
     },
     ErrorBlock
   });

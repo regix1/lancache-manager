@@ -23,7 +23,7 @@ namespace LancacheManager.Tests;
 /// <see cref="PrefillDaemonServiceBase"/> so a persistent container's login never outlives the
 /// container per the user's "login exists ONLY while the container is alive" policy.
 /// (1) <see cref="PrefillDaemonServiceBase.TerminateSessionAsync"/> sends a logout for a PERSISTENT
-/// session BEFORE tearing its container down (covers explicit Stop, Error-state replacement, and
+/// session BEFORE tearing its container down (covers explicit Stop, Failed-state replacement, and
 /// service shutdown - they all funnel through this one method), and never for a non-persistent
 /// session. (2) <see cref="PrefillDaemonServiceBase.ApplyFreshPersistentLoginGuardAsync"/> is the
 /// belt-and-braces guard called right after a persistent session's socket connects: it fires only for
@@ -45,7 +45,7 @@ public class PersistentEraseOnStopTests
         await daemon.TerminateSessionAsync(session.Id, "test stop");
 
         Assert.Equal(1, client.LogoutCallCount);
-        Assert.Equal(DaemonSessionStatus.Terminated, session.Status);
+        Assert.Equal(DaemonSessionStatus.Canceled, session.Status);
         Assert.Null(daemon.GetSession(session.Id));
     }
 
@@ -58,7 +58,7 @@ public class PersistentEraseOnStopTests
         await daemon.TerminateSessionAsync(session.Id, "test stop");
 
         Assert.Equal(0, client.LogoutCallCount);
-        Assert.Equal(DaemonSessionStatus.Terminated, session.Status);
+        Assert.Equal(DaemonSessionStatus.Canceled, session.Status);
     }
 
     [Fact]
@@ -70,7 +70,7 @@ public class PersistentEraseOnStopTests
         // Must not throw and must not block: a dead/hung socket cannot be allowed to prevent the stop.
         await daemon.TerminateSessionAsync(session.Id, "test stop");
 
-        Assert.Equal(DaemonSessionStatus.Terminated, session.Status);
+        Assert.Equal(DaemonSessionStatus.Canceled, session.Status);
         Assert.Null(daemon.GetSession(session.Id));
     }
 
@@ -83,7 +83,7 @@ public class PersistentEraseOnStopTests
         await daemon.TerminateSessionAsync(session.Id, "test stop");
 
         Assert.Equal(1, client.LogoutCallCount);
-        Assert.Equal(DaemonSessionStatus.Terminated, session.Status);
+        Assert.Equal(DaemonSessionStatus.Canceled, session.Status);
     }
 
     [Fact]
@@ -167,7 +167,7 @@ public class PersistentEraseOnStopTests
 
         Assert.Null(daemon.GetSession(session.Id));
         Assert.Equal(0, client.LogoutCallCount); // non-persistent sessions never log out
-        Assert.Equal(PrefillSessionStatus.Terminated, (await sessionService.GetSessionAsync(session.Id))!.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await sessionService.GetSessionAsync(session.Id))!.Status);
         Assert.True(notifications.InvocationCount > 0); // termination is broadcast
     }
 
@@ -184,7 +184,7 @@ public class PersistentEraseOnStopTests
 
         Assert.Null(daemon.GetSession(session.Id));
         Assert.Equal(1, client.LogoutCallCount); // erase-on-stop: logout attempted before teardown
-        Assert.Equal(PrefillSessionStatus.Terminated, (await sessionService.GetSessionAsync(session.Id))!.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await sessionService.GetSessionAsync(session.Id))!.Status);
         Assert.True(notifications.InvocationCount > 0); // termination is broadcast
     }
 
@@ -248,7 +248,7 @@ public class PersistentEraseOnStopTests
         {
             Assert.Equal(1, client.LogoutCount);
             Assert.Contains(gateway.Calls, call => call == $"Remove:{containerId}");
-            Assert.Equal(PrefillSessionStatus.Terminated, (await sessionService.GetSessionAsync(session.Id))!.Status);
+            Assert.Equal(PrefillSessionStatus.Canceled, (await sessionService.GetSessionAsync(session.Id))!.Status);
         }
         else
         {
@@ -332,13 +332,13 @@ public class PersistentEraseOnStopTests
 
         Assert.Null(daemon.GetSession(session.Id));
         Assert.Equal(1, client.LogoutCallCount); // mode-1 fallback still erases
-        Assert.Equal(PrefillSessionStatus.Terminated, (await sessionService.GetSessionAsync(session.Id))!.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await sessionService.GetSessionAsync(session.Id))!.Status);
         Assert.Contains(logger.Entries, e =>
             e.Level == LogLevel.Warning && e.Message.Contains("config unavailable"));
     }
 
     // === Mode-aware fresh-login guard: FullPersistence preserves a saved volume login ONLY across a
-    // VERIFIED involuntary death; an explicit admin stop (Terminated row) or no evidence still erases ===
+    // VERIFIED involuntary death; an explicit admin stop (Canceled row) or no evidence still erases ===
 
     [Fact]
     public async Task ApplyFreshPersistentLoginGuardAsync_FullPersistence_InvoluntaryRecreateFlag_SkipsLogout()
@@ -355,7 +355,7 @@ public class PersistentEraseOnStopTests
     [Theory]
     [InlineData(PrefillSessionStatus.Active)]
     [InlineData(PrefillSessionStatus.Orphaned)]
-    public async Task ApplyFreshPersistentLoginGuardAsync_FullPersistence_PriorRowNotTerminated_SkipsLogout(PrefillSessionStatus priorStatus)
+    public async Task ApplyFreshPersistentLoginGuardAsync_FullPersistence_PriorRowNotCanceled_SkipsLogout(PrefillSessionStatus priorStatus)
     {
         var client = new RecordingDaemonClient();
         var (daemon, session, sessionService, _) =
@@ -368,14 +368,14 @@ public class PersistentEraseOnStopTests
     }
 
     [Fact]
-    public async Task ApplyFreshPersistentLoginGuardAsync_FullPersistence_PriorRowTerminated_SendsLogout()
+    public async Task ApplyFreshPersistentLoginGuardAsync_FullPersistence_PriorRowCanceled_SendsLogout()
     {
-        // An explicit admin stop flips the row to Terminated; a later FullPersistence Start must NOT
+        // An explicit admin stop flips the row to Canceled; a later FullPersistence Start must NOT
         // resurrect the login, so the erase backstop runs.
         var client = new RecordingDaemonClient();
         var (daemon, session, sessionService, _) =
             CreateModeAwareDaemon(client, isPersistent: true, CreateConfigStateService(PersistenceMode.FullPersistence));
-        await SeedPriorPersistentRowAsync(sessionService, PrefillSessionStatus.Terminated);
+        await SeedPriorPersistentRowAsync(sessionService, PrefillSessionStatus.Canceled);
 
         await daemon.ApplyFreshPersistentLoginGuardAsync(session, isPersistent: true, isReconnect: false, startupReadopt: false);
 
@@ -439,7 +439,7 @@ public class PersistentEraseOnStopTests
 
         Assert.Null(daemon.GetSession(session.Id));
         Assert.Equal(1, client.LogoutCallCount); // effective = Kill (override wins) -> terminate + erase
-        Assert.Equal(PrefillSessionStatus.Terminated, (await sessionService.GetSessionAsync(session.Id))!.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await sessionService.GetSessionAsync(session.Id))!.Status);
         Assert.True(notifications.InvocationCount > 0);
     }
 
@@ -496,7 +496,7 @@ public class PersistentEraseOnStopTests
         Assert.True(client.Disposed);               // client disposed
         Assert.Throws<ObjectDisposedException>(() => _ = cts.Token); // CTS disposed
         // No DB row exists at the rejection point (the create inserts it only after registration), so
-        // there is nothing to flip to Terminated. This case runs with no container gateway; the
+        // there is nothing to flip to Canceled. This case runs with no container gateway; the
         // container-remove leg is exercised by TearDownRejectedCreateAsync_WithContainer_* below.
     }
 
@@ -607,7 +607,7 @@ public class PersistentEraseOnStopTests
     // === D7: TerminateSessionAsync establishes quiescence (drain) BEFORE it flips the DB row ===
 
     [Fact]
-    public async Task TerminateSessionAsync_DrainsBeforeFlippingTheDbRowToTerminated()
+    public async Task TerminateSessionAsync_DrainsBeforeFlippingTheDbRowToCanceled()
     {
         var client = new DbStatusProbeDrainClient();
         var (daemon, session, sessionService, _) =
@@ -618,9 +618,9 @@ public class PersistentEraseOnStopTests
         await daemon.TerminateSessionAsync(session.Id, "test stop");
 
         // The drain runs BEFORE the termination mutations, so the row was still Active while draining;
-        // pre-reorder (drain last) the probe would have observed Terminated.
+        // pre-reorder (drain last) the probe would have observed Canceled.
         Assert.Equal(PrefillSessionStatus.Active, client.StatusObservedDuringDrain);
-        Assert.Equal(PrefillSessionStatus.Terminated, (await sessionService.GetSessionAsync(session.Id))!.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await sessionService.GetSessionAsync(session.Id))!.Status);
     }
 
     // === D8: rejected-create removal is bounded + the bind-mount dir is deleted ONLY on confirmed removal ===
@@ -798,7 +798,7 @@ public class PersistentEraseOnStopTests
     //     (mode-aware) so no Active row / creation broadcast outlives shutdown ===
 
     [Fact]
-    public async Task RollBackCreateIfShuttingDownAsync_TerminateMode_FlipsRowTerminated_AndRemovesContainer()
+    public async Task RollBackCreateIfShuttingDownAsync_TerminateMode_FlipsRowCanceled_AndRemovesContainer()
     {
         const string containerId = "rollback-kill";
         var gateway = new RecordingContainerGateway();
@@ -813,7 +813,7 @@ public class PersistentEraseOnStopTests
         var rejected = await daemon.RollBackCreateIfShuttingDownAsync(session, involuntaryRecreate: false, isReconnect: false, CancellationToken.None);
 
         Assert.True(rejected);
-        Assert.Equal(PrefillSessionStatus.Terminated, (await sessionService.GetSessionAsync(session.Id))!.Status); // Active row rolled back
+        Assert.Equal(PrefillSessionStatus.Canceled, (await sessionService.GetSessionAsync(session.Id))!.Status); // Active row rolled back
         Assert.Contains(gateway.Calls, c => c == $"Remove:{containerId}");                                          // KillOnRestart removes the escaped container
         Assert.Null(daemon.GetSession(session.Id));                                                                 // creator still owned it -> reject won the TryRemove
     }
@@ -1006,7 +1006,7 @@ public class PersistentEraseOnStopTests
     private static async Task SeedSessionRowAsync(PrefillSessionService sessionService, DaemonSession session)
     {
         // Real in-memory DB row so a detach can be proven to LEAVE it Active while a terminate flips it
-        // to Terminated. Container id/name are placeholders (no Docker in this harness).
+        // to Canceled. Container id/name are placeholders (no Docker in this harness).
         await sessionService.CreateSessionAsync(
             session.Id, session.UserId, $"container-{session.Id}", $"name-{session.Id}", session.ExpiresAt, DateTime.UtcNow, "Steam");
     }
@@ -1036,7 +1036,7 @@ public class PersistentEraseOnStopTests
 
         switch (status)
         {
-            case PrefillSessionStatus.Terminated:
+            case PrefillSessionStatus.Canceled:
                 await sessionService.TerminateSessionAsync(priorId, "admin stop");
                 break;
             case PrefillSessionStatus.Orphaned:

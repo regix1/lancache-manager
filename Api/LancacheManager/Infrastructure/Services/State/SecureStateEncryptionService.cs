@@ -103,10 +103,10 @@ public class SecureStateEncryptionService
         // Case 1: New v2 encryption with API key (ENC2: prefix)
         if (ciphertext.StartsWith(EncryptedPrefixV2))
         {
+            var protector = GetProtector();
             try
             {
                 var encryptedData = ciphertext.Substring(EncryptedPrefixV2.Length);
-                var protector = GetProtector();
                 return protector.Unprotect(encryptedData);
             }
             catch (Exception ex)

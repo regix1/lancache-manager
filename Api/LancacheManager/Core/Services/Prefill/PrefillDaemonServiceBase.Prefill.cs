@@ -720,7 +720,7 @@ public abstract partial class PrefillDaemonServiceBase
             {
                 await _sessionService.SetRunCancellationAsync(runId, CancellationToken.None, reason);
                 run.CancelReason = reason;
-                run.CancelDeadlineUtc = DateTime.UtcNow + GetRunStallTimeout(run);
+                run.CancelDeadlineUtc = CacheStatusClock.GetUtcNow().UtcDateTime + GetRunStallTimeout(run);
             }
             run.CancelRequested = true;
             if (session.Recovering) return false;
@@ -734,8 +734,8 @@ public abstract partial class PrefillDaemonServiceBase
             catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException
                 or OperationCanceledException)
             {
+                MarkSessionRecovering(session);
                 MarkRunRecovering(session, run);
-                session.Recovering = true;
                 _logger.LogWarning(ex, "Cancellation awaits reconnection for prefill {RunId}", runId);
             }
         }
@@ -795,6 +795,7 @@ public abstract partial class PrefillDaemonServiceBase
                     || removal.Metadata is RemovalMetrics metrics
                     && (removal.Type == OperationType.ServiceRemoval ? metrics.EntityKey
                         : removal.Type == OperationType.GameRemoval ? metrics.Service ?? metrics.EntityKind
+                        : removal.Type == OperationType.UnmappedFileRemoval ? removal.Target
                         : null)?.ToPrefillPlatform() == Platform) == true
                 || _operationTracker?.GetRuns().Runs.Any(listed =>
                     listed.Repairing && listed.OperationType == OperationType.CacheClearing.ToWireString()) == true)
@@ -838,6 +839,7 @@ public abstract partial class PrefillDaemonServiceBase
                         ParentOperationId = parentOperationId,
                         AutoConcurrencyCap = autoCap,
                         CurrentMaxConcurrency = options.MaxConcurrency,
+                        LastProgressTicksUtc = CacheStatusClock.GetUtcNow().UtcTicks,
                         // A probing daemon sends one tagged request at run start and the manager records the address
                         // the cache logged for it; Docker settings cannot say which address the cache logs in every setup.
                         PrefillAddresses = status.Features?.Contains("addressProbe", StringComparer.Ordinal) == true
@@ -848,7 +850,7 @@ public abstract partial class PrefillDaemonServiceBase
                             DaemonInstanceId = status.DaemonInstanceId!,
                             StartedAt = now,
                             UpdatedAt = now,
-                            State = "started",
+                            State = "running",
                             TotalApps = options.AppIds?.Count ?? 0
                         }
                     };
@@ -937,8 +939,8 @@ public abstract partial class PrefillDaemonServiceBase
             && ex is not PrefillAlreadyRunningException && ex is not DaemonCommandException)
         {
             // A lost acknowledgment is not evidence that the process-owned run stopped.
+            MarkSessionRecovering(session);
             MarkRunRecovering(session, run);
-            session.Recovering = true;
             _logger.LogWarning(ex, "Prefill {RunId} awaits operation recovery", runId);
             return new PrefillResult
             {
@@ -1006,7 +1008,7 @@ public abstract partial class PrefillDaemonServiceBase
                         {
                             if (run.TerminalCompletedFlag != 0 || run.CancelRequested) return;
                             run.CancelRequested = true;
-                            run.CancelDeadlineUtc = DateTime.UtcNow + GetRunStallTimeout(run);
+                            run.CancelDeadlineUtc = CacheStatusClock.GetUtcNow().UtcDateTime + GetRunStallTimeout(run);
                             if (!session.Recovering)
                                 await session.Client.CancelPrefillAsync(runId, run.DaemonInstanceId, CancellationToken.None);
                         }
@@ -1026,7 +1028,7 @@ public abstract partial class PrefillDaemonServiceBase
                     try
                     {
                         await BroadcastToSubscribersAsync(session, EventSessionUpdated, ended);
-                        await _notifications.NotifyAdminAsync(EventSessionUpdated, ended);
+                        await NotifySessionAdminsAsync(session, EventSessionUpdated, ended);
                     }
                     finally { session.SessionUpdateSend.Release(); }
                 }, nameof(NotifyHubAsync));

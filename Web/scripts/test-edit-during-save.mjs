@@ -200,6 +200,7 @@ test('user accounts: Disable on a second account while the first one runs sends 
     liftConstArrow('src/components/features/user/useUserAccounts.ts', 'setAccountDisabled'),
     {
       setDisabledInProgressRef: { current: new Set() },
+      accountsWriteRef: { current: 0 },
       setDisablingAccountId: () => undefined,
       fetch: (url) => {
         requests.push(url);
@@ -231,6 +232,7 @@ test('user accounts: a Disable ending on another account leaves the running dele
   const disablingAccount = slot(null);
   const bindings = {
     setDisabledInProgressRef: { current: new Set() },
+    accountsWriteRef: { current: 0 },
     deleteInProgressRef: { current: false },
     setBusyAccountId: busy.set,
     setDisablingAccountId: disablingAccount.set,
@@ -536,6 +538,7 @@ const guestDefaultsHarness = () => {
   };
   const defaultPrefsChangedRef = { current: new Set() };
   const defaultPrefsPushesRef = { current: new Map() };
+  const defaultPrefsRequestRef = { current: 0 };
   // Lifted on first use, so the cases that only read run against a file without it.
   let applyChange;
   const applyDefaultPrefsChange = (patch) => {
@@ -554,16 +557,19 @@ const guestDefaultsHarness = () => {
     applyPush(patch);
   };
   let applyReply;
-  const applyDefaultPrefsReply = (patch, pushesBefore) => {
-    applyReply ??= bindLifted(
-      liftHookCallback(guestConfiguration, 'useCallback', 'pushesBefore.get'),
-      { defaultPrefsPushesRef, applyDefaultPrefsChange }
-    );
-    applyReply(patch, pushesBefore);
+  const applyDefaultPrefsReply = (patch, pushesBefore, requestBefore) => {
+    applyReply ??= bindLifted(liftConstArrow(guestConfiguration, 'applyDefaultPrefsReply'), {
+      defaultPrefsPushesRef,
+      defaultPrefsRequestRef,
+      applyDefaultPrefsChange,
+      loadDefaultGuestPreferences: () => load()
+    });
+    applyReply(patch, pushesBefore, requestBefore);
   };
   /** What every save and push handler reads to tell a reply from a newer push. */
   const replyBindings = {
     defaultPrefsPushesRef,
+    defaultPrefsRequestRef,
     applyDefaultPrefsChange,
     applyDefaultPrefsReply,
     applyDefaultPrefsPush
@@ -577,7 +583,7 @@ const guestDefaultsHarness = () => {
     if (!response.ok) throw new Error('request failed');
   };
   const load = bindLifted(liftConstArrow(guestConfiguration, 'loadDefaultGuestPreferences'), {
-    defaultPrefsRequestRef: { current: 0 },
+    defaultPrefsRequestRef,
     defaultPrefsLoadedRef: { current: false },
     defaultPrefsChangedRef,
     setLoadingDefaultPrefs: setLoading,
@@ -887,7 +893,8 @@ const userTabGuestHarness = (setting) => {
   const save = bindLifted(liftConstArrow(userTab, setting.save), {
     ApiService: { [setting.call]: () => call.promise },
     [setting.setter]: record,
-    guestDefaultPushesRef
+    guestDefaultPushesRef,
+    guestDefaultsRequestRef: { current: 0 }
   });
   const push = bindLifted(liftHookCallback(userTab, 'useCallback', setting.pushText), {
     [setting.setter]: record,
@@ -1020,7 +1027,7 @@ const preferencesPaneHarness = () => {
     getErrorMessage: (error) => error.message,
     ApiService: {
       getSessionPreferences: () => request('GET'),
-      saveSessionPreferences: (_id, body) => request('PUT', body)
+      updateSessionPreference: (_id, key, value) => request('PATCH', { key, value })
     },
     notifyError: (_message, error) => errors.push(error),
     t: (key) => key,
@@ -1046,7 +1053,9 @@ const preferencesPaneHarness = () => {
   /** Answers the oldest open request: a read with what the server holds, a write by storing it. */
   const respond = async () => {
     const next = nextOpen();
-    if (next.method === 'PUT') server.current = next.body;
+    if (next.method === 'PATCH') {
+      server.current = { ...server.current, [next.body.key]: next.body.value };
+    }
     next.answer.resolve(next.method === 'GET' ? { ...server.current } : undefined);
     await settle();
   };
@@ -1064,12 +1073,9 @@ test('session preferences: a second row change waits for the first write to fini
   pane.save('sharpCorners', true);
   pane.save('disableTooltips', true);
   await settle();
-  assert.deepEqual(pane.methods(), ['GET'], 'one write runs at a time');
+  assert.deepEqual(pane.methods(), ['PATCH'], 'one write runs at a time');
   await pane.respond();
-  assert.deepEqual(pane.methods(), ['GET', 'PUT']);
-  await pane.respond();
-  assert.deepEqual(pane.methods(), ['GET', 'PUT', 'GET'], 'the second read follows the first PUT');
-  await pane.respond();
+  assert.deepEqual(pane.methods(), ['PATCH', 'PATCH'], 'the second write follows the first PATCH');
   await pane.respond();
   assert.equal(pane.server.current.sharpCorners, true);
   assert.equal(pane.server.current.disableTooltips, true);
@@ -1082,10 +1088,8 @@ test('session preferences: a failed write leaves the write queued behind it to r
   pane.save('sharpCorners', true);
   pane.save('disableTooltips', true);
   await settle();
-  await pane.respond();
   await pane.fail();
-  assert.deepEqual(pane.methods(), ['GET', 'PUT', 'GET'], 'the queued write still starts');
-  await pane.respond();
+  assert.deepEqual(pane.methods(), ['PATCH', 'PATCH'], 'the queued write still starts');
   await pane.respond();
   assert.equal(pane.errors.length, 1);
   assert.equal(pane.server.current.sharpCorners, false);
@@ -1101,8 +1105,6 @@ const changeThemeTwiceWhileAnotherRowSaves = async (pane) => {
   pane.save('selectedTheme', 'light-b');
   await settle();
   await pane.respond();
-  await pane.respond();
-  await pane.respond();
   await pane.fail();
 };
 
@@ -1111,7 +1113,6 @@ test('session preferences: a row changed twice whose first write fails ends on t
   await changeThemeTwiceWhileAnotherRowSaves(pane);
   assert.equal(pane.shown.value.selectedTheme, 'light-b', 'the queued value stays on screen');
   await pane.respond();
-  await pane.respond();
   assert.equal(pane.server.current.selectedTheme, 'light-b');
   assert.equal(pane.shown.value.selectedTheme, 'light-b');
 });
@@ -1119,7 +1120,6 @@ test('session preferences: a row changed twice whose first write fails ends on t
 test('session preferences: a row changed twice whose writes both fail ends on the last stored value', async () => {
   const pane = preferencesPaneHarness();
   await changeThemeTwiceWhileAnotherRowSaves(pane);
-  await pane.respond();
   await pane.fail();
   assert.equal(pane.server.current.selectedTheme, null);
   assert.equal(
@@ -1136,14 +1136,13 @@ test('session preferences: a reload read before a click never flips the clicked 
   await settle();
   pane.save('sharpCorners', true);
   await settle();
-  assert.deepEqual(pane.methods(), ['GET', 'GET']);
+  assert.deepEqual(pane.methods(), ['GET', 'PATCH']);
   // The reload's read was taken before the click, so it still holds the old value.
   await pane.respond();
   assert.equal(pane.shown.value.sharpCorners, true, 'the switch keeps the clicked value');
   await pane.respond();
-  await pane.respond();
   assert.equal(pane.shown.value.sharpCorners, true);
-  assert.deepEqual(pane.methods(), ['GET', 'GET', 'PUT', 'GET'], 'one more read after the write');
+  assert.deepEqual(pane.methods(), ['GET', 'PATCH', 'GET'], 'one more read after the write');
   await pane.respond();
   assert.equal(pane.shown.value.sharpCorners, true);
 });

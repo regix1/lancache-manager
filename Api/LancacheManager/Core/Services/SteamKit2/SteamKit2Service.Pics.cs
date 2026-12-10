@@ -99,7 +99,7 @@ public partial class SteamKit2Service
             catch (LockBusyException ex)
             {
                 _logger.LogError(ex, "Steam PICS depot crawl stopped: another depot mapping write holds the mapping table");
-                _currentStatus = DepotScanPhase.Error;
+                _currentStatus = DepotScanPhase.Failed;
                 _lastErrorMessage = ex.Message;
                 await reporter.CompleteAsync(
                     success: false,
@@ -110,7 +110,7 @@ public partial class SteamKit2Service
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Steam PICS depot crawl failed");
-                _currentStatus = DepotScanPhase.Error;
+                _currentStatus = DepotScanPhase.Failed;
                 _lastErrorMessage = ex.Message;
                 await reporter.CompleteAsync(
                     success: false,

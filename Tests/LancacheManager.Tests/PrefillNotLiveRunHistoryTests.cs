@@ -32,7 +32,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         await StopEarlyAsync(daemon, session, run, gateway, removalFails);
 
         Assert.Contains(recorder.Invocations, invocation =>
-            invocation.Method == nameof(ISignalRNotificationService.NotifyAllAsync)
+            invocation.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
             && (string?)invocation.Args[0] == SignalREvents.PrefillHistoryUpdated
             && (string?)invocation.Args[1]?.GetType().GetProperty("sessionId")?.GetValue(invocation.Args[1]) == session.Id);
     }

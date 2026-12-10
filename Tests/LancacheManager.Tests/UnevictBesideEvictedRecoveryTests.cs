@@ -10,6 +10,7 @@ namespace LancacheManager.Tests;
 /// zero-byte Downloads remain clears the game's evicted mark; done inside that window, it must clear the mark after
 /// the save, or the removed game comes back in Evicted Items.
 /// </summary>
+[Collection(nameof(DetectionRowLockCollection))]
 public sealed class UnevictBesideEvictedRecoveryTests
 {
     private const long SteamAppId = 570;

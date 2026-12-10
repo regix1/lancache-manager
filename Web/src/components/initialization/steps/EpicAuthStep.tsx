@@ -43,6 +43,9 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
   // whether a mapping runs, or a new sign-in is under way, the saved sign-in decides nothing.
   const mapping = state.mapping;
   const savedSignIn = authStatus?.canManage === true && authStatus.isAuthenticated;
+  const signedInStatus =
+    authStatus?.isAuthenticated === true &&
+    (authStatus.canManage === true || authStatus.ownershipReason === 'login-in-progress');
   const mappingKnown =
     mapping !== undefined && mapping.phase !== 'none' && mapping.phase !== 'unknown';
   const mappingRunning = mappingKnown ? mapping.phase === 'running' : state.codeAccepted === true;
@@ -68,6 +71,10 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
   useEffect(() => {
     setError(null);
   }, [identity]);
+
+  useEffect(() => {
+    if (signedInStatus) setError(null);
+  }, [signedInStatus]);
 
   useEffect(() => {
     onAuthStateChange?.(state.loading);

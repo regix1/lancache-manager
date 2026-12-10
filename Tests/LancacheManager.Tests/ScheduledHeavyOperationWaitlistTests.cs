@@ -33,7 +33,7 @@ public sealed class ScheduledHeavyOperationWaitlistTests
             return Task.FromResult<Guid?>(null);
         }, CancellationToken.None, OperationRequestKey.Plain);
         Assert.Equal(OperationStartStatus.AlreadyRunning, result.Status);
-        Assert.NotEqual(OperationStartStatus.Waiting, result.Status);
+        Assert.NotEqual(OperationStartStatus.Queued, result.Status);
         Assert.Equal(active, result.OperationId);
         Assert.Equal(1, starts);
         Assert.Empty(tracker.GetWaitingOperations());
@@ -166,7 +166,7 @@ public sealed class ScheduledHeavyOperationWaitlistTests
                 OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource())),
             CancellationToken.None, OperationRequestKey.Plain);
 
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         tracker.CompleteOperation(blockerId, success: true);
 
         var handedOn = await WaitForEndingAsync(tracker, waitingRun.OperationId);
@@ -222,7 +222,7 @@ public sealed class ScheduledHeavyOperationWaitlistTests
             },
             CancellationToken.None, OperationRequestKey.Plain);
 
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         Assert.Equal(0, Volatile.Read(ref startCalls));
 
         tracker.CompleteOperation(blockerId, success: true, skipped: true);
@@ -267,7 +267,7 @@ public sealed class ScheduledHeavyOperationWaitlistTests
             },
             CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
 
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         Assert.Equal(OperationCancelResult.Requested, tracker.CancelOperation(waitingRun.OperationId));
         var canceled = await WaitForEndingAsync(tracker, waitingRun.OperationId);
         Assert.Equal(OperationStatus.Canceled, canceled.Status);
@@ -307,7 +307,7 @@ public sealed class ScheduledHeavyOperationWaitlistTests
                 Interlocked.Increment(ref startCalls) == 1 ? null : startedId),
             CancellationToken.None, OperationRequestKey.Plain);
 
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         tracker.CompleteOperation(blockerId, success: true);
 
         var handedOn = await WaitForEndingAsync(tracker, waitingRun.OperationId);
@@ -341,7 +341,7 @@ public sealed class ScheduledHeavyOperationWaitlistTests
                 Interlocked.Increment(ref startCalls) == 1 ? null : startedId),
             CancellationToken.None, OperationRequestKey.Plain);
 
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         Assert.NotEqual(Guid.Empty, waitingRun.OperationId);
 
         var handedOn = await WaitForEndingAsync(tracker, waitingRun.OperationId);
@@ -435,7 +435,7 @@ public sealed class ScheduledHeavyOperationWaitlistTests
             _response = response ?? new OperationStartResponse
             {
                 OperationId = Guid.NewGuid(),
-                Status = OperationStartStatus.Waiting
+                Status = OperationStartStatus.Queued
             };
         }
 

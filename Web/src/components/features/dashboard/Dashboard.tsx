@@ -33,6 +33,7 @@ import { useTimeFilter } from '@contexts/useTimeFilter';
 import { useEvents } from '@contexts/useEvents';
 import { useSpeed } from '@contexts/SpeedContext/useSpeed';
 import { useMockMode } from '@contexts/useMockMode';
+import { useAuth } from '@contexts/useAuth';
 import { useConnectionLost } from '@hooks/useConnectionLost';
 import { useEvictionMode } from '@hooks/useEvictionMode';
 import { useDraggableCards } from '@hooks/useDraggableCards';
@@ -214,6 +215,8 @@ const Dashboard: React.FC = () => {
   const { selectedEvent: _selectedEvent } = useEvents();
   const { speedSnapshot, activeDownloadCount } = useSpeed();
   const { mockMode } = useMockMode();
+  const { isAdmin, sessionType } = useAuth();
+  const canJumpToStorage = isAdmin && sessionType !== 'user';
   // While the connection banner is up it is the one message, so a card still marked failed (a range
   // the outage never let load) shows a blank subtitle, the way the widgets stay blank. A batch whose
   // every section failed (the request itself failed) gets one box at the top of the page instead,
@@ -386,12 +389,13 @@ const Dashboard: React.FC = () => {
   });
 
   // The chip on a stale card is the way back to the card that reruns the scan; both of those live
-  // in the Management tab's Storage section. It goes inert while cards are being rearranged, since
-  // a tap there is meant to pick the card up rather than leave the page.
+  // in the Management tab's Storage section. It goes inert while cards are being rearranged or for
+  // accounts that cannot access Storage, since a tap there must not land on the Admin only card.
   const staleScanBadge = useCallback(
     (target: ScanJumpTarget) => {
       const destination =
         target === 'cacheFiles' ? t('management.cache.title') : t('management.gameDetection.title');
+      const canJump = canJumpToStorage && !isEditMode;
       const jump = () => {
         requestScanJump(target);
         window.dispatchEvent(
@@ -402,16 +406,14 @@ const Dashboard: React.FC = () => {
       return (
         <Badge
           variant="warning"
-          ariaLabel={
-            isEditMode ? undefined : t('dashboard.cards.staleScanDataJump', { destination })
-          }
-          onClick={isEditMode ? undefined : jump}
+          ariaLabel={canJump ? t('dashboard.cards.staleScanDataJump', { destination }) : undefined}
+          onClick={canJump ? jump : undefined}
         >
           {t('dashboard.cards.staleScanData')}
         </Badge>
       );
     },
-    [t, isEditMode]
+    [t, isEditMode, canJumpToStorage]
   );
 
   /* The chip form of the range: "24h", not "Last 24 hours". The long sentence pushed a stat

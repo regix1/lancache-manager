@@ -932,6 +932,9 @@ namespace LancacheManager.Infrastructure.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<DateTime?>("RunStartedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<long>("TotalBytes")
                         .HasColumnType("bigint");
 

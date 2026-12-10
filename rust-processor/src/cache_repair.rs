@@ -226,12 +226,16 @@ pub fn prepare_receipt(cache_path: &Path, operation_id: Option<&str>) -> Result<
     };
     let encoded =
         serde_json::to_vec(&receipt).context("failed to serialize cache repair receipt")?;
-    let mut temporary = tempfile::NamedTempFile::new_in(&receipt_root).with_context(|| {
-        format!(
-            "failed to create cache repair receipt under {}",
-            receipt_root.display()
-        )
-    })?;
+    let mut temporary = tempfile::Builder::new()
+        .prefix(RECEIPT_PREFIX)
+        .suffix(".tmp")
+        .tempfile_in(&receipt_root)
+        .with_context(|| {
+            format!(
+                "failed to create cache repair receipt under {}",
+                receipt_root.display()
+            )
+        })?;
     temporary
         .write_all(&encoded)
         .context("failed to write cache repair receipt")?;

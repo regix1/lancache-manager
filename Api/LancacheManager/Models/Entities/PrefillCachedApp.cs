@@ -16,4 +16,6 @@ public class PrefillCachedApp
     public long TotalBytes { get; set; }
     [MaxLength(512)]
     public string? CacheRevision { get; set; }
+    // When the run that wrote CacheRevision started: a run that started earlier never replaces it. Null on Steam rows.
+    public DateTime? RunStartedAtUtc { get; set; }
 }

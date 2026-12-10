@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { prefillSessionAnswers } from './prefill-page.mjs';
 import { answers, openClients, openTab, openUsers, pickRow } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
@@ -66,22 +67,6 @@ const measureEmptyStates = () => {
       };
     });
 };
-
-const prefillSessionAnswers = () => ({
-  ...answers(),
-  '/api/prefill-admin/sessions': { sessions: [], totalCount: 0, page: 1, pageSize: 20 },
-  '/api/prefill-admin/sessions/active': [],
-  '/api/prefill-admin/bans': [],
-  '/api/system/prefill/persistent/list': [],
-  '/api/system/schedules/scheduledPrefill/config': {
-    version: 6,
-    steam: { schedules: [] },
-    epic: { schedules: [] },
-    xbox: { schedules: [] },
-    battleNet: { schedules: [] },
-    riot: { schedules: [] }
-  }
-});
 
 /** Each empty state this test opens: its name, how to open it at a width, and its title. */
 const SITES = [

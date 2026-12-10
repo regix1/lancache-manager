@@ -7,7 +7,7 @@ import { builtAppOrigin, server, settle, translator } from './transpile-module.m
  * Status Check page share this page and the text reader below.
  */
 
-const domain = (service, originalEntry, status, overrides = {}) => ({
+export const domain = (service, originalEntry, status, overrides = {}) => ({
   domain: originalEntry.replace('*.', 'lancache-check.'),
   originalEntry,
   service,
@@ -61,7 +61,7 @@ const services = [
 ];
 const domainCount = services.reduce((count, service) => count + service.domains.length, 0);
 
-const answers = {
+export const answers = {
   '/api/system/config': {
     cachePath: '/cache',
     logsPath: '/logs',

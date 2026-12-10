@@ -1,25 +1,22 @@
 /**
  * Canonical operation lifecycle status used across SignalR progress events and
- * the notification system. Mirrors the backend `OperationStatus` enum, plus the
- * enqueue response's `alreadyRunning`.
+ * the notification system. Mirrors the backend `OperationStatus` enum.
  */
 export type OperationStatus =
-  | 'pending'
+  | 'queued'
   | 'running'
   | 'canceling'
   | 'completed'
   | 'failed'
   | 'canceled'
-  | 'waiting'
-  /**
-   * Not a state an operation sits in: the enqueue response uses it to say the request was
-   * deduplicated onto an identical operation that is ALREADY LIVE, so the id it hands back
-   * belongs to work the caller never started (`OperationWaitlistService.EnqueueAsync`). A request
-   * deduplicated onto a parked waiter answers `'waiting'` instead.
-   */
-  | 'alreadyRunning'
   /** The run started, found nothing to do, and stopped. Terminal, but neither a success nor an error. */
   | 'skipped';
+
+/** Terminal subset of `OperationStatus`, matching `OperationStatusExtensions.IsTerminal`. */
+export type TerminalOperationStatus = Extract<
+  OperationStatus,
+  'completed' | 'failed' | 'canceled' | 'skipped'
+>;
 
 /**
  * Variant used by transient system toast/banner events (ShowToast).
@@ -32,14 +29,21 @@ export type NotificationVariant = 'success' | 'error' | 'info' | 'warning';
  * `PrefillSessionStatus` enum which is explicitly serialized as PascalCase
  * (see comment in `Api/LancacheManager/Models/Prefill/PrefillSessionStatus.cs`).
  */
-export type PrefillSessionStatus = 'Active' | 'Terminated' | 'Orphaned' | 'Cleaned' | 'Canceled';
+export type PrefillSessionStatus = 'Active' | 'Orphaned' | 'Cleaned' | 'Canceled';
 
 /**
  * In-flight status of the short-lived daemon container (not the persisted
  * PrefillSession). Mirrors backend `DaemonSessionStatus` enum.
  * (See `Api/LancacheManager/Core/Services/SteamPrefill/Models/DaemonSessionTypes.cs`.)
  */
-export type DaemonSessionStatus = 'Active' | 'Terminated' | 'Error';
+export type DaemonSessionStatus = 'Active' | 'Canceled' | 'Failed';
+
+/**
+ * Live health of an active daemon container, derived on the server. Mirrors backend
+ * `DaemonSessionHealth` enum verbatim - PascalCase wire format via `JsonStringEnumConverter`.
+ * (See `Api/LancacheManager/Core/Services/SteamPrefill/Models/DaemonSessionTypes.cs`.)
+ */
+export type DaemonSessionHealth = 'Running' | 'Stalled' | 'NeedsSignIn' | 'Failed';
 
 /**
  * Auth state of the daemon's Steam connection. Mirrors backend `DaemonAuthState` enum

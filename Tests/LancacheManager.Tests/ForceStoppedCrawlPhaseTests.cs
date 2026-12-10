@@ -55,10 +55,10 @@ public sealed class ForceStoppedCrawlPhaseTests
         var expected = DepotScanPhase.Connecting;
         if (order == WakesAfterTheNewerCrawl)
         {
-            // The newer crawl cannot list apps, so it ends in error.
+            // The newer crawl cannot list apps, so it ends failed.
             host.SteamApi.Download(2).Fail();
             await newerCrawl.WaitAsync(timeout);
-            expected = DepotScanPhase.Error;
+            expected = DepotScanPhase.Failed;
         }
 
         var polled = host.Service.GetProgress();

@@ -97,7 +97,7 @@ test('a single running, waiting or canceling removal still gates the controls', 
     'eviction_removal',
     'unmapped_file_removal'
   ]) {
-    for (const status of ['running', 'waiting', 'canceling']) {
+    for (const status of ['running', 'queued', 'canceling']) {
       const active = await activeFor([], [{ id: 'x', type, status, details: {} }]);
       assert.equal(active, true, `${type} ${status} should gate`);
     }
@@ -150,7 +150,7 @@ test('an entity stays busy while its removal runs or unwinds, and not while it w
   assert.equal(await entityBusyFor(dota, [steamRun('running')]), true);
   assert.equal(await entityBusyFor(dota, [steamRun('canceling')]), true);
   // A waiting removal's record holds only the queue's park state: it names no game yet.
-  assert.equal(await entityBusyFor(dota, [steamRun('waiting')]), false);
+  assert.equal(await entityBusyFor(dota, [steamRun('queued')]), false);
   assert.equal(
     await entityBusyFor({ kind: 'steamGame', steamAppId: 440 }, [steamRun('running')]),
     false
@@ -404,7 +404,7 @@ test('the log row that shows a spinner is the service the running log removal na
   });
 
   assert.equal(activeRow([run('running')]), 'steam');
-  assert.equal(activeRow([run('waiting')]), null, 'a waiting removal has not started on a row');
+  assert.equal(activeRow([run('queued')]), null, 'a waiting removal has not started on a row');
   assert.equal(activeRow([]), null);
 });
 

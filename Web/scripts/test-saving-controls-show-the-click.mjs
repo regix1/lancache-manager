@@ -129,13 +129,13 @@ test("a guest's prefill access rows send nothing until Save, and a failed Save k
   const api = new Proxy(
     {
       getSessionPreferences: async () => ({ ...stored }),
-      saveSessionPreferences: async (_id, body) => {
-        puts.push(body);
+      updateSessionPreference: async (_id, key, value) => {
+        puts.push({ [key]: value });
         if (failNextPut) {
           failNextPut = false;
           throw new Error('down');
         }
-        stored = { ...body };
+        stored = { ...stored, [key]: value };
       },
       toggleGuestPrefillService: (id, service, enabled) =>
         new Promise((resolve, reject) => {

@@ -22,6 +22,7 @@
   column-gap: var(--control-gap-compact);
   row-gap: 0.75rem;
   margin-bottom: 1.5rem;
+  flex-shrink: 0;
 }
 
 .rdl-header h3 {
@@ -103,50 +104,62 @@
   margin: -0.75rem 0 1.5rem;
 }
 
-/* Stacked under the chart, the card takes the height it has beside it on a wide screen, on both
-   views, so switching Recent and Active does not move the page below it. The list fills what
-   the header and footer leave and scrolls inside; CustomScrollbar writes an inline max-height on
-   its frame and viewport, so both need the release, as on the wide layout. The card has no set
-   height here, only a min and max, so a percent height would grow with the rows: the frame and
-   viewport are flex columns instead, and the list fills the viewport so an empty state centers. */
+/* Below 1024 px a card with rows follows its content height while an empty or loading card keeps
+   its full height; CustomScrollbar's flow modifier releases the inner scroll cap so the page
+   scrolls. */
 @media (max-width: 1023.98px) {
-  .recent-downloads-panel {
+  .recent-downloads-panel.recent-downloads-panel--placeholder {
     min-height: var(--dashboard-analytics-panel-max-height);
-    max-height: var(--dashboard-analytics-panel-max-height);
   }
 
-  .recent-downloads-panel .rdl-well,
-  .recent-downloads-panel .rdl-scroll {
+  .recent-downloads-panel.recent-downloads-panel--placeholder:has(.rdl-row-detail) {
+    min-height: 52rem;
+  }
+
+  .recent-downloads-panel.recent-downloads-panel--placeholder .rdl-well,
+  .recent-downloads-panel.recent-downloads-panel--placeholder .rdl-scroll {
     flex: 1;
     min-height: 0;
     display: flex;
     flex-direction: column;
-    max-height: none !important;
   }
 
-  .recent-downloads-panel .rdl-scroll > div:first-child {
+  .recent-downloads-panel.recent-downloads-panel--placeholder .rdl-scroll > div:first-child {
     flex: 1 1 auto;
     min-height: 0;
-    max-height: none !important;
     display: flex;
     flex-direction: column;
   }
 
-  .recent-downloads-panel .rdl-list {
+  .recent-downloads-panel.recent-downloads-panel--placeholder .rdl-list {
     flex: 1 0 auto;
   }
 }
 
-/* Beside the chart, the card takes the row's height and the scroll box fills what the controls and
-   footer leave (service-analytics.css). The well around the scroll box is the card's flex child, so
-   it takes that room and hands it on; without it the well stays its content's height and an empty
-   state sits in a short box over an empty card. */
+/* Very narrow phones (320px) wrap five loaded rows taller than 38rem in simple view and 52rem in
+   detailed view; hold those heights on placeholders so the card does not jump when rows arrive. */
+@media (max-width: 359.98px) {
+  .recent-downloads-panel.recent-downloads-panel--placeholder {
+    min-height: 42rem;
+  }
+
+  .recent-downloads-panel.recent-downloads-panel--placeholder:has(.rdl-row-detail) {
+    min-height: 60.75rem;
+  }
+}
+
+/* Beside the chart, the card keeps the row's height while the well sizes to its rows and shrinks
+   to scroll when capped or held, or fills the card when empty or loading (service-analytics.css). */
 @media (min-width: 1024px) {
   .dashboard-analytics-row .recent-downloads-panel .rdl-well {
-    flex: 1;
+    flex: 0 1 auto;
     min-height: 0;
     display: flex;
     flex-direction: column;
+  }
+
+  .dashboard-analytics-row .recent-downloads-panel.recent-downloads-panel--placeholder .rdl-well {
+    flex: 1;
   }
 }
 
@@ -175,7 +188,7 @@
   justify-content: center;
   gap: 0.25rem;
   min-height: 3.25rem;
-  padding: 0.75rem;
+  padding: var(--list-row-inset);
 }
 
 /* No entry fade here on purpose. Moving a row to a new position is a remove and an insert as far
@@ -410,7 +423,7 @@
    fact (the last window), so from 420px container width they stay on two lines instead of wrapping
    onto a third. */
 @media (min-width: 1180px) {
-  .recent-downloads-panel .rdl-well {
+  .recent-downloads-panel .rdl-well:not(:last-child) {
     margin-bottom: 0.5rem;
   }
 
@@ -424,6 +437,17 @@
 
   .rdl-row:has(.rdl-row-detail) {
     padding-block: 0.25rem;
+  }
+
+  /* Keep the well's outer top and bottom edges at the standard row inset so the first and last
+     rows match the side padding while inner rows stay compact enough for five full rows. */
+  .rdl-row:first-child,
+  .recent-downloads-skeleton > .rdl-row:first-of-type {
+    padding-top: var(--list-row-inset);
+  }
+
+  .rdl-row:last-child {
+    padding-bottom: var(--list-row-inset);
   }
 
   .rdl-row-detail {
@@ -448,6 +472,27 @@
   }
 }
 
+/* Match the loaded summary line's bottom text inset so the final skeleton bar never sits nearer
+   the well border than loaded text glyphs do. */
+.recent-downloads-skeleton > .rdl-row:last-child {
+  padding-bottom: calc(var(--list-row-inset) + 0.25rem);
+}
+
+/* At 1180px+ detailed rows drop line-height to 1rem (14-14.5px bottom inset vs 16px in simple
+   view), so the final detailed skeleton bar matches at 14px (13px padding + 1px border). */
+@media (min-width: 1180px) {
+  .recent-downloads-skeleton > .rdl-row:has(.rdl-row-detail):last-child {
+    padding-bottom: calc(var(--list-row-inset) + 0.0625rem);
+  }
+}
+
+/* At 320px detailed rows sit 20px above the well bottom border (19px padding + 1px border). */
+@media (max-width: 359.98px) {
+  .recent-downloads-skeleton > .rdl-row:has(.rdl-row-detail):last-child {
+    padding-bottom: calc(var(--list-row-inset) + 0.4375rem);
+  }
+}
+
 /* On a narrow card the first line keeps a short bar without its percent, and the gaps tighten, so
    the name keeps room to read. The percent takes the second line's figure column. */
 @container (max-width: 419.98px) {
@@ -456,6 +501,9 @@
      rail), which lets a date and its size on disk share the last line on a phone. */
   .rdl-row {
     --rdl-figure-col: 4.75rem;
+  }
+
+  .rdl-row {
     padding-left: var(--control-gap-compact);
     padding-right: var(--control-gap-compact);
   }
@@ -546,6 +594,23 @@
   .rdl-lines-window .rdl-row-detail-when {
     grid-area: when;
     column-gap: var(--control-gap-compact);
+  }
+}
+
+/* On very narrow phones (320px, where card inner width is ~228px vs ~298px at 390px), hide the
+   line-1 hit bar so the game name keeps room to show its first word whole while the figure column
+   stays aligned; the percent and its breakdown tooltip remain reachable on line 2. */
+@container (max-width: 260px) {
+  .rdl-row-hit {
+    display: none;
+  }
+}
+
+/* Line 1's hit cell carries the 44px target while it shows; the percent below takes it over only
+   once that cell hides. */
+@container (min-width: 260.02px) {
+  .rdl-row-hit-narrow .pointer-target-44::before {
+    content: none;
   }
 }
 

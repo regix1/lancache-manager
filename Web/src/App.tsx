@@ -342,7 +342,6 @@ const AppContent: React.FC = () => {
       }, 10000);
 
       try {
-        setCheckingDepotStatus(true);
         const response = await fetch(
           '/api/depots/status',
           ApiService.getFetchOptions({ cache: 'no-store', signal: controller.signal })

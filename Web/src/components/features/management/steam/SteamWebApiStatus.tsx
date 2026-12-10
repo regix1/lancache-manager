@@ -316,7 +316,7 @@ const SteamWebApiStatus: React.FC = () => {
       >
         <p className="text-themed-secondary">{t('management.steamWebApi.removeModal.message')}</p>
 
-        <Alert color="yellow" icon={null}>
+        <Alert color="warning" icon={null}>
           <p className="text-sm">{t('management.steamWebApi.removeModal.warning')}</p>
         </Alert>
       </ConfirmationModal>

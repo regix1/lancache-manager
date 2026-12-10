@@ -843,9 +843,10 @@ async fn run_scan(
         let batch_count = download_ids.len();
 
         // Step B: stream log entries for these downloads (single int8[] array bind).
-        // GROUP BY (download_id, service, url, datasource) + MAX("BytesServed") collapses
-        // duplicate rows to one per probe tuple and carries the URL's largest observed byte
-        // size, which sizes the probe chunk count (clamped) in ProbeKey::has_cache_file.
+        // GROUP BY (download_id, service, url, datasource) + MAX("BytesServed") + distinct
+        // non-empty HttpRange values collapses duplicate rows to one per probe tuple and carries
+        // both the URL's largest observed byte size and its logged byte ranges for
+        // ProbeKey::has_cache_file.
         // Rows arrive ordered by download, so each row folds into its download summary at once and no row set
         // is held beside the probe structures.
         let mut summaries: HashMap<i64, cache_eviction_paths::DownloadProbe> = HashMap::new();
@@ -853,7 +854,9 @@ async fn run_scan(
         {
             let mut log_rows = sqlx::query(
                 r#"
-                SELECT "DownloadId" as download_id, "Service" as service, "Url" as url, "Datasource" as datasource, MAX("BytesServed") as bytes_served
+                SELECT "DownloadId" as download_id, "Service" as service, "Url" as url, "Datasource" as datasource,
+                       MAX("BytesServed") as bytes_served,
+                       array_agg(DISTINCT "HttpRange") FILTER (WHERE "HttpRange" IS NOT NULL AND "HttpRange" <> '') as logged_ranges
                 FROM "LogEntries"
                 WHERE "DownloadId" = ANY($1)
                 GROUP BY "DownloadId", "Service", "Url", "Datasource"
@@ -877,12 +880,15 @@ async fn run_scan(
                     .note_origin(datasource.clone());
                 // MAX() is typed nullable; NULL means no usable size, which becomes 0.
                 let bytes_served: Option<i64> = row.get("bytes_served");
+                // array_agg() with FILTER returns NULL when a group has no non-empty HttpRange.
+                let logged_ranges: Option<Vec<String>> = row.get("logged_ranges");
                 if let (Some(service), Some(url)) = (service, url) {
                     let key = cache_eviction_paths::ProbeKey::new(
                         &service,
                         url,
                         datasource.as_deref(),
                         bytes_served.unwrap_or(0),
+                        logged_ranges.unwrap_or_default(),
                         datasource_roots,
                     );
                     summaries.entry(download_id).or_default().note_key(
@@ -1410,11 +1416,12 @@ fn write_progress_file(
 mod tests {
     use super::{
         cache_eviction_paths, classify_download, classify_unverifiable, classify_verifiable,
-        datasource_slice_sizes, evict_unchanged_downloads_tx, read_repair, run_scan,
-        update_checkpoint_tx, update_download_eviction_state_tx, Args,
-        DatasourceConfig, DownloadAction, RepairTarget, ScanResult, TargetSelector,
+        datasource_slice_sizes, evict_unchanged_downloads_tx, flush_pending, read_repair,
+        run_scan, update_checkpoint_tx, update_download_eviction_state_tx, Args,
+        DatasourceConfig, DownloadAction, PendingProbe, RepairTarget, ScanResult, TargetSelector,
         UnverifiableAction, VerifiableAction,
     };
+    use std::collections::{HashMap, HashSet};
     use chrono::TimeZone;
     use clap::Parser;
     use lancache_processor::cache_repair;
@@ -1517,6 +1524,7 @@ mod tests {
             "/depot/1/chunk/abcdef".to_string(),
             Some("ds"),
             0,
+            Vec::new(),
             &roots,
         )
     }
@@ -2068,7 +2076,8 @@ mod tests {
                 "Service" text,
                 "Url" text,
                 "Datasource" text,
-                "BytesServed" bigint
+                "BytesServed" bigint,
+                "HttpRange" text
             );
             CREATE TABLE "{schema}"."CheckpointRows" (
                 "OperationId" uuid PRIMARY KEY,
@@ -2207,7 +2216,8 @@ mod tests {
                 "Service" text,
                 "Url" text,
                 "Datasource" text,
-                "BytesServed" bigint
+                "BytesServed" bigint,
+                "HttpRange" text
             )
             "#
         ))
@@ -2303,7 +2313,8 @@ mod tests {
                 "Service" text,
                 "Url" text,
                 "Datasource" text,
-                "BytesServed" bigint
+                "BytesServed" bigint,
+                "HttpRange" text
             )
             "#
         ))
@@ -2950,8 +2961,15 @@ mod tests {
         let roots = cache_eviction_paths::DatasourceRoots::from_configs(&datasources);
         let (files, _) = cache_eviction_paths::collect_files_on_disk(&datasources, |_| {});
         let probe = |datasource: &str| {
-            cache_eviction_paths::ProbeKey::new("steam", url.to_string(), Some(datasource), 0, &roots)
-                .has_cache_file(&files)
+            cache_eviction_paths::ProbeKey::new(
+                "steam",
+                url.to_string(),
+                Some(datasource),
+                0,
+                Vec::new(),
+                &roots,
+            )
+            .has_cache_file(&files)
         };
 
         assert!(probe("ten"));
@@ -2992,5 +3010,274 @@ mod tests {
             datasource_slice_sizes(&source, false).unwrap(),
             vec![cache_utils::DEFAULT_SLICE_SIZE]
         );
+    }
+
+    #[test]
+    fn ranged_downloads_of_one_url_do_not_share_memo_in_one_batch_or_across_batches() {
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let slice_start = 500 * one_mib;
+        let slice_end = slice_start + one_mib - 1;
+        let slice_0_range = format!("bytes=0-{}", one_mib - 1);
+        let slice_500_range = format!("bytes={slice_start}-{slice_end}");
+
+        for (scheme, service, url, key_prefix) in [
+            ("monolithic", "wsus", "/content/ranged.bin", "wsus"),
+            (
+                "bare_metal",
+                "blizzard",
+                "/tpr/wow/data/ab/cd/ranged.bin",
+                "lancache-blizzard",
+            ),
+        ] {
+            let parent = tempfile::tempdir().unwrap();
+            let cache_root = parent.path().join("cache");
+            let slice_500_key = format!("{key_prefix}{url}bytes={slice_start}-{slice_end}");
+            let slice_500_digest = cache_utils::calculate_md5_digest(&slice_500_key);
+            write_keyed_file(
+                &cache_utils::cache_path_for_digest(&cache_root, slice_500_digest),
+                Some(&slice_500_key),
+            );
+
+            let datasources = [DatasourceConfig {
+                name: "default".to_string(),
+                cache_path: cache_root.to_string_lossy().into_owned(),
+                is_default: true,
+                key_scheme: scheme.to_string(),
+                slice_size: None,
+                remove_mode: false,
+                slice_sizes: vec![one_mib],
+            }];
+            let roots = cache_eviction_paths::DatasourceRoots::from_configs(&datasources);
+            let (files, unchecked) =
+                cache_eviction_paths::collect_files_on_disk(&datasources, |_| {});
+            assert!(unchecked.is_empty(), "scheme {scheme}");
+
+            // Same batch: download 1 (slice 0, evicted) and download 2 (slice 500, cached)
+            // share one URL and must land in separate pending entries.
+            let mut pending: HashMap<u128, PendingProbe> = HashMap::new();
+            let mut probe_memo: HashMap<u128, bool> = HashMap::new();
+            let mut summaries: HashMap<i64, cache_eviction_paths::DownloadProbe> = HashMap::new();
+            let mut tuples_probed = 0usize;
+
+            for (download_id, range) in [(1_i64, &slice_0_range), (2_i64, &slice_500_range)] {
+                let key = cache_eviction_paths::ProbeKey::new(
+                    service,
+                    url.to_string(),
+                    Some("default"),
+                    one_mib as i64,
+                    vec![range.clone()],
+                    &roots,
+                );
+                summaries
+                    .entry(download_id)
+                    .or_default()
+                    .note_key(&key, &files, None);
+                if let Some(cached) = probe_memo.get(&key.memo_key) {
+                    summaries.entry(download_id).or_default().note_hit(*cached);
+                } else if let Some(entry) = pending.get_mut(&key.memo_key) {
+                    entry.downloads.insert(download_id);
+                } else {
+                    pending.insert(
+                        key.memo_key,
+                        PendingProbe {
+                            key,
+                            downloads: HashSet::from([download_id]),
+                        },
+                    );
+                }
+            }
+            flush_pending(
+                &mut pending,
+                &mut probe_memo,
+                &mut summaries,
+                &mut tuples_probed,
+                &files,
+            );
+
+            assert_eq!(tuples_probed, 2, "scheme {scheme}");
+            assert!(!summaries[&1].has_hit, "scheme {scheme}: slice 0 is evicted");
+            assert!(summaries[&2].has_hit, "scheme {scheme}: slice 500 is cached");
+
+            // Across batches: batch 1 flushes only download 1 (slice 0 -> false into probe_memo);
+            // batch 2 looks up download 2 (slice 500) and must miss probe_memo, then probe true.
+            let mut probe_memo: HashMap<u128, bool> = HashMap::new();
+            let mut batch1_summaries: HashMap<i64, cache_eviction_paths::DownloadProbe> =
+                HashMap::new();
+            let key_batch1 = cache_eviction_paths::ProbeKey::new(
+                service,
+                url.to_string(),
+                Some("default"),
+                one_mib as i64,
+                vec![slice_0_range.clone()],
+                &roots,
+            );
+            batch1_summaries
+                .entry(1)
+                .or_default()
+                .note_key(&key_batch1, &files, None);
+            pending.insert(
+                key_batch1.memo_key,
+                PendingProbe {
+                    key: key_batch1,
+                    downloads: HashSet::from([1]),
+                },
+            );
+            flush_pending(
+                &mut pending,
+                &mut probe_memo,
+                &mut batch1_summaries,
+                &mut tuples_probed,
+                &files,
+            );
+            assert!(!batch1_summaries[&1].has_hit, "scheme {scheme}");
+
+            let mut batch2_summaries: HashMap<i64, cache_eviction_paths::DownloadProbe> =
+                HashMap::new();
+            let key_batch2 = cache_eviction_paths::ProbeKey::new(
+                service,
+                url.to_string(),
+                Some("default"),
+                one_mib as i64,
+                vec![slice_500_range.clone()],
+                &roots,
+            );
+            assert!(
+                !probe_memo.contains_key(&key_batch2.memo_key),
+                "scheme {scheme}: batch 2 must not reuse batch 1's slice-0 memo entry"
+            );
+            batch2_summaries
+                .entry(2)
+                .or_default()
+                .note_key(&key_batch2, &files, None);
+            pending.insert(
+                key_batch2.memo_key,
+                PendingProbe {
+                    key: key_batch2,
+                    downloads: HashSet::from([2]),
+                },
+            );
+            flush_pending(
+                &mut pending,
+                &mut probe_memo,
+                &mut batch2_summaries,
+                &mut tuples_probed,
+                &files,
+            );
+            assert!(
+                batch2_summaries[&2].has_hit,
+                "scheme {scheme}: batch 2 slice 500 must be cached"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn eviction_scan_probes_logged_ranges_per_download_in_one_batch_and_across_batches() {
+        const TEST_NAME: &str =
+            "eviction_scan_probes_logged_ranges_per_download_in_one_batch_and_across_batches";
+        let Some((pool, schema)) = isolated_pool(TEST_NAME).await else {
+            return;
+        };
+        let one_mib = cache_utils::DEFAULT_SLICE_SIZE;
+        let slice_start = 500 * one_mib;
+        let slice_end = slice_start + one_mib - 1;
+        let slice_0_range = format!("bytes=0-{}", one_mib - 1);
+        let slice_500_range = format!("bytes={slice_start}-{slice_end}");
+        let same_batch_url = "/content/same-batch.bin";
+        let across_batches_url = "/content/across-batches.bin";
+
+        sqlx::raw_sql(&format!(
+            r#"
+            CREATE TABLE "{schema}"."Downloads" (
+                "Id" bigint PRIMARY KEY,
+                "IsEvicted" boolean NOT NULL,
+                "CacheHitBytes" bigint NOT NULL,
+                "CacheMissBytes" bigint NOT NULL,
+                "Datasource" text,
+                "Service" text,
+                "GameName" text,
+                "SteamAppId" bigint,
+                "DepotId" bigint,
+                "EpicAppId" text,
+                "BattleNetAppId" text,
+                "RiotAppId" text,
+                "XboxAppId" text,
+                "IsActive" boolean NOT NULL,
+                "EvictedAtUtc" timestamptz NULL
+            );
+            CREATE TABLE "{schema}"."LogEntries" (
+                "DownloadId" bigint NOT NULL,
+                "Service" text,
+                "Url" text,
+                "Datasource" text,
+                "BytesServed" bigint,
+                "HttpRange" text
+            );
+            "#
+        ))
+        .execute(&pool)
+        .await
+        .expect("create ranged eviction scan fixture tables");
+
+        for (scheme, service, key_prefix) in [
+            ("monolithic", "wsus", "wsus"),
+            ("bare_metal", "blizzard", "lancache-blizzard"),
+        ] {
+            sqlx::raw_sql(&format!(
+                r#"
+                TRUNCATE TABLE "{schema}"."LogEntries", "{schema}"."Downloads";
+                INSERT INTO "{schema}"."Downloads"
+                    ("Id", "IsEvicted", "CacheHitBytes", "CacheMissBytes", "Datasource", "Service", "IsActive")
+                SELECT g, false, 1048576, 0, 'default', '{service}', false
+                FROM generate_series(1, 2001) AS g;
+                INSERT INTO "{schema}"."LogEntries"
+                    ("DownloadId", "Service", "Url", "Datasource", "BytesServed", "HttpRange")
+                VALUES
+                    (1, '{service}', '{same_batch_url}', 'default', {one_mib}, '{slice_0_range}'),
+                    (2, '{service}', '{same_batch_url}', 'default', {one_mib}, '{slice_500_range}'),
+                    (3, '{service}', '{across_batches_url}', 'default', {one_mib}, '{slice_0_range}'),
+                    (2001, '{service}', '{across_batches_url}', 'default', {one_mib}, '{slice_500_range}');
+                "#
+            ))
+            .execute(&pool)
+            .await
+            .expect("seed ranged scan fixture rows");
+
+            let fixture = tempfile::tempdir().expect("create cache fixture");
+            let cache_root = fixture.path().join("cache");
+            for url in [same_batch_url, across_batches_url] {
+                let key = format!("{key_prefix}{url}bytes={slice_start}-{slice_end}");
+                let digest = cache_utils::calculate_md5_digest(&key);
+                write_keyed_file(
+                    &cache_utils::cache_path_for_digest(&cache_root, digest),
+                    Some(&key),
+                );
+            }
+            let datasource_path = write_datasource_config(fixture.path(), &cache_root, scheme);
+
+            run_scan_in_schema(&schema, &datasource_path, None, None)
+                .await
+                .expect("run eviction scan over ranged downloads");
+
+            let rows: Vec<(i64, bool)> = sqlx::query(&format!(
+                r#"SELECT "Id", "IsEvicted" FROM "{schema}"."Downloads" WHERE "Id" IN (1, 2, 3, 2001) ORDER BY "Id""#
+            ))
+            .fetch_all(&pool)
+            .await
+            .expect("read ranged eviction results")
+            .into_iter()
+            .map(|row| (row.get("Id"), row.get("IsEvicted")))
+            .collect();
+
+            assert_eq!(
+                rows,
+                vec![(1, true), (2, false), (3, true), (2001, false)],
+                "scheme {scheme}"
+            );
+        }
+
+        sqlx::query(&format!(r#"DROP SCHEMA "{schema}" CASCADE"#))
+            .execute(&pool)
+            .await
+            .expect("drop isolated test schema");
     }
 }

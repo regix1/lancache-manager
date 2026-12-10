@@ -6,7 +6,7 @@ import { withStubs } from './component-tree.mjs';
 import { make } from './transpile-module.mjs';
 
 /**
- * When the prefill hub reconnects and GetMySessions returns the held session in Error state,
+ * When the prefill hub reconnects and GetMySessions returns the held session in Failed state,
  * the hook must update isLoggedIn and clear/rehydrate active runs instead of leaving the page
  * showing Signed in.
  */
@@ -23,11 +23,11 @@ const ACTIVE_SESSION = {
 
 const ERROR_SESSION = {
   ...ACTIVE_SESSION,
-  status: 'Error',
+  status: 'Failed',
   authState: 'NotAuthenticated'
 };
 
-test('reconnect returning held session in Error state clears isLoggedIn', async () => {
+test('reconnect returning held session in Failed state clears isLoggedIn', async () => {
   globalThis.window = {
     addEventListener: () => undefined,
     removeEventListener: () => undefined
@@ -135,7 +135,7 @@ test('reconnect returning held session in Error state clears isLoggedIn', async 
     assert.equal(page().session?.status, 'Active');
     assert.equal(page().isLoggedIn, true);
 
-    // Server closes the connection; while disconnected, the session transitions to Error.
+    // Server closes the connection; while disconnected, the session transitions to Failed.
     sessionsToReturn = [ERROR_SESSION];
     assert.ok(closeCallback, 'expected onclose handler to be registered');
     hub.state = 'Disconnected';
@@ -148,11 +148,11 @@ test('reconnect returning held session in Error state clears isLoggedIn', async 
     rebuildTimer.fn();
     await settle();
 
-    assert.equal(page().session?.status, 'Error');
+    assert.equal(page().session?.status, 'Failed');
     assert.equal(
       page().isLoggedIn,
       false,
-      'expected isLoggedIn to become false when reconnect returns held session in Error state'
+      'expected isLoggedIn to become false when reconnect returns held session in Failed state'
     );
   } finally {
     globalThis.setTimeout = origSetTimeout;

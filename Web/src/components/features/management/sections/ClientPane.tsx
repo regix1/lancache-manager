@@ -562,7 +562,7 @@ const ClientPane: React.FC<ClientPaneProps> = ({
   const renderFailure = (): React.ReactNode => {
     if (reviewNeeded) {
       return (
-        <Alert color="yellow">
+        <Alert color="warning">
           <span className="text-sm">
             {t('management.sections.clients.pane.reviewChangedRules')}
           </span>

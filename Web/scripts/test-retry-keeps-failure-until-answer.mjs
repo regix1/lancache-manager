@@ -34,6 +34,7 @@ const runCount = (start, state, open = true) =>
     gameToRemove: null,
     serviceToRemove: null,
     unmappedRemovalOpen: open,
+    bulkNeedsUnmappedCount: false,
     ApiService: {
       startUnmappedCacheFileCount: () => start.promise,
       getCacheFileCountStatus: () => new Promise(() => undefined),
@@ -44,10 +45,15 @@ const runCount = (start, state, open = true) =>
     },
     setCacheFileCount: () => undefined,
     setCountStage: state.stage.set,
+    setCountPercent: () => undefined,
     setCountFailed: state.failed.set,
     setCountFailures: () => undefined,
     setCountStarting: state.starting.set,
     setCacheFileBytes: () => undefined,
+    setCountRemovalPath: () => undefined,
+    setCountExpiryByTarget: () => undefined,
+    setBulkCountExpiresAt: () => undefined,
+    targetScopeOf: () => null,
     setCountedUnmappedServices: () => undefined,
     setUnmappedRemovalError: () => undefined,
     setBackgroundableCountId: () => undefined,
@@ -261,7 +267,7 @@ const permissionsCheck = liftHookCallback(
 );
 
 /** One permissions check, its request held by the test, with the step's last failure shown. */
-const checkPermissions = (request, error, timedOut) =>
+const checkPermissions = (request, error, timedOut, cacheDiskFull) =>
   bindLifted(permissionsCheck, {
     setCheckingPermissions: () => undefined,
     setTimedOut: timedOut.set,
@@ -274,6 +280,8 @@ const checkPermissions = (request, error, timedOut) =>
     i18n: { t: (key) => key },
     setLogsReadOnly: () => undefined,
     setCacheReadOnly: () => undefined,
+    setLogsDiskFull: () => undefined,
+    setCacheDiskFull: cacheDiskFull.set,
     setLogsExist: () => undefined,
     setCacheExist: () => undefined,
     setCacheWritable: () => undefined,
@@ -289,8 +297,10 @@ for (const ending of ['answers', 'fails'])
   test(`permissions Recheck keeps the timeout shown until the check ${ending}`, async () => {
     const error = slot('initialization.permissionsCheck.timedOut');
     const timedOut = slot(true);
+    // The check before the timeout found the cache disk full.
+    const cacheDiskFull = slot(true);
     const request = deferred();
-    const running = checkPermissions(request, error, timedOut);
+    const running = checkPermissions(request, error, timedOut, cacheDiskFull);
     await flush();
     assert.deepEqual(error.writes, [], 'the Recheck click hid the failure');
     assert.deepEqual(timedOut.writes, [], 'the Recheck click hid the timeout');
@@ -304,5 +314,6 @@ for (const ending of ['answers', 'fails'])
       assert.equal(error.value, 'initialization.permissionsCheck.failedToCheck');
       assert.equal(timedOut.value, false, 'the old timeout hides the new failure');
       assert.ok(!error.writes.includes(null));
+      assert.equal(cacheDiskFull.value, false, 'a failed check still shows the old full disk');
     }
   });

@@ -56,6 +56,7 @@ const stubs = {
   '@utils/dateTimeFormat': moduleUrl(
     'export const formatTimestamp = (value) => globalThis.addedNoteFormat(value);'
   ),
+  '@utils/statusVariant': await compileToUrl('../src/utils/statusVariant.ts'),
   '@hooks/useReaderClock': moduleUrl('export const useReaderClock = () => ({});'),
   './ContentPathGroup': moduleUrl('export default () => null;')
 };

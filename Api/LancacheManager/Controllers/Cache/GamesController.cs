@@ -116,6 +116,7 @@ public class GamesController : ControllerBase
             gameKey: null,
             removeFunc: (Guid opId, CancellationToken ct, Func<double, string, Dictionary<string, object?>?, int, long, Task> onProgress) =>
                 _cacheManagementService.RemoveGameFromCacheAsync(appId, ct, onProgress, opId),
+            preflightAsync: ct => _cacheManagementService.PreflightGameRemovalAsync(appId, ct),
             onSuccess: async (long _) => await _gameCacheDetectionService.RemoveGameFromCacheAsync(appId));
         }
 
@@ -125,7 +126,7 @@ public class GamesController : ControllerBase
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.GameRemoval, ConflictScope.SteamGame(appId), $"Game Removal ({gameName})",
             async () => await StartCoreAsync(), cancellationToken, OperationRequestKey.Plain, target: gameName);
-        if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
         }
@@ -200,6 +201,7 @@ public class GamesController : ControllerBase
             gameKey: null,
             removeFunc: (Guid opId, CancellationToken ct, Func<double, string, Dictionary<string, object?>?, int, long, Task> onProgress) =>
                 _cacheManagementService.RemoveEpicGameFromCacheAsync(gameName, epicAppId, ct, onProgress, opId),
+            preflightAsync: ct => _cacheManagementService.PreflightEpicGameRemovalAsync(gameName, epicAppId, ct),
             onSuccess: null);
         }
 
@@ -210,7 +212,7 @@ public class GamesController : ControllerBase
             OperationType.GameRemoval, ConflictScope.EpicGame(epicAppId),
             $"Epic Game Removal ({gameName})",
             async () => await StartCoreAsync(), cancellationToken, OperationRequestKey.Plain, target: gameName);
-        if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
         }
@@ -289,6 +291,7 @@ public class GamesController : ControllerBase
             gameKey: gameKey,
             removeFunc: (Guid opId, CancellationToken ct, Func<double, string, Dictionary<string, object?>?, int, long, Task> onProgress) =>
                 _cacheManagementService.RemoveNamedGameFromCacheAsync(service, gameName, gameKey, ct, onProgress, opId),
+            preflightAsync: ct => _cacheManagementService.PreflightNamedGameRemovalAsync(service, gameName, gameKey, ct),
             onSuccess: null);
         }
 
@@ -299,7 +302,7 @@ public class GamesController : ControllerBase
             OperationType.GameRemoval, conflictScope,
             $"Game Removal ({gameName})",
             async () => await StartCoreAsync(), cancellationToken, OperationRequestKey.Plain, target: gameName);
-        if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
         }
@@ -341,6 +344,7 @@ public class GamesController : ControllerBase
         string? service,
         string? gameKey,
         Func<Guid, CancellationToken, Func<double, string, Dictionary<string, object?>?, int, long, Task>, Task<CacheManagementService.GameCacheRemovalReport>> removeFunc,
+        Func<CancellationToken, Task> preflightAsync,
         Func<long, Task>? onSuccess)
     {
         var isEpic = entityKind == "epic";
@@ -516,7 +520,11 @@ public class GamesController : ControllerBase
                     operationLabel,
                     removalMetrics,
                     repairTarget),
-                PrepareRepairAsync: _cacheManagementService.PrepareRepairAsync,
+                PrepareRepairAsync: async (repair, ct) =>
+                {
+                    await preflightAsync(ct);
+                    await _cacheManagementService.PrepareRepairAsync(repair, ct);
+                },
                 FinishRepairAsync: _cacheManagementService.FinishRemovalRepairAsync,
                 ApplyProgressMetrics: (metrics, update) =>
                 {
@@ -613,7 +621,7 @@ public class GamesController : ControllerBase
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.GameDetection, ConflictScope.Bulk(), "Game Detection",
             StartDetectionCoreAsync, cancellationToken, new GameDetectionRequestKey(scanType), notice: notice);
-        if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
         }

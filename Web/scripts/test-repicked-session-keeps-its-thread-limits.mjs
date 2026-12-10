@@ -59,7 +59,7 @@ const steamLimitDrawn = async (cached, ownRead) => {
     api: {
       getFetchOptions: () => ({}),
       getSessionPreferences: ownRead,
-      saveSessionPreferences: () => new Promise(() => undefined),
+      updateSessionPreference: () => new Promise(() => undefined),
       setSessionRefreshRate: () => new Promise(() => undefined)
     },
     t: (key, options) => (options?.service === undefined ? key : `${key}:${options.service}`)

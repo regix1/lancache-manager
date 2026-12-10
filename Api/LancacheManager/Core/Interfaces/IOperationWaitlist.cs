@@ -9,7 +9,7 @@ namespace LancacheManager.Core.Interfaces;
 /// <see cref="IOperationConflictChecker"/> pre-check. The queue re-checks under its
 /// promotion mutex (the blocker may have finished before the enqueue committed), deduplicates
 /// identical requests, or parks the operation as a
-/// tracker-registered <see cref="OperationStatus.Waiting"/> op. When any operation reaches
+/// tracker-registered <see cref="OperationStatus.Queued"/> op. When any operation reaches
 /// a terminal state (tracker's OperationTerminal hook - fires for success, failure, cancel
 /// AND force-kill alike) the queue promotes eligible waiters FIFO by invoking the stored
 /// start delegate, which runs the operation's EXISTING start path unchanged.

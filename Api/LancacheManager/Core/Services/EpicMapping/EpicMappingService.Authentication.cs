@@ -424,10 +424,14 @@ public partial class EpicMappingService
                 _gamesDiscovered);
         }
         // A person's cancel, a logout, a shutdown or the window's end. What was read before it is kept; the asset in flight
-        // is left out.
+        // is left out. The window's end is the app's limit, not a cancel, so that run ends red.
         catch (OperationCanceledException ex) when (ex.InnerException is not TimeoutException)
         {
-            _logger.LogInformation("Epic sign-in mapping canceled");
+            var windowEnded = window.IsCancellationRequested && !authCts.IsCancellationRequested && !reporter.Token.IsCancellationRequested;
+            if (windowEnded)
+                _logger.LogInformation("Epic sign-in window ran out while the mapping was running");
+            else
+                _logger.LogInformation("Epic sign-in mapping canceled");
             try
             {
                 if (gamesMerge is null && games.Count > 0)
@@ -450,10 +454,21 @@ public partial class EpicMappingService
             {
                 _logger.LogWarning(mergeEx, "Failed to keep the Epic games read before the sign-in mapping was canceled");
             }
-            await reporter.CompleteAsync(
-                success: false,
-                canceled: true,
-                context: CreateEpicContext());
+            if (windowEnded)
+            {
+                await reporter.CompleteAsync(
+                    success: false,
+                    error: "errors.integration.attemptExpired",
+                    stageKey: "errors.integration.attemptExpired",
+                    context: CreateEpicContext());
+            }
+            else
+            {
+                await reporter.CompleteAsync(
+                    success: false,
+                    canceled: true,
+                    context: CreateEpicContext());
+            }
         }
         catch (Exception ex)
         {
@@ -589,13 +604,21 @@ public partial class EpicMappingService
         await _sessionLock.WaitAsync();
         try
         {
-            _authStorage.CompleteIntegrationRelease(release);
-            SetIsAuthenticated(false);
-            _displayName = null;
-            _lastCollectionUtc = null;
-            _stateService.SetEpicMappingLastCollection(null);
-            _gamesDiscovered = 0;
-            _currentTokens = null;
+            // The process signs out even when the file write fails, so a kept file never keeps the old
+            // account collecting until a restart.
+            try
+            {
+                _authStorage.CompleteIntegrationRelease(release);
+            }
+            finally
+            {
+                SetIsAuthenticated(false);
+                _displayName = null;
+                _lastCollectionUtc = null;
+                _stateService.SetEpicMappingLastCollection(null);
+                _gamesDiscovered = 0;
+                _currentTokens = null;
+            }
             _logger.LogInformation("Epic mapping session logged out and credentials cleared");
         }
         finally

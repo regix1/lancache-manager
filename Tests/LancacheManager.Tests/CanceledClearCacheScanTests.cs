@@ -292,6 +292,7 @@ public sealed class CanceledClearCacheScanTests
             IActionResult answer;
             if (kind == OperationType.ServiceRemoval)
             {
+                await RemovalBesideSteamPrefillRunTests.SeedLoggedServiceUrlAsync(harness.Rust.Contexts);
                 answer = await harness.CreateCacheController()
                     .ClearServiceCacheAsync("steam", CancellationToken.None, CacheRemovalScope.CacheFiles)
                     .WaitAsync(TimeSpan.FromSeconds(30));

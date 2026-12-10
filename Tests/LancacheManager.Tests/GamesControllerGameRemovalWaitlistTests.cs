@@ -64,7 +64,7 @@ public sealed class GamesControllerGameRemovalWaitlistTests : IDisposable
         _queue = new RecordingOperationWaitlist(new OperationStartResponse
         {
             OperationId = Guid.NewGuid(),
-            Status = OperationStartStatus.Waiting
+            Status = OperationStartStatus.Queued
         });
 
         _controller = new GamesController(
@@ -508,7 +508,7 @@ public sealed class GamesControllerGameRemovalWaitlistTests : IDisposable
         var accepted = Assert.IsAssignableFrom<ObjectResult>(result);
         Assert.Equal(202, accepted.StatusCode);
         var body = Assert.IsType<OperationStartResponse>(accepted.Value);
-        Assert.Equal(OperationStartStatus.Waiting, body.Status);
+        Assert.Equal(OperationStartStatus.Queued, body.Status);
         Assert.Equal(_queue.Response.OperationId, body.OperationId);
         Assert.Equal(OperationType.GameRemoval, _queue.Type);
         Assert.Equal(expectedScope, _queue.Scope);
@@ -693,6 +693,7 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
     internal OperationStateService Owner { get; }
     internal UnifiedOperationTracker Tracker { get; }
     internal ISignalRNotificationService NotificationService { get; }
+    internal OperationRepairTests.FailingStateService State => (OperationRepairTests.FailingStateService)_state;
 
     internal static Task<RemovalRepairHarness> CreateAsync(string root)
     {
@@ -1447,7 +1448,7 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
         /// </summary>
         private static string[] RemoverValues(string[] arguments)
         {
-            string[] valueFlags = ["--key-scheme", "--slice-size", "--datasource", "--operation-id", "--game-key", "--newest-log-entry-id", "--service"];
+            string[] valueFlags = ["--key-scheme", "--slice-size", "--removal-mode", "--key-index", "--datasource", "--operation-id", "--game-key", "--newest-log-entry-id", "--service"];
             string[] switches = ["--progress", "-p", "--skip-db-delete", "--count-only"];
             var values = new List<string>();
             for (var index = 0; index < arguments.Length; index++)

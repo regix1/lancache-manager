@@ -48,6 +48,8 @@ internal static class TrackedRemovalOperationRunner
         {
             var repairPrepared = false;
             var finishingRepair = false;
+            var workSucceeded = false;
+            TReport? succeededReport = default;
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -121,6 +123,8 @@ internal static class TrackedRemovalOperationRunner
                 // No cancel check here: the work returned its report only after its last delete committed, so
                 // a cancel that lands now would report a removal that already happened as canceled.
                 operationTracker.MarkWorkCommitted(operationId);
+                succeededReport = report;
+                workSucceeded = true;
                 var finalizingAccepted = false;
                 operationTracker.UpdateProgress(operationId, 100.0, config.FinalizingStageKey,
                     onProgress: _ => finalizingAccepted = true);
@@ -133,7 +137,16 @@ internal static class TrackedRemovalOperationRunner
 
                 if (config.OnSuccessAsync != null)
                 {
-                    await config.OnSuccessAsync(report);
+                    try
+                    {
+                        await config.OnSuccessAsync(report);
+                    }
+                    catch (Exception ex)
+                    {
+                        // The removal's files and log rows are already committed; a post-commit cleanup
+                        // fault must not report the removal as failed or skip finishing the repair.
+                        config.LogFailure?.Invoke(operationId, ex);
+                    }
                 }
 
                 var current = operationTracker.GetOperation(operationId);
@@ -196,7 +209,6 @@ internal static class TrackedRemovalOperationRunner
                     catch (Exception ex)
                     {
                         config.LogFailure?.Invoke(operationId, ex);
-                        return;
                     }
                 }
 
@@ -207,6 +219,14 @@ internal static class TrackedRemovalOperationRunner
             catch (Exception ex) when (finishingRepair)
             {
                 config.LogFailure?.Invoke(operationId, ex);
+                if (workSucceeded)
+                {
+                    operationTracker.CompleteOperation(operationId, success: true, onCompleting: _ =>
+                    {
+                        capturedReport = succeededReport;
+                        config.ApplyFinalMetrics?.Invoke(config.Metrics, succeededReport!);
+                    });
+                }
             }
             catch (Exception ex)
             {
@@ -243,7 +263,6 @@ internal static class TrackedRemovalOperationRunner
                     catch (Exception repairError)
                     {
                         config.LogFailure?.Invoke(operationId, repairError);
-                        return;
                     }
                 }
 

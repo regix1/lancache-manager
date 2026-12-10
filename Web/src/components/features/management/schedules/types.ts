@@ -1,6 +1,7 @@
 import type { CustomSchedule } from './custom-schedule/types';
 import type { ScheduledPrefillServiceId } from './scheduled-prefill/types';
 import type { RunWarning } from '@contexts/SignalRContext/types';
+import type { TerminalOperationStatus } from '@/types/operations';
 
 export type NotificationMode = 'all' | 'manual' | 'silent' | 'hidden';
 
@@ -95,7 +96,7 @@ export const readSchedules = (schedules: ServiceScheduleInfo[]): ServiceSchedule
         : null
   }));
 
-export type ScheduleExecutionStatus = 'completed' | 'failed' | 'canceled' | 'skipped';
+export type ScheduleExecutionStatus = TerminalOperationStatus;
 type ScheduleExecutionTrigger = 'scheduled' | 'startup' | 'manual' | 'runAll';
 
 interface ScheduleExecutionFields {

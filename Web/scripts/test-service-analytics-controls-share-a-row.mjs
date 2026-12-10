@@ -5,10 +5,11 @@ import { BODY, CARD, HEADER, showView } from './service-analytics-page.mjs';
 import { showing, showTab } from './tab-page.mjs';
 import { settle, translator, withBrowser } from './transpile-module.mjs';
 
-// The Service Analytics card keeps its controls in rows that line up and never resizes between its
-// views: its header is the title row, then one row where the tab bar (a dropdown on a phone) and
-// the settings menu share one top and one height; no view draws a row of controls below the tab bar;
-// and the card, its body and the body's top stay the same on every view. In the Dashboard Downloads card no row of header controls starts
+// The Service Analytics card keeps its controls in rows that line up: its header is the title row,
+// then one row where the tab bar (a dropdown on a phone) and the settings menu share one top and one
+// height; no view draws a row of controls below the tab bar; the body's top stays the same on every
+// view; at 1440 px the card keeps one height on every view, and at 390 px it takes each view's own
+// height. In the Dashboard Downloads card no row of header controls starts
 // pushed to the right. Measured at 1440 and 390 px. Opens the built app (run `npm run build`
 // first) in Demo Mode with every API answer faked. Runs only with PLAYWRIGHT_PATH set to a
 // playwright-core install whose Chromium is downloaded.
@@ -118,7 +119,7 @@ const rowsPushedRight = ({ header, slack }) => {
 const near = (a, b) => Math.abs(a - b) <= SAME_PX;
 
 test(
-  'the Service Analytics header keeps two aligned rows, no view draws a control row below the tabs and no view resizes the card',
+  'the Service Analytics header keeps two aligned rows, no view draws a control row below the tabs and only the phone card resizes between views',
   runsIfPlaywright,
   () =>
     withBrowser(async (browser) => {
@@ -168,7 +169,8 @@ test(
               label,
               card: Math.round(card.height),
               body: Math.round(body.height),
-              bodyTop: Math.round(body.top - card.top)
+              bodyTop: Math.round(body.top - card.top),
+              chrome: Math.round((card.height - body.height) * 10) / 10
             });
             if (tabs.top < title.bottom - SAME_PX) {
               wrong.push(`${where}: the tab bar is not on a row below the title`);
@@ -201,10 +203,34 @@ test(
         await context.close();
       }
       for (const [width, views] of sizes) {
-        for (const key of ['card', 'body', 'bodyTop']) {
+        const constantKeys = width >= 1024 ? ['card', 'bodyTop'] : ['bodyTop'];
+        for (const key of constantKeys) {
           if (new Set(views.map((view) => view[key])).size > 1) {
             wrong.push(
               `${width} px: ${key} ${views.map((view) => `${view.label} ${view[key]}`).join(', ')}`
+            );
+          }
+        }
+        if (width >= 1024) {
+          for (const view of views) {
+            if (view.body > view.card) {
+              wrong.push(
+                `${width} px, ${view.label}: body ${view.body} px exceeds card ${view.card} px`
+              );
+            }
+          }
+        } else {
+          if (new Set(views.map((view) => view.card)).size <= 1) {
+            wrong.push(
+              `${width} px: phone card kept one fixed height across tabs (${views.map((view) => `${view.label} ${view.card}`).join(', ')})`
+            );
+          }
+          // A phone card follows its body: what it draws around the body keeps one height in every
+          // view, so a card held taller than one view's content shows here.
+          const chrome = views.map((view) => view.chrome);
+          if (Math.max(...chrome) - Math.min(...chrome) > SAME_PX) {
+            wrong.push(
+              `${width} px: phone card does not follow its body (${views.map((view) => `${view.label} card ${view.card}, body ${view.body}`).join('; ')})`
             );
           }
         }

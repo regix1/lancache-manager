@@ -111,6 +111,12 @@ public class AppState
     // Id of the cache record the prefill daemons compare against; replaced when the cache is cleared or repaired.
     public string? CacheGeneration { get; set; }
 
+    // 12-hex identifier minted once per install to isolate persistent prefill containers and login volumes across installs sharing one Docker host.
+    public string? PrefillInstallId { get; set; }
+
+    // Per-platform persistent prefill auth volume name stored on first use (keyed by PrefillPlatform name).
+    public Dictionary<string, string> PersistentPrefillVolumes { get; set; } = new();
+
     // Max thread count limit for guest users (null = no limit)
     public int? DefaultGuestMaxThreadCount { get; set; } = null;
 
@@ -171,6 +177,9 @@ public class AppState
 
     // The cache slice size in bytes. Null means Auto (taken from the detected slices).
     public long? CacheSliceSizeBytes { get; set; }
+
+    // How game and service removals locate cache slices on disk. Defaults to Thorough.
+    public CacheRemovalMode CacheRemovalMode { get; set; } = CacheRemovalMode.Thorough;
 
     // The DNS server an admin named for those lookups, asked ahead of any that were discovered.
     // Null means work one out from the host's network configuration and Docker.
@@ -397,7 +406,7 @@ public class CacheClearOperation
 {
     [System.Text.Json.Serialization.JsonConverter(typeof(LancacheManager.Infrastructure.Json.TolerantGuidJsonConverter))]
     public Guid Id { get; set; }
-    public OperationStatus Status { get; set; }
+    public OperationStatus Status { get; set; } = OperationStatus.Running;
     public string Message { get; set; } = string.Empty;
     public int Progress { get; set; } = 0;
     public DateTime StartTime { get; set; }
@@ -426,7 +435,7 @@ public class OperationState
     [System.Text.Json.Serialization.JsonConverter(typeof(LancacheManager.Infrastructure.Json.TolerantGuidJsonConverter))]
     public Guid Id { get; set; }
     public OperationType Type { get; set; }
-    public OperationStatus Status { get; set; }
+    public OperationStatus Status { get; set; } = OperationStatus.Running;
     public string Message { get; set; } = string.Empty;
     public object? Data { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

@@ -4,6 +4,16 @@ export default {
     "./index.html",
     "./src/**/*.{js,ts,jsx,tsx}",
   ],
+  // Semantic icon color classes in styles/utilities/colors.css (@layer components) are assembled
+  // dynamically via `icon-${level}` from statusVariant.ts; safelist every level so Tailwind's
+  // content scanner keeps each rule even when no source file spells the class verbatim.
+  safelist: [
+    'icon-info',
+    'icon-success',
+    'icon-warning',
+    'icon-error',
+    'icon-neutral',
+  ],
   theme: {
     extend: {
       colors: {

@@ -98,7 +98,7 @@ const SessionDialogs: React.FC<SessionDialogsProps> = ({
           </div>
         )}
 
-        <Alert color="yellow" icon={null}>
+        <Alert color="warning" icon={null}>
           <p className="text-sm">{t('activeSessions.revokeModal.summary')}</p>
         </Alert>
       </ConfirmationModal>
@@ -135,7 +135,7 @@ const SessionDialogs: React.FC<SessionDialogsProps> = ({
           </div>
         )}
 
-        <Alert color="red" icon={null}>
+        <Alert color="error" icon={null}>
           {/* An ended session is signed out already, so its summary only says what the delete removes. */}
           <p className="text-sm">
             {shownDeleting && (shownDeleting.isRevoked || shownDeleting.isExpired)

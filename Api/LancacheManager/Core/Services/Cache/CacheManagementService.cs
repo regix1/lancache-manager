@@ -42,6 +42,10 @@ public partial class CacheManagementService
     // Lock for thread safety during Rust binary execution
     private readonly SemaphoreSlim _cacheLock = new SemaphoreSlim(1, 1);
 
+    // Dedicated lock for GetServiceLogCountsAsync so concurrent log counts do not race on
+    // log_count_progress_{datasource}.json while never holding _cacheLock outside the tracker.
+    private readonly SemaphoreSlim _logCountLock = new SemaphoreSlim(1, 1);
+
     // Dedicated lock for the cache_size Rust binary. The size scan is read-only over the
     // cache directories and never touches nginx log files, so it must NOT hold _cacheLock:
     // the scan runs for minutes (du/find + deletion-speed calibration) and holding the
@@ -67,6 +71,7 @@ public partial class CacheManagementService
 
     // Cache the Rust binary scan result to avoid re-scanning on every page visit
     private CachedCacheScan? _cachedCacheScan;
+    private bool _cachedScanInvalidated;
     private readonly string _cachedScanFilePath;
     private readonly SemaphoreSlim _scanCacheLock = new SemaphoreSlim(1, 1);
 
@@ -87,6 +92,9 @@ public partial class CacheManagementService
     // Entities whose count was moved to the background, mapped to the operation id the browser holds.
     private readonly ConcurrentDictionary<(string Kind, string Key), Guid> _backgroundCounts = new();
 
+    // Waiting count operation ids mapped to their route's ConflictScope until the waiting row completes.
+    private readonly ConcurrentDictionary<Guid, ConflictScope> _parkedCountTargets = new();
+
     // Backgrounded operation ids that a reopened dialog has joined, so an in-flight poll from the
     // closing dialog does not drop an answer before the user reopens Remove.
     private readonly ConcurrentDictionary<Guid, byte> _joinedBackgroundCounts = new();
@@ -104,9 +112,6 @@ public partial class CacheManagementService
     // Stop handles for each running count's unpolled-cancel watch, keyed by the running count id.
     private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _countWatchStops = new();
 
-    // Armed saved-sweep handles per named or service entity, keyed by "named:<service>:<key>" or "service:<name>".
-    private readonly ConcurrentDictionary<string, ArmedSweep> _armedSweeps = new();
-
     /// <summary>
     /// Context dictionary of the most recent cache-file-scan progress tick (same shape as the
     /// CacheSizeScanProgress SignalR payload's Context). The unified tracker only stores the stage
@@ -119,6 +124,7 @@ public partial class CacheManagementService
     private volatile Dictionary<string, object?>? _currentCacheSizeScanProgressContext;
     private Guid _cacheSizeScanId;
     public Dictionary<string, object?>? CurrentCacheSizeScanProgressContext => _currentCacheSizeScanProgressContext;
+    internal ServiceRemovalPathService RemovalPaths { get; }
 
     public CacheManagementService(
         IConfiguration configuration,
@@ -155,6 +161,7 @@ public partial class CacheManagementService
         _notifications = notifications;
         _envFileReader = envFileReader;
         _conflictChecker = conflictChecker;
+        RemovalPaths = new ServiceRemovalPathService(dbContextFactory, stateService);
 
         // Initialize Docker client for reading container configuration
         try
@@ -853,10 +860,16 @@ public partial class CacheManagementService
 
     public async Task<Dictionary<string, long>> GetServiceLogCountsAsync(bool forceRefresh = false, CancellationToken cancellationToken = default)
     {
-        // Use semaphore to ensure only one Rust process runs at a time
-        await _cacheLock.WaitAsync(cancellationToken);
+        // Serialize log counts against each other on _logCountLock and coordinate with log rewrites
+        // via LogFileLockKind.Read, without holding _cacheLock outside the operation tracker.
+        await _logCountLock.WaitAsync(cancellationToken);
         try
         {
+            await using var logReadLock = await _operationStateService.LockLogFilesAsync(
+                operationId: null,
+                OperationType.LogProcessing,
+                LogFileLockKind.Read,
+                cancellationToken);
             var aggregatedCounts = new Dictionary<string, long>();
             var datasources = _datasourceService.GetDatasources();
 
@@ -883,7 +896,7 @@ public partial class CacheManagementService
         }
         finally
         {
-            _cacheLock.Release();
+            _logCountLock.Release();
         }
     }
 
@@ -1039,7 +1052,8 @@ public partial class CacheManagementService
         ResolvedDatasource datasource,
         bool requireWritableLogs)
     {
-        if (!datasource.CacheWritable)
+        // A removal only deletes in the cache folder, so a full cache disk still runs it.
+        if (!datasource.CacheFilesRemovable)
         {
             _logger.LogWarning(
                 "{LogPrefix} Skipping datasource '{DatasourceName}': cache directory '{CachePath}' is not writable",
@@ -1236,7 +1250,7 @@ public partial class CacheManagementService
         await _cachedScanLock.WaitAsync();
         try
         {
-            if (_cachedCacheScan != null)
+            if (_cachedCacheScan != null || _cachedScanInvalidated)
                 return;
 
             if (!File.Exists(_cachedScanFilePath))
@@ -1340,6 +1354,7 @@ public partial class CacheManagementService
         // In-memory readers should observe the new baseline even if persistence is
         // temporarily unavailable. The next successful scan or refresh retries the file write.
         _cachedCacheScan = entry;
+        _cachedScanInvalidated = false;
 
         try
         {
@@ -1427,6 +1442,11 @@ public partial class CacheManagementService
         }
 
         await _stateService.BumpCacheGenerationAsync();
+        await ApplyCachedScanRuleAsync(repair);
+    }
+
+    private async Task ApplyCachedScanRuleAsync(OperationRepair repair)
+    {
         // A scan saved after the run ended counted what the run left. A scan can register once a run released its
         // hold on the cache and before this end is applied (an unmapped removal's tail did), so that scan is kept.
         await LoadCachedScanAsync();
@@ -1456,7 +1476,21 @@ public partial class CacheManagementService
         if (_operationStateService.GetPendingRepairs().SingleOrDefault(repair => repair.Id == operationId) is { } repair
             && repair is not { Outcome: null, CacheClearing: { DatasourceName: null, FullRepair: false } })
         {
-            await UpdateCachedScanAfterRepairAsync(repair);
+            try
+            {
+                await UpdateCachedScanAfterRepairAsync(repair);
+            }
+            catch (ServiceUnavailableException ex)
+            {
+                // The run outcome is already saved; failing to write the cache generation to state.json must not
+                // block the live card from completing. Only repairs with refreshDetection enabled or on the
+                // reconciliation path re-apply UpdateCachedScanAfterRepairAsync when the repair ends.
+                _logger.LogWarning(
+                    ex,
+                    "Could not save the cache generation after operation {OperationId}; applying cached scan rule directly",
+                    operationId);
+                await ApplyCachedScanRuleAsync(repair);
+            }
         }
     }
 
@@ -1477,10 +1511,24 @@ public partial class CacheManagementService
                 File.Delete(_cachedScanFilePath);
                 _logger.LogInformation("Invalidated cached cache scan (deleted {FilePath})", _cachedScanFilePath);
             }
+            _cachedScanInvalidated = false;
         }
         catch (Exception ex)
         {
+            // Keep the scan invalidated in memory so LoadCachedScanAsync does not reload the undeleted
+            // pre-clear file on the next read.
+            _cachedScanInvalidated = true;
             _logger.LogWarning(ex, "Failed to delete cached cache scan file {FilePath}", _cachedScanFilePath);
+
+            // A restart reads the file again with nothing in memory, so leave it holding no scan.
+            try
+            {
+                File.WriteAllText(_cachedScanFilePath, "null");
+            }
+            catch (Exception writeEx)
+            {
+                _logger.LogWarning(writeEx, "Failed to clear cached cache scan file {FilePath}", _cachedScanFilePath);
+            }
         }
         finally
         {
@@ -1501,6 +1549,11 @@ public partial class CacheManagementService
             while (true)
             {
                 await Task.Delay(_countPollLimit / 4, stop.Token);
+                if (IsCountInBackground(operationId))
+                {
+                    continue;
+                }
+
                 if (Stopwatch.GetElapsedTime(_countPolls[operationId]) >= _countPollLimit)
                 {
                     _logger.LogInformation(
@@ -1532,48 +1585,35 @@ public partial class CacheManagementService
     }
 
     /// <summary>
-    /// Records a target's running count as backgrounded under the id the browser holds and stops
-    /// its unpolled-cancel watch so closing the dialog does not end it.
+    /// Records the target scope of a waiting count operation and removes it immediately if the
+    /// waiting row already completed before the write ran.
     /// </summary>
-    public void KeepCountInBackground(Guid browserOperationId, Guid countOperationId, string scopeKind, string scopeKey)
+    internal void RecordParkedCountTarget(Guid waitingOperationId, ConflictScope scope)
     {
-        CancellationTokenSource? watchStop = null;
-        lock (_backgroundCountSync)
+        _parkedCountTargets[waitingOperationId] = scope;
+        var waiting = _operationTracker.GetOperation(waitingOperationId, followHandoff: false);
+        if (waiting is not { Type: OperationType.CacheFileCount, Status: OperationStatus.Queued, CompletedAt: null, Canceled: false }
+            || Volatile.Read(ref waiting.CompletedFlag) != 0)
         {
-            if (_stoppedCounts.Contains(browserOperationId) || _stoppedCounts.Contains(countOperationId))
-            {
-                return;
-            }
-
-            var live = _operationTracker.GetOperation(countOperationId, followHandoff: true);
-            if (live is { Canceled: true } || live is { Status: OperationStatus.Canceling })
-            {
-                return;
-            }
-
-            _joinedBackgroundCounts.TryRemove(browserOperationId, out _);
-            _backgroundCounts[(scopeKind, scopeKey)] = browserOperationId;
-            if (!_countWatchStops.TryGetValue(live?.Id ?? countOperationId, out watchStop)
-                && live != null
-                && live.Id != countOperationId)
-            {
-                _countWatchStops.TryGetValue(countOperationId, out watchStop);
-            }
+            _parkedCountTargets.TryRemove(waitingOperationId, out _);
         }
-
-        watchStop?.Cancel();
     }
+
+    internal bool TryGetParkedCountTarget(Guid waitingOperationId, out ConflictScope scope) =>
+        _parkedCountTargets.TryGetValue(waitingOperationId, out scope);
 
     /// <summary>
     /// Atomically verifies a count is still running and not stopped, raises its card visibility,
     /// records the background entry, restores any recently read answer from a concurrent in-flight
-    /// poll, and stops its unpolled-cancel watch.
+    /// poll, and stops its unpolled-cancel watch. When <paramref name="allowRestoredFinished"/> is
+    /// true, records a keep for a finished count whose answer was just restored without raising a card.
     /// </summary>
     public bool TryKeepCountInBackground(
         Guid browserOperationId,
         Guid countOperationId,
         string scopeKind,
-        string scopeKey)
+        string scopeKey,
+        bool allowRestoredFinished = false)
     {
         CancellationTokenSource? watchStop = null;
         lock (_backgroundCountSync)
@@ -1581,6 +1621,25 @@ public partial class CacheManagementService
             if (_stoppedCounts.Contains(browserOperationId) || _stoppedCounts.Contains(countOperationId))
             {
                 return false;
+            }
+
+            if (allowRestoredFinished)
+            {
+                var finished = ResolveCountOperation(countOperationId, out _);
+                if (finished is not { Type: OperationType.CacheFileCount, Canceled: false }
+                    || finished.Status == OperationStatus.Canceling
+                    || _stoppedCounts.Contains(finished.Id)
+                    || (finished.PreviousOperationId is { } finishedPreviousId && _stoppedCounts.Contains(finishedPreviousId))
+                    || !RestoreRecentlyReadCount(browserOperationId, finished.Id)
+                    || !TryGetCountState(browserOperationId, finished, out var restoredState)
+                    || restoredState.CacheFilesFound == null)
+                {
+                    return false;
+                }
+
+                _joinedBackgroundCounts.TryRemove(browserOperationId, out _);
+                _backgroundCounts[(scopeKind, scopeKey)] = browserOperationId;
+                return true;
             }
 
             var lookupId = countOperationId;

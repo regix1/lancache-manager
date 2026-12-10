@@ -38,4 +38,10 @@ public sealed class CacheFileCountStatusResponse
 
     /// <summary>The unmapped count's files by service. Present only for the unmapped count once it finished.</summary>
     public IReadOnlyList<UnmappedService>? UnmappedServices { get; set; }
+
+    /// <summary>When a finished count answer stops being usable, in UTC. Null while counting or on an ending without a number.</summary>
+    public DateTime? ExpiresAt { get; set; }
+
+    /// <summary>Which removal path produced a finished service count. Null for non-service counts, while counting, or on an ending without a number.</summary>
+    public ServiceRemovalPath? RemovalPath { get; set; }
 }

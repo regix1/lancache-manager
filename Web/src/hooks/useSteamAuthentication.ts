@@ -13,7 +13,7 @@ interface SteamAuthOptions {
 export function useSteamAuthentication(options: SteamAuthOptions = {}) {
   const { autoStartPics = false, onSuccess, onError } = options;
   const { authenticationEnabled, authMode, accountId, sessionId } = useAuth();
-  const { access, refreshSteamAuth } = useSteamAuth();
+  const { access, steamAuthMode, error, refreshSteamAuth } = useSteamAuth();
 
   return useSteamLoginFlow({
     loginUrl: '/api/steam-auth/login',
@@ -22,6 +22,8 @@ export function useSteamAuthentication(options: SteamAuthOptions = {}) {
     integration: {
       identity: JSON.stringify([authenticationEnabled, authMode, accountId, sessionId]),
       access,
+      isAuthenticated: steamAuthMode === 'authenticated',
+      statusError: error,
       refresh: refreshSteamAuth
     },
     getExtraRequestBody: () => ({ autoStartPicsRebuild: autoStartPics })

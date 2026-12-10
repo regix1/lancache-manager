@@ -284,7 +284,7 @@ export function DatabaseImportForm({
 
       {/* Import in Progress */}
       {importing && (
-        <Alert color="blue">
+        <Alert color="info">
           <div className="flex items-center gap-2">
             <LoadingSpinner inline size="sm" />
             <span>

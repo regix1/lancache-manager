@@ -842,6 +842,14 @@ pub enum CacheKeyScheme {
 
 #[allow(dead_code)]
 impl CacheKeyScheme {
+    /// Wire and saved-file name of this cache-key scheme (`"monolithic"` | `"bare_metal"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CacheKeyScheme::Monolithic => "monolithic",
+            CacheKeyScheme::BareMetal => "bare_metal",
+        }
+    }
+
     /// Compatibility parser for the datasource-config wire value
     /// (`"monolithic"` | `"bare_metal"`). Empty values remain Monolithic because
     /// the serde default relies on that behavior; unknown values also retain the
@@ -2043,6 +2051,44 @@ fn is_guid_at(bytes: &[u8], at: usize) -> bool {
         }
     }
     true
+}
+
+/// Wall clock anchored to a cache filesystem's own mtime clock instead of the host wall clock.
+///
+/// On network mounts whose clock lags or leads the host, comparing file mtimes against
+/// `SystemTime::now()` misclassifies active writes as stable or skips late slices on reuse.
+/// Probing one temporary file inside the cache root captures the filesystem's clock once and
+/// advances it with the host's monotonic `Instant` clock.
+#[derive(Debug, Clone, Copy)]
+pub struct FilesystemClock {
+    fs_anchor: std::time::SystemTime,
+    host_anchor: std::time::Instant,
+}
+
+impl FilesystemClock {
+    /// Probe `dir`'s mtime clock using a short-lived temporary file with the repair-cleanup prefix.
+    /// Non-32-hex filenames are ignored by cache walkers, and the `.lancache-repair-` prefix lets
+    /// startup repair cleanup remove any leftover left behind by an abrupt kill.
+    pub fn probe(dir: &Path) -> io::Result<Self> {
+        let probe_file = tempfile::Builder::new()
+            .prefix(".lancache-repair-clock-")
+            .suffix(".tmp")
+            .tempfile_in(dir)?;
+        let fs_anchor = probe_file.as_file().metadata()?.modified()?;
+        let host_anchor = std::time::Instant::now();
+        drop(probe_file);
+        Ok(Self {
+            fs_anchor,
+            host_anchor,
+        })
+    }
+
+    /// Current timestamp on the probed filesystem's clock.
+    pub fn now(&self) -> std::time::SystemTime {
+        self.fs_anchor
+            .checked_add(self.host_anchor.elapsed())
+            .unwrap_or(self.fs_anchor)
+    }
 }
 
 #[cfg(test)]

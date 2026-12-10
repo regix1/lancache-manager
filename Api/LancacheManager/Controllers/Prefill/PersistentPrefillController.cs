@@ -347,9 +347,13 @@ public class PersistentPrefillController : ControllerBase
 
         if (!session!.Runs.IsEmpty)
         {
-            if (request.RunId.HasValue)
-                await daemon!.CancelPrefillRunAsync(session.Id, request.RunId.Value, false, cancellationToken);
-            else await daemon!.CancelPrefillAsync(session.Id, cancellationToken);
+            await PrefillDaemonServiceBase.RunCancelPrefillAsync(
+                () => request.RunId.HasValue
+                    ? daemon!.CancelPrefillRunAsync(session.Id, request.RunId.Value, false, cancellationToken)
+                    : daemon!.CancelPrefillAsync(session.Id, cancellationToken),
+                session.Id,
+                _logger,
+                cancellationToken);
             return Ok();
         }
 
@@ -392,20 +396,13 @@ public class PersistentPrefillController : ControllerBase
 
         // Sent after the gate is released: a Start that added its run after the check above holds that run's work
         // while it waits for this gate, so canceling it under the gate would leave both waiting on each other.
-        try
-        {
-            if (request.RunId.HasValue)
-                await daemon.CancelPrefillRunAsync(session.Id, request.RunId.Value, false, cancellationToken);
-            else await daemon.CancelPrefillAsync(session.Id, cancellationToken);
-        }
-        catch (Exception ex) when (ex is not ApiException
-            && (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested))
-        {
-            // A cancel that cannot find the session it was sent for is a failed daemon request, not
-            // the caller's own cancel or a disk fault.
-            _logger.LogWarning(ex, "Cancel-prefill failed for persistent session {SessionId}", session.Id);
-            throw new DaemonCommandException();
-        }
+        await PrefillDaemonServiceBase.RunCancelPrefillAsync(
+            () => request.RunId.HasValue
+                ? daemon.CancelPrefillRunAsync(session.Id, request.RunId.Value, false, cancellationToken)
+                : daemon.CancelPrefillAsync(session.Id, cancellationToken),
+            session.Id,
+            _logger,
+            cancellationToken);
         return Ok();
     }
 
@@ -936,10 +933,10 @@ public class PersistentPrefillController : ControllerBase
         var session = daemon.GetActivePersistentSession();
         if (session is null)
         {
-            // Distinguish a session that flipped to Error (e.g. the daemon's socket dropped
+            // Distinguish a session that flipped to Failed (e.g. the daemon's socket dropped
             // mid-poll) from no session ever having been started, so the frontend can show
             // "press Start to restart" instead of a generic not-running message.
-            var erroredSession = daemon.GetAllSessions().Any(s => s.IsPersistent && s.Status == DaemonSessionStatus.Error);
+            var erroredSession = daemon.GetAllSessions().Any(s => s.IsPersistent && s.Status == DaemonSessionStatus.Failed);
             return (null, null, NotFound(new PersistentSessionNotFoundResponse
             {
                 Error = $"No running persistent session for service '{service}'",

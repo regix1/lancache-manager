@@ -459,12 +459,12 @@ public class ServiceEvictionGateTests
     }
 
     /// <summary>
-    /// The servicesWithLiveDownloads query (top-level Where/Select/Distinct
+    /// A copy of the servicesWithLiveDownloads query shape (top-level Where/Select/Distinct
     /// selecting the RAW Service string - lowercasing happens in C# with ToLowerInvariant() after
     /// materializing, to stay keyed consistently with existingDict/incomingByName) compiles through
-    /// the Npgsql provider without opening a connection, so a translation regression (e.g. an
-    /// accidental ToLowerInvariant or nested projection inside the query) fails here instead of at
-    /// runtime. Mirrors the RetroQueryTranslationTests convention.
+    /// the Npgsql provider without opening a connection. The test builds its own copy of the shape
+    /// and never runs the production method, so it shows that this shape translates; a change to the
+    /// production query does not reach it. Mirrors the RetroQueryTranslationTests convention.
     /// </summary>
     [Fact]
     public void ServicesWithLiveDownloadsQuery_TranslatesToSql()

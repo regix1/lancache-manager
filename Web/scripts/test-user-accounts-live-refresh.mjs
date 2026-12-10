@@ -72,7 +72,7 @@ test('every route that changes an account row sends it', () => {
   ];
 
   // Each method body runs to the start of the next one, which is enough to tell whose emit is whose
-  // because the six are declared in this order and nothing else in the file emits.
+  // because the five are declared in this order and nothing else in the file emits.
   const bodies = routes.map((route, index) => {
     const start = controller.indexOf(`> ${route}(`);
     assert.notEqual(start, -1, `${route} was not found; the route list here is out of date`);
@@ -146,6 +146,7 @@ test('an older accounts read that fails after a newer one answered leaves no err
     {
       mockMode: false,
       accountsRequestRef: { current: 0 },
+      accountsWriteRef: { current: 0 },
       API_BASE: '/api',
       fetch: () =>
         new Promise((resolve, reject) => {

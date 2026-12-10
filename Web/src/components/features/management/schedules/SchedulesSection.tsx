@@ -48,6 +48,7 @@ import { formatCount } from '@utils/formatters';
 import { getErrorMessage } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { translateStageKeyMessage } from '@utils/stageKeyMessage';
+import { VARIANT_BY_STATUS } from '@utils/statusVariant';
 import { formatLastRun } from './scheduleFormatting';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
@@ -596,7 +597,7 @@ const hasScheduleScanRun = (
   runs.some(
     (run) =>
       run.type === 'game_detection' &&
-      (run.status === 'running' || run.status === 'waiting') &&
+      (run.status === 'running' || run.status === 'queued') &&
       run.details?.scanType === runNowScanType
   );
 
@@ -835,7 +836,7 @@ const ScheduleRow = memo(function ScheduleRow({
         >
           <div className="schedule-cell-task">
             <StatusDot
-              state={isRunningDot ? 'active' : 'inactive'}
+              tone={isRunningDot ? VARIANT_BY_STATUS.running : VARIANT_BY_STATUS.stopped}
               label={
                 isRunningDot
                   ? t('management.schedules.statusRunning')
@@ -1326,7 +1327,7 @@ const ScheduledPrefillCard = memo(function ScheduledPrefillCard({
             <div className="schedule-card-title-group">
               <h3 className="schedule-card-name">
                 <StatusDot
-                  state={isRunningDot ? 'active' : 'inactive'}
+                  tone={isRunningDot ? VARIANT_BY_STATUS.running : VARIANT_BY_STATUS.stopped}
                   label={
                     isRunningDot
                       ? t('management.schedules.statusRunning')

@@ -1,7 +1,7 @@
 import { noAutofill } from '@utils/autofill';
 import React, { useEffect } from 'react';
 import { Modal } from '@components/ui/Modal';
-import { CustomScrollbar } from '@components/ui/CustomScrollbar';
+import { ModalScrollLayout } from '@components/ui/ModalScrollLayout';
 import { Button } from '@components/ui/Button';
 import { SteamIcon } from '@components/ui/SteamIcon';
 import FormField from '@components/ui/FormField';
@@ -227,251 +227,250 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
       }
       size="md"
     >
-      <div className="modal-body-layout">
-        <CustomScrollbar
-          maxHeight="none"
-          className="modal-body-scroll"
-          contentClassName="space-y-4 sm:space-y-6"
-          railPlacement="outer"
-          radius="none"
-        >
-          {state.recovering && (
-            <p className="text-sm text-themed-secondary">{t('errors.integration.recovery')}</p>
-          )}
-          {state.canAuthenticate === false && (
-            <p className="text-sm text-themed-secondary" role="status">
-              {state.accessUnavailable
-                ? t('errors.integration.statusUnavailable')
-                : t(getIntegrationReasonKey(state.ownershipReason))}
-            </p>
-          )}
-          <LoginSteps
-            steps={[t('modals.steamAuth.steps.signIn'), secondStepName]}
-            pastFirstStep={currentStep !== 'credentials'}
-          />
-
-          <div className="login-states">
-            {/* Rendered in every state, so the live region is already in the page when the login
-              moves on and its label changes. The error rides under it: it is the same title and
-              reason the notification bar gets, drawn where the person is actually looking,
-              because the modal sits over the bar and a wrong password used to change nothing on
-              screen at all. */}
-            <LoginAttemptStatus
-              label={
-                isPhoneStage
-                  ? t('modals.steamAuth.mobileConfirmation.waiting')
-                  : awaitingChallenge || loading || isSubmitting
-                    ? t('modals.steamAuth.connectingSubtitle')
-                    : needsTwoFactor || needsEmailCode
-                      ? t('common.waitingForCode')
-                      : onRetry
-                        ? t('common.pressRetry')
-                        : t('modals.steamAuth.status.credentials')
-              }
-              busy={isPhoneStage || awaitingChallenge || loading || isSubmitting}
-              deadline={loginDeadline}
-              error={error}
-              errorTitle={t('common.errors.signInFailed', {
-                platform: t('prefill.persistent.services.steam')
-              })}
-            />
-
-            {/* A retry has nothing to fill in: the status row above carries its error and the
-                footer its Retry, so no heading is left standing over an empty step. */}
-            {!onRetry && (
-              <div>
-                <h3 className="text-base font-semibold text-themed-primary">
-                  {needsEmailCode
-                    ? t('modals.steamAuth.emailVerification.title')
-                    : needsTwoFactor
-                      ? t('modals.steamAuth.twoFactor.title')
-                      : isPhoneStage
-                        ? t('modals.steamAuth.mobileConfirmation.title')
-                        : t('modals.steamAuth.signInTitle')}
-                </h3>
-                {needsEmailCode ? (
-                  <p className="mt-1 text-sm text-themed-muted">
-                    {t('modals.steamAuth.emailVerification.help')}
-                  </p>
-                ) : needsTwoFactor ? (
-                  <p className="mt-1 text-sm text-themed-muted">
-                    {t('modals.steamAuth.twoFactor.help')}
-                    {!useManualCode && <> {t('modals.steamAuth.twoFactor.leaveEmptyHint')}</>}
-                  </p>
-                ) : isPhoneStage ? (
-                  <p className="mt-1 text-sm text-themed-muted">
-                    {showManualCodeButton
-                      ? t('modals.steamAuth.mobileConfirmation.phoneOrCode')
-                      : t('modals.steamAuth.mobileConfirmation.phoneOnly')}
-                  </p>
-                ) : awaitingChallenge ? (
-                  <p className="mt-1 text-sm text-themed-muted">
-                    {t('modals.steamAuth.connectingHelp')}
-                  </p>
-                ) : null}
-              </div>
-            )}
-
-            <div className="login-task">
-              {!needsTwoFactor &&
-                !needsEmailCode &&
-                !waitingForMobileConfirmation &&
-                !awaitingChallenge &&
-                !onRetry && (
-                  <>
-                    <div>
-                      <FormField label={t('modals.steamAuth.labels.username')}>
-                        {(field) => (
-                          <input
-                            {...field}
-                            type="text"
-                            value={username}
-                            onChange={(e) => setUsername(e.target.value)}
-                            placeholder={t('modals.steamAuth.placeholders.username')}
-                            className="w-full px-3 py-2.5 themed-input"
-                            disabled={
-                              state.canAuthenticate === false ||
-                              awaitingChallenge ||
-                              waitingForMobileConfirmation
-                            }
-                            autoComplete="username"
-                          />
-                        )}
-                      </FormField>
-                    </div>
-
-                    <div>
-                      <FormField label={t('modals.steamAuth.labels.password')}>
-                        {(field) => (
-                          <input
-                            {...field}
-                            type="password"
-                            value={password}
-                            onChange={(e) => setPassword(e.target.value)}
-                            onKeyPress={(e) => e.key === 'Enter' && handleSubmit()}
-                            placeholder={t('modals.steamAuth.placeholders.password')}
-                            className="w-full px-3 py-2.5 themed-input"
-                            disabled={
-                              state.canAuthenticate === false ||
-                              awaitingChallenge ||
-                              waitingForMobileConfirmation
-                            }
-                            autoComplete="current-password"
-                          />
-                        )}
-                      </FormField>
-                    </div>
-
-                    <p className="text-sm text-themed-muted">
-                      {t('modals.steamAuth.security.description')}
-                    </p>
-                  </>
-                )}
-
-              {needsEmailCode && (
-                <div>
-                  <FormField label={t('modals.steamAuth.labels.emailCode')}>
-                    {(field) => (
-                      <input
-                        {...noAutofill}
-                        {...field}
-                        type="text"
-                        value={emailCode}
-                        onChange={(e) => setEmailCode(e.target.value)}
-                        onKeyPress={(e) => e.key === 'Enter' && handleSubmit()}
-                        placeholder={t('modals.steamAuth.placeholders.guardCode')}
-                        className="w-full px-3 py-3 themed-input text-center text-xl tracking-[0.5em] font-mono uppercase"
-                        disabled={state.canAuthenticate === false}
-                        autoFocus
-                        maxLength={5}
-                      />
-                    )}
-                  </FormField>
-                </div>
-              )}
-
-              {needsTwoFactor && (
-                <div>
-                  <FormField label={t('modals.steamAuth.labels.guardCode')}>
-                    {(field) => (
-                      <input
-                        {...noAutofill}
-                        {...field}
-                        type="text"
-                        value={twoFactorCode}
-                        onChange={(e) => setTwoFactorCode(e.target.value.toUpperCase())}
-                        onKeyPress={(e) => e.key === 'Enter' && handleSubmit()}
-                        placeholder={t('modals.steamAuth.placeholders.guardCode')}
-                        className="w-full px-3 py-3 themed-input text-center text-xl tracking-[0.5em] font-mono uppercase"
-                        disabled={state.canAuthenticate === false}
-                        autoFocus
-                        maxLength={5}
-                      />
-                    )}
-                  </FormField>
-                </div>
-              )}
-
-              {/* Offered while the sign-in can take a code beside the phone approval: always on the
-                manager's own sign-in, and on a container sign-in once its daemon asked for one. */}
-              {showManualCodeButton && (
-                <Button
-                  variant="default"
-                  onClick={handleSwitchToManualCode}
-                  disabled={state.canAuthenticate === false}
-                  className="w-full sm:w-56 min-h-[44px] sm:min-h-10"
-                >
-                  {t('modals.steamAuth.actions.enterCodeManually')}
-                </Button>
-              )}
-            </div>
-          </div>
-        </CustomScrollbar>
-
-        <div className="confirmation-modal__actions">
-          <Button
-            variant="default"
-            onClick={isKeepPending ? handleExplicitCancel : handleCloseModal}
-            disabled={!isKeepPending && (loading || isSubmitting) && !waitingForMobileConfirmation}
-            className="min-h-[44px] sm:min-h-10"
-          >
-            {t('common.cancel')}
-          </Button>
-          {onRetry ? (
+      <ModalScrollLayout
+        contentClassName="space-y-4 sm:space-y-6"
+        actions={
+          <div className="confirmation-modal__actions">
             <Button
-              variant="filled"
-              color="primary"
-              onClick={onRetry}
-              loading={loading}
+              variant="default"
+              onClick={isKeepPending ? handleExplicitCancel : handleCloseModal}
+              disabled={
+                !isKeepPending && (loading || isSubmitting) && !waitingForMobileConfirmation
+              }
               className="min-h-[44px] sm:min-h-10"
             >
-              {t('common.retry')}
+              {t('common.cancel')}
             </Button>
-          ) : (
-            !waitingForMobileConfirmation && (
+            {onRetry ? (
               <Button
                 variant="filled"
                 color="primary"
-                onClick={handleSubmit}
-                loading={loading || isSubmitting}
-                disabled={
-                  awaitingChallenge ||
-                  state.canAuthenticate === false ||
-                  (!needsTwoFactor && !needsEmailCode && (!username.trim() || !password.trim())) ||
-                  (useManualCode && !twoFactorCode.trim())
-                }
+                onClick={onRetry}
+                loading={loading}
                 className="min-h-[44px] sm:min-h-10"
               >
-                {needsEmailCode
-                  ? t('modals.steamAuth.actions.verify')
-                  : needsTwoFactor
-                    ? t('modals.steamAuth.actions.confirm')
-                    : t('modals.steamAuth.actions.login')}
+                {t('common.retry')}
               </Button>
-            )
+            ) : (
+              !waitingForMobileConfirmation && (
+                <Button
+                  variant="filled"
+                  color="primary"
+                  onClick={handleSubmit}
+                  loading={loading || isSubmitting}
+                  disabled={
+                    awaitingChallenge ||
+                    state.canAuthenticate === false ||
+                    (!needsTwoFactor &&
+                      !needsEmailCode &&
+                      (!username.trim() || !password.trim())) ||
+                    (useManualCode && !twoFactorCode.trim())
+                  }
+                  className="min-h-[44px] sm:min-h-10"
+                >
+                  {needsEmailCode
+                    ? t('modals.steamAuth.actions.verify')
+                    : needsTwoFactor
+                      ? t('modals.steamAuth.actions.confirm')
+                      : t('modals.steamAuth.actions.login')}
+                </Button>
+              )
+            )}
+          </div>
+        }
+      >
+        {state.recovering && (
+          <p className="text-sm text-themed-secondary">{t('errors.integration.recovery')}</p>
+        )}
+        {state.canAuthenticate === false && (
+          <p className="text-sm text-themed-secondary" role="status">
+            {state.accessUnavailable
+              ? t('errors.integration.statusUnavailable')
+              : t(getIntegrationReasonKey(state.ownershipReason))}
+          </p>
+        )}
+        <LoginSteps
+          steps={[t('modals.steamAuth.steps.signIn'), secondStepName]}
+          pastFirstStep={currentStep !== 'credentials'}
+        />
+
+        <div className="login-states">
+          {/* Rendered in every state, so the live region is already in the page when the login
+            moves on and its label changes. The error rides under it: it is the same title and
+            reason the notification bar gets, drawn where the person is actually looking,
+            because the modal sits over the bar and a wrong password used to change nothing on
+            screen at all. */}
+          <LoginAttemptStatus
+            label={
+              isPhoneStage
+                ? t('modals.steamAuth.mobileConfirmation.waiting')
+                : awaitingChallenge || loading || isSubmitting
+                  ? t('modals.steamAuth.connectingSubtitle')
+                  : needsTwoFactor || needsEmailCode
+                    ? t('common.waitingForCode')
+                    : onRetry
+                      ? t('common.pressRetry')
+                      : t('modals.steamAuth.status.credentials')
+            }
+            busy={isPhoneStage || awaitingChallenge || loading || isSubmitting}
+            deadline={loginDeadline}
+            error={error}
+            errorTitle={t('common.errors.signInFailed', {
+              platform: t('prefill.persistent.services.steam')
+            })}
+          />
+
+          {/* A retry has nothing to fill in: the status row above carries its error and the
+              footer its Retry, so no heading is left standing over an empty step. */}
+          {!onRetry && (
+            <div>
+              <h3 className="text-base font-semibold text-themed-primary">
+                {needsEmailCode
+                  ? t('modals.steamAuth.emailVerification.title')
+                  : needsTwoFactor
+                    ? t('modals.steamAuth.twoFactor.title')
+                    : isPhoneStage
+                      ? t('modals.steamAuth.mobileConfirmation.title')
+                      : t('modals.steamAuth.signInTitle')}
+              </h3>
+              {needsEmailCode ? (
+                <p className="mt-1 text-sm text-themed-muted">
+                  {t('modals.steamAuth.emailVerification.help')}
+                </p>
+              ) : needsTwoFactor ? (
+                <p className="mt-1 text-sm text-themed-muted">
+                  {t('modals.steamAuth.twoFactor.help')}
+                  {!useManualCode && <> {t('modals.steamAuth.twoFactor.leaveEmptyHint')}</>}
+                </p>
+              ) : isPhoneStage ? (
+                <p className="mt-1 text-sm text-themed-muted">
+                  {showManualCodeButton
+                    ? t('modals.steamAuth.mobileConfirmation.phoneOrCode')
+                    : t('modals.steamAuth.mobileConfirmation.phoneOnly')}
+                </p>
+              ) : awaitingChallenge ? (
+                <p className="mt-1 text-sm text-themed-muted">
+                  {t('modals.steamAuth.connectingHelp')}
+                </p>
+              ) : null}
+            </div>
           )}
+
+          <div className="login-task">
+            {!needsTwoFactor &&
+              !needsEmailCode &&
+              !waitingForMobileConfirmation &&
+              !awaitingChallenge &&
+              !onRetry && (
+                <>
+                  <div>
+                    <FormField label={t('modals.steamAuth.labels.username')}>
+                      {(field) => (
+                        <input
+                          {...field}
+                          type="text"
+                          value={username}
+                          onChange={(e) => setUsername(e.target.value)}
+                          placeholder={t('modals.steamAuth.placeholders.username')}
+                          className="w-full px-3 py-2.5 themed-input"
+                          disabled={
+                            state.canAuthenticate === false ||
+                            awaitingChallenge ||
+                            waitingForMobileConfirmation
+                          }
+                          autoComplete="username"
+                        />
+                      )}
+                    </FormField>
+                  </div>
+
+                  <div>
+                    <FormField label={t('modals.steamAuth.labels.password')}>
+                      {(field) => (
+                        <input
+                          {...field}
+                          type="password"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          onKeyPress={(e) => e.key === 'Enter' && handleSubmit()}
+                          placeholder={t('modals.steamAuth.placeholders.password')}
+                          className="w-full px-3 py-2.5 themed-input"
+                          disabled={
+                            state.canAuthenticate === false ||
+                            awaitingChallenge ||
+                            waitingForMobileConfirmation
+                          }
+                          autoComplete="current-password"
+                        />
+                      )}
+                    </FormField>
+                  </div>
+
+                  <p className="text-sm text-themed-muted">
+                    {t('modals.steamAuth.security.description')}
+                  </p>
+                </>
+              )}
+
+            {needsEmailCode && (
+              <div>
+                <FormField label={t('modals.steamAuth.labels.emailCode')}>
+                  {(field) => (
+                    <input
+                      {...noAutofill}
+                      {...field}
+                      type="text"
+                      value={emailCode}
+                      onChange={(e) => setEmailCode(e.target.value)}
+                      onKeyPress={(e) => e.key === 'Enter' && handleSubmit()}
+                      placeholder={t('modals.steamAuth.placeholders.guardCode')}
+                      className="w-full px-3 py-3 themed-input text-center text-xl tracking-[0.5em] font-mono uppercase"
+                      disabled={state.canAuthenticate === false}
+                      autoFocus
+                      maxLength={5}
+                    />
+                  )}
+                </FormField>
+              </div>
+            )}
+
+            {needsTwoFactor && (
+              <div>
+                <FormField label={t('modals.steamAuth.labels.guardCode')}>
+                  {(field) => (
+                    <input
+                      {...noAutofill}
+                      {...field}
+                      type="text"
+                      value={twoFactorCode}
+                      onChange={(e) => setTwoFactorCode(e.target.value.toUpperCase())}
+                      onKeyPress={(e) => e.key === 'Enter' && handleSubmit()}
+                      placeholder={t('modals.steamAuth.placeholders.guardCode')}
+                      className="w-full px-3 py-3 themed-input text-center text-xl tracking-[0.5em] font-mono uppercase"
+                      disabled={state.canAuthenticate === false}
+                      autoFocus
+                      maxLength={5}
+                    />
+                  )}
+                </FormField>
+              </div>
+            )}
+
+            {/* Offered while the sign-in can take a code beside the phone approval: always on the
+              manager's own sign-in, and on a container sign-in once its daemon asked for one. */}
+            {showManualCodeButton && (
+              <Button
+                variant="default"
+                onClick={handleSwitchToManualCode}
+                disabled={state.canAuthenticate === false}
+                className="w-full sm:w-56 min-h-[44px] sm:min-h-10"
+              >
+                {t('modals.steamAuth.actions.enterCodeManually')}
+              </Button>
+            )}
+          </div>
         </div>
-      </div>
+      </ModalScrollLayout>
     </Modal>
   );
 };

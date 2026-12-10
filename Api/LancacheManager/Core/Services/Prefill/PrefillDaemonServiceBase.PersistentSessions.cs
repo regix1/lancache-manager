@@ -1,3 +1,4 @@
+using Docker.DotNet.Models;
 using LancacheManager.Models;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Infrastructure.Services.ScheduledPrefill;
@@ -249,7 +250,7 @@ public abstract partial class PrefillDaemonServiceBase
         {
             var validityDays = _stateService.GetAdminPersistentLoginValidityDays();
             var now = DateTime.UtcNow;
-            var running = _sessions.Values.Where(s => s.IsPersistent && s.Status != DaemonSessionStatus.Terminated).ToList();
+            var running = _sessions.Values.Where(s => s.IsPersistent && s.Status != DaemonSessionStatus.Canceled).ToList();
             foreach (var session in running)
             {
                 session.ExpiresAt = ComputePersistentExpiry(session.LastLoginAt, validityDays);
@@ -279,6 +280,67 @@ public abstract partial class PrefillDaemonServiceBase
         finally
         {
             _persistentStartLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Resolves this service's persistent auth volume name once on first use and stores it in state.json.
+    /// Upgrades adopt the legacy shared volume when this install's newest persistent session row used the
+    /// old shared container name and no unowned container on the Docker host currently mounts that volume;
+    /// otherwise the install-scoped volume name is used.
+    /// </summary>
+    private async Task<string> ResolvePersistentConfigVolumeNameAsync(CancellationToken cancellationToken)
+    {
+        var stored = _stateService.GetPersistentPrefillVolume(Platform);
+        if (!string.IsNullOrWhiteSpace(stored))
+        {
+            return stored;
+        }
+
+        var legacyVolumeName = GetPersistentConfigVolumeName();
+        var latestRow = await _sessionService.GetLatestPersistentSessionAsync(Platform);
+        var canAdoptLegacy = latestRow is not null
+            && string.Equals(latestRow.ContainerName, GetLegacyPersistentContainerName(), StringComparison.OrdinalIgnoreCase);
+
+        if (canAdoptLegacy)
+        {
+            var listed = await _containerGateway.ListContainersAsync(
+                new ContainersListParameters { All = true },
+                cancellationToken);
+            foreach (var container in listed)
+            {
+                var mountsLegacy = container.Mounts?.Any(mount =>
+                    string.Equals(mount.Name, legacyVolumeName, StringComparison.Ordinal)) == true;
+                if (mountsLegacy && !await IsOwnedContainerAsync(container, cancellationToken))
+                {
+                    canAdoptLegacy = false;
+                    break;
+                }
+            }
+        }
+
+        var resolved = canAdoptLegacy
+            ? legacyVolumeName
+            : GetPersistentConfigVolumeName(_stateService.GetOrCreatePrefillInstallId());
+        _stateService.SetPersistentPrefillVolume(Platform, resolved);
+        return resolved;
+    }
+
+    private void SwitchStoredPersistentVolumeToScoped()
+    {
+        try
+        {
+            var scopedVolume = GetPersistentConfigVolumeName(_stateService.GetOrCreatePrefillInstallId());
+            if (!string.Equals(_stateService.GetPersistentPrefillVolume(Platform), scopedVolume, StringComparison.Ordinal))
+            {
+                _stateService.SetPersistentPrefillVolume(Platform, scopedVolume);
+            }
+        }
+        catch (ServiceUnavailableException ex)
+        {
+            // StateService.SaveState throws ServiceUnavailableException when state.json cannot be written;
+            // the Docker volume is already removed, so log and keep the honest removal result.
+            _logger.LogWarning(ex, "Could not update stored persistent {ServiceName} volume name after clearing it", ServiceName);
         }
     }
 }

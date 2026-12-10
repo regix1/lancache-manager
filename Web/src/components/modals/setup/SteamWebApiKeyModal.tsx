@@ -5,6 +5,7 @@ import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
 import FormField from '@components/ui/FormField';
 import { Modal } from '@components/ui/Modal';
+import { ModalScrollLayout } from '@components/ui/ModalScrollLayout';
 import { useTranslation } from 'react-i18next';
 import { useSteamApiKey } from '@hooks/useSteamApiKey';
 
@@ -67,6 +68,7 @@ const SteamWebApiKeyModal: React.FC<SteamWebApiKeyModalProps> = ({
     <Modal
       opened={isOpen}
       onClose={handleClose}
+      bodyFlexLayout
       title={
         <div className="flex items-center gap-3">
           <div className="p-2 rounded-lg bg-info">
@@ -77,7 +79,40 @@ const SteamWebApiKeyModal: React.FC<SteamWebApiKeyModalProps> = ({
       }
       size="lg"
     >
-      <div className="space-y-4">
+      <ModalScrollLayout
+        contentClassName="space-y-4"
+        actions={
+          /* Action Buttons */
+          <div className="flex flex-col sm:flex-row gap-3 pt-2">
+            <Button onClick={handleClose} variant="default" disabled={testing || saving}>
+              {t('common.cancel')}
+            </Button>
+
+            <Button
+              onClick={() => handleTest(t('modals.steamWebApi.errors.enterKey'))}
+              variant="default"
+              disabled={!canManage || !apiKey.trim() || saving}
+              loading={testing}
+              className="flex-1"
+            >
+              {t('modals.steamWebApi.actions.testConnection')}
+            </Button>
+
+            <Button
+              onClick={() => handleSave(t('modals.steamWebApi.errors.enterKey'))}
+              variant="filled"
+              color="primary"
+              disabled={
+                !canManage || !apiKey.trim() || testing || !!(testResult && !testResult.valid)
+              }
+              loading={saving}
+              className="flex-1"
+            >
+              {t('modals.steamWebApi.actions.saveApiKey')}
+            </Button>
+          </div>
+        }
+      >
         {ownershipReason && (
           <p className="text-sm text-themed-muted" role="status">
             {ownershipReason}
@@ -161,37 +196,7 @@ const SteamWebApiKeyModal: React.FC<SteamWebApiKeyModalProps> = ({
             {testResult.message}
           </Alert>
         )}
-
-        {/* Action Buttons */}
-        <div className="flex flex-col sm:flex-row gap-3 pt-2">
-          <Button onClick={handleClose} variant="default" disabled={testing || saving}>
-            {t('common.cancel')}
-          </Button>
-
-          <Button
-            onClick={() => handleTest(t('modals.steamWebApi.errors.enterKey'))}
-            variant="default"
-            disabled={!canManage || !apiKey.trim() || saving}
-            loading={testing}
-            className="flex-1"
-          >
-            {t('modals.steamWebApi.actions.testConnection')}
-          </Button>
-
-          <Button
-            onClick={() => handleSave(t('modals.steamWebApi.errors.enterKey'))}
-            variant="filled"
-            color="primary"
-            disabled={
-              !canManage || !apiKey.trim() || testing || !!(testResult && !testResult.valid)
-            }
-            loading={saving}
-            className="flex-1"
-          >
-            {t('modals.steamWebApi.actions.saveApiKey')}
-          </Button>
-        </div>
-      </div>
+      </ModalScrollLayout>
     </Modal>
   );
 };

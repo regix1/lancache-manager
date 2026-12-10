@@ -81,6 +81,9 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
   const prevAuthMode = useRef<typeof authMode>(authMode);
   // Track if we've already shown the revocation modal (to prevent repeated triggers)
   const hasShownRevocationModal = useRef(false);
+  // Set while the rotated-key dialog's dismiss reads the status, so the detector below opens sign-in
+  // only when that read says this window was signed out.
+  const rotationDismissed = useRef(false);
 
   useEffect(() => {
     checkAuth();
@@ -100,6 +103,13 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
     // stays quiet while the key is on screen and the dismiss handler lands on sign-in itself.
     if (rotatedKey !== null) {
       prevAuthMode.current = authMode;
+      return;
+    }
+
+    if (rotationDismissed.current) {
+      rotationDismissed.current = false;
+      prevAuthMode.current = authMode;
+      if (authMode === 'unauthenticated') setShowAuthModal(true);
       return;
     }
 
@@ -272,13 +282,12 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
   };
 
   const handleRotatedKeyDismissed = async () => {
-    // The server ended this session when the key rotated, so no sign-out is sent for it: the status
-    // read draws this window signed out. It runs before the key is cleared, so the unexpected-logout
-    // detector sees the change while it is still held off and the sign-in surface goes up because
-    // this handler puts it up, not because a 401 tripped something.
+    // The server usually ended this session when the key rotated, so no sign-out is sent for it. The
+    // status read runs before the key is cleared, and the detector opens sign-in only when that read
+    // says this window is signed out: a rotation that kept the sessions leaves this window signed in.
+    rotationDismissed.current = true;
     await refreshAuth();
     setRotatedKey(null);
-    setShowAuthModal(true);
   };
 
   const handleLogout = async () => {
@@ -304,7 +313,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
   // Open access permits management without establishing an account identity.
   if (!authenticationEnabled) {
     return (
-      <Alert color="blue" icon={<Lock className="w-5 h-5" />}>
+      <Alert color="info" icon={<Lock className="w-5 h-5" />}>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2">
             <span className="font-medium text-sm sm:text-base">
@@ -491,13 +500,13 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
 
           {/* The dialog title already carries the Key icon; one icon per item. */}
           {authError && (
-            <Alert color="red" icon={null} key={authError.attempt}>
+            <Alert color="error" icon={null} key={authError.attempt}>
               {authError.text}
             </Alert>
           )}
 
           {requiresApiKey(accountMode) && (
-            <Alert color="blue" icon={null}>
+            <Alert color="info" icon={null}>
               <div>
                 <p className="font-medium mb-2">{t('management.auth.modal.findApiKey')}</p>
                 <ol className="list-decimal list-inside text-sm space-y-1 ml-2">
@@ -584,7 +593,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
 
         {/* The dialog title already carries the warning icon; one icon per item. */}
         {regenerateError && (
-          <Alert color="red" icon={null} key={regenerateError.attempt}>
+          <Alert color="error" icon={null} key={regenerateError.attempt}>
             {regenerateError.text}
           </Alert>
         )}

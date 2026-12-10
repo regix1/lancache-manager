@@ -13,6 +13,12 @@
   padding-inline-start: 0.75rem;
 }
 
+.notification-card__remove {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
 .background-task-control-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto 6rem;
@@ -46,5 +52,20 @@
   .background-task-control-row__cancel {
     grid-column: 2;
     grid-row: 1 / span 2;
+  }
+
+  .notification-card__remove {
+    order: 1;
+    flex-basis: 100%;
+    width: 100%;
+    /* Icon (1rem) + card column gap (0.75rem) + .notification-card__body inset (0.75rem). */
+    padding-inline-start: 2.5rem;
+  }
+}
+
+@media (min-width: 640px) {
+  .notification-card__remove {
+    /* Card gap (0.75rem) minus action group gap (0.5rem) keeps Remove 8px from Dismiss. */
+    margin-inline-end: -0.25rem;
   }
 }

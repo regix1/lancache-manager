@@ -39,6 +39,9 @@ namespace LancacheManager.Tests;
 public sealed partial class PrefillContainerOrchestrationTests : IDisposable
 {
     private const string SteamPersistentContainerName = "steam-daemon-persistent";
+    private const string TestInstallId = "a1b2c3d4e5f6";
+    private const string ScopedSteamContainerName = $"steam-daemon-{TestInstallId}-persistent";
+    private const string ScopedSteamVolumeName = $"lancache-prefill-persistent-steam-{TestInstallId}";
 
     private readonly List<string> _tempRoots = new();
 
@@ -427,7 +430,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var (dbOptions, daemon, gateway, priorSessionId) = SetupRecreateScenario(DateTime.UtcNow.AddDays(30));
         var stopped = gateway.AddContainer(StoppedPersistentContainer(priorSessionId));
 
-        // The prior row was seeded Active; the gate's shouldRecreate reads it as a non-Terminated life.
+        // The prior row was seeded Active; the gate's shouldRecreate reads it as a non-Canceled life.
         await InvokePrivateAsync(daemon, "ReadoptPersistentContainersAsync", CancellationToken.None);
 
         Assert.Contains(gateway.Calls, c => c == $"Remove:{stopped.Id}");                     // dead target removed first
@@ -446,9 +449,9 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
     }
 
     [Fact]
-    public async Task StartAsync_TerminatedPriorRow_DoesNotRecreate()
+    public async Task StartAsync_CanceledPriorRow_DoesNotRecreate()
     {
-        await AssertNoRecreateAsync(Config(PersistenceMode.FullPersistence, steamEnabled: true), priorStatus: PrefillSessionStatus.Terminated);
+        await AssertNoRecreateAsync(Config(PersistenceMode.FullPersistence, steamEnabled: true), priorStatus: PrefillSessionStatus.Canceled);
     }
 
     [Theory]
@@ -478,7 +481,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
 
     // =============================================================
     // A docker create failure mid-recreate is swallowed (startup never aborts) and the dead session's DB
-    // row stays non-Terminated, so the NEXT startup's zero-container retry arm recreates successfully.
+    // row stays non-Canceled, so the NEXT startup's zero-container retry arm recreates successfully.
     [Fact]
     public async Task StartAsync_RecreateDockerCreateFailure_RetriesAndSucceedsOnNextStartup()
     {
@@ -714,7 +717,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         {
             Id = priorSessionId,
             UserId = ScheduledPrefillConstants.DeriveSystemUserId(),
-            Status = DaemonSessionStatus.Error,
+            Status = DaemonSessionStatus.Failed,
             ErrorMessage = "socket lost",
             IsPersistent = true,
             AuthState = DaemonAuthState.Authenticated,
@@ -745,14 +748,14 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         daemon.Dispose();
     }
 
-    // Explicit admin stop marks the row Terminated, so the guard ERASES the volume login - the
+    // Explicit admin stop marks the row Canceled, so the guard ERASES the volume login - the
     // headless attempt must never fire and resurrect a login the admin deliberately removed.
     [Fact]
     public async Task CreateSession_ManualStartAfterExplicitStop_ErasesAndNeverFiresHeadlessSelfAuth()
     {
         var (_, dbFactory) = NewDatabase();
         var sessionService = new PrefillSessionService(dbFactory, NullLogger<PrefillSessionService>.Instance);
-        await SeedPriorPersistentRowAsync(sessionService, PrefillSessionStatus.Terminated, expiresAt: DateTime.UtcNow.AddDays(30));
+        await SeedPriorPersistentRowAsync(sessionService, PrefillSessionStatus.Canceled, expiresAt: DateTime.UtcNow.AddDays(30));
 
         var client = new ScriptedLoginDaemonClient();
         var daemon = new TestSteamDaemon(
@@ -790,7 +793,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         // An errored persistent predecessor whose daemon still answers; the manual Start replaces it in place.
         var erroredClient = new ScriptedLoginDaemonClient();
         var errored = InjectedPersistentSession(daemon, erroredClient);
-        errored.Status = DaemonSessionStatus.Error;
+        errored.Status = DaemonSessionStatus.Failed;
         errored.ErrorMessage = "socket lost";
 
         await daemon.CreateSessionAsync(ScheduledPrefillConstants.DeriveSystemUserId(), isPersistent: true);
@@ -975,7 +978,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             MakeDeps(database, sessionService, Config(PersistenceMode.FullPersistence, steamEnabled: true)),
             gateway);
         var errored = InjectedPersistentSession(daemon, new FakeReconnectDaemonClient());
-        errored.Status = DaemonSessionStatus.Error;
+        errored.Status = DaemonSessionStatus.Failed;
         errored.ContainerId = "container-a";
         gateway.AddContainer(new FakeContainer { Id = errored.ContainerId, Name = SteamPersistentContainerName, Running = true });
         await sessionService.CreateSessionAsync(
@@ -1021,8 +1024,8 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             await daemon.StopPersistentSessionAsync(session.Id, "admin");
 
         Assert.False(gateway.ContainsContainer(session.ContainerId));
-        Assert.Equal(PrefillSessionStatus.Terminated, (await sessionService.GetSessionAsync(session.Id))!.Status);
-        Assert.Equal(DaemonSessionStatus.Terminated, session.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await sessionService.GetSessionAsync(session.Id))!.Status);
+        Assert.Equal(DaemonSessionStatus.Canceled, session.Status);
         Assert.Equal(2, client.LogoutCount);
         Assert.IsType<NotFoundObjectResult>(await controller.StopAsync(new StopPersistentSessionRequest { SessionId = session.Id }));
     }
@@ -1129,7 +1132,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
 
         Assert.Equal(0, restarted.CountOf("Create:"));
         Assert.Null(second.GetActivePersistentSession());
-        Assert.Equal(PrefillSessionStatus.Terminated, (await GetRowAsync(options, session.Id))!.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await GetRowAsync(options, session.Id))!.Status);
     }
 
     // A Stop whose graceful stop, kill and removal all fail leaves the container running; the next manager
@@ -1165,7 +1168,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         Assert.False(gateway.ContainsContainer(container.Id));
         Assert.Null(second.GetActivePersistentSession());
         Assert.Equal(0, gateway.CountOf("Create:"));
-        Assert.Equal(PrefillSessionStatus.Terminated, (await GetRowAsync(options, session.Id))!.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await GetRowAsync(options, session.Id))!.Status);
     }
 
     // A Start after a Stop that left the container running, and a restart whose removal of it also failed,
@@ -1201,7 +1204,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
 
         Assert.NotEqual(session.Id, started.Id);
         Assert.False(gateway.ContainsContainer(container.Id));
-        Assert.Equal(PrefillSessionStatus.Terminated, (await GetRowAsync(options, session.Id))!.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await GetRowAsync(options, session.Id))!.Status);
         // The stopped session's saved login is erased from the new container.
         Assert.Equal(1, newClient.LogoutCount);
     }
@@ -1245,7 +1248,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var container = gateway.AddContainer(RunningPersistentContainer(errored.Id));
         errored.ContainerId = container.Id;
         errored.ContainerName = SteamPersistentContainerName;
-        errored.Status = DaemonSessionStatus.Error;
+        errored.Status = DaemonSessionStatus.Failed;
         await sessionService.CreateSessionAsync(
             errored.Id, errored.UserId, errored.ContainerId, SteamPersistentContainerName, errored.ExpiresAt, DateTime.UtcNow, PrefillPlatform.Steam.ToString());
         gateway.FailNextKillContainer(RecordingContainerGateway.NoAnswer());
@@ -1407,7 +1410,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         else
         {
             await daemon.StartPersistentSessionAsync(PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId());
-            Assert.Equal(PrefillSessionStatus.Terminated, (await GetRowAsync(options, session.Id))!.Status);
+            Assert.Equal(PrefillSessionStatus.Canceled, (await GetRowAsync(options, session.Id))!.Status);
             Assert.True(client.Disposed);
             Assert.Null(daemon.GetFailedTeardownSession(session.Id));
             Assert.Single(recorder.EventNames, name => name == SignalREvents.DaemonSessionTerminated);
@@ -1428,6 +1431,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         using var daemon = new TestSteamDaemon(deps, gateway);
         var leftover = RunningPersistentContainer(Guid.NewGuid().ToString("N")[..16]);
         leftover.Running = false;
+        leftover.Labels["lancache.prefill.install"] = TestInstallId;
         gateway.AddContainer(leftover);
         if (failure == "refused")
             gateway.FailNextRemoveContainer(new DockerApiException(HttpStatusCode.InternalServerError, "driver failed"));
@@ -1513,7 +1517,13 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var epicGateway = new RecordingContainerGateway();
         using var steam = new TestSteamDaemon(MakeDeps(database, sessionService, config), steamGateway);
         using var epic = new TestEpicDaemon(MakeDeps(database, sessionService, config), epicGateway);
-        steamGateway.AddContainer(new FakeContainer { Id = "steam-stopped", Name = SteamPersistentContainerName, Running = false });
+        steamGateway.AddContainer(new FakeContainer
+        {
+            Id = "steam-stopped",
+            Name = ScopedSteamContainerName,
+            Running = false,
+            Labels = { ["lancache.prefill.install"] = TestInstallId }
+        });
         switch (failure)
         {
             case "refused": steamGateway.FailNextRemoveContainer(new IOException("simulated remove failure")); break;
@@ -1640,7 +1650,13 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var gateway = new RecordingContainerGateway { CreateConflicts = 4 };
         var deps = MakeDeps(database, sessionService, Config(PersistenceMode.FullPersistence, steamEnabled: true));
         using var daemon = new TestSteamDaemon(deps, gateway);
-        gateway.AddContainer(new FakeContainer { Id = "name-holder", Name = SteamPersistentContainerName, Running = false });
+        gateway.AddContainer(new FakeContainer
+        {
+            Id = "name-holder",
+            Name = ScopedSteamContainerName,
+            Running = false,
+            Labels = { ["lancache.prefill.install"] = TestInstallId }
+        });
         gateway.FailNextRemoveContainer(failure == "refused"
             ? new DockerApiException(HttpStatusCode.InternalServerError, "driver failed")
             : new DockerApiException(HttpStatusCode.Conflict, "removal of container name-holder is already in progress"));
@@ -1690,7 +1706,13 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var (_, database) = NewDatabase();
         var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         var gateway = new RecordingContainerGateway { HoldStopContainer = true };
-        var leftover = gateway.AddContainer(new FakeContainer { Id = "leftover-guest", Name = "steam-daemon-guest", Running = true });
+        var leftover = gateway.AddContainer(new FakeContainer
+        {
+            Id = "leftover-guest",
+            Name = "steam-daemon-guest",
+            Running = true,
+            Labels = { ["lancache.prefill.install"] = TestInstallId }
+        });
         var logger = new CapturingLogger<SteamDaemonService>();
         using var daemon = new TestSteamDaemon(
             MakeDeps(database, sessionService, Config(PersistenceMode.KillOnRestart, steamEnabled: true)), gateway, logger: logger);
@@ -1906,7 +1928,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
 
         Assert.False(gateway.ContainsContainer(container.Id));
         Assert.Equal(1, client.LogoutCount);
-        Assert.Equal(PrefillSessionStatus.Terminated, (await GetRowAsync(options, sessionId))!.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await GetRowAsync(options, sessionId))!.Status);
     }
 
     // A Start whose container create or start Docker does not answer says Docker is unavailable, and
@@ -1940,7 +1962,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, status);
         Assert.Equal("errors.prefill.dockerUnavailable", stageKey);
         Assert.True(gateway.ContainsContainer(bystander.Id));
-        var created = gateway.FindByName(SteamPersistentContainerName);
+        var created = gateway.FindByName(ScopedSteamContainerName);
         Assert.All(gateway.Removals, removal => Assert.NotEqual(bystander.Id, removal.Id));
         Assert.Equal(call == "create" ? 0 : 1, gateway.CountOf("Remove:"));
         Assert.Null(created);
@@ -2025,7 +2047,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         }
         if (container != "none")
         {
-            Assert.Equal(container == "terminated" ? PrefillSessionStatus.Terminated : PrefillSessionStatus.Active,
+            Assert.Equal(container == "terminated" ? PrefillSessionStatus.Canceled : PrefillSessionStatus.Active,
                 (await GetRowAsync(options, sessionId))!.Status);
         }
     }
@@ -2340,7 +2362,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         await daemon.AttemptHeadlessPersistentSelfAuthAsync(session);
 
         Assert.Equal(1, client.CancelLoginCallCount);
-        Assert.Equal(DaemonSessionStatus.Error, session.Status);
+        Assert.Equal(DaemonSessionStatus.Failed, session.Status);
         Assert.NotNull(session.ErrorMessage);
         Assert.NotEqual(DaemonAuthState.NotAuthenticated, session.AuthState); // needs-login never claimed
         Assert.Null(session.PendingLoginChallenge);
@@ -2502,7 +2524,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             context.PrefillSessions.Add(new PrefillSession
             {
                 SessionId = "stopped-persistent", CreatedBySessionId = Guid.NewGuid(), IsPersistent = true,
-                Platform = PrefillPlatform.Steam, Status = PrefillSessionStatus.Terminated,
+                Platform = PrefillPlatform.Steam, Status = PrefillSessionStatus.Canceled,
                 CreatedAtUtc = DateTime.UtcNow, ExpiresAtUtc = DateTime.UtcNow, EndedAtUtc = DateTime.UtcNow
             });
             context.PrefillRuns.Add(new PrefillRun
@@ -2768,7 +2790,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
 
         Assert.Equal(1, gateway.CountOf("Remove:"));
         Assert.Equal(0, gateway.ContainerCount);
-        Assert.Equal(DaemonSessionStatus.Terminated, session.Status);
+        Assert.Equal(DaemonSessionStatus.Canceled, session.Status);
     }
 
     // A persistent container with no session row never finished a create: a Start whose container start and
@@ -2793,7 +2815,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         gateway.HoldRemoveContainer = true;
         Assert.NotNull(await Record.ExceptionAsync(() =>
             daemon.StartPersistentSessionAsync(PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId())));
-        var leftover = gateway.FindByName(SteamPersistentContainerName)!;
+        var leftover = gateway.FindByName(ScopedSteamContainerName)!;
         leftover.Running = true;
         gateway.HoldRemoveContainer = false;
 
@@ -2810,7 +2832,9 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var restartSessions = new PrefillSessionService(restartDatabase, NullLogger<PrefillSessionService>.Instance);
         await SeedPriorPersistentRowAsync(restartSessions, PrefillSessionStatus.Orphaned, DateTime.UtcNow.AddDays(30));
         var restartGateway = new RecordingContainerGateway();
-        restartGateway.AddContainer(RunningPersistentContainer(Guid.NewGuid().ToString("N")[..16]));
+        var restartContainer = RunningPersistentContainer(Guid.NewGuid().ToString("N")[..16], ScopedSteamContainerName);
+        restartContainer.Labels["lancache.prefill.install"] = TestInstallId;
+        restartGateway.AddContainer(restartContainer);
         var restartClient = new ScriptedLoginDaemonClient();
         using var restarted = new TestSteamDaemon(
             MakeDeps(restartDatabase, restartSessions, Config(mode, steamEnabled: true)), restartGateway, () => restartClient);
@@ -3093,7 +3117,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         await daemon.UpdatePersistentSessionExpiryAsync();
 
         var row = (await GetRowAsync(options, sessionId))!;
-        Assert.Equal(PrefillSessionStatus.Terminated, row.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, row.Status);
         Assert.Equal(expiresAt, row.ExpiresAtUtc);
     }
 
@@ -3113,7 +3137,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var session = InjectedPersistentSession(daemon, new FakeReconnectDaemonClient());
         var lastLoginAt = DateTime.UtcNow.AddDays(-1);
         var storedLoginAt = lastLoginAt.AddDays(-9);
-        session.Status = DaemonSessionStatus.Error;
+        session.Status = DaemonSessionStatus.Failed;
         session.ContainerId = "container-errored";
         session.LastLoginAt = lastLoginAt;
         session.ExpiresAt = lastLoginAt.AddDays(30);
@@ -3423,7 +3447,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
 
     // An errored session's replacement whose kill and removal Docker did not answer keeps its teardown
     // stored, so a scheduled adopt does not register its container again. The person's Stop then finishes
-    // that teardown as an explicit Stop: nothing stays registered, the row reads Terminated, and the next
+    // that teardown as an explicit Stop: nothing stays registered, the row reads Canceled, and the next
     // Start erases the saved login in every mode.
     [Theory]
     [InlineData(PersistenceMode.KillOnRestart)]
@@ -3446,7 +3470,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var container = gateway.AddContainer(RunningPersistentContainer(errored.Id));
         errored.ContainerId = container.Id;
         errored.ContainerName = SteamPersistentContainerName;
-        errored.Status = DaemonSessionStatus.Error;
+        errored.Status = DaemonSessionStatus.Failed;
         await sessionService.CreateSessionAsync(
             errored.Id, errored.UserId, errored.ContainerId, SteamPersistentContainerName, errored.ExpiresAt, DateTime.UtcNow, PrefillPlatform.Steam.ToString());
         gateway.FailNextKillContainer(RecordingContainerGateway.NoAnswer());
@@ -3465,7 +3489,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         Assert.DoesNotContain(SessionsOf(daemon).Values, registered => registered.IsPersistent);
         Assert.False(gateway.ContainsContainer(container.Id));
         var row = (await GetRowAsync(options, errored.Id))!;
-        Assert.Equal(PrefillSessionStatus.Terminated, row.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, row.Status);
         Assert.Equal("admin", row.TerminatedBy);
 
         var next = await daemon.StartPersistentSessionAsync(PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId());
@@ -3477,7 +3501,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
     }
 
     // A person's Stop over a stored replacement teardown whose row write the database refuses is finished by
-    // the next Start as that Stop: the row the replacement marked Orphaned reads Terminated, and the new
+    // the next Start as that Stop: the row the replacement marked Orphaned reads Canceled, and the new
     // daemon's saved login is erased in every mode.
     [Theory]
     [InlineData(PersistenceMode.KillOnRestart)]
@@ -3485,7 +3509,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
     [InlineData(PersistenceMode.FullPersistence)]
     public async Task StartAfterStopWhoseRowWriteFailed_EndsTheOrphanedRowAndErasesTheLogin(PersistenceMode mode)
     {
-        var failing = new FailingRowSave(entry => entry.Entity.Status == PrefillSessionStatus.Terminated);
+        var failing = new FailingRowSave(entry => entry.Entity.Status == PrefillSessionStatus.Canceled);
         var (options, database) = NewDatabase(failing);
         var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         var gateway = new RecordingContainerGateway();
@@ -3501,7 +3525,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var container = gateway.AddContainer(RunningPersistentContainer(errored.Id));
         errored.ContainerId = container.Id;
         errored.ContainerName = SteamPersistentContainerName;
-        errored.Status = DaemonSessionStatus.Error;
+        errored.Status = DaemonSessionStatus.Failed;
         await sessionService.CreateSessionAsync(
             errored.Id, errored.UserId, errored.ContainerId, SteamPersistentContainerName, errored.ExpiresAt, DateTime.UtcNow, PrefillPlatform.Steam.ToString());
         gateway.FailNextKillContainer(RecordingContainerGateway.NoAnswer());
@@ -3522,7 +3546,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
 
         Assert.NotEqual(errored.Id, next.Id);
         Assert.False(gateway.ContainsContainer(container.Id));
-        Assert.Equal(PrefillSessionStatus.Terminated, (await GetRowAsync(options, errored.Id))!.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await GetRowAsync(options, errored.Id))!.Status);
         var nextClient = clients.Last();
         Assert.Equal(1, nextClient.LogoutCount);
         Assert.Equal(0, nextClient.StartLoginCallCount);
@@ -4153,7 +4177,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var priorId = await SeedActivePersistentRowAsync(sessionService, expiresAt);
         switch (status)
         {
-            case PrefillSessionStatus.Terminated:
+            case PrefillSessionStatus.Canceled:
                 await sessionService.TerminateSessionAsync(priorId, "admin stop");
                 break;
             case PrefillSessionStatus.Orphaned:
@@ -4165,7 +4189,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
     private static FakeContainer RunningPersistentContainer(string sessionId, string containerName = SteamPersistentContainerName, PrefillPlatform platform = PrefillPlatform.Steam)
         => new()
         {
-            Id = Guid.NewGuid().ToString("N"),
+            Id = $"container-{sessionId}",
             Name = containerName,
             Running = true,
             Labels =
@@ -4389,12 +4413,12 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         return root;
     }
 
-    // A database that refuses the first session's terminated row at shutdown must not keep the other guest
+    // A database that refuses the first session's canceled row at shutdown must not keep the other guest
     // container running until the next start.
     [Fact]
     public async Task StopAsync_FailedWriteForOneGuestSessionStillStopsTheOtherGuestContainer()
     {
-        var failing = new FailingRowSave(entry => entry.Entity.Status == PrefillSessionStatus.Terminated);
+        var failing = new FailingRowSave(entry => entry.Entity.Status == PrefillSessionStatus.Canceled);
         var (_, contexts) = NewDatabase(failing);
         var sessionService = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
         var gateway = new RecordingContainerGateway();
@@ -4559,6 +4583,8 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
     {
         private ScheduledPrefillConfigDto? _config;
         private int _validityDays;
+        private string _installId = TestInstallId;
+        private readonly Dictionary<PrefillPlatform, string> _persistentVolumes = new();
 
         public static IStateService New(ScheduledPrefillConfigDto config, int validityDays)
         {
@@ -4584,6 +4610,22 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             if (targetMethod?.Name == nameof(IStateService.SetAdminPersistentLoginValidityDays))
             {
                 _validityDays = (int)args![0]!;
+                return null;
+            }
+
+            if (targetMethod?.Name is nameof(IStateService.GetPrefillInstallId) or nameof(IStateService.GetOrCreatePrefillInstallId))
+            {
+                return _installId;
+            }
+
+            if (targetMethod?.Name == nameof(IStateService.GetPersistentPrefillVolume))
+            {
+                return _persistentVolumes.TryGetValue((PrefillPlatform)args![0]!, out var volume) ? volume : null;
+            }
+
+            if (targetMethod?.Name == nameof(IStateService.SetPersistentPrefillVolume))
+            {
+                _persistentVolumes[(PrefillPlatform)args![0]!] = (string)args[1]!;
                 return null;
             }
 
@@ -4616,6 +4658,8 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         private ScheduledPrefillConfigDto? _later;
         private int _fullReads;
         private int _validityDays;
+        private string _installId = TestInstallId;
+        private readonly Dictionary<PrefillPlatform, string> _persistentVolumes = new();
 
         public int Reads { get; private set; }
 
@@ -4653,6 +4697,22 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             if (targetMethod?.Name == nameof(IStateService.SetAdminPersistentLoginValidityDays))
             {
                 _validityDays = (int)args![0]!;
+                return null;
+            }
+
+            if (targetMethod?.Name is nameof(IStateService.GetPrefillInstallId) or nameof(IStateService.GetOrCreatePrefillInstallId))
+            {
+                return _installId;
+            }
+
+            if (targetMethod?.Name == nameof(IStateService.GetPersistentPrefillVolume))
+            {
+                return _persistentVolumes.TryGetValue((PrefillPlatform)args![0]!, out var volume) ? volume : null;
+            }
+
+            if (targetMethod?.Name == nameof(IStateService.SetPersistentPrefillVolume))
+            {
+                _persistentVolumes[(PrefillPlatform)args![0]!] = (string)args[1]!;
                 return null;
             }
 

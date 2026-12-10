@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { FileText, RefreshCw, Trash2 } from 'lucide-react';
 import '../managementSectionContent.css';
 import ApiService from '@services/api.service';
+import { ApiError } from '@services/apiError';
 import { type AuthMode } from '@services/auth.service';
 import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { getErrorMessage } from '@utils/error';
@@ -66,7 +67,6 @@ const ServiceRow: React.FC<{
   onClick: () => void;
   clearLabel: string;
   entriesLabel: string;
-  selectable: boolean;
   selected: boolean;
   onSelectToggle: () => void;
   selectLabel: string;
@@ -81,7 +81,6 @@ const ServiceRow: React.FC<{
   onClick,
   clearLabel,
   entriesLabel,
-  selectable,
   selected,
   onSelectToggle,
   selectLabel,
@@ -94,21 +93,19 @@ const ServiceRow: React.FC<{
   // otherwise.
   return (
     <div className="mgmt-row">
-      {selectable && (
-        <DisabledActionGate
+      <DisabledActionGate
+        disabled={selectDisabled}
+        reason={selectDisabledReason}
+        label={selectLabel}
+      >
+        <Checkbox
+          checked={selected}
+          onChange={onSelectToggle}
           disabled={selectDisabled}
-          reason={selectDisabledReason}
-          label={selectLabel}
-        >
-          <Checkbox
-            checked={selected}
-            onChange={onSelectToggle}
-            disabled={selectDisabled}
-            aria-label={selectLabel}
-            className="flex-shrink-0"
-          />
-        </DisabledActionGate>
-      )}
+          aria-label={selectLabel}
+          className="flex-shrink-0"
+        />
+      </DisabledActionGate>
       <div className="mgmt-row__body">
         {/* Display-only fold (xboxlive -> Xbox): the raw LogEntries.Service tag stays on keys
             and API calls - on-disk cache filenames are md5(tag+url), so the tag itself must
@@ -221,7 +218,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
   // in this card (per-service rows and log-file deletion gate together).
   const isLogRemovalActive = useOperationBusy({
     types: ['log_removal'],
-    status: ['running', 'waiting']
+    status: ['running', 'queued']
   });
   // Canceling leaves `running`. The batch queue stays busy, and Select all has to keep the
   // same sentence it showed while the run was running.
@@ -341,7 +338,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
 
     try {
       const result = await request;
-      if (result?.status === 'waiting' || result?.status === 'alreadyRunning') {
+      if (result?.status === 'queued' || result?.status === 'alreadyRunning') {
         // Wait-queue model: a waiting/deduplicated response is a SUCCESS, not an error - the
         // run's purple waiting card owns the UI until promotion. Release the button's
         // optimistic pending now: the waiting card carries no per-service details, so the
@@ -431,7 +428,26 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
           details: { notificationType: 'warning' }
         });
       }
+      if (result.warningStageKey) {
+        addNotification({
+          type: 'generic',
+          status: 'completed',
+          message: t(result.warningStageKey),
+          details: { notificationType: 'warning' }
+        });
+      }
     } catch (err: unknown) {
+      // A delete refused after its files were gone still names the state it could not save.
+      const warningStageKey =
+        err instanceof ApiError ? err.body?.context?.warningStageKey : undefined;
+      if (typeof warningStageKey === 'string') {
+        addNotification({
+          type: 'generic',
+          status: 'completed',
+          message: t(warningStageKey),
+          details: { notificationType: 'warning' }
+        });
+      }
       // This delete's dialog, still open, shows the failure beside the delete the person
       // confirmed; once closed, or replaced by another datasource's dialog, it is reported as a
       // notification.
@@ -691,7 +707,8 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                     isLogRemovalActive ||
                     anyServiceRemovalPending ||
                     authMode !== 'authenticated' ||
-                    !ds.logsWritable ||
+                    // A delete frees space, so a full logs disk keeps it available.
+                    (!ds.logsWritable && !ds.logsDiskFull) ||
                     !nginxReopenGate.available;
                   const isBareMetalLayout = layout === 'bare_metal' || layout === 'mixed';
                   const layoutLabel =
@@ -740,7 +757,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                       ) : hasEntries ? (
                         <div className="space-y-3 pt-3">
                           {isBareMetalLayout && (
-                            <Alert color="blue">
+                            <Alert color="info">
                               <p className="text-sm">{t('management.logRemoval.bareMetal.note')}</p>
                             </Alert>
                           )}
@@ -774,7 +791,6 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                                   onClick={() => handleRemoveServiceLogs(ds.datasource, service)}
                                   clearLabel={t('management.logRemoval.buttons.clear')}
                                   entriesLabel={t('management.logRemoval.labels.entries')}
-                                  selectable={ds.logsWritable}
                                   selected={selection.isSelected(selectKey)}
                                   onSelectToggle={() => selection.toggle(selectKey)}
                                   selectLabel={t('management.batchSelect.selectItem', {
@@ -786,7 +802,9 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                                     rowRemoving
                                       ? ''
                                       : !ds.logsWritable
-                                        ? t('management.directoryNotice.logsReadOnlyTitle')
+                                        ? ds.logsDiskFull
+                                          ? t('errors.cache.diskFull')
+                                          : t('management.directoryNotice.logsReadOnlyTitle')
                                         : isUnmappedRemovalRunning
                                           ? unmappedRemovalReason
                                           : logRemovalActiveReason ||
@@ -837,7 +855,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                             <DisabledActionGate
                               disabled={deleteLogFileDisabled}
                               reason={
-                                !ds.logsWritable
+                                !ds.logsWritable && !ds.logsDiskFull
                                   ? t('management.directoryNotice.logsReadOnlyTitle')
                                   : isUnmappedRemovalRunning
                                     ? unmappedRemovalReason
@@ -916,7 +934,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
           })}
         </p>
 
-        <Alert color="yellow" icon={null}>
+        <Alert color="warning" icon={null}>
           <p className="text-sm">
             {t('management.logRemoval.modal.serviceSummary', {
               service: shownServiceRemoval
@@ -927,7 +945,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
         </Alert>
 
         {isUnmappedRemovalRunning && (
-          <Alert color="yellow">
+          <Alert color="warning">
             <p className="text-sm">{unmappedRemovalReason}</p>
           </Alert>
         )}
@@ -970,13 +988,13 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
           {t('management.logRemoval.modal.deleteQuestion', { datasource: shownLogFileDeletion })}
         </p>
 
-        <Alert color="red" icon={null}>
+        <Alert color="error" icon={null}>
           <p className="text-sm">{t('management.logRemoval.modal.fileSummary')}</p>
         </Alert>
 
         {/* A removal that starts while the dialog is already open. */}
         {isUnmappedRemovalRunning && (
-          <Alert color="yellow">
+          <Alert color="warning">
             <p className="text-sm">{unmappedRemovalReason}</p>
           </Alert>
         )}
@@ -1008,12 +1026,12 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
           {t('management.batchSelect.confirmBody', { count: selection.count })}
         </p>
 
-        <Alert color="yellow" icon={null}>
+        <Alert color="warning" icon={null}>
           <p className="text-sm">{t('management.logRemoval.modal.batchSummary')}</p>
         </Alert>
 
         {isUnmappedRemovalRunning && (
-          <Alert color="yellow">
+          <Alert color="warning">
             <p className="text-sm">{unmappedRemovalReason}</p>
           </Alert>
         )}

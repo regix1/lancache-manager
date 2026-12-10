@@ -1,4 +1,5 @@
 import React from 'react';
+import type { StatusLevel } from '@components/ui/Badge.types';
 
 interface StatusDotProps {
   /**
@@ -7,12 +8,12 @@ interface StatusDotProps {
    */
   state?: 'active' | 'away' | 'inactive';
   /**
-   * Severity reading for a point-in-time status, not live presence - e.g. a container's current
-   * running/idle/warning state. 'running' and 'info' deliberately do NOT reuse `state`'s 'active':
-   * that value always means presence (green), while 'info' means "in progress" (blue), not
-   * success. Mutually exclusive with `state`.
+   * Seriousness level for a point-in-time status, not live presence - e.g. a container's current
+   * running (`info`, blue) or stopped (`neutral`, gray) state. `info` means in progress (blue),
+   * while `success` (green) means finished well and `state="active"` means live presence.
+   * Mutually exclusive with `state`.
    */
-  tone?: 'idle' | 'running' | 'warning' | 'error' | 'info';
+  tone?: Exclude<StatusLevel, 'waiting' | 'repairing'>;
   /** Accessible label describing what the dot represents (e.g. "Running", "Idle"). */
   label: string;
   className?: string;

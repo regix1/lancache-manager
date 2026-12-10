@@ -133,7 +133,7 @@ public class ScheduledRunReporterTests
         var notice = new RunNotice(NotificationMode.Silent, RunTrigger.Manual);
         var pendingCts = new CancellationTokenSource();
         var pendingId = tracker.RegisterOperation(OperationType.GameDetection, "pending", pendingCts,
-            initialStatus: OperationStatus.Waiting, notice: notice);
+            initialStatus: OperationStatus.Queued, notice: notice);
         notice.Attach(tracker, pendingId);
         using var registration = pendingCts.Token.Register(() => notice.Cancel(tracker, pendingId));
         if (cancelBeforeStart) tracker.CancelOperation(pendingId);
@@ -686,6 +686,7 @@ public class ScheduledRunReporterTests
         public Task SendToRiotPrefillClientRawAsync(string connectionId, string eventName, object? data = null) => Task.CompletedTask;
         public Task SendToXboxPrefillClientRawAsync(string connectionId, string eventName, object? data = null) => Task.CompletedTask;
         public Task NotifyAdminAsync(string eventName, object? data = null) => Task.CompletedTask;
+        public Task NotifyAdminAsync(string eventName, object? body, bool mainAdminOnly) => Task.CompletedTask;
         public Task NotifyGuestAsync(string eventName, object? data = null) => Task.CompletedTask;
         public Task NotifyGroupAsync(string groupName, string eventName, object? data = null) => Task.CompletedTask;
     }

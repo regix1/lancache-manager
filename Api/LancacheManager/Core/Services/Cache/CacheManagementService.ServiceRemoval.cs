@@ -1,6 +1,6 @@
 using System.Runtime.ExceptionServices;
 using LancacheManager.Hubs;
-using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -9,13 +9,26 @@ namespace LancacheManager.Core.Services;
 public partial class CacheManagementService
 {
     /// <summary>
+    /// Verifies that a whole-service logged-URL removal is allowed right now and returns the
+    /// removal mode it was checked under.
+    /// </summary>
+    public async Task<CacheRemovalMode> EnsureServiceRemovalAllowedAsync(
+        string serviceName,
+        CancellationToken cancellationToken = default)
+    {
+        RequireUnambiguousKeyScheme();
+        return await RemovalPaths.RequirePathAsync(serviceName, ServiceRemovalPath.Logged, cancellationToken);
+    }
+
+    /// <summary>
     /// Remove all cache files for a specific service across all datasources
     /// </summary>
     public async Task<ServiceCacheRemovalReport> RemoveServiceFromCacheAsync(
         string serviceName,
         CancellationToken cancellationToken = default,
         Func<double, string, Dictionary<string, object?>?, int, long, Task>? onProgress = null,
-        Guid? operationId = null)
+        Guid? operationId = null,
+        CacheRemovalMode? removalMode = null)
     {
         // Service-scoped cache removal requires an unambiguous key scheme; fail closed
         // across every datasource rather than partially deleting a mixed or unknown fleet. The
@@ -23,43 +36,16 @@ public partial class CacheManagementService
         // each native mutation.
         RequireUnambiguousKeyScheme();
 
-        var sweepKey = $"service:{serviceName.ToLowerInvariant()}";
         await _cacheLock.WaitAsync(cancellationToken);
-        _armedSweeps.TryGetValue(sweepKey, out var launchArmed);
         try
         {
+            var mode = removalMode ?? await EnsureServiceRemovalAllowedAsync(serviceName, cancellationToken);
             _logger.LogInformation("[ServiceRemoval] Starting service cache removal for '{Service}'", serviceName);
 
-            // Re-reading every datasource's folders waits no longer than the log mount answers, so a stalled
-            // mount does not hold the cache lock.
-            await LogMount.AskAsync(() =>
-            {
-                _datasourceService.RefreshPermissions();
-                return true;
-            }, string.Join(", ", _datasourceService.GetDatasources().Select(source => source.LogPath)), cancellationToken);
-            var rustBinaryPath = _pathResolver.GetRustServiceRemoverPath();
-            var executionPlan = PrepareRemovalExecutionPlan(
-                "[ServiceRemoval]",
-                rustBinaryPath,
-                "Service remover",
-                "service_removal_output",
-                "service_removal",
-                serviceName,
-                requireWritableLogs: true);
-            if (executionPlan.RunnableDatasources.Count == 0)
-            {
-                throw new InvalidOperationException("No enabled datasource can run this removal");
-            }
-            if (executionPlan.DatasourcesSkipped > 0)
-            {
-                throw new InvalidOperationException(
-                    "Every enabled datasource must pass root and permission preflight before removal");
-            }
-            var removalSelection = new RemovalSelection(
-                executionPlan.RunnableDatasources.Select(execution => execution.Datasource.Name).ToList(),
-                RemovalKind.Service,
-                Service: serviceName.ToLowerInvariant());
-            await ValidateRemovalSelectionAsync(removalSelection, cancellationToken);
+            var planArgs = ServiceRemovalPlanArgs(serviceName);
+            var (executionPlan, removalSelection) = await ValidateRemovalSelectionAsync(
+                planArgs,
+                cancellationToken);
             var aggregatedReport = new ServiceCacheRemovalReport
             {
                 ServiceName = serviceName
@@ -67,15 +53,16 @@ public partial class CacheManagementService
 
             int datasourcesProcessed = 0;
             // A datasource that fails does not stop the others, as in the cache clear: what finished is
-            // kept and the card names the datasources that did not finish.
-            var failedDatasources = new List<string>();
+            // kept and the card names the datasources that did not finish. Cache-step failures stay
+            // apart from log-step failures because only a failed cache step leaves files on disk.
+            var failedCacheDatasources = new List<string>();
+            var failedLogDatasources = new List<string>();
             Exception? firstFailure = null;
-            var operationsDirectory = _pathResolver.GetOperationsDirectory();
+            Exception? firstKeyedLogFailure = null;
             var deletedDatasources = new List<(RemovalDatasourceContext Execution, ServiceCacheRemovalReport Report, long NewestLogEntryIdBefore)>();
             foreach (var execution in executionPlan.RunnableDatasources)
             {
                 var datasource = execution.Datasource;
-                var sweepFilePath = CountSweepFilePath(operationsDirectory, sweepKey, datasource.Name);
                 try
                 {
                     if (operationId.HasValue)
@@ -94,26 +81,16 @@ public partial class CacheManagementService
                         execution,
                         () =>
                         {
-                            string[] sweepFileArguments =
-                                launchArmed != null
-                                && _armedSweeps.TryGetValue(sweepKey, out var armed)
-                                && ReferenceEquals(armed, launchArmed)
-                                && _cacheScanGate.StartDownloadWatch() == armed.WatchStart
-                                && File.Exists(sweepFilePath)
-                                && _cacheScanGate.CheckDownloadRefusal() == null
-                                    ? ["--sweep-file", sweepFilePath]
-                                    : [];
                             // One entry per argument, so the service reaches the remover as given.
                             // clap reads every entry after `--` as a value, so a service that begins
                             // with "-" is never taken for a flag.
                             var startInfo = _rustProcessHelper.CreateProcessStartInfo(
-                                rustBinaryPath,
+                                planArgs.RustBinaryPath,
                                 [
-                                    .. RemoverArguments(datasource),
+                                    .. RemoverArguments(datasource, mode),
                                     "--skip-db-delete",
                                     "--newest-log-entry-id=" + newestLogEntryIdBefore,
                                     .. operationId.HasValue ? new[] { "--operation-id", operationId.Value.ToString() } : [],
-                                    .. sweepFileArguments,
                                     "--",
                                     datasource.LogPath,
                                     datasource.CachePath,
@@ -122,7 +99,7 @@ public partial class CacheManagementService
                                     execution.ProgressJsonPath
                                 ]);
                             _logger.LogInformation("[ServiceRemoval] Running removal for datasource '{DatasourceName}': {Binary} {Args}",
-                                datasource.Name, rustBinaryPath, startInfo.ArgumentList);
+                                datasource.Name, planArgs.RustBinaryPath, startInfo.ArgumentList);
                             return startInfo;
                         },
                         "service_remover",
@@ -170,7 +147,6 @@ public partial class CacheManagementService
                                 return report;
                             }
                         });
-                    await _rustProcessHelper.DeleteTempFileAsync(sweepFilePath);
 
                     // Accepted before anything else can throw, so a failure after the cache step rolls
                     // this datasource's log step forward in the repair.
@@ -192,20 +168,16 @@ public partial class CacheManagementService
                 catch (Exception failure) when (failure is not OperationCanceledException)
                 {
                     _logger.LogError(failure, "[ServiceRemoval] Removal failed for datasource '{DatasourceName}'", datasource.Name);
-                    failedDatasources.Add(datasource.Name);
+                    failedCacheDatasources.Add(datasource.Name);
                     firstFailure ??= failure;
                 }
-                catch (OperationCanceledException) when (failedDatasources.Count > 0 && operationId.HasValue)
+                catch (OperationCanceledException) when (failedCacheDatasources.Count > 0 && operationId.HasValue)
                 {
                     // A datasource that already failed keeps its files and history; the canceled card names it.
                     await _operationStateService.SetRunWarningAsync(operationId.Value, new RunWarning(
                         "common.notifications.warnings.datasourcesFailed",
-                        new Dictionary<string, object?> { ["datasources"] = string.Join(", ", failedDatasources) }));
+                        new Dictionary<string, object?> { ["datasources"] = string.Join(", ", failedCacheDatasources) }));
                     throw;
-                }
-                finally
-                {
-                    await _rustProcessHelper.DeleteTempFileAsync(sweepFilePath);
                 }
             }
 
@@ -281,36 +253,58 @@ public partial class CacheManagementService
                 }
                 catch (Exception failure) when (failure is not OperationCanceledException)
                 {
-                    _logger.LogError(failure, "[ServiceRemoval] Removal failed for datasource '{DatasourceName}'", datasource.Name);
-                    failedDatasources.Add(datasource.Name);
+                    _logger.LogError(
+                        failure,
+                        "[ServiceRemoval] Log step failed for datasource '{DatasourceName}' after cache files were deleted",
+                        datasource.Name);
+                    failedLogDatasources.Add(datasource.Name);
                     firstFailure ??= failure;
+                    if (failure is ApiException { StageKey: not null })
+                    {
+                        firstKeyedLogFailure ??= failure;
+                    }
                 }
-                catch (OperationCanceledException) when (failedDatasources.Count > 0 && operationId.HasValue)
+                catch (OperationCanceledException) when ((failedCacheDatasources.Count > 0 || failedLogDatasources.Count > 0) && operationId.HasValue)
                 {
-                    // A datasource that already failed keeps its files and history; the canceled card names it.
+                    var failedOnCancel = failedCacheDatasources.Concat(failedLogDatasources);
                     await _operationStateService.SetRunWarningAsync(operationId.Value, new RunWarning(
                         "common.notifications.warnings.datasourcesFailed",
-                        new Dictionary<string, object?> { ["datasources"] = string.Join(", ", failedDatasources) }));
+                        new Dictionary<string, object?> { ["datasources"] = string.Join(", ", failedOnCancel) }));
                     throw;
                 }
             }
 
-            // Nothing finished anywhere: the run fails with the first error, as it did before.
+            var failedDatasources = failedCacheDatasources.Concat(failedLogDatasources).ToList();
+
+            // Nothing finished anywhere: a datasource that kept its files ends the run by the first error,
+            // and a log step refused by its key (its logs cannot be read to the end) ends it by that key,
+            // so the card says why. An unkeyed fault in a log step after every cache step deleted its files
+            // leaves the history to the repair and does not fail the removal.
             if (firstFailure is not null && failedDatasources.Count == executionPlan.RunnableDatasources.Count)
             {
-                ExceptionDispatchInfo.Throw(firstFailure);
+                if (failedCacheDatasources.Count > 0)
+                {
+                    ExceptionDispatchInfo.Throw(firstFailure);
+                }
+
+                if (firstKeyedLogFailure is not null)
+                {
+                    ExceptionDispatchInfo.Throw(firstKeyedLogFailure);
+                }
             }
 
-            // The service's files remain on the datasources that failed, so it keeps its detection row and stays listed until a removal finishes everywhere.
-            if (failedDatasources.Count > 0)
+            // Only a datasource whose cache step failed still holds the service's files on disk; a
+            // failed log step leaves history cleanup to the repair and does not keep the service listed.
+            if (failedCacheDatasources.Count > 0)
             {
                 aggregatedReport.EntityKept = true;
-                if (operationId.HasValue)
-                {
-                    await _operationStateService.SetRunWarningAsync(operationId.Value, new RunWarning(
-                        "common.notifications.warnings.datasourcesFailed",
-                        new Dictionary<string, object?> { ["datasources"] = string.Join(", ", failedDatasources) }));
-                }
+            }
+
+            if (failedDatasources.Count > 0 && operationId.HasValue)
+            {
+                await _operationStateService.SetRunWarningAsync(operationId.Value, new RunWarning(
+                    "common.notifications.warnings.datasourcesFailed",
+                    new Dictionary<string, object?> { ["datasources"] = string.Join(", ", failedDatasources) }));
             }
 
             _logger.LogInformation(
@@ -329,46 +323,10 @@ public partial class CacheManagementService
                 await onProgress(100.0, "signalr.serviceRemove.finalizing", null, aggregatedReport.CacheFilesDeleted, (long)aggregatedReport.TotalBytesFreed);
             }
 
-            await using var dbContext = await _dbContextFactory.CreateDbContextAsync();
             // A datasource that failed still holds the service's files, so the service keeps its detection row.
             if (!aggregatedReport.EntityKept)
             {
-                // Remove this service from cached service detection results so page reload shows correct data
-                // Direct DbContext delete is deliberate: removal drops the detection row outright instead of the load/upsert flow GameCacheDetectionDataService owns.
-                // The evicted-service recovery holds this lock from its read of the history deleted above to its save,
-                // so the delete waits for a row that read is still to save.
-                await GameCacheDetectionDataService.DetectionRowWriteLock.WaitAsync();
-                try
-                {
-                    await dbContext.CachedServiceDetections
-                        .Where(s => s.ServiceName == serviceName)
-                        .ExecuteDeleteAsync();
-                }
-                finally
-                {
-                    GameCacheDetectionDataService.DetectionRowWriteLock.Release();
-                }
-                _logger.LogInformation("[ServiceRemoval] Removed cached service detection entry for: {Service}", serviceName);
-
-                // Prefill records a depot and manifest per app, which is Steam's content model, so every
-                // row in the table belongs to this one platform and removing its service deletes the
-                // files behind all of them - the prefill game picker would otherwise keep showing
-                // "Cached" for every game. Removing any other service leaves the Steam cache untouched
-                // and those rows still true. Compared against the platform rather than a bare string so
-                // the tie to the table's owner is visible. A kept service still has files on a
-                // datasource, so its prefill records of them stay true.
-                var platform = serviceName.ToPrefillPlatform();
-                var prefillAppsDeleted = platform.HasValue
-                    ? await dbContext.PrefillCachedApps.Where(a => a.Platform == platform.Value).ExecuteDeleteAsync() : 0;
-                var prefillDepotsDeleted = 0;
-                if (platform == PrefillPlatform.Steam)
-                {
-                    prefillDepotsDeleted = await dbContext.PrefillCachedDepots.ExecuteDeleteAsync();
-                }
-                if (prefillAppsDeleted + prefillDepotsDeleted > 0)
-                {
-                    await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
-                }
+                await DeleteDetectionAfterRemovalAsync("[ServiceRemoval]", () => DeleteServiceDetectionAsync(serviceName));
             }
 
             if (!operationId.HasValue)
@@ -382,16 +340,29 @@ public partial class CacheManagementService
         }
         finally
         {
-            try
-            {
-                await (launchArmed != null
-                    ? DisarmSavedSweepAsync(sweepKey, launchArmed)
-                    : DeleteSavedSweepFilesAsync(sweepKey));
-            }
-            finally
-            {
-                _cacheLock.Release();
-            }
+            _cacheLock.Release();
+        }
+    }
+
+    private async Task DeleteServiceDetectionAsync(string serviceName, bool requireNoLoggedUrls = false)
+    {
+        // Prefill records a depot and manifest per app, which is Steam's content model, so every
+        // row in the table belongs to this one platform and removing its service deletes the
+        // files behind all of them - the prefill game picker would otherwise keep showing
+        // "Cached" for every game. Removing any other service leaves the Steam cache untouched
+        // and those rows still true. A kept service still has files on a datasource, so its
+        // prefill records of them stay true. Both deletes run in one transaction under
+        // DetectionRowWriteLock so a logged URL arriving mid-delete rolls back both.
+        var (detectionDeleted, prefillChanged) = await _gameCacheDetectionService
+            .RemoveServiceFromCacheAsync(serviceName, requireNoLoggedUrls);
+        if (detectionDeleted)
+        {
+            _logger.LogInformation("[ServiceRemoval] Removed cached service detection entry for: {Service}", serviceName);
+        }
+
+        if (prefillChanged)
+        {
+            await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
         }
     }
 

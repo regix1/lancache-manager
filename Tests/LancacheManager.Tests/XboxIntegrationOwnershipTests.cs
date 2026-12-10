@@ -367,7 +367,7 @@ public partial class XboxScheduledRefreshProgressTests
             {
                 OwnerAccountId = Guid.NewGuid(), RefreshToken = "original", DeviceKeyPkcs8 = signer.ExportPkcs8Base64()
             });
-            typeof(XboxCatalogMappingService).GetField("_isAuthenticated", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(harness.Service, true);
+            StateTestMethods.SignIn(harness.Service);
             var pending = scheduled ? harness.Service.RefreshNowAsync() : Reconnect(harness.Service);
             await auth.Reached.Task.WaitAsync(TimeSpan.FromSeconds(3));
             await using (var release = await harness.AuthStorage.BeginIntegrationReleaseAsync())

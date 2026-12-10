@@ -259,6 +259,9 @@ test('a refused refresh-rate save puts the control back on the saved value', asy
   const reported = [];
   const saveRefreshRate = bindLifted(liftConstArrow(GRAFANA, 'handleDataRefreshChange'), {
     dataRefreshRate: '15',
+    statusRequestRef: { current: 0 },
+    refreshRateChangeRef: { current: 0 },
+    refreshRateSavesRef: { current: { confirmed: '15', confirmedChange: 0, open: 0 } },
     setDataRefreshRate: (value) => shown.push(value),
     fetch: async () => ({ ok: false, status: 502 }),
     ApiService: { getFetchOptions: (options) => options },
@@ -282,6 +285,11 @@ test('an older metrics read that fails after a newer one answered shows no error
   const loadStatus = bindLifted(liftHookCallback(GRAFANA, 'useCallback', 'getMetricsSecurity'), {
     statusRequestRef: { current: 0 },
     securityChangeRef: { current: 0 },
+    refreshRateChangeRef: { current: 0 },
+    topGamesChangeRef: { current: 0 },
+    refreshRateSavesRef: { current: { confirmed: '15', confirmedChange: 0, open: 0 } },
+    topGamesSavesRef: { current: { confirmed: '50', confirmedChange: 0, open: 0 } },
+    confirmSetting: bindLifted(liftConstArrow(GRAFANA, 'confirmSetting'), {}),
     ApiService: { getMetricsSecurity: security.ask, getFetchOptions: (options) => options },
     fetch: async (url) => ({
       ok: true,
@@ -630,6 +638,9 @@ const liftSteamSignIn = (fetch, open = {}) => {
     },
     canceledAttemptRef: { current: null },
     attemptRef,
+    uncertainEndingRef: { current: false },
+    errorAccessRef: { current: null },
+    integrationAccessRef: { current: null },
     setError: (value) => state.errors.push(value),
     setLoading: (value) => state.loading.push(value),
     setWaitingForMobileConfirmation: () => undefined,
@@ -998,6 +1009,9 @@ test('resetting the Steam sign-in form ends its countdown', () => {
   const resetAuthForm = bindLifted(liftConstArrow(STEAM_LOGIN_FLOW, 'resetAuthForm'), {
     attemptRef: { current: null },
     canceledAttemptRef: { current: null },
+    uncertainEndingRef: { current: false },
+    clearUncertainRefreshTimer: noop,
+    errorAccessRef: { current: null },
     setAttemptId: noop,
     cancelPendingRequest: noop,
     setError: noop,

@@ -5,15 +5,17 @@
  * stand-ins it was drawn with, so the test reads their props.
  */
 
+import assert from 'node:assert/strict';
 import React from 'react';
 import { eventHub, hookStore, turn } from './component-hooks.mjs';
-import { featureTree, inert } from './component-tree.mjs';
+import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import {
   bindLifted,
   compileToUrl,
   compileTree,
   declaredValue,
   liftConstArrow,
+  make,
   moduleUrl
 } from './transpile-module.mjs';
 
@@ -29,8 +31,11 @@ const slot = (initial) => {
   return box;
 };
 
-/** The viewer's own preferences pane over a server that stores each PUT and answers each GET. */
-export const ownPane = (themeDownload) => {
+/**
+ * The viewer's own preferences pane over a server that stores each PUT and answers each GET.
+ * `ownThemeService` replaces the stand-in theme service whose switch saves all succeed.
+ */
+export const ownPane = (themeDownload, ownThemeService = null) => {
   const stored = declaredValue('src/types/userPreferences.ts', 'DEFAULT_PREFERENCES');
   const server = { current: { ...stored, selectedTheme: 'dark-default' } };
   const shown = slot({ ...server.current });
@@ -48,12 +53,12 @@ export const ownPane = (themeDownload) => {
     setSavingField: () => undefined,
     ApiService: {
       getSessionPreferences: async () => ({ ...server.current }),
-      saveSessionPreferences: async (_id, body) => {
-        server.current = { ...body };
+      updateSessionPreference: async (_id, key, value) => {
+        server.current = { ...server.current, [key]: value };
       },
       setSessionRefreshRate: async () => undefined
     },
-    themeService: {
+    themeService: ownThemeService ?? {
       setTheme: themeDownload,
       setSharpCorners: async () => true,
       setDisableTooltips: async () => true,
@@ -126,6 +131,7 @@ export const mountSessionPreferencesPane = async ({
     useTranslation: () => ({ t }),
     useSignalR: () => hub,
     useReconnectRefetch: () => undefined,
+    useActiveExpiry: make('src/hooks/useActiveExpiry.ts', 'useActiveExpiry', hooks),
     useSessionPreferences: () => ({ getSessionPreferences: () => cached }),
     useErrorHandler: () => ({ notifyError: () => undefined }),
     useDefaultGuestPreferences: () => ({ prefs: { allowedTimeFormats: [] } }),
@@ -162,4 +168,143 @@ export const mountSessionPreferencesPane = async ({
     }
   };
   return { view, settle, hub, ...controls };
+};
+
+const PREFERENCES_SECTION = 'user.panes.sections.prefs';
+
+/** A stored preferences row as the server sends it, with every admin-only column empty. */
+export const storedRow = (changes = {}) => ({
+  ...DEFAULT_PREFERENCES,
+  steamMaxThreadCount: null,
+  epicMaxThreadCount: null,
+  xboxMaxThreadCount: null,
+  battleNetMaxThreadCount: null,
+  riotMaxThreadCount: null,
+  ...changes
+});
+
+/** The text written anywhere inside a node. */
+const textOf = (node) =>
+  typeof node === 'string'
+    ? node
+    : Array.isArray(node)
+      ? node.map(textOf).join('')
+      : React.isValidElement(node)
+        ? textOf(node.props.children)
+        : '';
+
+/**
+ * One session's preferences pane over a server that holds one row. Reads answer at once; every
+ * write stays open until the test releases it, and a released write is what the server stores.
+ */
+export const mountPane = async (session, row) => {
+  const server = { stored: storedRow(row) };
+  const writes = [];
+  const held = (name, args, store) =>
+    new Promise((resolve, reject) => {
+      writes.push({
+        name,
+        args,
+        open: true,
+        release: () => {
+          store();
+          resolve(undefined);
+        },
+        fail: () => reject(new Error('refused'))
+      });
+    });
+  const api = new Proxy(
+    {
+      getFetchOptions: () => ({}),
+      getSessionPreferences: async () => ({ ...server.stored }),
+      updateSessionPreference: (id, key, value) =>
+        held('updateSessionPreference', [id, key, value], () => {
+          server.stored = { ...server.stored, [key]: value };
+        }),
+      setSessionRefreshRate: (id, rate) =>
+        held('setSessionRefreshRate', [id, rate], () => {
+          server.stored = { ...server.stored, refreshRate: rate === '' ? null : rate };
+        })
+    },
+    {
+      get: (target, key) =>
+        key in target ? target[key] : (...args) => held(String(key), args, () => undefined)
+    }
+  );
+  // The guest's thread defaults are read with fetch, which the mount holds forever, so the rows
+  // show no default.
+  const {
+    view,
+    settle,
+    hub,
+    ToggleSwitch,
+    Button,
+    PaneSection,
+    PaneSettingRow,
+    SaveBar,
+    LoadingSpinner
+  } = await mountSessionPreferencesPane({ session, viewer: 'admin', api });
+  const section = (tree, title) =>
+    elementsIn(tree).filter(
+      (element) => element.type === PaneSection && element.props.title === title
+    )[0];
+  const rowLabels = (tree) =>
+    elementsIn(section(tree, PREFERENCES_SECTION))
+      .filter((element) => element.type === PaneSettingRow)
+      .map((element) => element.props.label);
+  const rowSwitch = (tree, label) => {
+    const [row] = elementsIn(tree).filter(
+      (element) => element.type === PaneSettingRow && element.props.label === label
+    );
+    assert.ok(row, `the pane draws no ${label} row`);
+    return elementsIn(row).filter((element) => element.type === ToggleSwitch)[0].props;
+  };
+  /** The pane's one Save, in the save bar under its sections. */
+  const saveButton = (tree) =>
+    elementsIn(tree).filter(
+      (element) => element.type === SaveBar && element.props.label === 'common.save'
+    )[0]?.props;
+  /** Whether any control of the preferences section other than its Save button shows busy. */
+  const rowsBusy = (tree) => {
+    const prefs = section(tree, PREFERENCES_SECTION);
+    return (
+      elementsIn(prefs).filter((element) => element.type === LoadingSpinner).length > 0 ||
+      elementsIn(prefs).filter(
+        (element) =>
+          element.props.loading === true &&
+          !(element.type === Button && textOf(element) === 'common.save')
+      ).length > 0
+    );
+  };
+  /** Releases every open write, oldest first, until none is left. */
+  const releaseWrites = async () => {
+    for (let step = 0; step < 10; step += 1) {
+      const next = writes.find((write) => write.open);
+      if (!next) return;
+      next.open = false;
+      next.release();
+      await settle();
+    }
+  };
+  /** Another window stores a change of this session and the server announces the stored row. */
+  const pushFromAnotherWindow = (changes) => {
+    server.stored = { ...server.stored, ...changes };
+    hub.deliver('UserPreferencesUpdated', {
+      sessionId: session.id,
+      preferences: { ...server.stored }
+    });
+  };
+  return {
+    server,
+    writes,
+    view,
+    settle,
+    section,
+    rowLabels,
+    rowSwitch,
+    saveButton,
+    rowsBusy,
+    releaseWrites,
+    pushFromAnotherWindow
+  };
 };

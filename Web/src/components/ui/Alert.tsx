@@ -3,19 +3,7 @@ import { AlertCircle, CheckCircle, Info, AlertTriangle, X } from 'lucide-react';
 
 interface AlertProps {
   children: React.ReactNode;
-  // Severity, not palette. The palette names are kept as aliases so call sites can migrate one
-  // file at a time; yellow and orange were always the same rendered class.
-  color?:
-    | 'info'
-    | 'success'
-    | 'warning'
-    | 'error'
-    | 'neutral'
-    | 'blue'
-    | 'green'
-    | 'yellow'
-    | 'red'
-    | 'orange';
+  color?: 'info' | 'success' | 'warning' | 'error' | 'neutral';
   icon?: React.ReactNode;
   withCloseButton?: boolean;
   onClose?: () => void;
@@ -35,12 +23,7 @@ const COLOR_TO_CLASS: Record<NonNullable<AlertProps['color']>, string> = {
   success: 'alert-success',
   warning: 'alert-warning',
   error: 'alert-error',
-  neutral: 'alert-neutral',
-  blue: 'alert-info',
-  green: 'alert-success',
-  yellow: 'alert-warning',
-  red: 'alert-error',
-  orange: 'alert-warning'
+  neutral: 'alert-neutral'
 };
 
 const DEFAULT_ICONS: Record<NonNullable<AlertProps['color']>, React.ReactNode> = {
@@ -48,12 +31,7 @@ const DEFAULT_ICONS: Record<NonNullable<AlertProps['color']>, React.ReactNode> =
   success: <CheckCircle className="w-4 h-4" />,
   warning: <AlertTriangle className="w-4 h-4" />,
   error: <AlertCircle className="w-4 h-4" />,
-  neutral: <Info className="w-4 h-4" />,
-  blue: <Info className="w-4 h-4" />,
-  green: <CheckCircle className="w-4 h-4" />,
-  yellow: <AlertTriangle className="w-4 h-4" />,
-  red: <AlertCircle className="w-4 h-4" />,
-  orange: <AlertTriangle className="w-4 h-4" />
+  neutral: <Info className="w-4 h-4" />
 };
 
 export const Alert: React.FC<AlertProps> = ({
@@ -74,7 +52,7 @@ export const Alert: React.FC<AlertProps> = ({
   return (
     <div
       className={`alert ${COLOR_TO_CLASS[color]} ${className || ''}`}
-      role={color === 'error' || color === 'red' ? 'alert' : undefined}
+      role={color === 'error' ? 'alert' : undefined}
     >
       {displayIcon && <div className="alert-icon">{displayIcon}</div>}
       <div className="alert-content">

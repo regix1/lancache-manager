@@ -124,7 +124,7 @@ public sealed class XboxSavedLoginTests
         Assert.Equal(
             [nameof(IDaemonClient.CancelLoginWithOutcomeAsync), nameof(IDaemonClient.CancelLoginWithOutcomeAsync)],
             harness.Client.Calls);
-        Assert.Equal(DaemonSessionStatus.Error, harness.Session.Status);
+        Assert.Equal(DaemonSessionStatus.Failed, harness.Session.Status);
     }
 
     // A daemon that leaves two saved-login cancels in a row unanswered still holds an earlier sign-in, so the
@@ -151,7 +151,7 @@ public sealed class XboxSavedLoginTests
         var second = await Assert.ThrowsAsync<ConflictException>(() => harness.StartAsync().WaitAsync(TimeSpan.FromSeconds(10)));
 
         Assert.Equal("errors.prefill.loginCancelUnconfirmed", second.StageKey);
-        Assert.Equal(DaemonSessionStatus.Error, harness.Session.Status);
+        Assert.Equal(DaemonSessionStatus.Failed, harness.Session.Status);
         Assert.NotNull(run);
         Assert.Equal(OperationStatus.Failed, tracker.GetOperation(run!.Value)?.Status ?? tracker.GetReapedStatus(run.Value));
     }

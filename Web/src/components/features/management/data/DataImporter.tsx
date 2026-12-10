@@ -41,17 +41,17 @@ const DataImporter: React.FC<DataImporterProps> = ({ isAdmin, mockMode, onDataRe
       onToggle={() => setIsExpanded((prev) => !prev)}
     >
       {mockMode && (
-        <Alert color="yellow" className="mb-4">
+        <Alert color="warning" className="mb-4">
           {t('management.dataImporter.alerts.mockMode')}
         </Alert>
       )}
 
-      <Alert color="blue" className="mb-4">
+      <Alert color="info" className="mb-4">
         {t('management.dataImporter.alerts.skipInfo')}
       </Alert>
 
       {!isAdmin && (
-        <Alert color="yellow" className="mb-4">
+        <Alert color="warning" className="mb-4">
           {t('management.dataImporter.alerts.authRequired')}
         </Alert>
       )}

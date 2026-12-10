@@ -11,6 +11,9 @@ import {
 } from '@contexts/SignalRContext/types';
 import { useTimeFilter } from '@contexts/useTimeFilter';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
+import { useActiveExpiry } from '@hooks/useActiveExpiry';
+import { filterActiveEvents, nextFutureTimestamp } from '@utils/eventUtils';
+import { parseUtcDate } from '@utils/timezone';
 import type { Event, CreateEventRequest, UpdateEventRequest, EventDataStackMode } from '../types';
 import { EventContext } from './EventContext.types';
 import { pruneMissingEventIds } from './TimeFilterContext.utils';
@@ -30,12 +33,19 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
   const { selectedEventIds, setSelectedEventIds, timeRange, setTimeRange } = useTimeFilter();
   const [events, setEvents] = useState<Event[]>([]);
   const [activeEvents, setActiveEvents] = useState<Event[]>([]);
+  const [listReadFailed, setListReadFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const refreshEventsRef = useRef<(() => Promise<void>) | undefined>(undefined);
   // Monotonic id claimed by each refreshEvents call. Only the call still holding the latest id
   // when its response lands may write any of this context's state - see the guard in refreshEvents.
   const refreshRequestIdRef = useRef(0);
+  // Claimed by each start or end read. That read answers only the active list, so it never claims
+  // the refresh id above: doing so would drop the newer event list an event change read brings.
+  const boundaryRequestIdRef = useRef(0);
+  // The id of the last start or end read whose answer was stored. A refresh sent before that read
+  // carries an older active list, so it must not write it over the newer one.
+  const storedBoundaryIdRef = useRef(0);
   const hasLoadedRef = useRef(false);
 
   // Restore selected event ID from localStorage
@@ -80,6 +90,7 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
     // still supports (the prune effect below then also removes that id from
     // `selectedEventIds` once it re-checks against the newer `events`).
     const requestId = ++refreshRequestIdRef.current;
+    const boundaryIdAtSend = boundaryRequestIdRef.current;
     if (!hasLoadedRef.current) {
       setLoading(true);
     }
@@ -89,13 +100,7 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
       const mockEvents = MockDataService.generateMockEvents();
       const now = Date.now();
       setEvents(mockEvents);
-      setActiveEvents(
-        mockEvents.filter((event) => {
-          const start = Date.parse(event.startTimeUtc);
-          const end = Date.parse(event.endTimeUtc);
-          return start <= now && now <= end;
-        })
-      );
+      setActiveEvents(filterActiveEvents(mockEvents, now));
       if (selectedEventId && !mockEvents.some((event) => event.id === selectedEventId)) {
         setSelectedEventId(null);
       }
@@ -121,11 +126,14 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
         return;
       }
 
+      setListReadFailed(allEventsResult.status === 'rejected');
+
       // The error on screen stays until this pair answers, so a Retry keeps its box; the pair's
       // own result is written once below.
       let failure: string | null = null;
       if (activeResult.status === 'fulfilled') {
-        setActiveEvents(activeResult.value);
+        // A start or end read sent after this pair may already have stored a newer active list.
+        if (storedBoundaryIdRef.current <= boundaryIdAtSend) setActiveEvents(activeResult.value);
       } else {
         failure = getErrorMessage(activeResult.reason);
         console.error('Failed to fetch active events:', activeResult.reason);
@@ -182,6 +190,7 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
       refreshRequestIdRef.current++;
       hasLoadedRef.current = false;
       setEvents([]);
+      setListReadFailed(false);
       setActiveEvents([]);
       setError(null);
       // A session that can still fetch goes back to the state the first load had; one that cannot,
@@ -202,6 +211,71 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
     if (mockMode || !hasAccess) return;
     void refreshEvents();
   });
+
+  useEffect(
+    () => () => {
+      refreshRequestIdRef.current += 1;
+    },
+    []
+  );
+
+  // Wake at the next event start or end so activeEvents updates without waiting for a broadcast.
+  const activeEventBoundary = useActiveExpiry(
+    nextFutureTimestamp(
+      [...events, ...activeEvents].flatMap((event) => [event.startTimeUtc, event.endTimeUtc])
+    ),
+    (mockMode || hasAccess) && (events.length > 0 || activeEvents.length > 0)
+  );
+  const previousEventBoundaryRef = useRef<string | null>(activeEventBoundary);
+
+  useEffect(() => {
+    const previous = previousEventBoundaryRef.current;
+    previousEventBoundaryRef.current = activeEventBoundary;
+    if (!previous || previous === activeEventBoundary) return;
+    if (parseUtcDate(previous).getTime() > Date.now()) return;
+
+    // Demo Mode has no server to ask; the render at the boundary already re-reads the clock below.
+    if (mockMode) return;
+
+    if (hasAccess) {
+      // Any refreshEvents call sent after this read, a session change or an unmount moves the
+      // refresh id and retires it, since that call's pair is newer; a later start or end read
+      // retires it too.
+      const refreshId = refreshRequestIdRef.current;
+      const boundaryId = ++boundaryRequestIdRef.current;
+      void ApiService.getActiveEvents()
+        .then((active) => {
+          if (refreshId !== refreshRequestIdRef.current) return;
+          if (boundaryId !== boundaryRequestIdRef.current) return;
+          storedBoundaryIdRef.current = boundaryId;
+          setActiveEvents(active);
+        })
+        .catch((err) => {
+          console.error('Failed to refresh active events:', err);
+        });
+    }
+  }, [activeEventBoundary, hasAccess, mockMode]);
+
+  // The server judges "active" on its own clock, and its answer can be late, missing after a failed
+  // read, or taken on a clock behind this browser's. What is shown follows this browser's clock:
+  // the stored answer's events that are still running, plus listed events that have started here.
+  // The start and end timer above re-renders this provider at each boundary, so an event leaves at
+  // its end and joins at its start whichever read answers first, or if none does.
+  // When the latest list read answered, the list names every event that exists, so a stored active
+  // event it no longer holds was deleted. When that read failed, the kept list may still hold an
+  // event deleted since, so it adds nothing; a guest's list read is always refused and lands here.
+  const nowMs = Date.now();
+  const listedIds = new Set(events.map((event) => event.id));
+  const answeredActive = filterActiveEvents(activeEvents, nowMs).filter(
+    (event) => listReadFailed || listedIds.has(event.id)
+  );
+  const answeredIds = new Set(answeredActive.map((event) => event.id));
+  const shownActiveEvents = listReadFailed
+    ? answeredActive
+    : [
+        ...answeredActive,
+        ...filterActiveEvents(events, nowMs).filter((event) => !answeredIds.has(event.id))
+      ];
 
   // Drop dashboard-filter event ids whose event no longer exists - covers deleteEvent, the
   // EventDeleted/EventsCleared SignalR handlers, any other path that shrinks `events`, and a
@@ -302,7 +376,7 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
     <EventContext.Provider
       value={{
         events,
-        activeEvents,
+        activeEvents: shownActiveEvents,
         selectedEventId,
         selectedEvent,
         dataStackMode,

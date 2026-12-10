@@ -23,7 +23,8 @@ import Badge from '@components/ui/Badge';
 import { getEventColorVar } from '@utils/eventColors';
 import { formatTimestamp, type TimestampSettings } from '@utils/dateTimeFormat';
 import { formatEventDateRange } from '@utils/formatters';
-import { sortEventsByStatus, getEventStatus } from '@utils/eventUtils';
+import { sortEventsByStatus, getEventStatus, nextFutureTimestamp } from '@utils/eventUtils';
+import { useActiveExpiry } from '@hooks/useActiveExpiry';
 import { useAnchoredPanel } from '@hooks/useAnchoredPanel';
 import { MENU_GUTTER_PX } from '@utils/viewportClamp';
 
@@ -83,8 +84,13 @@ const TimeFilter: React.FC<TimeFilterProps> = ({ iconOnly = false }) => {
     align: 'right'
   });
 
+  const nextEventBoundaryUtc = nextFutureTimestamp(
+    events.flatMap((event) => [event.startTimeUtc, event.endTimeUtc])
+  );
+  useActiveExpiry(nextEventBoundaryUtc, events.length > 0);
+
   // Sort events: active first, then upcoming, then past
-  const sortedEvents = useMemo(() => sortEventsByStatus(events), [events]);
+  const sortedEvents = sortEventsByStatus(events);
 
   // Time range options - matching old structure
   const timeOptions = useMemo(

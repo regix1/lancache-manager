@@ -12,6 +12,7 @@ namespace LancacheManager.Tests;
 /// Saving an unmapped services bucket and refreshing an empty detection summary share the singleton summary row, so
 /// neither interleaving may delete the row after SaveUnmappedServicesAsync writes a non-empty bucket.
 /// </summary>
+[Collection(nameof(DetectionRowLockCollection))]
 public sealed class UnmappedSaveConcurrentEmptyRefreshTests
 {
     private enum SummaryOrder
@@ -123,7 +124,7 @@ public sealed class UnmappedSaveConcurrentEmptyRefreshTests
             + string.Join("\n", wrong));
     }
 
-    private sealed class SummaryContexts(DbContextOptions<AppDbContext> options) : IDbContextFactory<AppDbContext>
+    internal sealed class SummaryContexts(DbContextOptions<AppDbContext> options) : IDbContextFactory<AppDbContext>
     {
         public int CreatedCount { get; set; }
 

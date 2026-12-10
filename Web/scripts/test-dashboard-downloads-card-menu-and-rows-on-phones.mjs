@@ -220,8 +220,9 @@ const CHIPS_IN_TAB_ROW_PX = 640;
  * the first list row. A label counts when an element whose own text holds it is drawn with its
  * middle in the zone; each such element says whether it is cut or runs past the card. A chip is the
  * nearest ancestor of a zone button not marked `before` that holds exactly one label; each label's
- * chip clear is marked `before` as `clear-<index>`. Also the heights of the card, its header and
- * the row that holds the tabs and the settings button.
+ * chip clear is marked `before` as `clear-<index>`. Also the heights of the card, its header, the
+ * row that holds the tabs and the settings button, and the space above the first list row; the
+ * space under the last row; and each list row's text and height.
  */
 const filterChips = ({ card, header, tabRow, labels, before, zone }) => {
   const panel = globalThis.document.querySelector(card);
@@ -283,11 +284,18 @@ const filterChips = ({ card, header, tabRow, labels, before, zone }) => {
   let row = tabs[0]?.parentElement ?? null;
   while (row && gear && !row.contains(gear)) row = row.parentElement;
   const height = (element) => Math.round(element.getBoundingClientRect().height * 10) / 10;
+  const listRows = [...panel.querySelectorAll('.rdl-row')];
+  const lastRow = listRows.at(-1);
   return {
     named,
     clears,
     chips: chips.size,
     cardHeight: height(panel),
+    aboveListHeight: firstRow ? Math.round((listTop - bandBottom) * 10) / 10 : null,
+    spaceBelowRows: lastRow
+      ? Math.round((cardBox.bottom - lastRow.getBoundingClientRect().bottom) * 10) / 10
+      : null,
+    rowHeights: listRows.map((element) => [element.textContent, height(element)]),
     headerHeight: height(head),
     tabRowHeight: row ? height(row) : 0
   };
@@ -379,9 +387,41 @@ test(
                 );
               }
             } else {
-              if (Math.abs(filtered.cardHeight - unfiltered.cardHeight) > SAME_PX) {
+              if (Math.abs(filtered.headerHeight - unfiltered.headerHeight) > SAME_PX) {
                 wrong.push(
-                  `${where}: the card went from ${unfiltered.cardHeight} to ${filtered.cardHeight} px tall when the filter was set`
+                  `${where}: the header went from ${unfiltered.headerHeight} to ${filtered.headerHeight} px tall when the filter was set`
+                );
+              }
+              // A filter keeps each row it leaves as tall as it was: rows stretched to fill a held
+              // card show here. A row is matched by its text.
+              const before = new Map(unfiltered.rowHeights);
+              const stretched = filtered.rowHeights.filter(
+                ([text, rowHeight]) => before.has(text) && rowHeight > before.get(text) + SAME_PX
+              );
+              if (filtered.rowHeights.length === 0 || stretched.length > 0) {
+                wrong.push(
+                  `${where}: ${stretched.length} of ${filtered.rowHeights.length} list rows grew taller when narrowed by a filter`
+                );
+              }
+              // The chips take room between the tabs and the first row; fewer rows can only shrink
+              // the list, so the card grows by no more than that room did.
+              const chipRoom = filtered.aboveListHeight - unfiltered.aboveListHeight;
+              if (
+                filtered.aboveListHeight === null ||
+                filtered.cardHeight - unfiltered.cardHeight > chipRoom + SAME_PX
+              ) {
+                wrong.push(
+                  `${where}: the phone card grew from ${unfiltered.cardHeight} to ${filtered.cardHeight} px when narrowed by a filter, more than the ${chipRoom} px the room above the list grew`
+                );
+              }
+              // A card held at its unfiltered height leaves empty space under the fewer rows. The
+              // footer under the list can shrink with fewer rows, so only growth is a fault.
+              if (
+                filtered.spaceBelowRows === null ||
+                filtered.spaceBelowRows > unfiltered.spaceBelowRows + SAME_PX
+              ) {
+                wrong.push(
+                  `${where}: the space under the last row went from ${unfiltered.spaceBelowRows} to ${filtered.spaceBelowRows} px when narrowed by a filter`
                 );
               }
               const tabs = page.locator(`${HEADER} ${TAB_ROW}`);

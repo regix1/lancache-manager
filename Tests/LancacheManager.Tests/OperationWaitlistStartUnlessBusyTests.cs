@@ -101,7 +101,7 @@ public sealed class OperationWaitlistStartUnlessBusyTests
 
         Assert.Null(await logRun.WaitAsync(TimeSpan.FromSeconds(5)));
         var waitingRun = await clear.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         Assert.Equal(0, clearStarts);
     }
 
@@ -132,7 +132,7 @@ public sealed class OperationWaitlistStartUnlessBusyTests
             () => Task.FromResult<Guid?>(null),
             CancellationToken.None, DepotMappingRequestKey.Crawl(incrementalOnly: false));
 
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         Assert.Equal(waitingRun.OperationId, Assert.Single(_tracker.GetWaitingOperations()).Id);
 
         _tracker.CancelOperation(waitingRun.OperationId);
@@ -161,12 +161,74 @@ public sealed class OperationWaitlistStartUnlessBusyTests
             },
             CancellationToken.None, OperationRequestKey.Plain);
 
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         Assert.Equal(0, starts);
 
         _tracker.CompleteOperation(clearId, success: true);
 
         await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(1, starts);
+    }
+
+    // With removal A running, a queued game detection must run before removal B started later.
+    [Fact]
+    public async Task QueuedGameDetection_RunsBeforeSecondRemovalStartedWhileFirstRemovalRunsAsync()
+    {
+        var removalAId = _tracker.RegisterOperation(
+            OperationType.GameRemoval,
+            "Game Removal: Diablo IV",
+            new CancellationTokenSource(),
+            new RemovalMetrics { EntityKind = "named", EntityKey = "blizzard:Diablo IV", EntityName = "Diablo IV" });
+
+        var order = new List<string>();
+        var detectionStarted = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var removalBStarted = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var queuedDetection = await _queue.EnqueueAsync(
+            OperationType.GameDetection,
+            ConflictScope.Bulk(),
+            "Game Detection",
+            () =>
+            {
+                lock (order) { order.Add("detection"); }
+                var id = _tracker.RegisterOperation(
+                    OperationType.GameDetection,
+                    "Game Detection",
+                    new CancellationTokenSource());
+                detectionStarted.TrySetResult(id);
+                return Task.FromResult<Guid?>(id);
+            },
+            CancellationToken.None,
+            new GameDetectionRequestKey(DetectionScanType.Full));
+        Assert.Equal(OperationStartStatus.Queued, queuedDetection.Status);
+
+        var removalB = await _queue.EnqueueAsync(
+            OperationType.GameRemoval,
+            ConflictScope.NamedGame("blizzard", "Overwatch"),
+            "Game Removal: Overwatch",
+            () =>
+            {
+                lock (order) { order.Add("removalB"); }
+                var id = _tracker.RegisterOperation(
+                    OperationType.GameRemoval,
+                    "Game Removal: Overwatch",
+                    new CancellationTokenSource(),
+                    new RemovalMetrics { EntityKind = "named", EntityKey = "blizzard:Overwatch", EntityName = "Overwatch" });
+                removalBStarted.TrySetResult(id);
+                return Task.FromResult<Guid?>(id);
+            },
+            CancellationToken.None,
+            OperationRequestKey.Plain);
+        Assert.Equal(OperationStartStatus.Queued, removalB.Status);
+
+        _tracker.CompleteOperation(removalAId, success: true);
+        var activeDetectionId = await detectionStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(removalBStarted.Task.IsCompleted);
+
+        _tracker.CompleteOperation(activeDetectionId, success: true);
+        var activeRemovalBId = await removalBStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        _tracker.CompleteOperation(activeRemovalBId, success: true);
+
+        Assert.Equal(["detection", "removalB"], order);
     }
 }

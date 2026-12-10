@@ -148,7 +148,7 @@ public sealed class GameImageFetchFollowUpPassTests
             },
             CancellationToken.None, new GameImageFetchRequestKey(RefreshEpicImageUrls: false));
 
-        Assert.Equal(OperationStartStatus.Waiting, answer.Status);
+        Assert.Equal(OperationStartStatus.Queued, answer.Status);
         Assert.NotEqual(pass, answer.OperationId);
         Assert.Equal(0, Volatile.Read(ref starts));
 
@@ -180,14 +180,14 @@ public sealed class GameImageFetchFollowUpPassTests
                 return Task.FromResult<Guid?>(Guid.NewGuid());
             },
             CancellationToken.None, new GameImageFetchRequestKey(RefreshEpicImageUrls: false));
-        Assert.Equal(OperationStartStatus.Waiting, parked.Status);
+        Assert.Equal(OperationStartStatus.Queued, parked.Status);
         var passName = ScheduleTitles.ByServiceKey["gameImageFetch"];
         var pass = tracker.RegisterOperation(OperationType.GameImageFetch, passName, new CancellationTokenSource());
 
         tracker.CompleteOperation(clearing, success: true);
         Assert.True(SpinWait.SpinUntil(
             () => tracker.GetOperation(parked.OperationId)!.BlockedByName == passName, TimeSpan.FromSeconds(5)));
-        Assert.Equal(OperationStatus.Waiting, tracker.GetOperation(parked.OperationId)!.Status);
+        Assert.Equal(OperationStatus.Queued, tracker.GetOperation(parked.OperationId)!.Status);
         Assert.Equal(0, Volatile.Read(ref starts));
 
         tracker.CompleteOperation(pass, success: true);
@@ -252,7 +252,7 @@ public sealed class GameImageFetchFollowUpPassTests
         // A broadcast to browsers takes longer than the queue's in-process promotion. Holding the
         // canceled pass's ending broadcast until the queue has handed the refill on makes that the
         // order on every run instead of a thread-pool race.
-        notifications.HoldFirstCompletionUntil(() => tracker.GetOperation(refill)?.Status != OperationStatus.Waiting);
+        notifications.HoldFirstCompletionUntil(() => tracker.GetOperation(refill)?.Status != OperationStatus.Queued);
 
         await stopping.CancelAsync();
         notifications.ReleaseProgress();
@@ -777,7 +777,7 @@ public sealed class GameImageFetchFollowUpPassTests
 
         var accepted = Assert.IsType<AcceptedResult>(await controller.ClearImageCacheAsync());
         var parked = Assert.IsType<OperationStartResponse>(accepted.Value);
-        Assert.Equal(OperationStartStatus.Waiting, parked.Status);
+        Assert.Equal(OperationStartStatus.Queued, parked.Status);
         return parked.OperationId;
     }
 
@@ -892,7 +892,7 @@ public sealed class GameImageFetchFollowUpPassTests
             return Task.FromResult(new OperationStartResponse
             {
                 OperationId = Guid.NewGuid(),
-                Status = OperationStartStatus.Waiting
+                Status = OperationStartStatus.Queued
             });
         }
 

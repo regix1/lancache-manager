@@ -74,7 +74,18 @@ export function GameSelectionModal({
   const [search, setSearch] = useState('');
   const [localSelected, setLocalSelected] = useState<Set<string>>(new Set());
   const [isSaving, setIsSaving] = useState(false);
+  const [isRescanning, setIsRescanning] = useState(false);
   const [hideCached, setHideCached] = useState(false);
+
+  const handleRescan = useCallback(async () => {
+    if (!onRescan || isRescanning) return;
+    setIsRescanning(true);
+    try {
+      await onRescan();
+    } finally {
+      setIsRescanning(false);
+    }
+  }, [onRescan, isRescanning]);
   const [clearCacheConfirmOpen, setClearCacheConfirmOpen] = useState(false);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const gameListRef = useRef<HTMLDivElement>(null);
@@ -504,16 +515,16 @@ export function GameSelectionModal({
               title={t('prefill.log.failedLoadLibrary')}
               message={error}
               retryLabel={t('common.retry')}
-              onRetry={() => onRescan()}
+              onRetry={handleRescan}
             />
           )}
           {error && !onRescan && (
-            <Alert color="red" className="game-selection-modal__alert">
+            <Alert color="error" className="game-selection-modal__alert">
               {error}
             </Alert>
           )}
           {cacheMessage && (
-            <Alert color="yellow" className="game-selection-modal__alert">
+            <Alert color="warning" className="game-selection-modal__alert">
               {cacheMessage}
             </Alert>
           )}
@@ -566,8 +577,8 @@ export function GameSelectionModal({
                   variant="filled"
                   color="run"
                   size="sm"
-                  onClick={onRescan}
-                  loading={isLoading}
+                  onClick={handleRescan}
+                  loading={isRescanning}
                   className="flex-1 basis-[calc(50%-0.25rem)] min-[560px]:basis-0 min-[560px]:min-w-[6rem] min-h-[44px] sm:min-h-8"
                 >
                   {t('prefill.gameSelection.rescan')}

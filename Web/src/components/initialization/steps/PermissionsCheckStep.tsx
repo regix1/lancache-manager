@@ -14,6 +14,7 @@ import { Button } from '@components/ui/Button';
 import { StepHeader } from '@components/initialization/StepHeader';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { Tooltip } from '@components/ui/Tooltip';
+import { STATUS_SURFACE_CLASSES, VARIANT_BY_STATUS } from '@utils/statusVariant';
 import { useDirectoryPermissions } from '@/hooks/useDirectoryPermissions';
 
 interface PermissionsCheckStepProps {
@@ -37,10 +38,12 @@ export const PermissionsCheckStep: React.FC<PermissionsCheckStepProps> = ({ onCo
     cacheExist,
     cacheWritable,
     cacheReadOnly,
+    cacheDiskFull,
     cachePath,
     logsExist,
     logsWritable,
     logsReadOnly,
+    logsDiskFull,
     logsPath,
     dockerSocketAvailable,
     checkingPermissions,
@@ -77,7 +80,7 @@ export const PermissionsCheckStep: React.FC<PermissionsCheckStepProps> = ({ onCo
   }, [checkingPermissions]);
 
   const getDirectoryStatus = (
-    dir: { exists: boolean; writable: boolean; readOnly: boolean },
+    dir: { exists: boolean; writable: boolean; readOnly: boolean; diskFull: boolean },
     impactKey: string
   ): Pick<PermissionCheck, 'status' | 'message' | 'impact'> => {
     if (!dir.exists) {
@@ -95,6 +98,17 @@ export const PermissionsCheckStep: React.FC<PermissionsCheckStepProps> = ({ onCo
         status: 'warning',
         message: t('initialization.permissionsCheck.readOnly'),
         impact: t(`initialization.permissionsCheck.${impactKey}Impact`)
+      };
+    }
+    if (dir.diskFull) {
+      return {
+        status: 'warning',
+        message: t('errors.cache.diskFull'),
+        impact: t(
+          impactKey === 'cache'
+            ? 'management.directoryNotice.cacheDiskFullDescription'
+            : 'initialization.permissionsCheck.logsImpact'
+        )
       };
     }
     return {
@@ -129,11 +143,16 @@ export const PermissionsCheckStep: React.FC<PermissionsCheckStepProps> = ({ onCo
     }
 
     const cacheStatus = getDirectoryStatus(
-      { exists: cacheExist, writable: cacheWritable, readOnly: cacheReadOnly },
+      {
+        exists: cacheExist,
+        writable: cacheWritable,
+        readOnly: cacheReadOnly,
+        diskFull: cacheDiskFull
+      },
       'cache'
     );
     const logsStatus = getDirectoryStatus(
-      { exists: logsExist, writable: logsWritable, readOnly: logsReadOnly },
+      { exists: logsExist, writable: logsWritable, readOnly: logsReadOnly, diskFull: logsDiskFull },
       'logs'
     );
 
@@ -171,11 +190,11 @@ export const PermissionsCheckStep: React.FC<PermissionsCheckStepProps> = ({ onCo
       case 'loading':
         return <LoadingSpinner inline size="md" className="text-themed-muted" />;
       case 'success':
-        return <CheckCircle className="w-5 h-5 icon-success" />;
+        return <CheckCircle className={`w-5 h-5 icon-${VARIANT_BY_STATUS.completed}`} />;
       case 'warning':
-        return <AlertTriangle className="w-5 h-5 icon-warning" />;
+        return <AlertTriangle className={`w-5 h-5 icon-${VARIANT_BY_STATUS.warning}`} />;
       case 'error':
-        return <XCircle className="w-5 h-5 icon-error" />;
+        return <XCircle className={`w-5 h-5 icon-${VARIANT_BY_STATUS.failed}`} />;
     }
   };
 
@@ -222,62 +241,58 @@ export const PermissionsCheckStep: React.FC<PermissionsCheckStepProps> = ({ onCo
 
       {/* Permission Checks Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        {checks.map((check) => (
-          <div
-            key={check.id}
-            className="p-4 rounded-lg border-2 flex flex-col bg-themed-tertiary border-themed-primary"
-          >
-            {/* Icon and Status Row */}
-            <div className="flex items-center justify-between mb-3">
-              <div
-                className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-                  check.status === 'success'
-                    ? 'bg-themed-success icon-success'
-                    : check.status === 'warning'
-                      ? 'bg-themed-warning icon-warning'
-                      : check.status === 'error'
-                        ? 'bg-themed-error icon-error'
-                        : 'bg-themed-secondary text-themed-muted'
-                }`}
-              >
-                {getCheckIcon(check.id)}
-              </div>
-              {getStatusIcon(check.status)}
-            </div>
-
-            {/* Label */}
-            <h4 className="font-semibold text-themed-primary text-sm mb-1">{check.label}</h4>
-
-            {/* Status Message */}
-            <p
-              className={`text-xs font-medium mb-2 ${
-                check.status === 'success'
-                  ? 'text-themed-success'
-                  : check.status === 'warning'
-                    ? 'text-themed-warning'
-                    : check.status === 'error'
-                      ? 'text-themed-error'
-                      : 'text-themed-muted'
-              }`}
+        {checks.map((check) => {
+          const checkSurface =
+            STATUS_SURFACE_CLASSES[
+              check.status === 'success'
+                ? VARIANT_BY_STATUS.completed
+                : check.status === 'warning'
+                  ? VARIANT_BY_STATUS.warning
+                  : check.status === 'error'
+                    ? VARIANT_BY_STATUS.failed
+                    : VARIANT_BY_STATUS.running
+            ];
+          return (
+            <div
+              key={check.id}
+              className="p-4 rounded-lg border-2 flex flex-col bg-themed-tertiary border-themed-primary"
             >
-              {check.message}
-            </p>
+              {/* Icon and Status Row */}
+              <div className="flex items-center justify-between mb-3">
+                <div
+                  className={`w-10 h-10 rounded-lg flex items-center justify-center ${checkSurface.bg} ${checkSurface.icon}`}
+                >
+                  {getCheckIcon(check.id)}
+                </div>
+                {getStatusIcon(check.status)}
+              </div>
 
-            {/* Path (if exists) */}
-            {check.path && (
-              <Tooltip content={check.path} position="top" className="block min-w-0 mt-auto">
-                <code className="block text-xs px-2 py-1 rounded bg-themed-secondary text-themed-muted truncate">
-                  {check.path}
-                </code>
-              </Tooltip>
-            )}
+              {/* Label */}
+              <h4 className="font-semibold text-themed-primary text-sm mb-1">{check.label}</h4>
 
-            {/* Impact message (if exists) */}
-            {check.impact && (
-              <p className="text-xs text-themed-muted mt-2 leading-relaxed">{check.impact}</p>
-            )}
-          </div>
-        ))}
+              {/* Status Message */}
+              <p className={`text-xs font-medium mb-2 ${checkSurface.text}`}>{check.message}</p>
+
+              {/* Impact message (if exists) */}
+              {check.impact && (
+                <p
+                  className={`text-xs text-themed-muted leading-relaxed${check.path ? ' mb-2' : ''}`}
+                >
+                  {check.impact}
+                </p>
+              )}
+
+              {/* Path (if exists). Pinned to the card bottom, so the chips line up across cards. */}
+              {check.path && (
+                <Tooltip content={check.path} position="top" className="block min-w-0 mt-auto">
+                  <code className="block text-xs px-2 py-1 rounded bg-themed-secondary text-themed-muted truncate">
+                    {check.path}
+                  </code>
+                </Tooltip>
+              )}
+            </div>
+          );
+        })}
       </div>
 
       {/* Error message */}

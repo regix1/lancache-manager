@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@components/ui/Button';
 import { Tooltip } from '@components/ui/Tooltip';
 import { formatServiceLabel } from '@utils/serviceDisplayName';
+import { RIBBON_SEGMENT_LEVEL } from '@utils/statusVariant';
 import type { RibbonSegment } from './types';
 
 interface ResolutionRibbonProps {
@@ -29,6 +30,9 @@ const ResolutionRibbon: React.FC<ResolutionRibbonProps> = ({
         const label = `${formatServiceLabel(segment.service)}: ${t(
           `management.sections.statusCheck.segmentStatus.${segment.status}`
         )}`;
+        const level = RIBBON_SEGMENT_LEVEL[segment.status];
+        const pulseClass =
+          segment.status === 'scanning' ? ' status-check-ribbon-segment--pulsing' : '';
         return (
           <Tooltip
             key={segment.service}
@@ -39,7 +43,7 @@ const ResolutionRibbon: React.FC<ResolutionRibbonProps> = ({
               type="button"
               variant="transparent"
               size="xs"
-              className={`status-check-ribbon-segment focus-ring status-check-ribbon-segment--${segment.status}`}
+              className={`status-check-ribbon-segment focus-ring status-check-ribbon-segment--${level}${pulseClass}`}
               aria-label={label}
               disabled={!interactive}
               onClick={() => onSegmentClick(segment.service)}

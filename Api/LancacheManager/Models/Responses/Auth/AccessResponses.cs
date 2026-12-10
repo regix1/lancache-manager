@@ -49,6 +49,12 @@ public sealed class AccessSetupResponse
     public bool RequiresLoginTest { get; set; }
     public string? PendingLoginId { get; set; }
     public List<string> CallbackUrls { get; set; } = [];
+
+    /// <summary>
+    /// i18n key the setup shows when sign-in was switched off but an account or some sessions could
+    /// not be removed. Null when the switch finished cleanly.
+    /// </summary>
+    public string? StageKey { get; set; }
 }
 
 public sealed class OidcStartRequest

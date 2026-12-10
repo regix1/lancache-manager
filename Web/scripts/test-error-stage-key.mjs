@@ -10,9 +10,7 @@ import {
   collectNodes,
   compileToUrl,
   compileTree,
-  declaredValue,
   findSoleNode,
-  liftConstArrow,
   liftHookCallback,
   moduleUrl,
   parseSource
@@ -684,262 +682,6 @@ test('a refused guest session reads in the reader language', async (t) => {
   });
 });
 
-// Subscribes the sign-in dialog's shipped reset handler with the given state setters and returns
-// the handler it registered.
-const subscribeResetHandler = (setters) => {
-  const handlers = new Map();
-  const labelClearedTable = bindLifted(
-    liftConstArrow('src/contexts/notifications/detailMessageFormatters.ts', 'labelClearedTable'),
-    {
-      i18n: translator,
-      DATABASE_RESET_TABLE_LABEL_KEYS: declaredValue(
-        'src/contexts/notifications/detailMessageFormatters.ts',
-        'DATABASE_RESET_TABLE_LABEL_KEYS'
-      )
-    }
-  );
-  const formatters = Object.fromEntries(
-    ['formatDatabaseResetProgressMessage', 'formatDatabaseResetCompleteMessage'].map((name) => [
-      name,
-      bindLifted(liftConstArrow('src/contexts/notifications/detailMessageFormatters.ts', name), {
-        i18n: translator,
-        labelClearedTable
-      })
-    ])
-  );
-  bindLifted(
-    liftHookCallback(
-      'src/components/modals/auth/AuthenticationModal.tsx',
-      'useEffect',
-      'handleDatabaseResetProgress'
-    ),
-    {
-      on: (name, handler) => handlers.set(name, handler),
-      off: () => undefined,
-      t: (key, options) => translator.t(key, options),
-      ...setters,
-      ...formatters
-    }
-  )();
-  return handlers.get('DatabaseResetProgress');
-};
-
-// Renders the sign-in dialog's shipped reset banner, with the shipped expressions of each banner
-// flag the file declares, for one state.
-const renderResetBanner = (resetStatus, resetJustCompleted) => {
-  const modal = parseSource('src/components/modals/auth/AuthenticationModal.tsx');
-  const banner = findSoleNode(
-    modal,
-    'database reset banner',
-    (node) =>
-      ts.isJsxExpression(node) &&
-      node.getText(modal).startsWith('{(resetStatus.isResetting || resetJustCompleted)')
-  );
-  const icon =
-    (name) =>
-    ({ className }) =>
-      React.createElement('svg', { 'data-icon': name, className });
-  // Each flag reads the state and the flags declared before it.
-  const flags = { resetStatus, resetJustCompleted };
-  for (const name of ['resetFailed', 'resetCanceled', 'resetTextClass']) {
-    for (const declaration of collectNodes(
-      modal,
-      (node) => ts.isVariableDeclaration(node) && node.name.getText(modal) === name
-    )) {
-      flags[name] = bindLifted(`() => (${declaration.initializer.getText(modal)})`, {
-        ...flags
-      })();
-    }
-  }
-  return renderToStaticMarkup(
-    bindLifted(
-      `() => (<>${banner.getText(modal)}</>)`,
-      {
-        React,
-        t: (key, options) => translator.t(key, options),
-        ...flags,
-        formatPercent: String,
-        ProgressBar: () => null,
-        CheckCircle: icon('CheckCircle'),
-        AlertCircle: icon('AlertCircle'),
-        Database: icon('Database'),
-        Info: icon('Info')
-      },
-      { jsx: ts.JsxEmit.React }
-    )()
-  );
-};
-
-test('the sign-in dialog reads database reset progress in the reader language', async () => {
-  await translator.changeLanguage('zh');
-  const stored = [];
-  const deliver = subscribeResetHandler({
-    setResetStatus: (value) => stored.push(value),
-    setResetJustCompleted: () => undefined,
-    scheduleResetBannerHide: () => undefined
-  });
-
-  const context = { deleted: 5, total: 50, percent: 10 };
-  deliver({
-    status: 'running',
-    percentComplete: 10,
-    stageKey: 'signalr.dbReset.clearingLogEntries',
-    context,
-    message: 'Clearing log entries'
-  });
-  assert.equal(stored.at(-1).message, translator.t('signalr.dbReset.clearingLogEntries', context));
-
-  // A reset that left a prefill sign-in active reads the same here as on the notification strip.
-  deliver({
-    status: 'completed',
-    percentComplete: 100,
-    stageKey: 'signalr.dbReset.complete',
-    context: { persistentLoginFailures: ['steam'] },
-    message: 'Done'
-  });
-  assert.equal(stored.at(-1).message, sentence('signalr.dbReset.completeWithActiveLogins'));
-});
-
-test('a canceled database reset ends the sign-in dialog banner instead of leaving it running', async () => {
-  await translator.changeLanguage('zh');
-  const stored = [];
-  const justCompleted = [];
-  const deliver = subscribeResetHandler({
-    setResetStatus: (value) => stored.push(value),
-    setResetJustCompleted: (value) => justCompleted.push(value),
-    scheduleResetBannerHide: () => undefined
-  });
-
-  deliver({
-    status: 'canceled',
-    percentComplete: 40,
-    stageKey: 'signalr.dbReset.canceled',
-    context: {}
-  });
-
-  // The sign-in buttons stay disabled while isResetting is true, so a cancel that left it set
-  // locked the dialog until a reload.
-  assert.equal(stored.at(-1).isResetting, false);
-  assert.equal(stored.at(-1).status, 'canceled');
-  assert.equal(stored.at(-1).message, sentence('signalr.dbReset.canceled'));
-  assert.deepEqual(justCompleted, [true]);
-});
-
-test('the sign-in dialog banner says how the database reset ended', async () => {
-  await translator.changeLanguage('zh');
-  const completed = renderResetBanner(
-    { isResetting: false, percentComplete: 100, message: 'M1', status: 'completed' },
-    true
-  );
-  assert.ok(completed.includes(sentence('modals.auth.databaseReset.complete')));
-  assert.ok(completed.includes('M1'));
-  assert.ok(completed.includes('bg-success'));
-  assert.ok(completed.includes('data-icon="CheckCircle"'));
-  assert.ok(!completed.includes('canLoginNow'));
-
-  // A failed reset is red; a canceled one is gray, as canceled runs are everywhere else.
-  const ended = {
-    canceled: {
-      message: sentence('signalr.dbReset.canceled'),
-      titleKey: 'modals.auth.databaseReset.canceled',
-      otherTitleKey: 'modals.auth.databaseReset.notFinished',
-      shows: ['bg-themed-tertiary', 'text-themed-primary', 'data-icon="Info"'],
-      hides: ['bg-error', 'text-error', 'AlertCircle']
-    },
-    failed: {
-      message: translator.t('signalr.dbReset.failed', { errorDetail: 'disk full' }),
-      titleKey: 'modals.auth.databaseReset.notFinished',
-      otherTitleKey: 'modals.auth.databaseReset.canceled',
-      shows: ['bg-error', 'text-error-text', 'data-icon="AlertCircle"'],
-      hides: ['bg-themed-tertiary', 'data-icon="Info"']
-    }
-  };
-  for (const [status, { message, titleKey, otherTitleKey, shows, hides }] of Object.entries(
-    ended
-  )) {
-    const shown = renderResetBanner(
-      { isResetting: false, percentComplete: 0, message, status },
-      true
-    );
-    assert.ok(shown.includes(message), status);
-    for (const present of shows) {
-      assert.ok(shown.includes(present), `${status} banner lacks ${present}`);
-    }
-    for (const absent of [...hides, 'bg-success', 'text-success', 'CheckCircle']) {
-      assert.ok(!shown.includes(absent), `${status} banner shows ${absent}`);
-    }
-    assert.ok(shown.includes(sentence(titleKey)), status);
-    for (const absentKey of [otherTitleKey, 'modals.auth.databaseReset.complete']) {
-      assert.ok(!shown.includes(sentence(absentKey)), `${status} banner shows ${absentKey}`);
-    }
-  }
-
-  const running = renderResetBanner(
-    { isResetting: true, percentComplete: 10, message: 'M2', status: 'running' },
-    false
-  );
-  assert.ok(running.includes(sentence('modals.auth.databaseReset.inProgress')));
-  assert.ok(running.includes('M2'));
-  assert.ok(running.includes('bg-warning'));
-});
-
-test('a reset that starts within 5 s of the last one ending shows its own progress', async () => {
-  await translator.changeLanguage('zh');
-  for (const firstEnd of ['completed', 'failed', 'canceled']) {
-    let resetStatus = { isResetting: false, percentComplete: 0, message: '', status: '' };
-    let resetJustCompleted = false;
-    let pendingHide = null;
-    const deliver = subscribeResetHandler({
-      setResetStatus: (value) => (resetStatus = value),
-      setResetJustCompleted: (value) => (resetJustCompleted = value),
-      scheduleResetBannerHide: (callback) => (pendingHide = callback)
-    });
-    const assertShowsProgress = (when) => {
-      const shown = renderResetBanner(resetStatus, resetJustCompleted);
-      assert.ok(shown.includes(sentence('modals.auth.databaseReset.inProgress')), when);
-      assert.ok(shown.includes('bg-warning'), when);
-      assert.ok(shown.includes('data-icon="Database"'), when);
-      for (const absent of [
-        'bg-error',
-        'bg-success',
-        sentence('modals.auth.databaseReset.notFinished'),
-        sentence('modals.auth.databaseReset.complete')
-      ]) {
-        assert.ok(!shown.includes(absent), `${when}: banner shows ${absent}`);
-      }
-    };
-
-    deliver({
-      status: firstEnd,
-      percentComplete: firstEnd === 'completed' ? 100 : 0,
-      stageKey: `signalr.dbReset.${firstEnd === 'completed' ? 'complete' : firstEnd}`,
-      context: { errorDetail: 'disk full' }
-    });
-    const staleHide = pendingHide;
-    // The queue starts a parked reset as soon as the first one ends, inside its 5 s banner.
-    deliver({
-      status: 'running',
-      percentComplete: 10,
-      stageKey: 'signalr.dbReset.clearingLogEntries',
-      context: { deleted: 5, total: 50, percent: 10 }
-    });
-    assertShowsProgress(`${firstEnd} then running`);
-
-    staleHide();
-    assertShowsProgress(`${firstEnd} then running, after the first reset's hide timer`);
-
-    deliver({
-      status: 'completed',
-      percentComplete: 100,
-      stageKey: 'signalr.dbReset.complete',
-      context: {}
-    });
-    const ended = renderResetBanner(resetStatus, resetJustCompleted);
-    assert.ok(ended.includes(sentence('modals.auth.databaseReset.complete')), firstEnd);
-    assert.ok(ended.includes('bg-success'), firstEnd);
-  }
-});
-
 test('the guest button failure is not picked by its wording', () => {
   const modal = read('components/modals/auth/AuthenticationModal.tsx');
   assert.ok(!modal.includes(".includes('disabled')"));
@@ -1039,7 +781,7 @@ test('a failed or canceled Status Check reads with one prefix in the reader lang
     sentence('signalr.statusCheck.failed').replace('{{errorDetail}}', 'boom')
   );
   assert.equal(shown.at(-1).text.split('检查失败').length - 1, 1);
-  assert.equal(shown.at(-1).color, 'red');
+  assert.equal(shown.at(-1).color, 'error');
 
   // A cancel is not an error: its sentence sits in the gray box, not the red one.
   deliver({
@@ -1497,7 +1239,6 @@ test('no sign-in, reset or prefill site shows a server sentence in front of its 
   }
   const modal = read('components/modals/auth/AuthenticationModal.tsx');
   assert.ok(!modal.includes('event.message'));
-  assert.ok(!modal.includes('resetStatus.message ||'));
   assert.ok(
     !read('components/features/prefill/PrefillProgressCard.tsx').includes('progress.message')
   );

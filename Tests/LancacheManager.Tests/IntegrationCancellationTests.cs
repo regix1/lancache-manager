@@ -133,7 +133,7 @@ public sealed class IntegrationCancellationTests
         using var waitingCancel = new CancellationTokenSource();
         using var promotedCancel = new CancellationTokenSource();
         var waiting = tracker.RegisterOperation(OperationType.DepotMapping, "Mapping", waitingCancel,
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         var promoted = tracker.RegisterOperation(OperationType.DepotMapping, "Mapping", promotedCancel);
         // The queue promotes the waiting card right after the cancel looked it up: the handoff is recorded and
         // the card completes before the cancel takes the card's lock.
@@ -163,7 +163,7 @@ public sealed class IntegrationCancellationTests
         using var waitingCancel = new CancellationTokenSource();
         using var promotedCancel = new CancellationTokenSource();
         var waiting = tracker.RegisterOperation(OperationType.DepotMapping, "Mapping", waitingCancel,
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         var promoted = tracker.RegisterOperation(OperationType.DepotMapping, "Mapping", promotedCancel);
         // The queue promotes the waiting card after the force stop read it as live and just before the stop
         // reaches the tracker.
@@ -257,7 +257,7 @@ public sealed class IntegrationCancellationTests
 
         // The window ended during the save: the account stays signed in, and the window ends the mapping after it.
         var run = Assert.Single(tracker.GetRuns().Runs);
-        Assert.Equal("canceled", run.Status);
+        Assert.Equal("failed", run.Status);
         Assert.True(service.IsAuthenticated);
         var ending = service.GetAuthStatus(fixture.Owner, start.AttemptId).LoginEnding;
         Assert.NotNull(ending);

@@ -12,6 +12,7 @@ using LancacheManager.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -512,7 +513,7 @@ public class ScheduleRunGateTests
         tracker.RegisterOperation(OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource());
         var second = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
             () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain, notice: consumed);
-        Assert.Equal(OperationStartStatus.Waiting, second.Status);
+        Assert.Equal(OperationStartStatus.Queued, second.Status);
         Assert.Same(notice, tracker.GetOperation(second.OperationId)!.Notice);
         // A silent run parked a second time is still one background row.
         Assert.Equal(RunVisibility.Background,
@@ -555,7 +556,7 @@ public class ScheduleRunGateTests
             NullLogger<OperationWaitlistService>.Instance);
         var waitingRun = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
             () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain, notice: notice);
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         Assert.Same(notice, tracker.GetOperation(waitingRun.OperationId)!.Notice);
         // The schedule's mode changed after the hold, but the run keeps the notice it was admitted with.
         var row = Assert.Single(tracker.GetRuns().Runs, run => run.OperationId == waitingRun.OperationId);
@@ -1315,7 +1316,7 @@ public class ScheduleRunGateTests
         var tracker = CreateRealTracker();
         var schedules = CreateRegistry(service, CacheScanGateHarness.Idle(), tracker);
         tracker.RegisterOperation(OperationType.GameDetection, "Game Detection", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting, detectionScanType: DetectionScanType.Full);
+            initialStatus: OperationStatus.Queued, detectionScanType: DetectionScanType.Full);
 
         var (triggered, alreadyRunning, _, _) = await schedules.TriggerAllAsync();
 
@@ -1440,7 +1441,7 @@ public class ScheduleRunGateTests
         var tracker = CreateRealTracker();
         var schedules = CreateRegistry(service, CacheScanGateHarness.Idle(), tracker);
         var waitingRun = tracker.RegisterOperation(OperationType.GameDetection, "Game Detection", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         tracker.CancelOperation(waitingRun);
         Assert.Equal(OperationStatus.Canceling, tracker.GetOperation(waitingRun)!.Status);
 
@@ -1579,7 +1580,7 @@ public class ScheduleRunGateTests
 
             Assert.NotNull(reason);
             var waiting = Assert.Single(tracker.GetRuns().Runs);
-            Assert.Equal("waiting", waiting.Status);
+            Assert.Equal("queued", waiting.Status);
             Assert.Equal(OperationType.EvictionScan.ToWireString(), waiting.OperationType);
             // The name the card reads. The schedule key would render the card as "cacheReconciliation:
             // waiting for ...", which is not what the schedule is called anywhere a person looks.
@@ -1757,9 +1758,20 @@ public class ScheduleRunGateTests
             tracker,
             new OperationCancellationService(tracker, new ProcessManager(NullLogger<ProcessManager>.Instance),
                 OperationConflictTestServices.Owner, NullLogger<OperationCancellationService>.Instance),
-            OperationConflictTestServices.Owner);
+            OperationConflictTestServices.Owner)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    RequestServices = new ServiceCollection()
+                        .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build())
+                        .BuildServiceProvider()
+                }
+            }
+        };
         var response = Assert.IsType<OperationStatusResponse>(
-            Assert.IsType<OkObjectResult>(controller.GetOperationStatus(status.Id).Result).Value);
+            Assert.IsType<OkObjectResult>((await controller.GetOperationStatus(status.Id)).Result).Value);
         Assert.Equal("the worker broke", response.Error);
     }
 
@@ -1820,7 +1832,7 @@ public class ScheduleRunGateTests
             "Game Detection",
             () => throw startFailure,
             CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
 
         tracker.CompleteOperation(blocker, success: true);
 
@@ -2113,6 +2125,11 @@ public class ScheduleRunGateTests
     {
         var testsDir = Path.Combine(EndpointAuthorizationHost.FindRepositoryRoot(), "Tests", "LancacheManager.Tests");
         var gateAssignment = new System.Text.RegularExpressions.Regex(@"\bScheduleRunGate\s*=(?![=>])");
+        // Booting the app runs Program.cs, whose schedule registry sets the gate too, with no assignment in the
+        // booting class's own file.
+        var bootsTheApp = new System.Text.RegularExpressions.Regex(@"\bnew EndpointAuthorizationHost\b|\bWebApplicationFactory<");
+        var collectionName = new System.Text.RegularExpressions.Regex(@"\[Collection\(nameof\((\w+)\)\)\]");
+        var nonParallel = DetectionLockHoldersRunApartTests.NonParallelCollections();
         var filesByPrefix = Directory.EnumerateFiles(testsDir, "*.cs", SearchOption.TopDirectoryOnly)
             .GroupBy(path =>
             {
@@ -2126,13 +2143,14 @@ public class ScheduleRunGateTests
         foreach (var group in filesByPrefix)
         {
             var texts = group.Select(File.ReadAllText).ToList();
-            if (!texts.Any(text => gateAssignment.IsMatch(text)))
+            if (!texts.Any(text => gateAssignment.IsMatch(text) || bootsTheApp.IsMatch(text)))
             {
                 continue;
             }
 
             checkedGroups++;
-            if (!texts.Any(text => text.Contains("[Collection(nameof(DownloadsEndedEventCollection))]", StringComparison.Ordinal)))
+            if (!texts.Any(text => text.Contains("[Collection(nameof(DownloadsEndedEventCollection))]", StringComparison.Ordinal)
+                || collectionName.Matches(text).Any(match => nonParallel.Contains(match.Groups[1].Value))))
             {
                 missingCollection.Add(group.Key);
             }
@@ -2141,7 +2159,7 @@ public class ScheduleRunGateTests
         Assert.True(checkedGroups > 0);
         Assert.True(
             missingCollection.Count == 0,
-            "Test classes that mutate static ScheduleRunGate without [Collection(nameof(DownloadsEndedEventCollection))]: "
+            "Test classes that set static ScheduleRunGate (directly or by booting the app) without [Collection(nameof(DownloadsEndedEventCollection))] or a collection that runs alone: "
             + string.Join(", ", missingCollection.OrderBy(name => name, StringComparer.Ordinal)));
     }
 }

@@ -15,6 +15,7 @@ import { PasswordStrengthMeter } from '@components/ui/PasswordStrengthMeter';
 import CredentialFields from '@components/ui/CredentialFields';
 import { SelectableCard } from '@components/ui/SelectableCard';
 import { LoginServiceMark } from '@components/features/auth/LoginServiceMark';
+import { showToast } from '@components/features/user/types';
 import type { EnvironmentField } from '@contexts/AuthContext.types';
 import { useAuth } from '@contexts/useAuth';
 import { useSetupStatus } from '@contexts/useSetupStatus';
@@ -52,7 +53,7 @@ const ACCOUNT_WIPE_CONFIRM_KEY = 'accessSetup.wipeConfirm.required';
 // sign-in rather than numbered. Each group renders the way the platform step groups its cards.
 const MODE_GROUPS: readonly { id: 'local' | 'sso' | 'open'; modes: readonly AccountMode[] }[] = [
   { id: 'local', modes: ['password', 'apiKeyPassword'] },
-  { id: 'sso', modes: ['apiKeyOidc', 'oidc'] },
+  { id: 'sso', modes: ['oidc', 'apiKeyOidc'] },
   { id: 'open', modes: ['unauthenticated'] }
 ];
 
@@ -396,6 +397,9 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
       // The switch was saved, so the confirm's task is done.
       setWipeCount(null);
       setError(null);
+      // The switch is saved even when an account or some sessions could not be removed; the answer
+      // names which.
+      if (result.stageKey) showToast('error', t(result.stageKey));
       if (editedSince()) {
         await refreshAuth();
         setError(failedAttempt(t('accessSetup.changedWhileSaving')));
@@ -655,11 +659,11 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
         <p className="text-themed-secondary">
           {t('accessSetup.wipeConfirm.message', { count: shownWipeCount ?? 0 })}
         </p>
-        <Alert color="red" icon={null}>
+        <Alert color="error" icon={null}>
           <p className="text-sm">{t('accessSetup.wipeConfirm.summary')}</p>
         </Alert>
         {wipeError !== null && (
-          <Alert key={wipeError.attempt} color="red">
+          <Alert key={wipeError.attempt} color="error">
             {wipeError.text}
           </Alert>
         )}

@@ -61,7 +61,7 @@ public class PrefillHistoryEntry
     /// Result status: InProgress, Completed, Cached, Failed, Canceled
     /// </summary>
     [Required]
-    public PrefillHistoryEntryStatus Status { get; set; } = PrefillHistoryEntryStatus.InProgress;
+    public PrefillHistoryEntryStatus Status { get; set; } = PrefillHistoryEntryStatus.Running;
 
     /// <summary>
     /// Error message if the prefill failed

@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import typescript from 'typescript';
 import { hookStore, turn } from './component-hooks.mjs';
-import { elementsIn, featureTree, inert } from './component-tree.mjs';
+import { ModalScrollLayout, elementsIn, featureTree, inert } from './component-tree.mjs';
 import {
   bindLifted,
   compileTree,
@@ -243,6 +243,10 @@ test('the Management page shows a user-role account the admin-only card, and an 
         useErrorHandler: () => ({ notifyError: () => undefined }),
         useNotifySuccess: () => ({ notifySuccess: () => undefined }),
         storage: { getItem: () => section, setItem: () => undefined },
+        globalThis: { addEventListener: () => undefined, removeEventListener: () => undefined },
+        APP_EVENTS: { OPEN_REMOVE_FOR_TARGET: 'open-remove-for-target' },
+        readRemoveJump: () => null,
+        clearRemoveJump: () => undefined,
         readScanJump: () => null,
         clearScanJump: () => undefined
       }
@@ -489,6 +493,7 @@ test('a read-only event dialog disables every field and draws no Save or Delete'
       ...hooks,
       noAutofill: {},
       Modal: ({ title, children }) => React.createElement('div', null, title, children),
+      ModalScrollLayout,
       ConfirmationModal: inert('ConfirmationModal'),
       Button,
       Alert: inert('Alert'),
@@ -607,6 +612,7 @@ test('a calendar without a day handler draws its future days plain, with no clic
           }
         }),
         useMediaQuery: () => false,
+        useActiveExpiry: (expiresAt, active) => (active ? (expiresAt ?? null) : null),
         useAnchoredPanel: () => ({ present: false, closing: false, position: null })
       }
     );

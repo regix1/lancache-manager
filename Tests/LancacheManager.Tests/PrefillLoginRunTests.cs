@@ -245,7 +245,7 @@ public class PrefillLoginRunTests
 
     /// <summary>
     /// A daemon without concurrent prefill and with no run that drops its connection while a sign-in waits
-    /// at a prompt leaves nothing to answer that prompt, and the expiry sweeps skip the Error session it
+    /// at a prompt leaves nothing to answer that prompt, and the expiry sweeps skip the Failed session it
     /// becomes. The sign-in must end as a failure that stays until closed, not run forever, and the temporary
     /// session itself is ended.
     /// </summary>
@@ -266,10 +266,10 @@ public class PrefillLoginRunTests
         await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "OnDisconnectedAsync", session, session.Client);
         await daemon.ProcessSessionExpiryAsync(DateTime.UtcNow.AddDays(40));
         var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (session.Status != DaemonSessionStatus.Terminated && DateTime.UtcNow < deadline)
+        while (session.Status != DaemonSessionStatus.Canceled && DateTime.UtcNow < deadline)
             await Task.Delay(20);
 
-        Assert.Equal(DaemonSessionStatus.Terminated, session.Status);
+        Assert.Equal(DaemonSessionStatus.Canceled, session.Status);
         Assert.Equal(OperationStatus.Failed, tracker.GetOperation(operationId)!.Status);
         Assert.Contains(tracker.GetRuns().Runs, row => row.OperationId == operationId && row.Retained);
         Assert.Equal("errors.prefill.requestFailed", Assert.IsType<PrefillLoginEnding>(session.LastLoginEnding).StageKey);
@@ -305,9 +305,9 @@ public class PrefillLoginRunTests
         client.ReleaseCancelLogin.SetResult();
         await Record.ExceptionAsync(() => cancel.WaitAsync(TimeSpan.FromSeconds(10)));
 
-        Assert.Equal(DaemonSessionStatus.Error, session.Status);
+        Assert.Equal(DaemonSessionStatus.Failed, session.Status);
         // The check the next Start runs before it creates anything (PrefillDaemonServiceBase.CreateSessionCoreAsync).
-        Assert.True(PersistentSingletonGates.ShouldReplaceErroredSession(session));
+        Assert.True(PersistentSingletonGates.ShouldReplaceFailedSession(session));
         var refusal = await Assert.ThrowsAsync<ConflictException>(() => daemon.StartLoginAsync(session.Id));
         Assert.Equal("prefill.errors.sessionErrored", refusal.StageKey);
     }
@@ -406,7 +406,7 @@ public class PrefillLoginRunTests
         var operation = tracker.GetOperation(operationId)!;
         Assert.Equal(OperationStatus.Failed, operation.Status);
         Assert.Contains(operation.Warnings, warning => warning.StageKey == "common.notifications.warnings.signInExpired");
-        Assert.Equal(DaemonSessionStatus.Error, session.Status);
+        Assert.Equal(DaemonSessionStatus.Failed, session.Status);
 
         await daemon.ProcessSessionExpiryAsync(DateTime.UtcNow.AddDays(1));
         Assert.Equal(1, client.CancelLoginCallCount);
@@ -1219,7 +1219,7 @@ public class PrefillLoginRunTests
         return controller;
     }
 
-    private static (TestableSteamDaemonService Daemon, DaemonSession Session) CreateSessionWithClient(
+    internal static (TestableSteamDaemonService Daemon, DaemonSession Session) CreateSessionWithClient(
         IUnifiedOperationTracker tracker, Guid userId, bool isPersistent, bool isTemporary = false,
         ISignalRNotificationService? notifications = null, ILogger<SteamDaemonService>? logger = null)
     {

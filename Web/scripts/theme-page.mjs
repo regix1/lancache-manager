@@ -207,7 +207,8 @@ export { PREVIEW_THEME_ID };
 export const withBrowserGlobals = async (run) => {
   const shipped = {
     fetch: globalThis.fetch,
-    window: globalThis.window
+    window: globalThis.window,
+    document: globalThis.document
   };
   try {
     return await run();
@@ -301,7 +302,11 @@ export const openEditorOnDraft = async (editor) => {
     toPreviewTheme,
     themeService: page.themeService,
     useTranslation: () => ({ t: (key) => key }),
-    useColorHistory: () => ({ history: [], addColor: () => undefined }),
+    useColorHistory: () => ({
+      commitColor: () => undefined,
+      restoreColor: () => undefined,
+      hasHistory: () => false
+    }),
     useScrollAreaHeight: () => [() => undefined, 400],
     useErrorHandler: () => ({ notifyError: () => undefined }),
     setTimeout: timers.setTimeout,

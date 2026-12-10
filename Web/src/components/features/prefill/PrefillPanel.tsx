@@ -931,9 +931,11 @@ function ServicePrefillPanel({
         addLog(
           'warning',
           t(
-            signalR.session.status === 'Error'
+            signalR.session.status === 'Failed'
               ? 'prefill.errors.sessionErrored'
-              : 'prefill.errors.sessionExpired'
+              : signalR.session.status === 'Canceled'
+                ? 'prefill.log.sessionEndedOnServer'
+                : 'prefill.errors.sessionExpired'
           )
         );
         return;
@@ -1338,7 +1340,8 @@ function ServicePrefillPanel({
   const isSessionActive =
     !!signalR.session && signalR.session.status === 'Active' && signalR.timeRemaining > 0;
   const isSessionExpired = !!signalR.session && !isSessionActive;
-  const isSessionErrored = signalR.session?.status === 'Error';
+  const isSessionErrored = signalR.session?.status === 'Failed';
+  const isSessionCanceled = signalR.session?.status === 'Canceled';
 
   // Battle.net and Riot prefill are fully anonymous - no account login ever. Treat the client
   // as always "logged in"/ready so the auth login card stays hidden, the "Login Required"
@@ -1693,13 +1696,21 @@ function ServicePrefillPanel({
           }
         >
           <p className="font-medium text-sm">
-            {t(isSessionErrored ? 'prefill.sessionErrored.title' : 'prefill.sessionExpired.title')}
+            {t(
+              isSessionErrored
+                ? 'prefill.sessionErrored.title'
+                : isSessionCanceled
+                  ? 'prefill.sessionCanceled.title'
+                  : 'prefill.sessionExpired.title'
+            )}
           </p>
           <p className="text-sm">
             {t(
               isSessionErrored
                 ? 'prefill.sessionErrored.message'
-                : 'prefill.sessionExpired.message',
+                : isSessionCanceled
+                  ? 'prefill.sessionCanceled.message'
+                  : 'prefill.sessionExpired.message',
               { service: serviceName }
             )}
           </p>

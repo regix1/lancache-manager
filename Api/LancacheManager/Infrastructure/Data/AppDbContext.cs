@@ -6,6 +6,11 @@ namespace LancacheManager.Infrastructure.Data;
 
 public class AppDbContext : DbContext
 {
+    // EF Core cannot model a PostgreSQL expression index in OnModelCreating, so the migration and
+    // TestDatabase schema script share this DDL directly.
+    public const string LogEntriesLowerServiceIndexSql =
+        "CREATE INDEX IF NOT EXISTS \"IX_LogEntries_LowerService\" ON \"LogEntries\" (lower(\"Service\"));";
+
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
     public DbSet<Download> Downloads { get; set; }
     public DbSet<SteamDepotMapping> SteamDepotMappings { get; set; }

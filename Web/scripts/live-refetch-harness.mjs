@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { sourceFiles, tokens } from './source-contracts.mjs';
-import { answers } from './tab-page.mjs';
+import { answers, openTab, resize } from './tab-page.mjs';
+import { builtAppOrigin, server, settle } from './transpile-module.mjs';
 
 /**
  * Shared by the browser tests that check what an open page does when the server tells it, over the
@@ -14,6 +15,21 @@ import { answers } from './tab-page.mjs';
 /** The text of the file at `relativePath` under Api/LancacheManager. */
 export const readApi = (relativePath) =>
   readFileSync(new URL(`../../Api/LancacheManager/${relativePath}`, import.meta.url), 'utf8');
+
+/** OperationType member -> the camelCase wire string `ToWireString` sends. */
+export const wireStrings = new Map(
+  [
+    ...readApi('Models/Operations/OperationType.cs').matchAll(
+      /OperationType\.(\w+)\s*=>\s*"(\w+)"/g
+    )
+  ].map(([, member, wire]) => [member, wire])
+);
+
+export const wireOf = (member) => {
+  const wire = wireStrings.get(member);
+  assert.ok(wire, `OperationType.${member} has no wire string in ToWireString`);
+  return wire;
+};
 
 let apiSourceTexts;
 /** The text of every shipped C# source file, read on first use. */
@@ -266,6 +282,592 @@ export const dashboardBatch = (groups = []) => ({
   cacheSnapshot: null
 });
 
+/** Signed-in admin answers pinned to `theme`, with an empty dashboard and optional route overrides. */
+export const themeAnswers = (theme, overrides = {}) => ({
+  ...adminAnswers,
+  '/api/dashboard/batch': dashboardBatch(),
+  '/api/prefill-admin/sessions/active': [],
+  '/api/user-preferences': {
+    ...adminAnswers['/api/user-preferences'],
+    selectedTheme: theme
+  },
+  ...overrides
+});
+
+export const iso = (offsetSec) => new Date(Date.now() + offsetSec * 1000).toISOString();
+
+/**
+ * `themeAnswers` with the schedule cards and the scheduled prefill table filled: a running Steam
+ * container, a stopped Xbox container, a Battle.net container downloading one run, and no Epic or
+ * Riot container.
+ */
+export const schedulesAnswers = (theme) => {
+  const sched = (key, extra = {}) => ({
+    key,
+    intervalHours: 24,
+    customSchedule: null,
+    runOnStartup: false,
+    isRunning: false,
+    lastRunUtc: iso(-7200),
+    nextRunUtc: iso(3600 * 20),
+    notificationMode: 'all',
+    notificationDisplayMode: 'full',
+    notificationDisplayModeOverridden: false,
+    supportsNotifications: true,
+    ...extra
+  });
+  const svcConfig = (serviceId) => ({
+    serviceId,
+    persistenceMode: null,
+    schedules: [
+      {
+        id: `${serviceId}-1`,
+        name: `${serviceId} nightly`,
+        enabled: true,
+        intervalHours: 24,
+        customSchedule: null,
+        preset: 'Recent',
+        selectedAppIds: [],
+        topCount: null,
+        operatingSystems: ['Windows'],
+        force: false,
+        maxConcurrency: { mode: 'Auto', value: null }
+      }
+    ]
+  });
+  const container = (service, extra) => ({
+    sessionId: `pc-${service}`,
+    service,
+    isRunning: true,
+    isAuthenticated: true,
+    daemonAuthExpiresAtUtc: null,
+    authExpiresAtUtc: iso(86400 * 20),
+    needsRelogin: false,
+    activeRunCount: 0,
+    runs: [],
+    ...extra
+  });
+  return themeAnswers(theme, {
+    '/api/system/schedules': [
+      sched('gameDetection', { isRunning: true, scanMode: 'full', runNowScanType: 'full' }),
+      sched('cacheReconciliation'),
+      sched('scheduledPrefill')
+    ],
+    '/api/system/schedules/scheduledPrefill/config': {
+      version: 1,
+      maxServiceRuntime: '04:00:00',
+      stallTimeout: '00:30:00',
+      persistenceMode: 'keepAcrossRestart',
+      steam: svcConfig('Steam'),
+      epic: svcConfig('Epic'),
+      xbox: svcConfig('Xbox'),
+      battleNet: svcConfig('BattleNet'),
+      riot: svcConfig('Riot')
+    },
+    '/api/system/schedules/scheduledPrefill/schedule': [
+      'Steam',
+      'Epic',
+      'Xbox',
+      'BattleNet',
+      'Riot'
+    ].map((serviceId) => ({
+      serviceId,
+      scheduleId: `${serviceId}-1`,
+      name: `${serviceId} nightly`,
+      intervalHours: 24,
+      customSchedule: null,
+      enabled: true,
+      isRunning: false,
+      operationId: null,
+      lastRunUtc: iso(-7200),
+      nextRunUtc: iso(3600 * 20)
+    })),
+    '/api/system/prefill/persistent/list': [
+      container('Steam', {}),
+      container('Xbox', { isRunning: false, isAuthenticated: false }),
+      container('BattleNet', { activeRunCount: 1 })
+    ],
+    '/api/system/schedules/history': {
+      items: [],
+      page: 1,
+      pageSize: 20,
+      totalCount: 0,
+      totalPages: 0
+    },
+    '/api/operations/runs': { runs: [], revision: 1 }
+  });
+};
+
+/** The signed-in admin's answers with full schedule cards, an empty dashboard and `runs` listed. */
+export const makeBaseStub = (runs) => ({
+  ...adminAnswers,
+  '/api/system/schedules/notification-display-mode': { mode: 'full' },
+  '/api/system/schedules': [],
+  '/api/dashboard/batch': dashboardBatch(),
+  '/api/operations/runs': { runs, revision: 999 }
+});
+
+/** The stored answer of one finished repeated-miss corruption scan that flagged `chunks` Steam chunks. */
+export const cachedCorruptionScan = (chunks, scanId = '11111111-1111-4111-8111-111111111111') => ({
+  hasCachedResults: true,
+  scanId,
+  contractVersion: 4,
+  detectionMethod: 'repeated_miss',
+  settings: {
+    threshold: 3,
+    lookbackDays: 30,
+    minStableAgeSeconds: null,
+    maxPrefixBytes: null
+  },
+  corruptionCounts: { steam: chunks },
+  detectionCounts: { repeated_miss: chunks },
+  coverage: null,
+  totalServicesWithCorruption: 1,
+  totalCorruptedChunks: chunks,
+  lastDetectionTime: '2026-12-07T08:00:00Z'
+});
+
+/**
+ * Opens the Dashboard at `width` on the Live range with no downloads to show. With `held`, the
+ * dashboard batch read is never answered, so the cards stay in their loading state.
+ */
+export const openEmptyDashboard = async (browser, width, { held = false } = {}) => {
+  const answer = server(adminAnswers);
+  const route = async (route) => {
+    if (route.request().url().startsWith(`${builtAppOrigin}/api/dashboard/batch`)) {
+      if (!held) await route.fulfill({ json: dashboardBatch() });
+    } else {
+      await answer(route);
+    }
+  };
+  const opened = await openTab(browser, {
+    width,
+    language: 'en',
+    stored: { lancache_time_range: 'live' },
+    route,
+    tab: 'dashboard',
+    shown: `.recent-downloads-panel ${held ? '.recent-downloads-skeleton' : '.empty-state'}`
+  });
+  await resize(opened.page, width);
+  await opened.page.evaluate(settle);
+  return opened;
+};
+
+/**
+ * The height in px each card of the Dashboard analytics row drew with nothing to show, by window
+ * width, while the cards had a set height: [Service Analytics, Downloads]. Measured on the built app
+ * opened by `openEmptyDashboard`, with `getBoundingClientRect()`.
+ */
+export const EMPTY_HEIGHTS = {
+  320: [818, 608],
+  390: [818, 608],
+  1024: [814, 814],
+  1440: [602, 602]
+};
+
+// The height in px each card drew, by width, while loading when the cards had a set height:
+// [Service Analytics, Downloads]. The empty heights are `EMPTY_HEIGHTS`.
+export const LOADING_HEIGHTS = {
+  320: [717, 672],
+  390: [717, 608],
+  1024: [587, 587],
+  1440: [647, 647]
+};
+
+/** How far under its earlier height a card may draw, in px. */
+export const SLACK_PX = 2;
+
+const BATCH_GB = 1024 ** 3;
+const BATCH_SERVICES = [
+  'steam',
+  'epicgames',
+  'blizzard',
+  'riot',
+  'wsus',
+  'xbox',
+  'origin',
+  'ubisoft',
+  'sony',
+  'nintendo',
+  'gog',
+  'rockstar',
+  'warframe',
+  'wargaming',
+  'arenanet',
+  'bsg',
+  'cod',
+  'daybreak',
+  'frontier',
+  'nexusmods'
+];
+const BATCH_GAMES = [
+  'Counter-Strike 2',
+  'Fortnite',
+  'World of Warcraft',
+  'Valorant',
+  'Halo Infinite',
+  "Baldur's Gate 3",
+  'Elden Ring',
+  'Cyberpunk 2077',
+  'Dota 2',
+  'Apex Legends',
+  'Path of Exile 2',
+  'Helldivers 2',
+  'Starfield',
+  'Monster Hunter Wilds',
+  'Destiny 2',
+  'Diablo IV',
+  'Overwatch 2',
+  'Rocket League',
+  'Rust',
+  'Terraria'
+];
+
+/** A populated dashboard batch with `servicesCount` services, `downloadsCount` groups and `gamesCount` games. */
+export const buildBatch = ({ servicesCount = 7, downloadsCount = 5, gamesCount = 6 } = {}) => {
+  const services = Array.from({ length: servicesCount }, (_, index) => {
+    const service = BATCH_SERVICES[index % BATCH_SERVICES.length];
+    const totalBytes = Math.round((200 - index * 8) * BATCH_GB);
+    const hitBytes = Math.round(totalBytes * 0.65);
+    return {
+      service,
+      totalBytes,
+      totalCacheHitBytes: hitBytes,
+      totalCacheMissBytes: totalBytes - hitBytes,
+      cacheHitPercent: 65,
+      totalDownloads: 20 + index
+    };
+  });
+
+  const groups = Array.from({ length: downloadsCount }, (_, index) => {
+    const service = BATCH_SERVICES[index % BATCH_SERVICES.length];
+    const totalBytes = Math.round((40 - (index % 20)) * BATCH_GB);
+    const cacheHitBytes = Math.round(totalBytes * 0.6);
+    return {
+      id: `grp-${index}`,
+      name: BATCH_GAMES[index % BATCH_GAMES.length],
+      type: 'game',
+      service,
+      totalBytes,
+      cacheHitBytes,
+      cacheMissBytes: totalBytes - cacheHitBytes,
+      count: 10 + index,
+      firstSeen: '2026-12-01T10:00:00Z',
+      lastSeen: `2026-12-07T08:${String(59 - (index % 50)).padStart(2, '0')}:00Z`,
+      isEvicted: false,
+      isPartiallyEvicted: false,
+      hasRealGameName: true,
+      clientIps: ['10.0.0.1'],
+      downloadIds: [100 + index]
+    };
+  });
+
+  const games = Array.from({ length: gamesCount }, (_, index) => ({
+    game_app_id: 1000 + index,
+    game_name: BATCH_GAMES[index % BATCH_GAMES.length],
+    service: BATCH_SERVICES[index % Math.min(servicesCount || 1, 6)],
+    cache_files_found: 50,
+    total_size_bytes: Math.round((45 - index * 1.5) * BATCH_GB),
+    sample_urls: [],
+    datasources: ['default']
+  }));
+  const gamesBytes = games.reduce((sum, item) => sum + item.total_size_bytes, 0);
+
+  const totalBytes = services.reduce((sum, item) => sum + item.totalBytes, 0);
+  const hitBytes = services.reduce((sum, item) => sum + item.totalCacheHitBytes, 0);
+
+  return {
+    ...dashboardBatch(groups),
+    services,
+    dashboard: {
+      totalBandwidthSaved: hitBytes,
+      totalAddedToCache: totalBytes - hitBytes,
+      totalServed: totalBytes,
+      cacheHitRatio: totalBytes > 0 ? (hitBytes / totalBytes) * 100 : 0,
+      activeDownloads: 0,
+      activeClients: 0
+    },
+    filteredDownloadTotals: {
+      totalBytes,
+      cacheHitBytes: hitBytes,
+      cacheMissBytes: totalBytes - hitBytes
+    },
+    serviceOptions: services.map((item) => ({
+      service: item.service,
+      count: item.totalDownloads
+    })),
+    clientOptions: downloadsCount > 0 ? ['10.0.0.1'] : [],
+    detection: {
+      hasCachedResults: gamesCount > 0,
+      games,
+      services: [],
+      games_on_disk_bytes: gamesBytes,
+      totalGamesDetected: gamesCount,
+      totalServicesDetected: 0,
+      lastDetectionTime: '2026-12-07T08:00:00Z'
+    }
+  };
+};
+
+export const ROW = '.dashboard-analytics-row';
+export const BELOW_SECTION = '.dashboard-widget-grid';
+export const HELD_PROP = '--dashboard-analytics-held-height';
+
+/**
+ * Opens the dashboard on the live range at `width`, answering the batch with `batch` and the
+ * speeds with `speeds`; `routeHook` may answer a request first by returning true.
+ */
+export const openWithBatch = async (
+  browser,
+  { width = 1440, batch, speeds = idleSpeeds, routeHook }
+) => {
+  const answer = server({
+    ...adminAnswers,
+    '/api/dashboard/batch': batch,
+    '/api/speeds/current': speeds,
+    '/api/games/detect/cached': batch.detection
+  });
+  const route = routeHook
+    ? async (reqRoute) => {
+        if (await routeHook(reqRoute, answer)) return;
+        await answer(reqRoute);
+      }
+    : answer;
+  return openTab(browser, {
+    width,
+    language: 'en',
+    stored: { lancache_time_range: 'live' },
+    route,
+    tab: 'dashboard',
+    shown: ROW
+  });
+};
+
+/**
+ * Runs in the page: the dashboard analytics row's geometry, its held height, both cards' lists,
+ * scroll boxes, footers and overflow, and the top of the section below.
+ */
+export const readGeometry = ({ rowSel, serviceSel, downloadsSel, belowSel, heldProp }) => {
+  const doc = globalThis.document;
+  const row = doc.querySelector(rowSel);
+  const service = doc.querySelector(serviceSel);
+  const downloads = doc.querySelector(downloadsSel);
+  const below = doc.querySelector(belowSel);
+  const y = globalThis.scrollY;
+  const rect = (el) => {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return {
+      top: r.top + y,
+      bottom: r.bottom + y,
+      left: r.left,
+      right: r.right,
+      width: r.width,
+      height: r.height
+    };
+  };
+  const listMetrics = (card, viewportSel, rowItemSel) => {
+    const vp = card?.querySelector(viewportSel);
+    const items = vp ? [...vp.querySelectorAll(rowItemSel)] : [];
+    const vpRect = rect(vp);
+    const lastItem = items.length > 0 ? rect(items.at(-1)) : null;
+    const scrolls = vp ? vp.scrollHeight > vp.clientHeight + 1 : false;
+    const underLastRow =
+      vpRect && lastItem && !scrolls ? Math.round((vpRect.bottom - lastItem.bottom) * 10) / 10 : 0;
+    return {
+      hasViewport: vp !== null,
+      itemCount: items.length,
+      clientHeight: vp?.clientHeight ?? 0,
+      scrollHeight: vp?.scrollHeight ?? 0,
+      scrolls,
+      underLastRow,
+      vpBottom: vpRect?.bottom ?? null
+    };
+  };
+  const footerLine = (card) => {
+    const f = card?.querySelector('.dash-range-footer');
+    return f ? Math.round((f.getBoundingClientRect().bottom + y) * 10) / 10 : null;
+  };
+  const scrollBoxes = (card) =>
+    [...(card?.querySelectorAll('.csb-viewport') ?? [])]
+      .filter((el) => el.getBoundingClientRect().height > 0)
+      .map((el) => ({
+        clientHeight: el.clientHeight,
+        scrollHeight: el.scrollHeight,
+        scrolls: el.scrollHeight > el.clientHeight + 1,
+        overflowY: globalThis.getComputedStyle(el).overflowY
+      }));
+  const cardGapAboveFooter = (card) => {
+    if (!card) return 0;
+    const footer = card.querySelector('.dash-range-footer');
+    if (!footer) return 0;
+    const footerRect = footer.getBoundingClientRect();
+    const children = [...card.children].filter((child) => {
+      if (child === footer) return false;
+      const r = child.getBoundingClientRect();
+      return r.height > 0 && r.bottom <= footerRect.top + 1;
+    });
+    if (children.length === 0) return 0;
+    const prevBottom = Math.max(...children.map((child) => child.getBoundingClientRect().bottom));
+    return Math.round((footerRect.top - prevBottom) * 10) / 10;
+  };
+  const rdlOverflowingChildren = [...(downloads?.querySelectorAll('.rdl-row') ?? [])].reduce(
+    (count, rowEl) => {
+      const rb = rowEl.getBoundingClientRect();
+      const spilled = [...rowEl.querySelectorAll('*')].some((child) => {
+        const cb = child.getBoundingClientRect();
+        return cb.width > 0 && cb.height > 0 && cb.right > rb.right + 1;
+      });
+      return count + (spilled ? 1 : 0);
+    },
+    0
+  );
+  const visibleFullRdlRows = (() => {
+    const vp = downloads?.querySelector('.rdl-scroll > .csb-viewport');
+    const cardBox = downloads?.getBoundingClientRect();
+    if (!vp || !cardBox) return 0;
+    const vpBox = vp.getBoundingClientRect();
+    const top = Math.max(cardBox.top, vpBox.top);
+    const bottom = Math.min(cardBox.bottom, vpBox.bottom);
+    return [...vp.querySelectorAll('.rdl-row')].filter((rowEl) => {
+      const b = rowEl.getBoundingClientRect();
+      return b.top >= top - 1 && b.bottom <= bottom + 1;
+    }).length;
+  })();
+
+  return {
+    innerWidth: globalThis.innerWidth,
+    pageOverflow: doc.documentElement.scrollWidth > doc.documentElement.clientWidth + 1,
+    heldValue: row?.style.getPropertyValue(heldProp).trim() ?? '',
+    row: rect(row),
+    service: rect(service),
+    downloads: rect(downloads),
+    belowTop: below ? Math.round((below.getBoundingClientRect().top + y) * 10) / 10 : null,
+    serviceFooter: footerLine(service),
+    downloadsFooter: footerLine(downloads),
+    serviceList: listMetrics(service, '.legend-scroll > .csb-viewport', '.legend-item'),
+    downloadsList: listMetrics(downloads, '.rdl-scroll > .csb-viewport', '.rdl-row'),
+    serviceScrollBoxes: scrollBoxes(service),
+    downloadsScrollBoxes: scrollBoxes(downloads),
+    serviceGapAboveFooter: cardGapAboveFooter(service),
+    downloadsGapAboveFooter: cardGapAboveFooter(downloads),
+    serviceOverflowX: service ? service.scrollWidth > service.clientWidth + 1 : false,
+    downloadsOverflowX: downloads ? downloads.scrollWidth > downloads.clientWidth + 1 : false,
+    rdlOverflowingChildren,
+    visibleFullRdlRows
+  };
+};
+
+/**
+ * Runs in the page: the room between each dashboard well's edges and its first and last rows'
+ * content (Service Analytics legend or compare rows in `analyticsCard`, Recent Downloads rows in
+ * `downloadsCard`), in tenths of a px; a part is `null` when its well or rows are not drawn. The
+ * legend part also lists each row's gaps above its label and below its share bar.
+ */
+export const measureWellEdges = ({ analyticsCard, downloadsCard }) => {
+  const doc = globalThis.document;
+  const tenths = (value) => Math.round(value * 10) / 10;
+  const innerBox = (element) => {
+    const rect = element.getBoundingClientRect();
+    const style = globalThis.getComputedStyle(element);
+    return {
+      top: rect.top + parseFloat(style.borderTopWidth),
+      bottom: rect.bottom - parseFloat(style.borderBottomWidth),
+      left: rect.left + parseFloat(style.borderLeftWidth),
+      right: rect.right - parseFloat(style.borderRightWidth)
+    };
+  };
+
+  const result = {
+    innerWidth: globalThis.innerWidth,
+    pageOverflow: doc.documentElement.scrollWidth > doc.documentElement.clientWidth + 1,
+    legend: null,
+    compare: null,
+    downloads: null
+  };
+
+  const saCard = doc.querySelector(analyticsCard);
+  const saWell = saCard?.querySelector('.analytics-list-container');
+  if (saWell) {
+    const well = innerBox(saWell);
+    const header = saWell.querySelector('.analytics-list-header');
+    const contentTop = header ? header.getBoundingClientRect().bottom : well.top;
+    const viewport = saWell.querySelector('.csb-viewport');
+    const scrolls = viewport ? viewport.scrollHeight > viewport.clientHeight + 1 : false;
+    const legendItems = [...saWell.querySelectorAll('.legend-item')];
+    if (legendItems.length > 0) {
+      // A scrolling list shows its first row at the top and its last row at the end of the scroll.
+      if (scrolls) viewport.scrollTop = 0;
+      const firstLabel = legendItems[0].querySelector('.legend-label')?.getBoundingClientRect();
+      if (scrolls) viewport.scrollTop = viewport.scrollHeight;
+      const lastMeter = legendItems.at(-1)?.querySelector('.legend-meter')?.getBoundingClientRect();
+      if (scrolls) viewport.scrollTop = 0;
+      result.legend = {
+        count: legendItems.length,
+        scrolls,
+        topGap: firstLabel ? tenths(firstLabel.top - contentTop) : null,
+        bottomGap: lastMeter ? tenths(well.bottom - lastMeter.bottom) : null,
+        leftGap: firstLabel ? tenths(firstLabel.left - well.left) : null,
+        // Each row's own room above its label and below its share bar, read inside the row.
+        rows: legendItems.map((item, index) => {
+          const row = innerBox(item);
+          const label = item.querySelector('.legend-label')?.getBoundingClientRect();
+          const meter = item.querySelector('.legend-meter')?.getBoundingClientRect();
+          return {
+            index,
+            topToLabel: label ? tenths(label.top - row.top) : null,
+            barToBottom: meter ? tenths(item.getBoundingClientRect().bottom - meter.bottom) : null
+          };
+        })
+      };
+    }
+    const compareRows = [...saWell.querySelectorAll('.analytics-compare-row')];
+    if (compareRows.length > 0) {
+      const firstLabel = compareRows[0]
+        .querySelector('.analytics-compare-label')
+        ?.getBoundingClientRect();
+      const lastPlotChild = saWell
+        .querySelector('.analytics-compare-plot > :last-child')
+        ?.getBoundingClientRect();
+      result.compare = {
+        count: compareRows.length,
+        scrolls,
+        topGap: firstLabel ? tenths(firstLabel.top - contentTop) : null,
+        bottomGap: lastPlotChild ? tenths(well.bottom - lastPlotChild.bottom) : null,
+        leftGap: firstLabel ? tenths(firstLabel.left - well.left) : null
+      };
+    }
+  }
+
+  const rdlCard = doc.querySelector(downloadsCard);
+  const rdlWell = rdlCard?.querySelector('.rdl-well');
+  if (rdlWell) {
+    const well = innerBox(rdlWell);
+    const viewport = rdlWell.querySelector('.csb-viewport');
+    const scrolls = viewport ? viewport.scrollHeight > viewport.clientHeight + 1 : false;
+    const rows = [...rdlWell.querySelectorAll('.rdl-row')];
+    if (rows.length > 0) {
+      const firstChild = rows[0].firstElementChild?.getBoundingClientRect();
+      const lastChild = rows.at(-1)?.lastElementChild?.getBoundingClientRect();
+      const cardStyle = globalThis.getComputedStyle(rdlCard);
+      const cardInnerWidth =
+        rdlCard.clientWidth -
+        parseFloat(cardStyle.paddingLeft) -
+        parseFloat(cardStyle.paddingRight);
+      result.downloads = {
+        count: rows.length,
+        scrolls,
+        cardWidth: tenths(cardInnerWidth),
+        topGap: firstChild ? tenths(firstChild.top - well.top) : null,
+        bottomGap: lastChild ? tenths(well.bottom - lastChild.bottom) : null,
+        leftGap: firstChild ? tenths(firstChild.left - well.left) : null
+      };
+    }
+  }
+
+  return result;
+};
+
 // A version 2 live speed answer and its parts: one Counter-Strike 2 download from one client, each
 // part taking `overrides` for the fields a test changes.
 const FIRST_SEEN = '2026-09-30T12:00:00.000Z';
@@ -335,6 +937,14 @@ export const snapshot = (overrides = {}) => ({
   ...overrides
 });
 
+export const idleSpeeds = snapshot({
+  hasActiveDownloads: false,
+  totalBytesPerSecond: 0,
+  gameSpeeds: [],
+  clientSpeeds: [],
+  entriesInWindow: 0
+});
+
 /** An empty Downloads page answer for the request at `url`. */
 export const emptyRows = (url) => ({
   items: [],
@@ -344,6 +954,103 @@ export const emptyRows = (url) => ({
   currentPage: 1,
   pageSize: Number(new URL(url).searchParams.get('pageSize')) || 50
 });
+
+// The Downloads page's whole list for `downloadsRoute`: `TOTAL` finished groups over six services,
+// half an hour apart, newest first.
+export const TOTAL = 250;
+const RETRO_PAGE_SIZE = 150;
+const GB = 1024 ** 3;
+const SERVICES = ['steam', 'epicgames', 'wsus', 'blizzard', 'riot', 'xboxlive'];
+
+const DOWNLOAD_GROUPS = Array.from({ length: TOTAL }, (_, index) => {
+  const service = SERVICES[index % SERVICES.length];
+  const end = new Date(Date.UTC(2026, 11, 7, 12, 0) - index * 1800000).toISOString();
+  const start = new Date(Date.UTC(2026, 11, 7, 11, 30) - index * 1800000).toISOString();
+  const total = Math.round((5 + (index % 40)) * GB);
+  const hit = Math.round(total * 0.7);
+  const ip = `10.0.0.${(index % 20) + 2}`;
+  return {
+    id: `grp-${index}`,
+    startTimeUtc: start,
+    endTimeUtc: end,
+    lastStartTimeUtc: start,
+    depotId: service === 'steam' ? 1000 + index : null,
+    depotIds: service === 'steam' ? [1000 + index] : [],
+    appName: `Game Title ${index + 1}`,
+    hasRealGameName: true,
+    steamAppId: service === 'steam' ? 100000 + index : null,
+    epicAppId: null,
+    battleNetAppId: null,
+    riotAppId: null,
+    xboxAppId: null,
+    service,
+    datasource: 'default',
+    clientIp: ip,
+    clientIps: [ip],
+    averageBytesPerSecond: 20_000_000,
+    cacheHitBytes: hit,
+    cacheMissBytes: total - hit,
+    cacheHitPercent: 70,
+    totalBytes: total,
+    requestCount: 100 + index,
+    downloadIds: [index + 1],
+    isEvicted: false,
+    isPartiallyEvicted: false
+  };
+});
+
+/**
+ * The signed-in admin's Downloads page with the `TOTAL` groups served page by page from
+ * `/api/downloads/retro`, nothing downloading now, and `overrides` laid over the other answers.
+ */
+export const downloadsRoute = (overrides = {}) => {
+  const base = {
+    ...adminAnswers,
+    '/api/dashboard/batch': dashboardBatch(),
+    '/api/speeds/history': [],
+    '/api/speeds/current': {
+      timestampUtc: '2026-12-07T12:00:00Z',
+      totalBytesPerSecond: 0,
+      entries: [],
+      gameSpeeds: [],
+      clientSpeeds: [],
+      windowSeconds: 2,
+      hasActiveDownloads: false
+    },
+    '/api/state/get-evicted-data-mode': { mode: 'hide' },
+    '/api/game-images/available': { images: [] },
+    '/api/events': [],
+    '/api/downloads/latest': [],
+    '/api/downloads/active': [],
+    ...overrides
+  };
+  const fallback = server(base);
+  return async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.pathname === '/api/downloads/retro') {
+      const page = Number(url.searchParams.get('page')) || 1;
+      const asked = Number(url.searchParams.get('pageSize')) || 100;
+      const isRetro = url.searchParams.get('groupByGame') !== 'true';
+      const size = isRetro ? RETRO_PAGE_SIZE : Math.min(asked, 200);
+      const items = DOWNLOAD_GROUPS.slice((page - 1) * size, page * size);
+      return route.fulfill({
+        json: {
+          items,
+          totalItems: TOTAL,
+          totalDownloads: TOTAL,
+          totalPages: Math.ceil(TOTAL / size),
+          currentPage: page,
+          pageSize: size
+        }
+      });
+    }
+    if (url.pathname === '/api/downloads/associations/batch' && request.method() === 'POST') {
+      return route.fulfill({ json: {} });
+    }
+    return fallback(route);
+  };
+};
 
 /**
  * A log of the page's requests by kind. `arrived` records one; `askedBeyond` resolves true once a

@@ -29,7 +29,7 @@ const createServer = () => {
     api: {
       startUnmappedCacheFileCount() {
         const operationId = `count-${statuses.size + 1}`;
-        statuses.set(operationId, 'Waiting');
+        statuses.set(operationId, 'Queued');
         if (statuses.size > 1) return Promise.resolve({ operationId });
         return new Promise((resolve) => {
           answerFirstStart = () => resolve({ operationId });
@@ -58,17 +58,23 @@ const openDialog = (server, onFailed, { onError = () => undefined, serviceToRemo
     gameToRemove: null,
     serviceToRemove,
     unmappedRemovalOpen: serviceToRemove === null,
+    bulkNeedsUnmappedCount: false,
     ApiService: server.api,
     classifyGameFromCacheInfo: () => {
       throw new Error('only the unmapped count runs here');
     },
     setCacheFileCount: () => undefined,
     setCountStage: () => undefined,
+    setCountPercent: () => undefined,
     setCountFailed: (failed) => {
       if (failed) onFailed();
     },
     setCountStarting: () => undefined,
     setCacheFileBytes: () => undefined,
+    setCountRemovalPath: () => undefined,
+    setCountExpiryByTarget: () => undefined,
+    setBulkCountExpiresAt: () => undefined,
+    targetScopeOf: () => null,
     setCountedUnmappedServices: () => undefined,
     setUnmappedRemovalError: (error) => {
       if (error !== null) onError(error);
@@ -77,7 +83,9 @@ const openDialog = (server, onFailed, { onError = () => undefined, serviceToRemo
     backgroundedCountRef: { current: null },
     pollCountRef: { current: null },
     COUNT_POLL_INTERVAL_MS: 5,
-    COUNT_CANCEL_RETRY_MS: 60
+    COUNT_CANCEL_RETRY_MS: 60,
+    notifyError: () => undefined,
+    t: (key) => key
   });
 
 test('a reopened dialog starts its own count at once, even while the first start is unanswered', async () => {
@@ -96,8 +104,8 @@ test('a reopened dialog starts its own count at once, even while the first start
   assert.deepEqual(
     [...server.statuses],
     [
-      ['count-1', 'Waiting'],
-      ['count-2', 'Waiting']
+      ['count-1', 'Queued'],
+      ['count-2', 'Queued']
     ]
   );
 
@@ -106,7 +114,7 @@ test('a reopened dialog starts its own count at once, even while the first start
   await flush();
   await flush();
   assert.equal(server.statuses.get('count-1'), 'Canceled');
-  assert.equal(server.statuses.get('count-2'), 'Waiting');
+  assert.equal(server.statuses.get('count-2'), 'Queued');
   assert.equal(failed, false);
 
   closeReopened();
@@ -175,8 +183,8 @@ test('a Retry whose abandoned count fails both cancels puts no error in the reop
   await waitForRetry();
 
   assert.equal(sentAt.length, 2);
-  assert.equal(server.statuses.get('count-1'), 'Waiting');
-  assert.equal(server.statuses.get('count-2'), 'Waiting');
+  assert.equal(server.statuses.get('count-1'), 'Queued');
+  assert.equal(server.statuses.get('count-2'), 'Queued');
   assert.deepEqual(errors, []);
   closeRetried();
 });
@@ -191,6 +199,6 @@ test('a game or service dialog that fails both cancels sets no unmapped error', 
   await waitForRetry();
 
   assert.equal(sentAt.length, 2);
-  assert.equal(server.statuses.get('count-1'), 'Waiting');
+  assert.equal(server.statuses.get('count-1'), 'Queued');
   assert.deepEqual(errors, []);
 });

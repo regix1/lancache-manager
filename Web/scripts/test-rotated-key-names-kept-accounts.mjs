@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { hookStore } from './component-hooks.mjs';
-import { inert as part } from './component-tree.mjs';
-import { bindLifted, liftConstArrow, make, translator } from './transpile-module.mjs';
+import { drawDialog } from './rotated-key-card.mjs';
+import { bindLifted, liftConstArrow, translator } from './transpile-module.mjs';
 
 /**
  * A key rotation that could not remove the other accounts still answers with the new key, and its
@@ -13,38 +11,7 @@ import { bindLifted, liftConstArrow, make, translator } from './transpile-module
  */
 
 const MANAGER = 'src/components/features/management/steam/AuthenticationManager.tsx';
-const DIALOG = 'src/components/modals/auth/ApiKeyRotatedModal.tsx';
 const KEPT = 'management.auth.rotatedModal.accountsKept';
-
-/** Every string in an element tree, children and element-valued props alike. */
-const textOf = (node) => {
-  if (node === null || node === undefined || typeof node === 'boolean') return [];
-  if (typeof node === 'string' || typeof node === 'number') return [String(node)];
-  if (Array.isArray(node)) return node.flatMap(textOf);
-  if (typeof node === 'object' && node.props)
-    return Object.values(node.props).flatMap((value) =>
-      typeof value === 'function' ? [] : textOf(value)
-    );
-  return [];
-};
-
-const drawDialog = (locale, stageKey) => {
-  const { hooks, draw } = hookStore();
-  const Dialog = make(DIALOG, 'ApiKeyRotatedModal', {
-    React: { ...React, ...hooks },
-    useState: hooks.useState,
-    useTranslation: () => ({ t: translator(locale) }),
-    Key: part('Key'),
-    Modal: part('Modal'),
-    Button: part('Button'),
-    Alert: part('Alert'),
-    useCopyFeedback: () => [false, () => undefined],
-    copyText: async () => true
-  });
-  return textOf(
-    draw(() => Dialog({ opened: true, apiKey: 'lm_new', stageKey, onClose: () => undefined }))
-  );
-};
 
 test('the regenerate handler keeps the kept-accounts key from the rotation answer', async () => {
   const set = {};

@@ -233,7 +233,7 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
         {
             var operation = _tracker.GetOperation(operationId);
             var failed = error is not null && !canceled;
-            if (!kept && operation?.Status == OperationStatus.Waiting && operationId == notice.PendingId)
+            if (!kept && operation?.Status == OperationStatus.Queued && operationId == notice.PendingId)
                 _tracker.CompleteOperation(operationId, error is null && !canceled,
                     failed ? failureKey : null, canceled, error is null && !canceled,
                     onCompleting: run =>
@@ -1116,9 +1116,9 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
             operationType,
             displayName,
             cts,
-            // Waiting is deliberately excluded from GetActiveOperations, so this held run cannot
+            // Queued is deliberately excluded from GetActiveOperations, so this held run cannot
             // block the conflict check or light the Schedules running dot before it starts.
-            initialStatus: OperationStatus.Waiting,
+            initialStatus: OperationStatus.Queued,
             blockedByName: blocker?.Name,
             notice: notice,
             blockedByType: blocker?.Type,
@@ -1143,7 +1143,7 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
             // Read once: the card names this scan and the run performs it.
             notice.HeldScanType = loop.ScanTypeOf(notice);
             var pendingId = _tracker.RegisterOperation(operationType, ScheduleTitles.ByServiceKey[serviceKey], cts,
-                initialStatus: OperationStatus.Waiting, notice: notice, detectionScanType: notice.HeldScanType);
+                initialStatus: OperationStatus.Queued, notice: notice, detectionScanType: notice.HeldScanType);
             notice.PendingId = pendingId;
             notice.Token = cts.Token;
             DropWhenDismissed(loop, _tracker, cts.Token, pendingId, notice);
@@ -1352,7 +1352,7 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
             var canceledScan = status.Run is { Canceled: true } && _cacheReadingOperations.Contains(operationType);
             var waiting = _tracker is not null
                 && _tracker.GetWaitingOperations().Any(operation => operation.Type == operationType
-                    && operation.Status == OperationStatus.Waiting
+                    && operation.Status == OperationStatus.Queued
                     && operation.Id != status.HeldCard
                     && (operationType != OperationType.GameDetection
                         || IsRequestedScanType(operation.DetectionScanType, requestedScanType: null)));

@@ -117,6 +117,11 @@ public sealed class GeoIpService
             _cache.Set(cacheKey, result, entryOptions);
             return result;
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            _logger.LogDebug("GeoIP lookup for {Ip} was canceled", parsed);
+            return null;
+        }
         catch (OperationCanceledException)
         {
             _logger.LogDebug("GeoIP lookup for {Ip} timed out", parsed);

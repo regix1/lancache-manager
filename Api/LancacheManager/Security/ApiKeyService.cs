@@ -11,11 +11,13 @@ public class ApiKeyService
     private readonly ILogger<ApiKeyService> _logger;
     private readonly IPathResolver _pathResolver;
     private readonly string _apiKeyPath;
+    private readonly string _sessionsToClearPath;
     private string? _apiKey;
     private readonly object _keyLock = new object();
 
     /// <summary>
-    /// True if a new API key was generated during this startup (i.e. api_key.txt did not exist).
+    /// True if a new API key was generated during this startup (i.e. api_key.txt did not exist), or an
+    /// earlier start generated one and stopped before it cleared the sessions from before that key.
     /// Used by startup code to invalidate all existing sessions.
     /// </summary>
     public bool WasNewKeyGenerated { get; private set; }
@@ -37,6 +39,10 @@ public class ApiKeyService
             _apiKeyPath = Path.Combine(_pathResolver.GetSecurityDirectory(), "api_key.txt");
         }
 
+        // Written before a new key and removed once the sessions from before that key are cleared, so a start
+        // that stops in between leaves the clear to the next start.
+        _sessionsToClearPath = _apiKeyPath + ".sessions-to-clear";
+
         // Ensure data directory exists
         var dir = Path.GetDirectoryName(_apiKeyPath);
         if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -55,38 +61,73 @@ public class ApiKeyService
                 return _apiKey;
             }
 
-            if (File.Exists(_apiKeyPath))
-            {
-                try
-                {
-                    _apiKey = File.ReadAllText(_apiKeyPath).Trim();
-                    if (!string.IsNullOrEmpty(_apiKey))
-                    {
-                        return _apiKey;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Failed to read API key from {Path}", _apiKeyPath);
-                }
-            }
-
-            // Generate new API key (file didn't exist or was unreadable)
-            _apiKey = GenerateApiKey();
-            WasNewKeyGenerated = true;
-
             try
             {
-                OwnerOnlyFile.Write(_apiKeyPath, _apiKey);
-                RestrictKeyFileToOwner();
-                _logger.LogInformation("Generated and saved new API key to {Path}", _apiKeyPath);
+                _apiKey = File.ReadAllText(_apiKeyPath).Trim();
+                if (!string.IsNullOrEmpty(_apiKey))
+                {
+                    WasNewKeyGenerated = File.Exists(_sessionsToClearPath);
+                    return _apiKey;
+                }
+            }
+            catch (FileNotFoundException)
+            {
+                // First start: key file does not exist yet; generate a new key below.
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "Failed to read existing API key from {Path}; refusing to generate a replacement key",
+                    _apiKeyPath);
+                throw;
+            }
+
+            // Generate new API key (file did not exist or was empty). It is handed out only once it is on disk:
+            // a key the next start cannot read signs everyone out and loses every secret encrypted with it.
+            var newKey = GenerateApiKey();
+            try
+            {
+                OwnerOnlyFile.Write(_sessionsToClearPath, string.Empty);
+                OwnerOnlyFile.Write(_apiKeyPath, newKey);
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to save API key to {Path}", _apiKeyPath);
+                // Startup loads the key first (Program.cs), so this stops the app before it prints or uses the key.
+                throw new ServiceUnavailableException(
+                    "The new API key could not be saved. Check the server logs and the permissions on the data directory.");
             }
 
+            _apiKey = newKey;
+            WasNewKeyGenerated = true;
+            try
+            {
+                RestrictKeyFileToOwner();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to set permissions on new API key at {Path}", _apiKeyPath);
+            }
+            _logger.LogInformation("Generated and saved new API key to {Path}", _apiKeyPath);
+
             return _apiKey;
+        }
+    }
+
+    /// <summary>
+    /// Removes the record that sessions from before <paramref name="clearedKey"/> still have to be cleared. Called
+    /// once that clear has finished. A key saved since then keeps the record, because the clear it owes is still
+    /// to run.
+    /// </summary>
+    public void MarkOldSessionsCleared(string clearedKey)
+    {
+        lock (_keyLock)
+        {
+            if (_apiKey == clearedKey)
+            {
+                File.Delete(_sessionsToClearPath);
+            }
         }
     }
 
@@ -130,8 +171,13 @@ public class ApiKeyService
             while (newKey == oldKey);
 
             var tempPath = _apiKeyPath + ".tmp";
+            // A clear an earlier start or rotation still owes stays on record whether or not this save succeeds.
+            var clearAlreadyOwed = File.Exists(_sessionsToClearPath);
             try
             {
+                // Written before the key, as for a first key, so a process that stops before the rotation
+                // clears the old sessions leaves that clear to the next start.
+                OwnerOnlyFile.Write(_sessionsToClearPath, string.Empty);
                 OwnerOnlyFile.Write(tempPath, newKey);
                 using (var stream = File.OpenWrite(tempPath))
                 {
@@ -142,6 +188,18 @@ public class ApiKeyService
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to save regenerated API key to {Path}", _apiKeyPath);
+                // The old key still works, so a record this attempt wrote would make the next start sign everyone out.
+                if (!clearAlreadyOwed)
+                {
+                    try
+                    {
+                        File.Delete(_sessionsToClearPath);
+                    }
+                    catch (Exception deleteEx)
+                    {
+                        _logger.LogWarning(deleteEx, "Failed to remove the record of sessions to clear at {Path}", _sessionsToClearPath);
+                    }
+                }
                 throw new ServiceUnavailableException(
                     "The new API key could not be saved, so the old key still works. Check the server logs and the permissions on the data directory.")
                 {
@@ -199,7 +257,8 @@ public class ApiKeyService
 
     /// <summary>
     /// Writes the startup banner. The full key is printed only when <paramref name="revealKey"/> is
-    /// true: the first start, when the file did not exist, and after a rotation. Later restarts
+    /// true: the first start, when the file did not exist, a start after one that made the key but
+    /// stopped before clearing the old sessions, and after a rotation. Later restarts
     /// print the file path and a short hint, so a log scrape is not enough to use the recovery
     /// endpoints that accept this key.
     /// </summary>

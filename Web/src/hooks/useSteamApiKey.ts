@@ -6,7 +6,7 @@ import { useAuth } from '@contexts/useAuth';
 import { useSteamWebApiStatus } from '@contexts/useSteamWebApiStatus';
 import { getIntegrationReasonKey } from '../types';
 import { useNotifications } from '@contexts/notifications';
-import type { NotificationVariant } from '../types/operations';
+import type { NotificationVariant, OperationStatus } from '../types/operations';
 
 /**
  * The key is write-only. There is deliberately no way to seed the field with an existing key: the
@@ -119,7 +119,7 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
   // status 'completed' + canceled:true == GRAY (cancel); 'failed' == RED;
   // plain 'completed' == green.
   const settleWebApiCard = (
-    status: 'completed' | 'failed',
+    status: Extract<OperationStatus, 'completed' | 'failed'>,
     message: string,
     variant: NotificationVariant,
     canceled = false,

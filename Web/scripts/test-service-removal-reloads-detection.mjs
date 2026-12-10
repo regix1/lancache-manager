@@ -1,17 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
 import { eventHub, hookStore, turn } from './component-hooks.mjs';
-import { withStubs } from './component-tree.mjs';
-import { make } from './transpile-module.mjs';
+import { detectorOn } from './removal-managers.mjs';
 
 /**
  * When ServiceRemovalComplete arrives while a cached detection read is in flight, the pruning hook
  * discards the older read. The detector must schedule a follow-up reload for ServiceRemovalComplete
  * just as it does for GameRemovalComplete, EvictionRemovalComplete, and UnmappedFileRemovalComplete.
  */
-
-const DETECTOR = 'src/components/features/management/game-detection/GameCacheDetector.tsx';
 
 test('ServiceRemovalComplete schedules a cached detection reload', async () => {
   const hub = eventHub();
@@ -22,64 +18,17 @@ test('ServiceRemovalComplete schedules a cached detection reload', async () => {
     });
 
   const { hooks, draw } = hookStore();
-  const GameCacheDetector = make(DETECTOR, 'GameCacheDetector', {
-    ...withStubs(DETECTOR, {}),
-    React: { ...React, ...hooks },
-    ...hooks,
+  const GameCacheDetector = detectorOn(hooks, {
     ApiService: { getCachedGameDetection: loadCachedDetectionSnapshot },
     loadCachedDetectionSnapshot,
-    CACHED_DETECTION_RELOAD_DELAY_MS: 10,
-    LOADED_RESULTS_SESSION_KEY: 'loaded-results',
-    useTranslation: () => ({ t: (key) => key }),
     useSignalR: () => ({ on: hub.on, off: hub.off, isConnected: true }),
-    useAuth: () => ({ isAdmin: true, authMode: 'authenticated' }),
-    useMockMode: () => ({ mockMode: false }),
     useNotifications: () => ({
       notifications: [],
       addNotification: () => 'n1',
       updateNotification: () => undefined,
       removeNotification: () => undefined
     }),
-    useSetupStatus: () => ({
-      setupStatus: { hasProcessedLogs: true },
-      isSetupStatusKnown: true,
-      isLoading: false,
-      refreshSetupStatus: () => undefined
-    }),
-    useDirectoryPermissionsContext: () => ({
-      cacheReadOnly: false,
-      logsReadOnly: false,
-      cacheExist: true,
-      logsExist: true,
-      checkingPermissions: false
-    }),
-    useInvalidateImages: () => () => undefined,
-    useSectionExpanded: () => [true, () => undefined],
-    useBulkRemoval: () => ({
-      runCacheRemoval: async () => undefined,
-      cancelCacheRemoval: async () => undefined,
-      bulkRemovalState: null
-    }),
-    useSelectionSet: () => ({
-      isSelected: () => false,
-      toggle: () => undefined,
-      clear: () => undefined,
-      selectAll: () => undefined,
-      selected: new Set(),
-      selectedIds: new Set(),
-      count: 0
-    }),
-    useCacheScanBlocked: () => ({ blocked: false, reason: null }),
     useTimeoutCallback: (delayMs) => (fn) => setTimeout(fn, delayMs),
-    useDiskObjectCapability: () => ({ available: true, denialMessage: '' }),
-    isCardDiskActionBlocked: () => false,
-    getNginxReopenGateForEntities: () => ({ blocked: false }),
-    useSteamWebApiStatus: () => ({ status: { isFullyOperational: true } }),
-    useErrorHandler: () => ({ notifyError: () => undefined }),
-    useConfig: () => ({ config: { dataSources: [] } }),
-    useFormattedDateTime: () => '',
-    useReconnectRefetch: () => undefined,
-    useScheduledRemovalRefresh: (fn) => fn,
     useCompletedRemovalPruning: ({ dropOlderReads }) => {
       hooks.useEffect(() => {
         const onServiceRemoved = () => {
@@ -88,13 +37,7 @@ test('ServiceRemovalComplete schedules a cached detection reload', async () => {
         hub.on('ServiceRemovalComplete', onServiceRemoved);
         return () => hub.off('ServiceRemovalComplete', onServiceRemoved);
       }, [dropOlderReads]);
-    },
-    sessionStore: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined },
-    getActiveGames: (items) => items,
-    getActiveServices: (items) => items,
-    getErrorMessage: (err) => String(err),
-    isSkippedRun: () => false,
-    failedResetIncludes: () => false
+    }
   });
 
   const render = () => draw(() => GameCacheDetector({ isAdmin: true, mockMode: false }));

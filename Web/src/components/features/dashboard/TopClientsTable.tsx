@@ -241,7 +241,17 @@ const TopClientsTable: React.FC<TopClientsTableProps> = memo(
               </p>
             )}
           </>
-        ) : loadError !== null ? null : (
+        ) : loadError !== null ? (
+          batchFailed ? (
+            <div className="well-surface dash-well p-3">
+              <EmptyState
+                variant="panel"
+                icon={Users}
+                title={t('dashboard.topClients.loadFailed')}
+              />
+            </div>
+          ) : null
+        ) : (
           <div className="well-surface dash-well p-3">
             <EmptyState
               variant="panel"

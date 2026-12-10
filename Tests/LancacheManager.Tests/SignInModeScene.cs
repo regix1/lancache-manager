@@ -3,6 +3,9 @@ using System.Text.Encodings.Web;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Core.Services.EpicMapping;
+using LancacheManager.Core.Services.SteamKit2;
+using LancacheManager.Core.Services.Xbox;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
@@ -28,6 +31,7 @@ namespace LancacheManager.Tests;
 internal sealed class SignInModeScene : IAsyncDisposable
 {
     private readonly bool _ownsInstallation;
+    private SignedOutProcesses? _processes;
 
     private SignInModeScene(
         string root,
@@ -91,6 +95,9 @@ internal sealed class SignInModeScene : IAsyncDisposable
     public AccessService Access { get; }
     public ServiceProvider App { get; }
 
+    /// <summary>Processes with nothing signed in, built on first use, for a rotation whose test is not about them.</summary>
+    internal SignedOutProcesses Processes => _processes ??= new SignedOutProcesses(Database.Factory);
+
     /// <summary>
     /// A new installation whose process reads <paramref name="settings"/> as its configuration and whose
     /// state file starts with the access settings <paramref name="access"/> writes.
@@ -119,6 +126,14 @@ internal sealed class SignInModeScene : IAsyncDisposable
     /// </summary>
     public SignInModeScene Restart(IReadOnlyDictionary<string, string?> settings)
         => new(Root, Database, Logins, settings, ownsInstallation: false);
+
+    /// <summary>Whether the next start clears every session, which it does after printing the full key.</summary>
+    internal async Task<bool> NextStartClearsSessionsAsync()
+    {
+        await using var restarted = Restart(new Dictionary<string, string?>());
+        restarted.ApiKey.GetApiKey();
+        return restarted.ApiKey.WasNewKeyGenerated;
+    }
 
     public static UserAccount Account(Guid id, string username, SessionType role, bool mainAdmin) => new()
     {
@@ -176,16 +191,23 @@ internal sealed class SignInModeScene : IAsyncDisposable
         return controller;
     }
 
-    internal ApiKeysController Rotation(UserSession caller)
+    /// <summary>
+    /// The key rotation asked for on <paramref name="caller"/>. A process service left null is one with nothing signed
+    /// in, whose sign-out succeeds.
+    /// </summary>
+    internal ApiKeysController Rotation(
+        UserSession caller,
+        EpicMappingService? epicMapping = null,
+        XboxCatalogMappingService? xboxMapping = null)
     {
         var request = new DefaultHttpContext { RequestServices = App };
         request.Items["Session"] = caller;
         return new ApiKeysController(
             Database.Factory,
             ApiKey,
-            steamKit2Service: null!,
-            xboxCatalogMappingService: null!,
-            epicMappingService: null!,
+            steamKit2Service: Processes.Steam,
+            xboxCatalogMappingService: xboxMapping ?? Processes.Xbox,
+            epicMappingService: epicMapping ?? Processes.Epic,
             Logins.Storage,
             Logins.Xbox,
             Logins.Epic,
@@ -230,6 +252,7 @@ internal sealed class SignInModeScene : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await App.DisposeAsync();
+        _processes?.Dispose();
         if (!_ownsInstallation)
             return;
         ResetSharedSession();
@@ -237,5 +260,84 @@ internal sealed class SignInModeScene : IAsyncDisposable
         Logins.Dispose();
         if (Directory.Exists(Root))
             Directory.Delete(Root, recursive: true);
+    }
+}
+
+/// <summary>
+/// The Steam, Epic and Xbox processes of an installation with nothing signed in, over login stores of their own, for a
+/// key rotation whose test is not about them: their sign-out succeeds and touches none of the stores the test reads.
+/// </summary>
+internal sealed class SignedOutProcesses : IDisposable
+{
+    private readonly IntegrationFixture _logins = new();
+    // Its scopes resolve no prefill daemon, so the Steam sign-out ends no prefill session.
+    private readonly ServiceProvider _services = new ServiceCollection().BuildServiceProvider();
+    private readonly HttpClient _http = new();
+    private readonly IDbContextFactory<AppDbContext> _database;
+    private readonly List<IDisposable> _built = [];
+
+    public SignedOutProcesses(IDbContextFactory<AppDbContext> database)
+    {
+        _database = database;
+        // Only the sign-out runs, and on an empty store it reaches none of the crawl services left null here.
+        Steam = Keep(new SteamKit2Service(
+            NullLogger<SteamKit2Service>.Instance,
+            _services.GetRequiredService<IServiceScopeFactory>(),
+            steamService: null!,
+            picsDataService: null!,
+            _logins.State,
+            httpClientFactory: null!,
+            DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
+            steamWebApiService: null!,
+            _logins.Storage,
+            DispatchProxy.Create<IUnifiedOperationTracker, NullReturningProxy>(),
+            prefillCache: null!));
+        Epic = EpicOver(_logins.Epic);
+        Xbox = XboxOver(_logins.Xbox);
+    }
+
+    public SteamKit2Service Steam { get; }
+    public EpicMappingService Epic { get; }
+    public XboxCatalogMappingService Xbox { get; }
+
+    /// <summary>An Epic process signed in and out through <paramref name="storage"/>.</summary>
+    public EpicMappingService EpicOver(EpicAuthStorageService storage) => Keep(new EpicMappingService(
+        NullLogger<EpicMappingService>.Instance,
+        new EpicApiDirectClient(_http, NullLogger<EpicApiDirectClient>.Instance),
+        storage,
+        DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
+        _database,
+        DispatchProxy.Create<IUnifiedOperationTracker, NullReturningProxy>(),
+        _services.GetRequiredService<IServiceScopeFactory>(),
+        DispatchProxy.Create<IStateService, NullReturningProxy>()));
+
+    /// <summary>An Xbox process signed in and out through <paramref name="storage"/>.</summary>
+    public XboxCatalogMappingService XboxOver(XboxAuthStorageService storage) => Keep(new XboxCatalogMappingService(
+        NullLogger<XboxCatalogMappingService>.Instance,
+        _services.GetRequiredService<IServiceScopeFactory>(),
+        new XboxMappingService(
+            _database,
+            DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
+            new XboxApiDirectClient(_http, NullLogger<XboxApiDirectClient>.Instance),
+            NullLogger<XboxMappingService>.Instance),
+        new XboxAuthClient(_http, NullLogger<XboxAuthClient>.Instance),
+        storage,
+        DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
+        DispatchProxy.Create<IUnifiedOperationTracker, NullReturningProxy>(),
+        DispatchProxy.Create<IStateService, NullReturningProxy>()));
+
+    private T Keep<T>(T process) where T : IDisposable
+    {
+        _built.Add(process);
+        return process;
+    }
+
+    public void Dispose()
+    {
+        foreach (var process in _built)
+            process.Dispose();
+        _http.Dispose();
+        _services.Dispose();
+        _logins.Dispose();
     }
 }

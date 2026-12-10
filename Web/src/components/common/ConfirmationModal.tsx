@@ -2,6 +2,7 @@ import React from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Modal } from '@components/ui/Modal';
+import { ModalScrollLayout } from '@components/ui/ModalScrollLayout';
 import { Button } from '@components/ui/Button';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 
@@ -81,6 +82,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
           onClose();
         }
       }}
+      bodyFlexLayout
       title={
         <div className="confirmation-modal__title">
           <span className="confirmation-modal__title-icon">
@@ -91,41 +93,44 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
       }
       size={size}
     >
-      <div className="confirmation-modal__content">
-        {children}
-
-        <div className="confirmation-modal__actions">
-          {busyLabel && (
-            <span className="confirmation-modal__status" role="status">
-              <span aria-hidden={!busy}>
-                <LoadingSpinner inline size="xs" />
-                {busyLabel}
+      <ModalScrollLayout
+        className="confirmation-modal__content"
+        actions={
+          <div className="confirmation-modal__actions">
+            {busyLabel && (
+              <span className="confirmation-modal__status" role="status">
+                <span aria-hidden={!busy}>
+                  <LoadingSpinner inline size="xs" />
+                  {busyLabel}
+                </span>
               </span>
-            </span>
-          )}
-          {secondaryAction}
-          <Button
-            variant="default"
-            onClick={onClose}
-            disabled={loading}
-            className="min-h-[44px] sm:min-h-10"
-          >
-            {cancelLabel ?? t('common.cancel')}
-          </Button>
-          <Button
-            variant="filled"
-            color={confirmColor}
-            onClick={onConfirm}
-            loading={!busyLabel && busy}
-            disabled={confirmDisabled}
-            aria-disabled={busy}
-            aria-busy={busy}
-            className="min-h-[44px] sm:min-h-10"
-          >
-            {confirmLabel || t('common.confirm')}
-          </Button>
-        </div>
-      </div>
+            )}
+            {secondaryAction}
+            <Button
+              variant="default"
+              onClick={onClose}
+              disabled={loading}
+              className="min-h-[44px] sm:min-h-10"
+            >
+              {cancelLabel ?? t('common.cancel')}
+            </Button>
+            <Button
+              variant="filled"
+              color={confirmColor}
+              onClick={onConfirm}
+              loading={!busyLabel && busy}
+              disabled={confirmDisabled}
+              aria-disabled={busy}
+              aria-busy={busy}
+              className="min-h-[44px] sm:min-h-10"
+            >
+              {confirmLabel || t('common.confirm')}
+            </Button>
+          </div>
+        }
+      >
+        <div className="flex flex-col gap-4">{children}</div>
+      </ModalScrollLayout>
     </Modal>
   );
 };

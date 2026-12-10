@@ -89,9 +89,9 @@ public sealed class DatabaseResetRefetchEventsTests
     }
 
     /// <summary>
-    /// Records every send. With <see cref="Cancel"/> set it cancels the reset when the reset reports its table
-    /// cleared, which runs after the delete and before the commit; it also counts the table's rows the way a page's
-    /// reread does when <see cref="EventName"/> goes out.
+    /// Records every send. With <see cref="Cancel"/> set it cancels the reset when the reset reports the
+    /// <see cref="CancelStageKey"/> stage, by default its table cleared, which runs after the delete and before the
+    /// commit; it also counts the table's rows the way a page's reread does when <see cref="EventName"/> goes out.
     /// </summary>
     internal class CancelOrRereadProxy : RecordingNotificationProxy
     {
@@ -103,11 +103,13 @@ public sealed class DatabaseResetRefetchEventsTests
 
         public CancellationTokenSource? Cancel { get; set; }
 
+        public string CancelStageKey { get; set; } = "signalr.dbReset.clearedTable";
+
         public int? RowsReadOnSend { get; private set; }
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
-            if (Cancel is not null && args is [_, DatabaseResetProgress { StageKey: "signalr.dbReset.clearedTable" }])
+            if (Cancel is not null && args is [_, DatabaseResetProgress progress] && progress.StageKey == CancelStageKey)
                 Cancel.Cancel();
 
             if (targetMethod?.Name == nameof(ISignalRNotificationService.NotifyAllAsync)

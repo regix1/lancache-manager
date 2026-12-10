@@ -54,7 +54,7 @@ public class PersistentClearLoginsEscalationTests
         Assert.True(client.StatusCallCount >= 1);
         // Escalation ran: the container was terminated (session removed) ...
         Assert.Null(daemon.GetSession(session.Id));
-        Assert.Equal(DaemonSessionStatus.Terminated, session.Status);
+        Assert.Equal(DaemonSessionStatus.Canceled, session.Status);
         // ... and the named auth volume was deleted, AFTER the terminate detached it (no active session
         // remained when the delete ran, so it could not have hit an in-use volume).
         Assert.Equal(1, daemon.VolumeClearCallCount);
@@ -312,9 +312,6 @@ public class PersistentClearLoginsEscalationTests
             => throw new NotSupportedException();
 
         public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<CacheStatusResult> CheckCacheStatusAsync(List<uint> appIds, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
         // TerminateSessionAsync only calls ShutdownAsync in its graceful (non-force) branch, and only

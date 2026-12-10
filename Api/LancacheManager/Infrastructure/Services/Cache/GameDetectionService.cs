@@ -104,7 +104,7 @@ public class GameDetectionService : ScheduledBackgroundService
 
         var disposition = outcome.Status switch
         {
-            OperationStartStatus.Waiting => "waiting",
+            OperationStartStatus.Queued => "waiting",
             OperationStartStatus.AlreadyRunning => "already requested",
             _ => "started"
         };

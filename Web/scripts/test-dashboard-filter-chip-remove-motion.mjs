@@ -63,8 +63,11 @@ const STATES = [
 ];
 // Longer than any eased change the chips may take, so a look is read once it has settled.
 const SETTLE_MS = 700;
-// How long the removed chip is watched after the click.
-const WATCH_MS = 900;
+// How long the removed chip is watched after the click, in the page's animation time.
+const WATCH_MS = 400;
+// One frame of a 60 Hz screen. A removal is read one such step of animation time at a time, with
+// the page's own animation clock stopped, so how often a busy machine draws cannot change a reading.
+const FRAME_MS = 1000 / 60;
 // The longest a removed chip may stay drawn under reduced motion, in ms.
 const INSTANT_MS = 100;
 // The largest share of its whole move the chip beside may make in one frame for its move to count
@@ -88,45 +91,46 @@ const transitionsOn = (mark) => {
 };
 
 /**
- * Runs in the page right before the click on the remove control labeled `removing`: on every
- * frame for `ms`, whether a chip holding that control is still drawn, its opacity and transform,
- * and the left edge of the chip holding the control labeled `beside` (none when `beside` is
- * `null`), into `globalThis.chipWatch`.
+ * Runs in the page while its animation clock stands still. Each frame says whether a chip holding
+ * the remove control labeled `removing` is drawn, its opacity and transform, and the left edge of
+ * the chip holding the control labeled `beside` (none when `beside` is `null`). Before the click
+ * (`ms` null) it notes the animations already running and returns one frame. After the click it
+ * moves every animation the click started to each `frameMs` step of its time up to `ms`, reads a
+ * frame there, and lets the page draw once between steps, so an ended exit removes its chip.
  */
-const watchRemoval = ({ removing, beside, chip, ms }) => {
+const readChipSteps = async ({ removing, beside, chip, frameMs, ms }) => {
   const doc = globalThis.document;
   const chipOf = (name) =>
     [...doc.querySelectorAll(`button[aria-label="${name}"]`)]
       .map((button) => button.closest(chip))
       .find((element) => element && element.getBoundingClientRect().width > 0) ?? null;
-  const frames = [];
-  globalThis.chipWatch = { frames, done: false, clickedAt: null };
-  const start = globalThis.performance.now();
-  doc.addEventListener(
-    'click',
-    () => {
-      globalThis.chipWatch.clickedAt = globalThis.performance.now() - start;
-    },
-    { capture: true, once: true }
-  );
-  const step = () => {
+  const read = (at) => {
     const leaving = chipOf(removing);
     const neighbor = beside === null ? null : chipOf(beside);
     const look = leaving ? globalThis.getComputedStyle(leaving) : null;
-    frames.push({
-      at: globalThis.performance.now() - start,
+    return {
+      at,
       drawn: leaving !== null,
       opacity: look ? look.opacity : null,
       transform: look ? look.transform : null,
       besideLeft: neighbor ? neighbor.getBoundingClientRect().left : null
-    });
-    if (globalThis.performance.now() - start < ms) {
-      globalThis.requestAnimationFrame(step);
-    } else {
-      globalThis.chipWatch.done = true;
-    }
+    };
   };
-  step();
+  if (ms === null) {
+    globalThis.animationsBeforeClick = new Set(doc.getAnimations());
+    return [read(0)];
+  }
+  const frames = [];
+  for (let step = 0; step * frameMs <= ms; step += 1) {
+    const at = step * frameMs;
+    for (const animation of doc.getAnimations()) {
+      if (globalThis.animationsBeforeClick.has(animation)) continue;
+      animation.currentTime = Math.min(at, animation.effect.getComputedTiming().endTime);
+    }
+    frames.push(read(at));
+    await new Promise((resolve) => globalThis.requestAnimationFrame(resolve));
+  }
+  return frames;
 };
 
 /** Picks a service and a client in the card's settings menu so both filter chips show. */
@@ -155,6 +159,7 @@ const readStates = async (page) => {
   const session = await page.context().newCDPSession(page);
   await session.send('DOM.enable');
   await session.send('CSS.enable');
+  await session.send('Animation.enable');
   const { root } = await session.send('DOM.getDocument', { depth: -1 });
   const { nodeId } = await session.send('DOM.querySelector', {
     nodeId: root.nodeId,
@@ -167,8 +172,12 @@ const readStates = async (page) => {
     await force(from);
     await page.waitForTimeout(SETTLE_MS);
     const before = await page.evaluate(looksOf, { mark, looks: EASED_LOOKS });
+    // The animation clock stands still while the new state's transitions are read, so a short
+    // one cannot end before the read on a busy machine.
+    await session.send('Animation.setPlaybackRate', { playbackRate: 0 });
     await force(to);
     const started = await page.evaluate(transitionsOn, mark);
+    await session.send('Animation.setPlaybackRate', { playbackRate: 1 });
     await page.waitForTimeout(SETTLE_MS);
     const after = await page.evaluate(looksOf, { mark, looks: EASED_LOOKS });
     const changed = EASED_LOOKS.filter((look) => before[look] !== after[look]).map((look) => ({
@@ -199,23 +208,25 @@ const missingExit = (rest, frames) => {
 };
 
 /**
- * Clicks the remove control labeled `removing` and returns what `watchRemoval` saw (with the chip
- * holding the control labeled `beside`, or none for `null`): the last frame before the click
- * (`rest`) and the frames from the click on (`after`), each timed from the click.
+ * Clicks the remove control labeled `removing` and returns what `readChipSteps` saw (with the chip
+ * holding the control labeled `beside`, or none for `null`): the frame before the click (`rest`)
+ * and the frames from the click on (`after`), each at its animation time from the click. The
+ * page's animation clock stands still meanwhile (Chrome DevTools `Animation.setPlaybackRate` 0),
+ * so the exit cannot run on between the click and the first step.
  */
 const removeChip = async (page, removing, beside) => {
-  await page.evaluate(watchRemoval, { removing, beside, chip: CHIP, ms: WATCH_MS });
-  await page.getByRole('button', { name: removing, exact: true }).click();
-  await page.waitForFunction(() => globalThis.chipWatch.done);
-  return page.evaluate(() => {
-    const { frames, clickedAt } = globalThis.chipWatch;
-    return {
-      rest: frames.filter(({ at }) => at < clickedAt).at(-1) ?? null,
-      after: frames
-        .filter(({ at }) => clickedAt !== null && at >= clickedAt)
-        .map((frame) => ({ ...frame, at: frame.at - clickedAt }))
-    };
-  });
+  const session = await page.context().newCDPSession(page);
+  await session.send('Animation.enable');
+  await session.send('Animation.setPlaybackRate', { playbackRate: 0 });
+  try {
+    const watch = { removing, beside, chip: CHIP, frameMs: FRAME_MS };
+    const [rest] = await page.evaluate(readChipSteps, { ...watch, ms: null });
+    await page.getByRole('button', { name: removing, exact: true }).click();
+    return { rest, after: await page.evaluate(readChipSteps, { ...watch, ms: WATCH_MS }) };
+  } finally {
+    await session.send('Animation.setPlaybackRate', { playbackRate: 1 });
+    await session.detach();
+  }
 };
 
 test(

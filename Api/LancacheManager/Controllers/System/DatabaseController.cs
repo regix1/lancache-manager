@@ -56,7 +56,7 @@ public class DatabaseController : ControllerBase
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.DatabaseReset, ConflictScope.Bulk(), "Database Reset",
             StartDatabaseResetAsync, cancellationToken, DatabaseResetRequestKey.EveryTable);
-        if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
         }
@@ -99,7 +99,7 @@ public class DatabaseController : ControllerBase
             StartSelectedTablesResetAsync, cancellationToken,
             // Only a reset of the same tables joins this one; a full reset or other tables wait on their own card.
             DatabaseResetRequestKey.ForTables(request.Tables));
-        if (queueResponse.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning)
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
         }
@@ -139,7 +139,7 @@ public class DatabaseController : ControllerBase
             return Ok(new DatabaseResetStatusResponse
             {
                 IsProcessing = true,
-                Status = OperationStatus.Pending,
+                Status = OperationStatus.Running,
                 OperationId = DatabaseService.CurrentResetOperationId
             });
         }

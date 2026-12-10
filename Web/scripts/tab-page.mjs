@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import {
   builtAppOrigin,
   declaredValue,
@@ -8,7 +9,7 @@ import {
 } from './transpile-module.mjs';
 
 const navigateToTab = declaredValue('src/utils/constants.ts', 'APP_EVENTS').NAVIGATE_TO_TAB;
-// The tab labels `showCardTab` clicks, in the English the browser tests open the app in.
+// The labels the helpers here click and find, in the English the browser tests open the app in.
 const t = translator('en');
 
 /**
@@ -50,12 +51,15 @@ export const showing = (page, selector) => () =>
  * `showTab` until an element matching `shown` (a selector) is on the page, or until `shown()` (a
  * function) resolves true, then settles. With `fixedClock`, the page's time stands still from its
  * first draw (its timers still run): the header clock redraws every second and a new minute
- * changes its width, which would move the header row under a measure that spans the minute. The
- * caller closes the returned context; `hub` is the faked hub.
+ * changes its width, which would move the header row under a measure that spans the minute. With
+ * `installedClock`, the page's time runs from now and the test can stop, step or jump it with
+ * `page.clock`, which fires the timers that fall due; the faked hub sends no pings, so a step past
+ * the app's server timeout drops the live connection. The caller closes the returned context;
+ * `hub` is the faked hub.
  */
 export const openTab = async (
   browser,
-  { width, deviceScaleFactor, language, stored = {}, route, tab, shown, fixedClock }
+  { width, deviceScaleFactor, language, stored = {}, route, tab, shown, fixedClock, installedClock }
 ) => {
   const context = await browser.newContext({
     viewport: { width, height: width < 640 ? 844 : 900 },
@@ -64,6 +68,7 @@ export const openTab = async (
     colorScheme: 'dark'
   });
   if (fixedClock) await context.clock.setFixedTime(Date.now());
+  if (installedClock) await context.clock.install();
   await context.addInitScript(
     (entries) => {
       for (const [key, value] of Object.entries(entries)) {
@@ -423,12 +428,61 @@ export const openTooltip = (card) => {
   };
 };
 
-/** Clicks the tab of the card `card` whose English label key is `key`. */
+/** The header's status dot triggers in the desktop layout. */
+export const desktopDots = (page) =>
+  page.locator('header .hidden.md\\:flex .header-status-dot-trigger');
+
+/**
+ * Tabs from the start of the header to `trigger`, asserts it shows a focus ring of at least 2 px
+ * under `:focus-visible`, and returns the text of the tooltip that focus opens.
+ */
+export const readTooltipOnFocus = async (page, trigger) => {
+  await page.evaluate(() => {
+    const start = globalThis.document.querySelector('header');
+    if (start instanceof globalThis.HTMLElement) {
+      start.setAttribute('tabindex', '-1');
+      start.focus();
+      start.removeAttribute('tabindex');
+    }
+  });
+  await page.keyboard.press('Tab');
+  // Tab forward until trigger receives keyboard focus (so :focus-visible matches).
+  for (let step = 0; step < 25; step += 1) {
+    const focused = await trigger.evaluate((el) => globalThis.document.activeElement === el);
+    if (focused) break;
+    await page.keyboard.press('Tab');
+  }
+  const focused = await trigger.evaluate((el) => ({
+    isActive: globalThis.document.activeElement === el,
+    focusVisible: el.matches(':focus-visible'),
+    outlineStyle: globalThis.getComputedStyle(el).outlineStyle,
+    outlineWidth: parseFloat(globalThis.getComputedStyle(el).outlineWidth)
+  }));
+  assert.ok(focused.isActive, 'Tab did not reach header status dot trigger');
+  assert.ok(focused.focusVisible, 'focused dot trigger did not match :focus-visible');
+  assert.notEqual(focused.outlineStyle, 'none', 'focused dot trigger has no focus ring');
+  assert.ok(focused.outlineWidth >= 2, `expected focus ring >= 2px, got ${focused.outlineWidth}`);
+  const tooltip = page.locator('.tooltip-edge, .tooltip-overlay').last();
+  await tooltip.waitFor({ state: 'visible', timeout: 3000 });
+  return (await tooltip.innerText()).trim();
+};
+
+/** Clicks the tab of the card `card` whose English label key is `key`, falling back to its dropdown below 640 px. */
 export const showCardTab = async (page, card, key) => {
-  await page
-    .locator(`${card} .segmented-control-button`, { hasText: t(key) })
-    .first()
-    .click();
+  const label = t(key);
+  const segment = page.locator(`${card} .segmented-control-button`, { hasText: label }).first();
+  if (await segment.isVisible().catch(() => false)) {
+    await segment.click();
+  } else {
+    const trigger = page.locator(`${card} .ed-trigger`).first();
+    if (await trigger.isVisible().catch(() => false)) {
+      await trigger.click();
+      await page.evaluate(settle);
+      await page.locator('.ed-dropdown [role="option"]', { hasText: label }).first().click();
+    } else {
+      await segment.click();
+    }
+  }
   await page.evaluate(settle);
 };
 
@@ -548,6 +602,19 @@ const ownSessionId = '7822aea4-66f6-4a1a-891c-3473a6fd64a5';
 
 /** The main admin `answers` signs in as; its own session row on the Users page carries this title. */
 export const adminName = 'uitest-admin';
+
+/** The Management page's section ids, in the order its navigation lists them. */
+export const sectionIds = [
+  'settings',
+  'integrations',
+  'storage',
+  'data',
+  'schedules',
+  'preferences',
+  'clients',
+  'prefill-sessions',
+  'status-check'
+];
 
 const preferences = {
   selectedTheme: 'dark-default',
@@ -710,7 +777,9 @@ export const answers = () => {
         memberIps: ['192.168.1.30']
       }
     ],
-    '/api/stats/clients': []
+    '/api/stats/clients': [],
+    // No prefill session runs, so the header draws no prefill health dot.
+    '/api/prefill-admin/sessions/active': []
   };
 };
 
@@ -765,4 +834,285 @@ export const withLivingRoom = () => {
     }
   ];
   return stub;
+};
+
+export const STORAGE_STATE = {
+  'management-active-section': 'storage',
+  'management-cache-settings-expanded': 'true'
+};
+
+/**
+ * Opens Management > Storage with Cache Settings expanded on `route` at `width`, once `shown` (by
+ * default the slice-size control) is drawn.
+ */
+export const openStorage = async (
+  browser,
+  { width, route, shown = '[aria-label="Cache slice size"]' }
+) => {
+  const opened = await openTab(browser, {
+    width,
+    language: 'en',
+    stored: STORAGE_STATE,
+    route,
+    tab: 'management',
+    shown
+  });
+  const viewportWidth = await opened.page.evaluate(() => globalThis.innerWidth);
+  assert.equal(viewportWidth, width, `viewport width ${viewportWidth} !== expected ${width}`);
+  return opened;
+};
+
+/** The removal mode block: the group under its sub-label. */
+export const removalModeBlock = (page) =>
+  page
+    .locator('div.space-y-3', {
+      has: page.locator('p.mgmt-subhead', { hasText: t('management.cacheRemovalMode.label') })
+    })
+    .first();
+
+export const epicMappings = (count = 25) =>
+  Array.from({ length: count }, (_, index) => ({
+    appId: `epic-app-${String(index + 1).padStart(3, '0')}`,
+    name: `Epic Catalog Title ${index + 1}`,
+    source: index % 2 === 0 ? 'mapping-login' : 'free-games',
+    discoveredAtUtc: '2026-12-01T10:00:00Z',
+    lastSeenAtUtc: '2026-12-07T08:00:00Z'
+  }));
+
+/** The expand button of the collapsible section whose title has the English label key `titleKey`. */
+export const sectionToggle = (page, titleKey) =>
+  page
+    .locator(`[role="button"]:has-text("${t(titleKey)}")`)
+    .first()
+    .locator('button[aria-expanded]')
+    .first();
+
+/**
+ * Opens Management > Integrations at `width` in `browser` (wrap it in `touchBrowser` for a phone)
+ * and expands the Epic Game Library.
+ */
+export const openEpicLibrary = async (browser, width) => {
+  const mappings = epicMappings(25);
+  const daemonTitle = 'management.sections.integrations.epicDaemonStatus.title';
+  const opened = await openTab(browser, {
+    width,
+    language: 'en',
+    stored: { 'management-active-section': 'integrations' },
+    route: server({
+      ...answers(),
+      '/api/epic/game-mappings/auth-status': {
+        isAuthenticated: true,
+        canManage: true,
+        canSignIn: false,
+        canRecover: false,
+        canLogout: true,
+        displayName: 'TestUser'
+      },
+      '/api/epic/game-mappings': mappings,
+      '/api/epic/game-mappings/stats': { totalGames: mappings.length }
+    }),
+    tab: 'management',
+    shown: `[role="button"]:has-text("${t(daemonTitle)}")`,
+    fixedClock: true
+  });
+  const { page } = opened;
+  const daemonToggle = sectionToggle(page, daemonTitle);
+  await daemonToggle.scrollIntoViewIfNeeded();
+  await daemonToggle.click();
+  await page.evaluate(settle);
+  const libraryToggle = sectionToggle(
+    page,
+    'management.sections.integrations.epicGameMappings.title'
+  );
+  await libraryToggle.waitFor({ state: 'visible', timeout: 5000 });
+  await libraryToggle.scrollIntoViewIfNeeded();
+  await libraryToggle.click();
+  await page.locator('.data-table-row').first().waitFor({ state: 'visible', timeout: 5000 });
+  await page.evaluate(settle);
+  return opened;
+};
+
+/** `browser`, with every context it makes taking touch input, so `page.touchscreen` can tap. */
+export const touchBrowser = (browser) => ({
+  newContext: (options) => browser.newContext({ ...options, hasTouch: true })
+});
+
+/**
+ * One-finger touch drag through CDP `Input.dispatchTouchEvent`: one `touchStart` at `(x, y)`, ten
+ * `touchMove` steps ending at `(x + dx, y + dy)`, then `touchEnd`. `dy < 0` moves the finger up
+ * (scrolling content down); `dx < 0` moves it left (a sideways swipe). Waits for momentum to settle
+ * before returning.
+ */
+export const touchDrag = async (page, x, y, dy, dx = 0) => {
+  const steps = 10;
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x, y }]
+    });
+    for (let step = 1; step <= steps; step += 1) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: x + (dx * step) / steps, y: y + (dy * step) / steps }]
+      });
+      await page.waitForTimeout(16);
+    }
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: []
+    });
+    await page.waitForTimeout(600);
+  } finally {
+    await cdp.detach();
+  }
+};
+
+export const DRAG_PX = 200;
+export const MIN_SCROLL_PX = 150;
+
+/**
+ * Scrolls the page so element `index` (negative counts from the end) matching `selector` sits in
+ * the lower or upper part of the viewport with room for a vertical touch drag in `direction`, and
+ * returns the drag start coordinates and remaining page scroll room.
+ */
+export const scrollTargetIntoRoom = async (page, selector, index, direction) =>
+  page.evaluate(
+    ({ sel, idx, dir }) => {
+      const nodes = [...globalThis.document.querySelectorAll(sel)].filter((node) => {
+        const rect = node.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      });
+      if (nodes.length === 0) return null;
+      const target = idx < 0 ? nodes.at(idx) : nodes[Math.min(idx, nodes.length - 1)];
+      if (!target) return null;
+      const docHeight = globalThis.document.documentElement.scrollHeight;
+      const vh = globalThis.innerHeight;
+      const maxScroll = Math.max(0, docHeight - vh);
+      const rect = target.getBoundingClientRect();
+      const targetDocY = rect.top + globalThis.scrollY + rect.height / 2;
+      // Place target near the lower half when dragging finger up (so 200 px up stays in viewport),
+      // or near the upper half when dragging finger down (so 200 px down stays in viewport).
+      const desiredViewY = dir === 'up' ? Math.round(vh * 0.72) : Math.round(vh * 0.28);
+      const desiredScroll = Math.max(0, Math.min(maxScroll, Math.round(targetDocY - desiredViewY)));
+      globalThis.scrollTo(0, desiredScroll);
+      const placed = target.getBoundingClientRect();
+      const midY = placed.top + placed.height / 2;
+      const y =
+        dir === 'up'
+          ? Math.round(Math.max(260, Math.min(vh - 80, midY)))
+          : Math.round(Math.max(80, Math.min(vh - 260, midY)));
+      return {
+        x: Math.round(placed.left + Math.min(placed.width / 2, 120)),
+        y,
+        scrollY: Math.round(globalThis.scrollY),
+        roomBelow: Math.round(maxScroll - globalThis.scrollY),
+        roomAbove: Math.round(globalThis.scrollY)
+      };
+    },
+    { sel: selector, idx: index, dir: direction }
+  );
+
+/**
+ * Asserts that a 200 px vertical touch drag starting on a row matching `rowSelector` moves the
+ * page at least 150 px in both directions, including from the last rendered row.
+ */
+export const assertDragsScrollPage = async (page, rowSelector, label) => {
+  const count = await page.locator(rowSelector).count();
+  assert.ok(count >= 4, `${label}: expected at least 4 rows (${rowSelector}), got ${count}`);
+
+  // Pick a row with room below for a finger-up drag (scrolls page down).
+  let upPoint = null;
+  for (const idx of [Math.floor(count / 2), 2, 0]) {
+    const candidate = await scrollTargetIntoRoom(page, rowSelector, idx, 'up');
+    if (candidate && candidate.roomBelow >= MIN_SCROLL_PX + 50) {
+      upPoint = candidate;
+      break;
+    }
+  }
+  assert.ok(upPoint, `${label}: no row positioned with room to scroll page down`);
+  await page.evaluate(settle);
+  const beforeUp = await page.evaluate(() => Math.round(globalThis.scrollY));
+  await touchDrag(page, upPoint.x, upPoint.y, -DRAG_PX);
+  const afterUp = await page.evaluate(() => Math.round(globalThis.scrollY));
+  assert.ok(
+    afterUp - beforeUp >= MIN_SCROLL_PX,
+    `${label}: finger-up 200 px drag moved page ${afterUp - beforeUp} px (${beforeUp} -> ${afterUp}), expected >= ${MIN_SCROLL_PX}`
+  );
+
+  // Pick a row with room above for a finger-down drag (scrolls page up).
+  let downPoint = null;
+  for (const idx of [Math.floor(count / 2), -2, -1]) {
+    const candidate = await scrollTargetIntoRoom(page, rowSelector, idx, 'down');
+    if (candidate && candidate.roomAbove >= MIN_SCROLL_PX + 50) {
+      downPoint = candidate;
+      break;
+    }
+  }
+  assert.ok(downPoint, `${label}: no row positioned with room to scroll page up`);
+  await page.evaluate(settle);
+  const beforeDown = await page.evaluate(() => Math.round(globalThis.scrollY));
+  await touchDrag(page, downPoint.x, downPoint.y, DRAG_PX);
+  const afterDown = await page.evaluate(() => Math.round(globalThis.scrollY));
+  assert.ok(
+    beforeDown - afterDown >= MIN_SCROLL_PX,
+    `${label}: finger-down 200 px drag moved page ${beforeDown - afterDown} px (${beforeDown} -> ${afterDown}), expected >= ${MIN_SCROLL_PX}`
+  );
+
+  // Starting at the end of the list (last row): drag finger-down moves page up, and when there is
+  // content below the list, drag finger-up moves page down.
+  const endDown = await scrollTargetIntoRoom(page, rowSelector, -1, 'down');
+  assert.ok(
+    endDown && endDown.roomAbove >= MIN_SCROLL_PX + 50,
+    `${label}: last row has no room above`
+  );
+  await page.evaluate(settle);
+  const beforeEndDown = await page.evaluate(() => Math.round(globalThis.scrollY));
+  await touchDrag(page, endDown.x, endDown.y, DRAG_PX);
+  const afterEndDown = await page.evaluate(() => Math.round(globalThis.scrollY));
+  assert.ok(
+    beforeEndDown - afterEndDown >= MIN_SCROLL_PX,
+    `${label} (last row): finger-down 200 px drag moved page ${beforeEndDown - afterEndDown} px, expected >= ${MIN_SCROLL_PX}`
+  );
+
+  const endUp = await scrollTargetIntoRoom(page, rowSelector, -1, 'up');
+  await page.evaluate(settle);
+  const endRoomBelow = await page.evaluate(() =>
+    Math.round(
+      globalThis.document.documentElement.scrollHeight - globalThis.innerHeight - globalThis.scrollY
+    )
+  );
+  if (endUp && endRoomBelow >= MIN_SCROLL_PX + 50) {
+    const beforeEndUp = await page.evaluate(() => Math.round(globalThis.scrollY));
+    await touchDrag(page, endUp.x, endUp.y, -DRAG_PX);
+    const afterEndUp = await page.evaluate(() => Math.round(globalThis.scrollY));
+    assert.ok(
+      afterEndUp - beforeEndUp >= MIN_SCROLL_PX,
+      `${label} (last row): finger-up 200 px drag moved page ${afterEndUp - beforeEndUp} px, expected >= ${MIN_SCROLL_PX}`
+    );
+  }
+};
+
+/**
+ * Runs in the page: an element's drawn text, in capitals where CSS draws them; `.sr-only` live
+ * regions and text faded to opacity 0 or hidden are left out, since nobody sees them.
+ */
+export const shownText = (card) => {
+  const walker = globalThis.document.createTreeWalker(card, globalThis.NodeFilter.SHOW_TEXT);
+  const parts = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const holder = node.parentElement;
+    if (!node.textContent.trim() || holder.closest('.sr-only')) continue;
+    let painted = holder;
+    while (painted && globalThis.getComputedStyle(painted).display === 'contents') {
+      painted = painted.parentElement;
+    }
+    if (!painted || !painted.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
+      continue;
+    }
+    const transform = globalThis.getComputedStyle(holder).textTransform;
+    const text = node.textContent.trim();
+    parts.push(transform === 'uppercase' ? text.toUpperCase() : text);
+  }
+  return parts.join('\n');
 };

@@ -79,3 +79,11 @@ export interface RibbonSegment {
   service: string;
   status: RibbonSegmentStatus;
 }
+
+/** Per-domain check line state (DNS, heartbeat, public-edge HTTP/HTTPS). */
+export type CheckState = 'pass' | 'warn' | 'fail' | 'info' | 'blocked' | 'neutral';
+
+// The non-running verdict category - drives both the headline text and the glyph so the two
+// can never drift (allDisabled deliberately keeps its own text but folds to the neutral glyph,
+// same as everything else with nothing to report on).
+export type VerdictKind = 'cantVerify' | 'allDisabled' | 'all' | 'none' | 'partial';

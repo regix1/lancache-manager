@@ -51,8 +51,15 @@ const CacheManager: React.FC<CacheManagerProps> = ({
   onSuccess
 }) => {
   const { t } = useTranslation();
-  const { cacheReadOnly, logsReadOnly, cacheExist, logsExist, checkingPermissions } =
-    useDirectoryPermissionsContext();
+  const {
+    cacheReadOnly,
+    logsReadOnly,
+    cacheDiskFull,
+    logsDiskFull,
+    cacheExist,
+    logsExist,
+    checkingPermissions
+  } = useDirectoryPermissionsContext();
   const signalR = useSignalR();
   const { config, updateConfig } = useConfig();
   const scanGate = useCacheScanBlocked();
@@ -102,7 +109,7 @@ const CacheManager: React.FC<CacheManagerProps> = ({
   // disables every Clear button in this card; other cards' removals still enqueue.
   const isCacheClearActive = useOperationBusy({
     types: ['cache_clearing'],
-    status: ['running', 'waiting']
+    status: ['running', 'queued']
   });
 
   // Wait-queue model: a running cache file scan no longer disables the Clear buttons
@@ -111,7 +118,7 @@ const CacheManager: React.FC<CacheManagerProps> = ({
   // re-click - and (b) drives the "will start after..." tooltip on the Clear buttons.
   const isCacheSizeScanRunning = useOperationBusy({
     types: ['cache_size_scan'],
-    status: ['running', 'waiting']
+    status: ['running', 'queued']
   });
 
   const [showConfirmModal, setShowConfirmModal] = useState(false);
@@ -272,6 +279,8 @@ const CacheManager: React.FC<CacheManagerProps> = ({
   const directoryNoticeLiveState = {
     cacheReadOnly,
     logsReadOnly,
+    cacheDiskFull,
+    logsDiskFull,
     cacheExist,
     logsExist,
     checkingPermissions,
@@ -368,7 +377,7 @@ const CacheManager: React.FC<CacheManagerProps> = ({
                   detection and eviction cards do with the same gate - this card used to raise a
                   banner for it as well, and was alone in doing so. */}
               {cacheSizeDenialReason && (
-                <Alert color="yellow">
+                <Alert color="warning">
                   <p className="text-sm">{cacheSizeDenialReason}</p>
                 </Alert>
               )}
@@ -554,13 +563,15 @@ const CacheManager: React.FC<CacheManagerProps> = ({
                   <div className="pt-3 flex justify-end">
                     <Tooltip
                       content={
-                        !ds.cacheWritable
-                          ? t('management.cache.alerts.readOnly.title')
-                          : !isCacheClearActive && (isAnyRemovalRunning || isCacheSizeScanRunning)
-                            ? t('common.notifications.willQueueBehindCurrent')
-                            : t('management.cache.clearDatasourceCache', {
-                                datasource: ds.name
-                              })
+                        ds.cacheDiskFull
+                          ? t('management.cache.clearFreesSpace')
+                          : !ds.cacheWritable
+                            ? t('management.cache.alerts.readOnly.title')
+                            : !isCacheClearActive && (isAnyRemovalRunning || isCacheSizeScanRunning)
+                              ? t('common.notifications.willQueueBehindCurrent')
+                              : t('management.cache.clearDatasourceCache', {
+                                  datasource: ds.name
+                                })
                       }
                       position="top"
                     >
@@ -580,7 +591,8 @@ const CacheManager: React.FC<CacheManagerProps> = ({
                           mockMode ||
                           authMode !== 'authenticated' ||
                           diskActionBlocked ||
-                          !ds.cacheWritable
+                          // A clear only deletes, so a full disk keeps the button; it is how space comes back.
+                          (!ds.cacheWritable && !ds.cacheDiskFull)
                         }
                       >
                         {t('management.cache.clearCache')}
@@ -621,7 +633,7 @@ const CacheManager: React.FC<CacheManagerProps> = ({
         confirmDisabled={clearingTargetMissing}
       >
         {clearingTargetMissing ? (
-          <Alert color="red" icon={null}>
+          <Alert color="error" icon={null}>
             <p className="text-sm">
               {t('management.cache.modal.datasourceGone', { datasource: clearingDatasource })}
             </p>
@@ -653,7 +665,7 @@ const CacheManager: React.FC<CacheManagerProps> = ({
         )}
 
         {!clearingTargetMissing && (
-          <Alert color="yellow" icon={null}>
+          <Alert color="warning" icon={null}>
             <p className="text-sm">{t('management.cache.modal.clearSummary')}</p>
           </Alert>
         )}

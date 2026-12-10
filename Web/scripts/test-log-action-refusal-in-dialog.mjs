@@ -4,7 +4,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import typescript from 'typescript';
-import { failedAttempt, shownText } from './failure-attempt.mjs';
+import { ApiError, failedAttempt, shownText } from './failure-attempt.mjs';
 import { attributeOf } from './source-contracts.mjs';
 import {
   bindLifted,
@@ -106,6 +106,7 @@ const runDelete = async (api, overrides = {}) => {
   const bindings = {
     ...shared(),
     authMode: 'authenticated',
+    ApiError,
     ApiService: api,
     pendingLogFileDeletionRef: { current: 'alpha' },
     deletingLogFiles: keySet(),
@@ -822,7 +823,7 @@ test('a refused per-service Clear passes the refusal on as it came, never matche
 
 test('a per-service Clear that waits or joins a running one is told by its status alone', async () => {
   for (const [answer, released] of [
-    [{ operationId: 'waiting-op', status: 'waiting' }, true],
+    [{ operationId: 'waiting-op', status: 'queued' }, true],
     [{ operationId: 'running-op', status: 'alreadyRunning' }, true],
     [{ operationId: 'new-op', status: 'running' }, false]
   ]) {
@@ -856,7 +857,7 @@ test('a table reset tells a waiting reset from one already running by its status
   const tableResetPath = 'src/components/features/management/sections/DataSection.tsx';
   for (const [answer, message] of [
     [
-      { operationId: 'waiting-op', status: 'waiting' },
+      { operationId: 'waiting-op', status: 'queued' },
       'common.notifications.willQueueBehindCurrent'
     ],
     [
@@ -931,7 +932,7 @@ test('a Start from End count or a processing pass gives Reposition and Process a
   );
   const busy = declarationText(datasourcesPath, 'isProcessing');
   assert.match(busy, /types: \['log_processing'\]/);
-  assert.match(busy, /status: \['running', 'waiting'\]/);
+  assert.match(busy, /status: \['running', 'queued', 'canceling'\]/);
 
   const t = (key) => key;
   assert.equal(

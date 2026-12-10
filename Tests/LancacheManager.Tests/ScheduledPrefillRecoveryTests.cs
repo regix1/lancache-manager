@@ -255,7 +255,7 @@ public sealed class ScheduledPrefillRecoveryTests
             Assert.Contains("Example", run.State.Message, StringComparison.Ordinal);
             Assert.False(run.State.Snapshot.Recovering);
         }
-        fixture.Client.Set(daemonRun, canceling ? "canceled" : "completed", 50, canceling ? "canceled" : "success");
+        fixture.Client.Set(daemonRun, canceling ? "canceled" : "completed", 50, canceling ? "canceled" : "completed");
         await fixture.RefreshAsync();
         await task.WaitAsync(TimeSpan.FromSeconds(5));
     }
@@ -311,7 +311,65 @@ public sealed class ScheduledPrefillRecoveryTests
         daemonRun.Recovering = false;
         fixture.Session.Recovering = false;
         fixture.Client.Set(daemonRun, from == "canceling" ? "canceled" : "completed", 50,
-            from == "canceling" ? "canceled" : "success");
+            from == "canceling" ? "canceled" : "completed");
+        await fixture.RefreshAsync();
+        await task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Theory]
+    [InlineData("running")]
+    [InlineData("preparing")]
+    public async Task ScheduledCardShowsPreparingBeforeFirstDaemonPageAsync(string snapshotState)
+    {
+        await using var fixture = await RunFixture.CreateAsync(persistent: true);
+        var client = DispatchProxy.Create<IDaemonClient, ScriptedRunClient>();
+        var scripted = (ScriptedRunClient)(object)client;
+        fixture.Session.Client = client;
+        fixture.Session.Capabilities = RunClient.Capabilities(scripted.InstanceId);
+        scripted.PageHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var started = await fixture.Daemon.PrefillAsync(fixture.Session.Id, appIds: ["10"],
+            scheduleId: ScheduledPrefillConfigFactory.GetDefaultScheduleId(PrefillPlatform.Steam),
+            scheduleName: "Nightly", notificationMode: "silent");
+        var daemonRun = Assert.IsType<DaemonRun>(fixture.Daemon.GetRun(fixture.Session.Id, started.RunId!.Value));
+        if (snapshotState == "running")
+        {
+            Assert.Equal("running", daemonRun.Snapshot.State);
+        }
+        else
+        {
+            daemonRun.Snapshot = daemonRun.Snapshot with { State = snapshotState };
+        }
+        using var services = new ServiceCollection().BuildServiceProvider();
+        using var scheduler = CreateScheduler(services);
+        var run = MakeRun("10") with { OperationId = daemonRun.PrefillRunId, OperationIdString = daemonRun.PrefillRunId.ToString() };
+        var notifications = DispatchProxy.Create<ISignalRNotificationService, ScheduleNotifications>();
+        var capture = (ScheduleNotifications)(object)notifications;
+        var line = new TaskCompletionSource<(JsonElement Sent, string? Recorded)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        capture.OnSend = (name, value) =>
+        {
+            if (name == SignalREvents.ScheduledPrefillProgress
+                && value.GetProperty("stageKey").GetString() is not ("signalr.scheduledPrefill.runningWithCounts"
+                    or "signalr.scheduledPrefill.downloadingGame"))
+                line.TrySetResult((value, run.State.Snapshot.StageKey));
+            return Task.CompletedTask;
+        };
+        run.State.Record("starting", "Starting scheduled prefill", "signalr.scheduledPrefill.starting", null);
+        daemonRun.LastProgress = null;
+
+        var task = (Task<ScheduledPrefillServiceRunResult>)typeof(ScheduledPrefillService)
+            .GetMethod("WatchRunAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(scheduler, [fixture.Daemon, fixture.Session, daemonRun, run, notifications, ScheduledPrefillConfigFactory.CreateDefault()])!;
+
+        var (sent, recorded) = await line.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("preparing", sent.GetProperty("stage").GetString());
+        Assert.Equal("Preparing prefill", sent.GetProperty("message").GetString());
+        Assert.Equal("signalr.scheduledPrefill.preparing", sent.GetProperty("stageKey").GetString());
+        Assert.Equal("signalr.scheduledPrefill.preparing", recorded);
+
+        scripted.Set(daemonRun, "completed", 50, "completed");
+        scripted.PageHold.TrySetResult();
+        scripted.PageHold = null;
         await fixture.RefreshAsync();
         await task.WaitAsync(TimeSpan.FromSeconds(5));
     }
@@ -365,12 +423,12 @@ public sealed class ScheduledPrefillRecoveryTests
                 PrefillPlatform.Steam, config.Steam.Schedules[1].Id)).HasValue);
             await WaitUntilAsync(() => fixture.Client.StartCount == 4);
             foreach (var run in active.Where(run => run != second))
-                fixture.Client.Set(run, "completed", 100, "success");
+                fixture.Client.Set(run, "completed", 100, "completed");
             await fixture.RefreshAsync();
             await WaitUntilAsync(() => tracker.GetActiveOperations(OperationType.ScheduledPrefill).Count() == 1);
             Assert.Null(scheduler.TriggerServiceRun(PrefillPlatform.Steam, config.Steam.Schedules[1].Id));
             var resumed = fixture.Daemon.GetRun(fixture.Session.Id, resumedId!.Value)!;
-            fixture.Client.Set(resumed, "completed", 100, "success");
+            fixture.Client.Set(resumed, "completed", 100, "completed");
             await fixture.RefreshAsync();
             await WaitUntilAsync(() => !tracker.GetActiveOperations(OperationType.ScheduledPrefill).Any());
         }
@@ -426,8 +484,8 @@ public sealed class ScheduledPrefillRecoveryTests
         Assert.Equal(ScheduledPrefillServiceRunResult.Unavailable, await StartService(MakeRun("40", platform: platform)));
         var firstRun = daemon.GetRun(fixture.Session.Id, first.OperationId)!;
         var secondRun = daemon.GetRun(fixture.Session.Id, second.OperationId)!;
-        fixture.Client.Set(firstRun, "completed", 100, "success");
-        fixture.Client.Set(secondRun, "completed", 200, "success");
+        fixture.Client.Set(firstRun, "completed", 100, "completed");
+        fixture.Client.Set(secondRun, "completed", 200, "completed");
         await daemon.RefreshRunsAsync(fixture.Session.Id);
         Assert.Equal(ScheduledPrefillServiceRunResult.Ran, await firstTask.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(ScheduledPrefillServiceRunResult.Ran, await secondTask.WaitAsync(TimeSpan.FromSeconds(5)));
@@ -469,8 +527,8 @@ public sealed class ScheduledPrefillRecoveryTests
         var firstRun = fixture.Daemon.GetRun(fixture.Session.Id, first.OperationId)!;
         var secondRun = fixture.Daemon.GetRun(fixture.Session.Id, second.OperationId)!;
         Assert.Equal("visible", firstRun.NotificationMode);
-        fixture.Client.Set(firstRun, "completed", 100, "success");
-        fixture.Client.Set(secondRun, "completed", 200, "success");
+        fixture.Client.Set(firstRun, "completed", 100, "completed");
+        fixture.Client.Set(secondRun, "completed", 200, "completed");
         await fixture.RefreshAsync();
         Assert.Equal(ScheduledPrefillServiceRunResult.Ran, await firstTask.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(ScheduledPrefillServiceRunResult.Ran, await secondTask.WaitAsync(TimeSpan.FromSeconds(5)));
@@ -607,7 +665,7 @@ public sealed class ScheduledPrefillRecoveryTests
                 services, Notifications(), ScheduledPrefillConfigFactory.CreateDefault(), CancellationToken.None, true, null])!;
         await fixture.RefreshAsync();
         var run = fixture.Daemon.GetRun(fixture.Session.Id, serviceRun.OperationId)!;
-        fixture.Client.Set(run, "completed", succeeded ? 100 : 0, succeeded ? "success" : "skipped");
+        fixture.Client.Set(run, "completed", succeeded ? 100 : 0, succeeded ? "completed" : "skipped");
         var page = fixture.Client.Pages[run.PrefillRunId];
         fixture.Client.Pages[run.PrefillRunId] = page with
         {
@@ -629,14 +687,14 @@ public sealed class ScheduledPrefillRecoveryTests
     /// failed, or nothing done, stays red.
     /// </summary>
     [Theory]
-    [InlineData(PrefillPlatform.Steam, null, "success,failed", "signalr.scheduledPrefill.failedApps")]
+    [InlineData(PrefillPlatform.Steam, null, "completed,failed", "signalr.scheduledPrefill.failedApps")]
     [InlineData(PrefillPlatform.Steam, null, "already_cached,failed", "signalr.scheduledPrefill.failedApps")]
-    [InlineData(PrefillPlatform.BattleNet, "download-failed", "success,failed", "signalr.scheduledPrefill.failedApps")]
-    [InlineData(PrefillPlatform.Steam, null, "success,failed,nothing-to-download", "signalr.scheduledPrefill.failedApps")]
-    [InlineData(PrefillPlatform.BattleNet, "download-failed", "success,failed,nothing-to-download", "signalr.scheduledPrefill.failedApps")]
+    [InlineData(PrefillPlatform.BattleNet, "download-failed", "completed,failed", "signalr.scheduledPrefill.failedApps")]
+    [InlineData(PrefillPlatform.Steam, null, "completed,failed,nothing-to-download", "signalr.scheduledPrefill.failedApps")]
+    [InlineData(PrefillPlatform.BattleNet, "download-failed", "completed,failed,nothing-to-download", "signalr.scheduledPrefill.failedApps")]
     [InlineData(PrefillPlatform.Steam, null, "failed,failed", null)]
-    [InlineData(PrefillPlatform.Steam, "auth-lost", "success,failed,skipped", "signalr.scheduledPrefill.partialSignInLost")]
-    [InlineData(PrefillPlatform.BattleNet, "download-failed", "success,failed,skipped", "signalr.scheduledPrefill.partialStopped")]
+    [InlineData(PrefillPlatform.Steam, "auth-lost", "completed,failed,skipped", "signalr.scheduledPrefill.partialSignInLost")]
+    [InlineData(PrefillPlatform.BattleNet, "download-failed", "completed,failed,skipped", "signalr.scheduledPrefill.partialStopped")]
     public async Task ARunWithSomeGamesDoneEndsAmberNamingWhatStoppedTheRestAsync(
         PrefillPlatform platform, string? reason, string results, string? warningKey)
     {
@@ -953,7 +1011,7 @@ public sealed class ScheduledPrefillRecoveryTests
         var run = fixture.Daemon.GetRun(fixture.Session.Id, serviceRun.OperationId)!;
 
         Assert.Equal(1, fixture.Client.StartLoginCalls);
-        fixture.Client.Set(run, "completed", 100, "success");
+        fixture.Client.Set(run, "completed", 100, "completed");
         await fixture.RefreshAsync();
         Assert.Equal(ScheduledPrefillServiceRunResult.Ran, await result.WaitAsync(TimeSpan.FromSeconds(5)));
     }
@@ -983,7 +1041,7 @@ public sealed class ScheduledPrefillRecoveryTests
         var run = fixture.Daemon.GetRun(fixture.Session.Id, serviceRun.OperationId)!;
 
         Assert.Equal(0, fixture.Client.StartLoginCalls);
-        fixture.Client.Set(run, "completed", 100, "success");
+        fixture.Client.Set(run, "completed", 100, "completed");
         await fixture.RefreshAsync();
         Assert.Equal(ScheduledPrefillServiceRunResult.Ran, await result.WaitAsync(TimeSpan.FromSeconds(5)));
     }
@@ -1089,7 +1147,7 @@ public sealed class ScheduledPrefillRecoveryTests
         await WaitUntilAsync(() => fixture.Client.StartCount == 1);
         await fixture.RefreshAsync();
         var run = fixture.Daemon.GetRun(fixture.Session.Id, serviceRun.OperationId)!;
-        fixture.Client.Set(run, "completed", 100, "success");
+        fixture.Client.Set(run, "completed", 100, "completed");
         await fixture.RefreshAsync();
 
         Assert.Equal(ScheduledPrefillServiceRunResult.Ran, await result.WaitAsync(TimeSpan.FromSeconds(5)));
@@ -1104,7 +1162,7 @@ public sealed class ScheduledPrefillRecoveryTests
             scheduleName: "Named schedule", notificationMode: "silent");
         await fixture.RefreshAsync();
         var daemonRun = fixture.Daemon.GetRun(fixture.Session.Id, started.RunId!.Value)!;
-        FinishFailedRun(fixture, daemonRun, null, ["success", "failed"]);
+        FinishFailedRun(fixture, daemonRun, null, ["completed", "failed"]);
         await fixture.RefreshAsync();
         var config = ScheduledPrefillConfigFactory.CreateDefault();
         var state = DispatchProxy.Create<IStateService, ScheduleState>();
@@ -1128,7 +1186,7 @@ public sealed class ScheduledPrefillRecoveryTests
             scheduleName: "Named schedule", notificationMode: "silent");
         await fixture.RefreshAsync();
         var daemonRun = fixture.Daemon.GetRun(fixture.Session.Id, started.RunId!.Value)!;
-        FinishFailedRun(fixture, daemonRun, null, ["success", "failed"]);
+        FinishFailedRun(fixture, daemonRun, null, ["completed", "failed"]);
         await fixture.RefreshAsync();
         fixture.Session.Runs.Clear();
         await fixture.RefreshAsync();
@@ -1165,7 +1223,7 @@ public sealed class ScheduledPrefillRecoveryTests
         Restore(scheduler, config);
         var operation = Assert.IsType<OperationInfo>(tracker.GetOperation(daemonRun.PrefillRunId));
 
-        FinishFailedRun(fixture, daemonRun, null, ["success", "failed"]);
+        FinishFailedRun(fixture, daemonRun, null, ["completed", "failed"]);
         await fixture.RefreshAsync();
         await WaitUntilAsync(() => operation.Status is OperationStatus.Completed or OperationStatus.Failed);
 
@@ -1267,7 +1325,7 @@ public sealed class ScheduledPrefillRecoveryTests
         await fixture.RefreshAsync();
         var run = fixture.Daemon.GetRun(fixture.Session.Id, serviceRun.OperationId)!;
         Assert.Equal(expected, run.NotificationMode);
-        fixture.Client.Set(run, "completed", 100, "success");
+        fixture.Client.Set(run, "completed", 100, "completed");
         await fixture.RefreshAsync();
         Assert.Equal(ScheduledPrefillServiceRunResult.Ran, await task.WaitAsync(TimeSpan.FromSeconds(5)));
     }
@@ -1495,7 +1553,7 @@ public sealed class ScheduledPrefillRecoveryTests
             Result = results[index] == "nothing-to-download" ? "skipped" : results[index],
             Reason = results[index] == "nothing-to-download" ? null
                 : results[index] != "skipped" ? null : reason is null ? "notAttempted" : reason,
-            BytesTransferred = results[index] == "success" ? 100 : 0,
+            BytesTransferred = results[index] == "completed" ? 100 : 0,
             TotalBytes = 100,
             Sequence = sequence
         }).ToArray();
@@ -1508,7 +1566,7 @@ public sealed class ScheduledPrefillRecoveryTests
                 Sequence = sequence,
                 UpdatedAt = DateTimeOffset.UtcNow,
                 BytesTransferred = items.Sum(item => item.BytesTransferred),
-                CompletedApps = results.Count(result => result == "success"),
+                CompletedApps = results.Count(result => result == "completed"),
                 CachedApps = results.Count(result => result == "already_cached"),
                 FailedApps = results.Count(result => result == "failed"),
                 SkippedApps = results.Count(result => result is "skipped" or "nothing-to-download")

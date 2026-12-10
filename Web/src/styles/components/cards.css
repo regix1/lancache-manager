@@ -117,7 +117,7 @@
   }
 
   .stat-card-skeleton-subtitle {
-    height: 0.875rem;
+    height: 0.625rem;
     width: 40%;
     border-radius: var(--theme-border-radius-sm);
   }

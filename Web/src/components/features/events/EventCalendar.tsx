@@ -6,7 +6,9 @@ import CalendarNavigation from '@components/common/CalendarNavigation';
 import { useTimezone } from '@contexts/useTimezone';
 import { useCalendarSettings } from '@contexts/useCalendarSettings';
 import { getDaysInMonth } from '@utils/calendar';
-import { getEffectiveTimezone, getDateInTimezone } from '@utils/timezone';
+import { getEffectiveTimezone, getDateInTimezone, parseUtcDate } from '@utils/timezone';
+import { nextFutureTimestamp } from '@utils/eventUtils';
+import { useActiveExpiry } from '@hooks/useActiveExpiry';
 import {
   eventColorToken,
   themeColorVar,
@@ -102,9 +104,13 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
   const popoverRef = useRef<HTMLDivElement>(null);
   const weekRowRef = useRef<HTMLDivElement>(null);
 
+  // Wake when the soonest displayed event ends so bars and hideEndedEvents update on time.
+  const nextEventEndUtc = nextFutureTimestamp(events.map((event) => event.endTimeUtc));
+  useActiveExpiry(nextEventEndUtc, events.length > 0);
+
   // Check if an event has ended
   const hasEventEnded = (event: Event): boolean => {
-    return new Date(event.endTimeUtc) < new Date();
+    return parseUtcDate(event.endTimeUtc).getTime() <= Date.now();
   };
 
   // Close popover when clicking outside
@@ -192,11 +198,15 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
 
   // Filter events based on settings
   const filteredEvents = useMemo(() => {
-    if (settings.hideEndedEvents) {
-      return events.filter((event) => !hasEventEnded(event));
+    if (!settings.hideEndedEvents) {
+      return events;
     }
-    return events;
-  }, [events, settings.hideEndedEvents]);
+    if (!nextEventEndUtc) {
+      return [];
+    }
+    const cutoffMs = Date.parse(nextEventEndUtc);
+    return events.filter((event) => parseUtcDate(event.endTimeUtc).getTime() >= cutoffMs);
+  }, [events, settings.hideEndedEvents, nextEventEndUtc]);
 
   // Get week number for a date (ISO week number)
   const getWeekNumber = (date: Date): number => {

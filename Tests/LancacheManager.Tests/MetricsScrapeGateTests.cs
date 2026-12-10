@@ -396,13 +396,6 @@ public sealed class MetricsScrapeGateTests
 
     private static DownloadSpeedSnapshot EmptyActivity() => new();
 
-    private sealed class MutableClock(DateTimeOffset utcNow) : TimeProvider
-    {
-        public DateTimeOffset UtcNow { get; set; } = utcNow;
-
-        public override DateTimeOffset GetUtcNow() => UtcNow;
-    }
-
     private sealed class CountingServices : IServiceProvider
     {
         public int Count { get; private set; }

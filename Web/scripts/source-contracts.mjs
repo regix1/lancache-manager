@@ -76,6 +76,46 @@ export function parseSource(file, text) {
   return source;
 }
 
+/** The one type alias declaration named `name` in the parsed `sourceFile`. */
+export const typeAlias = (sourceFile, name) => {
+  const declarations = collectNodes(
+    sourceFile,
+    (node) => ts.isTypeAliasDeclaration(node) && node.name.text === name
+  );
+  assert.equal(declarations.length, 1, `${sourceFile.fileName} does not declare ${name} once`);
+  return declarations[0];
+};
+
+/**
+ * The string members of the type alias `name`, declared once in the parsed `sourceFile`: a union of
+ * string literals, or a type built from them (an `Extract<...>` of a union).
+ */
+export const unionMembers = (sourceFile, name) => {
+  const members = collectNodes(
+    typeAlias(sourceFile, name).type,
+    (node) => ts.isLiteralTypeNode(node) && ts.isStringLiteral(node.literal)
+  ).map((node) => node.literal.text);
+  assert.ok(members.length > 0, `${name} in ${sourceFile.fileName} names no string`);
+  return members;
+};
+
+/**
+ * The members of the type alias `name` when it is a closed union of string literals. Any other
+ * member (`string`, another alias, a template) fails, so a check built on the list covers every
+ * value the type allows.
+ */
+export const closedUnionMembers = (sourceFile, name) => {
+  const { type } = typeAlias(sourceFile, name);
+  assert.ok(ts.isUnionTypeNode(type), `${name} in ${sourceFile.fileName} is not a union`);
+  return type.types.map((member) => {
+    assert.ok(
+      ts.isLiteralTypeNode(member) && ts.isStringLiteral(member.literal),
+      `${name} in ${sourceFile.fileName} has a member that is not a string literal: ${member.getText(sourceFile)}`
+    );
+    return member.literal.text;
+  });
+};
+
 /** Every JSX element with the given tag, as a map of attribute name to source text. */
 export const attributesOf = (sourceFile, tagName) =>
   collectNodes(
@@ -529,6 +569,327 @@ export function tokens(source, file = 'source') {
   return result;
 }
 
+const KEY_PATH = /^[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)+$/;
+
+/**
+ * The `errors.` and `signalr.` stage keys `entries` (`{ file, text }`; C# sources and `.ts`/`.tsx`
+ * sources) emit, with constants, record prefixes and composed strings resolved: `keys` maps each
+ * key to the file names that emit it, and `violations` lists every key that could not be resolved.
+ */
+export function readEmissions(entries) {
+  const keys = new Map();
+  const violations = [];
+  const record = (key, file) => {
+    if (!KEY_PATH.test(key)) return;
+    if (!keys.has(key)) keys.set(key, new Set());
+    keys.get(key).add(path.basename(file));
+  };
+  const constants = new Map();
+  const prefixes = new Map();
+  const parsed = entries
+    .filter(({ file }) => !/\.tsx?$/.test(file))
+    .map(({ file, text }) => ({ file, words: tokens(text, file) }));
+  for (const { file, words } of parsed) {
+    const scopes = [];
+    for (let index = 0; index < words.length; index++) {
+      while (scopes.length && index > scopes.at(-1).end) scopes.pop();
+      if (['class', 'record', 'struct'].includes(words[index].text)) {
+        let start = index + 2;
+        while (start < words.length && !['{', ';'].includes(words[start].text)) start++;
+        if (words[start]?.text === '{')
+          scopes.push({ name: words[index + 1].text, end: words[start].pair });
+      }
+      words[index].scope = scopes.map((scope) => scope.name).join('.');
+      if (
+        words[index].text === 'const' &&
+        words[index + 3]?.text === '=' &&
+        words[index + 4]?.value !== undefined
+      ) {
+        const name = `${words[index].scope}.${words[index + 2].text}`;
+        constants.set(`${file}:${name}`, words[index + 4].value);
+        constants.set(name, words[index + 4].value);
+        words[index + 4].constant = name;
+      }
+    }
+  }
+  for (const { words } of parsed) {
+    for (let index = 0; index < words.length; index++) {
+      if (words[index].text !== 'record' || words[index + 2]?.text !== '(') continue;
+      const type = words[index + 1].text;
+      const start = index + 2;
+      const parameters = [];
+      for (let field = start + 1; field < words[start].pair; field++)
+        if ([',', ')'].includes(words[field + 1]?.text)) parameters.push(words[field].text);
+      parameters.forEach((name, argument) => {
+        if (!name.endsWith('Prefix')) return;
+        const values = new Set();
+        for (const entry of parsed)
+          for (let offset = 0; offset < entry.words.length; offset++) {
+            const sequence = entry.words;
+            if (
+              sequence[offset].text !== type ||
+              sequence[offset + 2]?.text !== '=' ||
+              sequence[offset + 3]?.text !== 'new' ||
+              sequence[offset + 4]?.text !== '('
+            )
+              continue;
+            const opening = offset + 4;
+            const argumentsList = [[]];
+            for (let item = opening + 1; item < sequence[opening].pair; item++) {
+              if (sequence[item].text === ',') argumentsList.push([]);
+              else {
+                argumentsList.at(-1).push(sequence[item]);
+                if (['(', '{', '['].includes(sequence[item].text)) item = sequence[item].pair;
+              }
+            }
+            const value = argumentsList[argument];
+            if (value?.length === 1 && value[0].value !== undefined) {
+              values.add(value[0].value);
+              value[0].prefix = true;
+            } else violations.push(`Unresolved ${type}.${name} constructor argument`);
+          }
+        if (values.size) prefixes.set(`${type}.${name}`, values);
+      });
+    }
+  }
+  for (const { file, words } of parsed) {
+    const receivers = new Map();
+    for (let index = 0; index < words.length - 1; index++)
+      if ([...prefixes.keys()].some((key) => key.startsWith(words[index].text + '.')))
+        receivers.set(words[index + 1].text, words[index].text);
+    const usedPrefixes = new Set();
+    for (const token of words)
+      for (const match of token.value?.matchAll(/\{([\w.]+)\}\./g) ?? [])
+        usedPrefixes.add(`${token.scope}.${match[1]}`);
+    function expand(expression, token) {
+      const literal =
+        constants.get(`${file}:${token.scope}.${expression}`) ?? constants.get(expression);
+      if (literal !== undefined) return [literal];
+      const member = expression.match(/^(\w+)\.(\w+)$/);
+      if (member) {
+        const values = prefixes.get(`${receivers.get(member[1])}.${member[2]}`);
+        if (values) return [...values];
+      }
+      const call = expression.match(/^(\w+)\(/);
+      if (call)
+        for (let index = 0; index < words.length; index++) {
+          if (
+            words[index].text !== call[1] ||
+            words[index - 1]?.text !== 'string' ||
+            words[index + 1]?.text !== '('
+          )
+            continue;
+          const start = words[index + 1].pair + 1;
+          if (words[start]?.text !== '=>') continue;
+          const values = [];
+          for (let arm = start + 1; arm < words.length && words[arm].text !== ';'; arm++)
+            if (words[arm].value !== undefined) values.push(words[arm].value);
+          if (values.length) return values;
+        }
+      return undefined;
+    }
+    for (let index = 0; index < words.length; index++) {
+      const token = words[index];
+      if (
+        token.value &&
+        !token.prefix &&
+        !usedPrefixes.has(token.constant) &&
+        /^(?:errors|signalr)\./.test(token.value) &&
+        !['+', '.'].includes(words[index + 1]?.text) &&
+        !['StartsWith', 'Contains'].includes(words[index - 2]?.text)
+      )
+        record(token.value, file);
+      if (token.value && words[index - 1]?.text === '$') {
+        let values = [''];
+        let offset = 0;
+        let relevant = false;
+        for (const match of token.value.matchAll(/\{([^{}]+)\}/g)) {
+          const choices = expand(match[1], token);
+          if (!choices) {
+            values = [];
+            break;
+          }
+          relevant ||= choices.some((choice) => /^(?:errors|signalr)\./.test(choice));
+          values = values.flatMap((prefix) =>
+            choices.map((choice) => prefix + token.value.slice(offset, match.index) + choice)
+          );
+          offset = match.index + match[0].length;
+        }
+        if (relevant || /^(?:[Tt]itle)?[Ss]tageKey$/.test(words[index - 3]?.text ?? '')) {
+          if (!values.length)
+            violations.push(`${normalizePath(file)}:${token.line}: unresolved composed stage key`);
+          for (const value of values) record(value + token.value.slice(offset), file);
+        }
+      }
+      if (
+        !/^(?:[Tt]itle)?[Ss]tageKey$/.test(token.text) ||
+        !['=', ':'].includes(words[index + 1]?.text)
+      )
+        continue;
+      const expression = [];
+      let end = index + 2;
+      for (; end < words.length && ![',', ';', '}'].includes(words[end].text); end++)
+        expression.push(words[end]);
+      if (expression.some((word) => word.value !== undefined)) {
+        for (const word of expression) if (word.value !== undefined) record(word.value, file);
+        continue;
+      }
+      const name = expression.map((word) => word.text).join('');
+      const value = constants.get(`${file}:${token.scope}.${name}`) ?? constants.get(name);
+      if (value !== undefined) record(value, file);
+      else if (/^[A-Z]\w*(?:\.[A-Z]\w*)*$/.test(name) && !/StageKey$/.test(name))
+        violations.push(
+          `${normalizePath(file)}:${token.line}: unresolved stage-key constant ${name}`
+        );
+    }
+  }
+  const scripts = entries.filter(({ file }) => /\.tsx?$/.test(file));
+  const program = sourceProgram(scripts);
+  const checker = program.getTypeChecker();
+  const propertyValues = new Map();
+  const prefixSymbols = new Set();
+  function symbolOf(node) {
+    let symbol = checker.getSymbolAtLocation(node);
+    if (symbol?.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+    const declaration = symbol?.declarations?.[0];
+    if (declaration && ts.isBindingElement(declaration)) {
+      const owner = declaration.parent.parent;
+      const receiver = ts.isVariableDeclaration(owner) ? owner.initializer : owner;
+      if (receiver)
+        symbol = checker
+          .getTypeAtLocation(receiver)
+          .getProperty(declaration.propertyName?.getText() ?? declaration.name.getText());
+    }
+    return symbol;
+  }
+  for (const { file } of scripts) {
+    const source = program.getSourceFile(file);
+    for (const node of collectNodes(source, (node) => ts.isTemplateExpression(node)))
+      for (const span of node.templateSpans) {
+        const symbol = symbolOf(span.expression);
+        if (symbol) prefixSymbols.add(symbol);
+      }
+    for (const node of collectNodes(
+      source,
+      (node) => ts.isPropertyAssignment(node) && ts.isStringLiteral(node.initializer)
+    )) {
+      const symbol = checker.getContextualType(node.parent)?.getProperty(node.name.getText(source));
+      if (!symbol) continue;
+      if (!propertyValues.has(symbol)) propertyValues.set(symbol, new Set());
+      propertyValues.get(symbol).add(node.initializer.text);
+    }
+  }
+  function resolve(node, seen = new Set()) {
+    if (!node || seen.has(node)) return undefined;
+    seen.add(node);
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return [node.text];
+    if (
+      ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isSatisfiesExpression(node)
+    )
+      return resolve(node.expression, seen);
+    if (ts.isConditionalExpression(node)) {
+      const yes = resolve(node.whenTrue, new Set(seen));
+      const no = resolve(node.whenFalse, new Set(seen));
+      return yes && no ? [...yes, ...no] : undefined;
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const left = resolve(node.left, new Set(seen));
+      const right = resolve(node.right, new Set(seen));
+      return left && right
+        ? left.flatMap((prefix) => right.map((suffix) => prefix + suffix))
+        : undefined;
+    }
+    if (ts.isTemplateExpression(node)) {
+      let values = [node.head.text];
+      for (const span of node.templateSpans) {
+        const choices = resolve(span.expression, new Set(seen));
+        if (!choices) return undefined;
+        values = values.flatMap((prefix) =>
+          choices.map((choice) => prefix + choice + span.literal.text)
+        );
+      }
+      return values;
+    }
+    const symbol = symbolOf(node);
+    if (propertyValues.has(symbol)) return [...propertyValues.get(symbol)];
+    for (const declaration of symbol?.declarations ?? [])
+      if (ts.isVariableDeclaration(declaration) && declaration.initializer)
+        return resolve(declaration.initializer, seen);
+    const type = checker.getTypeAtLocation(node);
+    const choices = type.isUnion() ? type.types : [type];
+    if (choices.length && choices.every((choice) => choice.isStringLiteral()))
+      return choices.map((choice) => choice.value);
+    return undefined;
+  }
+  for (const { file } of scripts) {
+    const source = program.getSourceFile(file);
+    for (const node of collectNodes(source, (node) => ts.isStringLiteral(node))) {
+      if (!/^(?:errors|signalr)\./.test(node.text)) continue;
+      if (
+        ts.isBinaryExpression(node.parent) &&
+        node.parent.operatorToken.kind === ts.SyntaxKind.PlusToken
+      )
+        continue;
+      if (
+        ts.isCallExpression(node.parent) &&
+        ts.isPropertyAccessExpression(node.parent.expression) &&
+        ['startsWith', 'includes', 'replace'].includes(node.parent.expression.name.text)
+      )
+        continue;
+      if (ts.isVariableDeclaration(node.parent) && prefixSymbols.has(symbolOf(node.parent.name)))
+        continue;
+      if (
+        ts.isPropertyAssignment(node.parent) &&
+        prefixSymbols.has(
+          checker
+            .getContextualType(node.parent.parent)
+            ?.getProperty(node.parent.name.getText(source))
+        )
+      )
+        continue;
+      record(node.text, file);
+    }
+    for (const node of collectNodes(
+      source,
+      (node) =>
+        ts.isTemplateExpression(node) ||
+        (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken)
+    )) {
+      const values = resolve(node);
+      if (values) {
+        for (const value of values) if (/^(?:errors|signalr)\./.test(value)) record(value, file);
+      } else if (
+        /^[`"'](?:errors|signalr)\./.test(node.getText(source)) ||
+        (ts.isTemplateExpression(node) &&
+          node.templateSpans.some((span) =>
+            resolve(span.expression)?.some((value) => /^(?:errors|signalr)\./.test(value))
+          ))
+      ) {
+        violations.push(`${location(source, node)}: unresolved composed stage key`);
+      }
+    }
+    for (const node of collectNodes(
+      source,
+      (node) =>
+        ts.isPropertyAssignment(node) &&
+        /^(?:titleStageKey|stageKey)$/.test(node.name.getText(source))
+    )) {
+      const values = resolve(node.initializer);
+      if (values) values.forEach((value) => record(value, file));
+      else if (
+        ts.isIdentifier(node.initializer) &&
+        /^[A-Z_][A-Z_0-9]*$/.test(node.initializer.text)
+      )
+        violations.push(
+          `${location(source, node)}: unresolved stage-key constant ${node.initializer.text}`
+        );
+    }
+  }
+  return { keys, violations };
+}
+
 /** Strip the wrappers that sit between a declaration and its value. */
 export function unwrap(node) {
   let current = node;
@@ -555,6 +916,20 @@ export function isTranslationCall(node) {
     );
   }
   return false;
+}
+
+/** Walk a JSON object recursively, collecting all leaf-node dot-paths. */
+export function collectLeafPaths(obj, prefix = '') {
+  const result = new Set();
+  for (const [key, value] of Object.entries(obj)) {
+    const path = prefix ? `${prefix}.${key}` : key;
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      for (const sub of collectLeafPaths(value, path)) result.add(sub);
+    } else {
+      result.add(path);
+    }
+  }
+  return result;
 }
 
 export function location(source, node) {

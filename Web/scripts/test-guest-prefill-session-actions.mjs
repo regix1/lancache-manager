@@ -8,8 +8,32 @@ import {
   collectNodes,
   findSoleNode,
   liftHookCallback,
+  make,
   parseSource
 } from './transpile-module.mjs';
+
+const pushOrder = {
+  recordSessionPush: make(
+    'src/components/features/prefill/hooks/sessionPushOrder.ts',
+    'recordSessionPush',
+    {}
+  ),
+  snapshotSessionPushes: make(
+    'src/components/features/prefill/hooks/sessionPushOrder.ts',
+    'snapshotSessionPushes',
+    {}
+  ),
+  pushedSessionsSince: make(
+    'src/components/features/prefill/hooks/sessionPushOrder.ts',
+    'pushedSessionsSince',
+    {}
+  ),
+  overlayPushedSessions: make(
+    'src/components/features/prefill/hooks/sessionPushOrder.ts',
+    'overlayPushedSessions',
+    {}
+  )
+};
 
 const path = 'src/components/features/management/sections/PrefillSessionsSection.tsx';
 const source = parseSource(path, ts.ScriptKind.TSX);
@@ -167,6 +191,7 @@ const loadSessionsWith = ({
     platformFilter: 'all',
     sessionsRequestRef: { current: 0 },
     sessionPushesRef,
+    ...pushOrder,
     ...world.bindings,
     ApiService: {
       getPrefillSessions: sessionsRequest,
@@ -188,9 +213,11 @@ const loadSessionsWith = ({
       source,
       (node) => ts.isVariableDeclaration(node) && node.name.getText(source) === handlerName
     );
-    bindLifted(declaration.initializer.getText(source), { sessionPushesRef, setActiveSessions })(
-      session
-    );
+    bindLifted(declaration.initializer.getText(source), {
+      sessionPushesRef,
+      setActiveSessions,
+      ...pushOrder
+    })(session);
   };
   return { load, state, push };
 };
@@ -496,6 +523,7 @@ const eventReader = (world, historyRequest) => {
   const handlers = new Map();
   bindLifted(liftHookCallback(path, 'useEffect', "on('DaemonSessionCreated'"), {
     ...world.bindings,
+    ...pushOrder,
     on: (name, handler) => handlers.set(name, handler),
     off: () => undefined,
     loadSessions: () => undefined,

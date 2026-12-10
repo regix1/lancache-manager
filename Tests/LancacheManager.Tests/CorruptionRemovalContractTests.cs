@@ -7,6 +7,7 @@ using System.Collections.Concurrent;
 using LancacheManager.Configuration;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -137,11 +138,11 @@ public sealed class CorruptionRemovalContractTests
         Assert.False(CacheController.RequiresLogMutation([selection]));
         Assert.False(CacheController.RequiresLogMutation([selection], "default"));
         Assert.True(CacheController.HasRequiredWritePermissions(
-            new ResolvedDatasource { Name = "default", CacheWritable = true, LogsWritable = false },
-            [selection]));
+            DirectoryWriteAccess.Writable, DirectoryWriteAccess.OwnershipOrModeDenied,
+            CacheController.RequiresLogMutation([selection], "default")));
         Assert.False(CacheController.HasRequiredWritePermissions(
-            new ResolvedDatasource { Name = "default", CacheWritable = false, LogsWritable = true },
-            [selection]));
+            DirectoryWriteAccess.OwnershipOrModeDenied, DirectoryWriteAccess.Writable,
+            CacheController.RequiresLogMutation([selection], "default")));
     }
 
     [Fact]
@@ -156,8 +157,8 @@ public sealed class CorruptionRemovalContractTests
         Assert.True(CacheController.RequiresLogMutation([selection], "default"));
         Assert.False(CacheController.RequiresLogMutation([selection], "secondary"));
         Assert.False(CacheController.HasRequiredWritePermissions(
-            new ResolvedDatasource { Name = "default", CacheWritable = true, LogsWritable = false },
-            [selection]));
+            DirectoryWriteAccess.Writable, DirectoryWriteAccess.OwnershipOrModeDenied,
+            CacheController.RequiresLogMutation([selection], "default")));
     }
 
     /// <summary>
@@ -791,7 +792,7 @@ public sealed class CorruptionRemovalContractTests
 
         var waiting = await OperationConflictCheckerTests.WaitForBlockerAsync(
             fixture.Tracker, waitingId, $"ServiceRemoval: {later.Key}");
-        Assert.Equal(OperationStatus.Waiting, waiting.Status);
+        Assert.Equal(OperationStatus.Queued, waiting.Status);
         Assert.Empty(fixture.Messages.Started);
         fixture.Tracker.CompleteOperation(later.Value, success: true);
         var aggregate = await fixture.Messages.Completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -835,8 +836,8 @@ public sealed class CorruptionRemovalContractTests
         fixture.Tracker.CancelOperation(unmapped);
         await fixture.Messages.Completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-        Assert.Equal(OperationStartStatus.Waiting, removeAll.Status);
-        Assert.Equal(OperationStatus.Waiting, statusWhenNamed);
+        Assert.Equal(OperationStartStatus.Queued, removeAll.Status);
+        Assert.Equal(OperationStatus.Queued, statusWhenNamed);
     }
 
     [Fact]
@@ -910,7 +911,7 @@ public sealed class CorruptionRemovalContractTests
         fixture.Messages.Resume.TrySetResult();
         var wait = await handoff.Held.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-        Assert.Equal(OperationStartStatus.Waiting, removeAll.Status);
+        Assert.Equal(OperationStartStatus.Queued, removeAll.Status);
         Assert.True(aggregate.Canceled);
         Assert.Empty(fixture.Messages.Started);
         Assert.True(wait < TimeSpan.FromSeconds(5), $"RecordHandoff hold waited {wait}");
@@ -945,7 +946,7 @@ public sealed class CorruptionRemovalContractTests
         fixture.Messages.Resume.TrySetResult();
         var wait = await handoff.Held.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-        Assert.Equal(OperationStartStatus.Waiting, removeAll.Status);
+        Assert.Equal(OperationStartStatus.Queued, removeAll.Status);
         Assert.True(aggregate.Canceled);
         Assert.Single(fixture.Messages.Started);
         Assert.True(wait < TimeSpan.FromSeconds(5), $"RecordHandoff hold waited {wait}");
@@ -1106,10 +1107,10 @@ public sealed class CorruptionRemovalContractTests
         fixture.Tracker.CancelOperation(everyService.OperationId);
 
         Assert.Equal(first.OperationId, second.OperationId);
-        Assert.Equal(OperationStartStatus.Waiting, second.Status);
-        Assert.Equal(OperationStartStatus.Waiting, oneService.Status);
+        Assert.Equal(OperationStartStatus.Queued, second.Status);
+        Assert.Equal(OperationStartStatus.Queued, oneService.Status);
         Assert.NotEqual(first.OperationId, oneService.OperationId);
-        Assert.Equal(OperationStartStatus.Waiting, everyService.Status);
+        Assert.Equal(OperationStartStatus.Queued, everyService.Status);
         Assert.NotEqual(OperationStartStatus.AlreadyRunning, everyService.Status);
         Assert.NotEqual(oneService.OperationId, everyService.OperationId);
     }
@@ -1156,7 +1157,7 @@ public sealed class CorruptionRemovalContractTests
             Assert.Equal(1, fixture.Messages.Completions.Last().Context!["serviceCount"]);
             Assert.Equal("Corruption removal: epicgames", fixture.Tracker.GetOperation(fixture.Messages.Started.Last())!.Name);
         }
-        Assert.Equal(OperationStartStatus.Waiting, second.Status);
+        Assert.Equal(OperationStartStatus.Queued, second.Status);
     }
 
     // Two tabs remove one service's corruption at the same moment. One removal runs and the other waits
@@ -1236,7 +1237,7 @@ public sealed class CorruptionRemovalContractTests
         var parked = Assert.Single(answers
             .Select(answer => Assert.IsType<AcceptedResult>(answer).Value)
             .OfType<OperationStartResponse>());
-        Assert.Equal(OperationStartStatus.Waiting, parked.Status);
+        Assert.Equal(OperationStartStatus.Queued, parked.Status);
         Assert.Equal(waiting.Id, parked.OperationId);
         return waiting.Id;
     }
@@ -1262,7 +1263,7 @@ public sealed class CorruptionRemovalContractTests
             Assert.Equal(first.OperationId, await runStarted.Task.WaitAsync(TimeSpan.FromSeconds(10)));
             var second = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(
                 await fixture.Controller.RemoveCorruptedChunksAsync("steam", CancellationToken.None, fixture.ScanId)).Value);
-            Assert.Equal(OperationStartStatus.Waiting, second.Status);
+            Assert.Equal(OperationStartStatus.Queued, second.Status);
             // What the first run removed: every steam candidate.
             await fixture.Detection.ApplyRemovalSuccessAsync(fixture.ScanId, ["default:steam"]);
             finishRun.Set();
@@ -1300,10 +1301,10 @@ public sealed class CorruptionRemovalContractTests
                 await fixture.Controller.RemoveCorruptedChunksAsync("steam", CancellationToken.None, fixture.ScanId)).Value);
             var parked = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(
                 await fixture.Controller.RemoveCorruptedChunksAsync("steam", CancellationToken.None, fixture.ScanId)).Value);
-            Assert.Equal(OperationStartStatus.Waiting, parked.Status);
+            Assert.Equal(OperationStartStatus.Queued, parked.Status);
             var joined = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(
                 await fixture.Controller.RemoveCorruptedChunksAsync("steam", CancellationToken.None, fixture.ScanId)).Value);
-            Assert.Equal(OperationStartStatus.Waiting, joined.Status);
+            Assert.Equal(OperationStartStatus.Queued, joined.Status);
             Assert.Equal(parked.OperationId, joined.OperationId);
             finishRun.Set();
             fixture.Messages.Resume.TrySetResult();
@@ -1343,7 +1344,7 @@ public sealed class CorruptionRemovalContractTests
                 await fixture.Controller.RemoveCorruptedChunksAsync("steam", CancellationToken.None, fixture.ScanId)).Value);
             var parked = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(
                 await fixture.Controller.RemoveCorruptedChunksAsync("steam", CancellationToken.None, fixture.ScanId)).Value);
-            Assert.Equal(OperationStartStatus.Waiting, parked.Status);
+            Assert.Equal(OperationStartStatus.Queued, parked.Status);
 
             // A newer scan finishes while the card waits and lists the same files.
             var newerScanId = Guid.NewGuid();
@@ -1396,7 +1397,7 @@ public sealed class CorruptionRemovalContractTests
             fixture.AddScan(newerScanId, CorruptionDetectionMethod.Structural, LaterScanStartUtc);
             var parked = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(
                 await fixture.Controller.RemoveCorruptedChunksAsync("steam", CancellationToken.None, newerScanId)).Value);
-            Assert.Equal(OperationStartStatus.Waiting, parked.Status);
+            Assert.Equal(OperationStartStatus.Queued, parked.Status);
             var joined = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(
                 await fixture.Controller.RemoveCorruptedChunksAsync("steam", CancellationToken.None, fixture.ScanId)).Value);
             Assert.Equal(parked.OperationId, joined.OperationId);
@@ -1441,10 +1442,10 @@ public sealed class CorruptionRemovalContractTests
                 await fixture.Controller.RemoveCorruptedChunksAsync("steam", CancellationToken.None, fixture.ScanId)).Value);
             var parked = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(
                 await fixture.Controller.RemoveCorruptedChunksAsync("steam", CancellationToken.None, fixture.ScanId)).Value);
-            Assert.Equal(OperationStartStatus.Waiting, parked.Status);
+            Assert.Equal(OperationStartStatus.Queued, parked.Status);
             var other = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(
                 await fixture.Controller.RemoveCorruptedChunksAsync("steam", CancellationToken.None, repeatedMissScanId)).Value);
-            Assert.Equal(OperationStartStatus.Waiting, other.Status);
+            Assert.Equal(OperationStartStatus.Queued, other.Status);
             Assert.NotEqual(parked.OperationId, other.OperationId);
             // Only the structural card runs here; the other one is stopped while it waits.
             fixture.Tracker.CancelOperation(other.OperationId);
@@ -1501,7 +1502,7 @@ public sealed class CorruptionRemovalContractTests
         var parked = Assert.Single(answers
             .Select(answer => Assert.IsType<AcceptedResult>(answer).Value)
             .OfType<OperationStartResponse>());
-        Assert.Equal(OperationStartStatus.Waiting, parked.Status);
+        Assert.Equal(OperationStartStatus.Queued, parked.Status);
         Assert.NotEqual(OperationStartStatus.AlreadyRunning, parked.Status);
     }
 
@@ -1784,7 +1785,7 @@ public sealed class CorruptionRemovalContractTests
         fixture.Messages.Resume.TrySetResult();
 
         Assert.Equal("errors.corruption.deleteBlockedByRemoval", refusal.StageKey);
-        Assert.Equal(OperationStartStatus.Waiting, removeAll.Status);
+        Assert.Equal(OperationStartStatus.Queued, removeAll.Status);
         Assert.True(aggregate.Success);
         Assert.Equal(2, fixture.Messages.Started.Count);
         await WaitUntilAsync(() => !WaitingRemoveAllKeepsScan(fixture.ScanId));
@@ -1843,7 +1844,7 @@ public sealed class CorruptionRemovalContractTests
     public async Task AllServices_AReadOnlyFolderRefusesADirectRunWithItsKeyAsync()
     {
         using var fixture = new RemovalRun(CorruptionDetectionMethod.Structural);
-        fixture.Datasources[0].CacheWritable = false;
+        fixture.Datasources[0].CacheWriteAccess = DirectoryWriteAccess.OwnershipOrModeDenied;
 
         var refusal = await Assert.ThrowsAsync<LancacheManager.Middleware.ValidationException>(() =>
             fixture.Controller.RemoveAllCorruptedChunksAsync(CancellationToken.None, fixture.ScanId));
@@ -1859,7 +1860,7 @@ public sealed class CorruptionRemovalContractTests
         var removeAll = (OperationStartResponse)((AcceptedResult)await fixture.Controller.RemoveAllCorruptedChunksAsync(
             CancellationToken.None, fixture.ScanId)).Value!;
         // The cache mount turns read-only while the request waits.
-        fixture.Datasources[0].CacheWritable = false;
+        fixture.Datasources[0].CacheWriteAccess = DirectoryWriteAccess.OwnershipOrModeDenied;
         fixture.Tracker.CompleteOperation(blocker, success: true);
 
         await OperationConflictCheckerTests.WaitForStatusAsync(fixture.Tracker, removeAll.OperationId, OperationStatus.Failed);
@@ -1911,7 +1912,7 @@ public sealed class CorruptionRemovalContractTests
         fixture.Tracker.CancelOperation(blocker);
 
         Assert.Equal(responses[0].OperationId, responses[1].OperationId);
-        Assert.All(responses, response => Assert.Equal(OperationStartStatus.Waiting, response.Status));
+        Assert.All(responses, response => Assert.Equal(OperationStartStatus.Queued, response.Status));
     }
 
     [Fact]
@@ -1945,7 +1946,7 @@ public sealed class CorruptionRemovalContractTests
         // Canceling that waiting card must leave nothing for the delete below to refuse.
         var parked = (OperationStartResponse)((AcceptedResult)await fixture.Controller.RemoveAllCorruptedChunksAsync(
             CancellationToken.None, fixture.ScanId)).Value!;
-        Assert.Equal(OperationStartStatus.Waiting, parked.Status);
+        Assert.Equal(OperationStartStatus.Queued, parked.Status);
         fixture.Tracker.CancelOperation(parked.OperationId);
         await WaitUntilAsync(() => !WaitingRemoveAllKeepsScan(fixture.ScanId));
 
@@ -1988,7 +1989,7 @@ public sealed class CorruptionRemovalContractTests
         var blocker = OperationConflictCheckerTests.RegisterServiceRemoval(fixture.Tracker, "steam");
         var first = (OperationStartResponse)((AcceptedResult)await fixture.Controller.RemoveAllCorruptedChunksAsync(
             CancellationToken.None, fixture.ScanId)).Value!;
-        Assert.Equal(OperationStartStatus.Waiting, first.Status);
+        Assert.Equal(OperationStartStatus.Queued, first.Status);
         Assert.False(RunKeepsScan(fixture.ScanId));
 
         var requestGate = (SemaphoreSlim)typeof(CacheController)
@@ -2010,7 +2011,7 @@ public sealed class CorruptionRemovalContractTests
             var secondResult = (OperationStartResponse)((AcceptedResult)await second).Value!;
 
             Assert.Equal("errors.corruption.deleteBlockedByRemoval", refusal.StageKey);
-            Assert.Equal(OperationStartStatus.Waiting, secondResult.Status);
+            Assert.Equal(OperationStartStatus.Queued, secondResult.Status);
             fixture.Tracker.CancelOperation(secondResult.OperationId);
             await WaitUntilAsync(() => !WaitingRemoveAllKeepsScan(fixture.ScanId));
             Assert.False(RunKeepsScan(fixture.ScanId));
@@ -2062,7 +2063,7 @@ public sealed class CorruptionRemovalContractTests
             await held.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
             var result = (OperationStartResponse)((AcceptedResult)await request.WaitAsync(TimeSpan.FromSeconds(10))).Value!;
 
-            Assert.Equal(OperationStartStatus.Waiting, result.Status);
+            Assert.Equal(OperationStartStatus.Queued, result.Status);
             Assert.True(RunKeepsScan(fixture.ScanId));
             releaseRun.Set();
             await fixture.Messages.Completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -2113,7 +2114,7 @@ public sealed class CorruptionRemovalContractTests
             await selection.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
             var result = (OperationStartResponse)((AcceptedResult)await request.WaitAsync(TimeSpan.FromSeconds(10))).Value!;
 
-            Assert.Equal(OperationStartStatus.Waiting, result.Status);
+            Assert.Equal(OperationStartStatus.Queued, result.Status);
             Assert.True(RunKeepsScan(fixture.ScanId));
             var refusal = await Assert.ThrowsAsync<LancacheManager.Middleware.ConflictException>(() =>
                 fixture.Controller.DeleteCorruptionHistoryAsync(fixture.ScanId));
@@ -2174,8 +2175,8 @@ public sealed class CorruptionRemovalContractTests
             var secondResult = (OperationStartResponse)((AcceptedResult)await second.WaitAsync(TimeSpan.FromSeconds(10))).Value!;
             await WaitUntilAsync(() => fixture.Messages.Started.Count >= 1);
             Assert.Single(fixture.Messages.Started);
-            Assert.True(secondResult.Status is OperationStartStatus.Waiting or OperationStartStatus.AlreadyRunning);
-            if (secondResult.Status == OperationStartStatus.Waiting)
+            Assert.True(secondResult.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning);
+            if (secondResult.Status == OperationStartStatus.Queued)
             {
                 fixture.Tracker.CancelOperation(secondResult.OperationId);
                 // The canceled waiting card ran nothing, so its own "all" completion releases the click that stored its id.
@@ -2290,7 +2291,7 @@ public sealed class CorruptionRemovalContractTests
             () => Task.FromResult<Guid?>(fixture.Tracker.RegisterOperation(
                 OperationType.UnmappedFileRemoval, "Unmapped File Removal", new CancellationTokenSource())),
             CancellationToken.None, new UnmappedFileRemovalRequestKey(new UnmappedFilesLimits(MaxFiles: 1000, MaxBytes: 0)));
-        Assert.Equal(OperationStartStatus.Waiting, parked.Status);
+        Assert.Equal(OperationStartStatus.Queued, parked.Status);
         return parked.OperationId;
     }
 
@@ -3442,7 +3443,7 @@ public sealed class CorruptionRemovalContractTests
             if (targetMethod!.Name == nameof(IUnifiedOperationTracker.GetOperation))
             {
                 var operation = (OperationInfo?)targetMethod.Invoke(Inner, args);
-                if (operation is { Status: OperationStatus.Waiting, Type: OperationType.CorruptionRemoval }
+                if (operation is { Status: OperationStatus.Queued, Type: OperationType.CorruptionRemoval }
                     && Interlocked.Exchange(ref _reads, 1) == 0)
                 {
                     AtRead.TrySetResult(true);

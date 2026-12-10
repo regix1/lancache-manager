@@ -435,16 +435,16 @@ public class PrefillSessionService
     /// Sets the persisted re-login date (<see cref="PrefillSession.ExpiresAtUtc"/>) of every persistent row of
     /// <paramref name="platform"/> to its <see cref="PrefillSession.LastLoginAtUtc"/> plus
     /// <paramref name="validityDays"/>, in one write, when the admin saves the persistent login validity. A
-    /// restart's re-adopt and a recreate read this date. Every row except a Terminated one is updated: an
+    /// restart's re-adopt and a recreate read this date. Every row except a Canceled one is updated: an
     /// Orphaned row's container can still be adopted, and a Cleaned row is what a FullPersistence recreate
-    /// reads. A terminated record keeps its historical expiry, so it never looks live.
+    /// reads. A canceled record keeps its historical expiry, so it never looks live.
     /// </summary>
     public async Task UpdateExpiryAsync(PrefillPlatform platform, int validityDays)
     {
         await using var context = await _contextFactory.CreateDbContextAsync();
 
         var sessions = await context.PrefillSessions
-            .Where(s => s.IsPersistent && s.Platform == platform && s.Status != PrefillSessionStatus.Terminated)
+            .Where(s => s.IsPersistent && s.Platform == platform && s.Status != PrefillSessionStatus.Canceled)
             .ToListAsync();
 
         foreach (var session in sessions)
@@ -458,7 +458,7 @@ public class PrefillSessionService
     }
 
     /// <summary>
-    /// Marks a session as terminated.
+    /// Marks a session as canceled.
     /// </summary>
     /// <param name="replaceOrphaned">
     /// True for a persistent teardown that erases the login (a person's Stop, Clear stored logins' hard
@@ -480,7 +480,7 @@ public class PrefillSessionService
         if (session != null && (session.Status == PrefillSessionStatus.Active
             || (replaceOrphaned && session.Status == PrefillSessionStatus.Orphaned)))
         {
-            session.Status = PrefillSessionStatus.Terminated;
+            session.Status = PrefillSessionStatus.Canceled;
             session.EndedAtUtc = DateTime.UtcNow;
             session.TerminationReason = reason;
             session.TerminatedBy = terminatedBy;
@@ -599,6 +599,22 @@ public class PrefillSessionService
     }
 
     /// <summary>
+    /// Whether the auth session id belongs to the installation owner account. Used to restrict
+    /// SignalR pushes for the owner's prefill sessions and sign-in runs to callers allowed to see them.
+    /// </summary>
+    public async Task<bool> IsAuthSessionOwnedByMainAdminAsync(Guid userSessionId)
+    {
+        if (userSessionId == Guid.Empty)
+        {
+            return false;
+        }
+
+        await using var context = await _contextFactory.CreateDbContextAsync();
+        var accountId = await CreatedByAccountIdAsync(context, userSessionId);
+        return accountId is { } id && await MainAdminVisibility.OwnsInstallationAsync(context, id);
+    }
+
+    /// <summary>
     /// Whether the caller may be answered about one daemon session, so a row hidden from the
     /// session list cannot be reached by naming its id.
     /// </summary>
@@ -634,11 +650,29 @@ public class PrefillSessionService
     }
 
     /// <summary>
+    /// True when this install's database has a session row referencing <paramref name="containerId"/>.
+    /// Used to verify ownership of older unlabeled prefill containers before adopting, stopping, or removing them.
+    /// </summary>
+    public async Task<bool> HasContainerAsync(string containerId, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(containerId))
+        {
+            return false;
+        }
+
+        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+
+        return await context.PrefillSessions
+            .AsNoTracking()
+            .AnyAsync(s => s.ContainerId == containerId, cancellationToken);
+    }
+
+    /// <summary>
     /// The most recent PERSISTENT session row for <paramref name="platform"/> (ordered by
     /// <see cref="PrefillSession.CreatedAtUtc"/>), or null if the service has never had one. Used by the
     /// FullPersistence lifecycle to tell an involuntary container death (row not
-    /// <see cref="PrefillSessionStatus.Terminated"/> -> preserve the volume login and allow a recreate)
-    /// apart from an explicit admin stop (row Terminated -> run the fresh-login erase backstop and never
+    /// <see cref="PrefillSessionStatus.Canceled"/> -> preserve the volume login and allow a recreate)
+    /// apart from an explicit admin stop (row Canceled -> run the fresh-login erase backstop and never
     /// auto-recreate), and to anchor a recreated session's expiry to the prior life's validity window.
     /// </summary>
     public async Task<PrefillSession?> GetLatestPersistentSessionAsync(PrefillPlatform platform)
@@ -1168,20 +1202,20 @@ public class PrefillSessionService
                 entry.Reason = item.Reason is { Length: > 500 } ? item.Reason[..500] : item.Reason;
                 if (!completed) entry.Status = (item.Result ?? item.State) switch
                 {
-                    "success" or "completed" => PrefillHistoryEntryStatus.Completed,
+                    "completed" => PrefillHistoryEntryStatus.Completed,
                     "already_cached" => PrefillHistoryEntryStatus.Cached,
                     "failed" => PrefillHistoryEntryStatus.Failed,
                     "canceled" => PrefillHistoryEntryStatus.Canceled,
                     "skipped" => PrefillHistoryEntryStatus.Skipped,
-                    _ => PrefillHistoryEntryStatus.InProgress
+                    _ => PrefillHistoryEntryStatus.Running
                 };
-                if (!completed && entry.Status != PrefillHistoryEntryStatus.InProgress)
+                if (!completed && entry.Status != PrefillHistoryEntryStatus.Running)
                     entry.CompletedAtUtc = snapshot.UpdatedAt.UtcDateTime;
                 if (!completed) changed.Add(item);
             }
             if (terminal)
             {
-                foreach (var entry in history.Values.Where(e => e.Status == PrefillHistoryEntryStatus.InProgress))
+                foreach (var entry in history.Values.Where(e => e.Status == PrefillHistoryEntryStatus.Running))
                 {
                     entry.Status = snapshot.State == "canceled" ? PrefillHistoryEntryStatus.Canceled : PrefillHistoryEntryStatus.Failed;
                     entry.CompletedAtUtc = snapshot.UpdatedAt.UtcDateTime;

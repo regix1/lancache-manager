@@ -5,6 +5,7 @@ import { hookStore, quietConsole, turns } from './component-hooks.mjs';
 import { elementsIn, errorAlertsIn, inert, textsIn, withStubs } from './component-tree.mjs';
 import { failedAttempt } from './failure-attempt.mjs';
 import { deferred } from './login-hook-drivers.mjs';
+import { cachedCorruptionScan } from './removal-managers.mjs';
 import { compileTree, make } from './transpile-module.mjs';
 
 /**
@@ -172,18 +173,6 @@ const runCorruptionFlow = async (mode) => {
     heldCall = deferred();
     return heldCall;
   };
-  const cachedSnapshot = {
-    hasCachedResults: true,
-    contractVersion: 4,
-    scanId: '11111111-2222-4333-8444-555555555555',
-    detectionMethod: 'repeated_miss',
-    settings: { threshold: 3, lookbackDays: 30 },
-    detectionCounts: { repeated_miss: 6 },
-    corruptionCounts: { steam: 4, epic: 2 },
-    totalServicesWithCorruption: 2,
-    totalCorruptedChunks: 6,
-    lastDetectionTime: '2026-11-28T00:00:00Z'
-  };
 
   const Manager = make(
     CORRUPTION_MANAGER,
@@ -224,7 +213,7 @@ const runCorruptionFlow = async (mode) => {
       useAccordionGroupItem: () => undefined,
       useSectionExpanded: () => [true, () => undefined],
       ApiService: {
-        getCachedCorruptionDetection: async () => cachedSnapshot,
+        getCachedCorruptionDetection: async () => cachedCorruptionScan,
         removeAllCorruptedChunks: () => heldCall.promise,
         removeCorruptedChunks: () => heldCall.promise,
         getFetchOptions: () => ({})
@@ -408,8 +397,8 @@ const runLogRemovalFlow = async () => {
       getNginxReopenGate: () => ({ available: true, reason: '' }),
       useNotifications: () => ({ runs: [], isAnyRemovalRunning: false }),
       useBulkRemoval: () => ({
-        isBatchRunning: false,
-        enqueueLogBatch: () => undefined
+        runLogRemoval: async () => undefined,
+        isLogRemovalRunning: false
       }),
       useConfig: () => ({
         config: {
@@ -708,8 +697,8 @@ const runStorageEvictionFlow = async () => {
       useDiskObjectCapability: () => ({ available: true, denialMessage: '' }),
       useCacheScanBlocked: () => ({ blocked: false, reason: '' }),
       useBulkRemoval: () => ({
-        isEvictedBatchRunning: false,
-        enqueueEvictedBatch: () => undefined
+        runEvictedRemoval: async () => undefined,
+        isEvictedRemovalRunning: false
       }),
       useCompletedRemovalPruning: () => undefined,
       useScheduledRemovalRefresh: () => undefined,

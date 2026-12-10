@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle, AlertCircle, X, XCircle, Info, Clock, MinusCircle } from 'lucide-react';
 import type { UnifiedNotification } from '@contexts/notifications';
+import { useAuth } from '@contexts/useAuth';
 import { useSteamWebApiStatus } from '@contexts/useSteamWebApiStatus';
 import { formatCount, formatBytes } from '@utils/formatters';
 import { Tooltip } from '@components/ui/Tooltip';
@@ -14,7 +15,17 @@ import {
 } from '@contexts/notifications/notificationStatus';
 import { NOTIFICATION_TITLE_KEYS } from '@contexts/notifications/notificationTitleKeys';
 import { formatServiceLabel } from '@utils/serviceDisplayName';
-import { CANCEL_CONFIG_BY_TYPE, getNotificationVariant, willForceStop } from './notificationCancel';
+import { APP_EVENTS } from '@utils/constants';
+import { requestRemoveJump } from '@utils/removeJump';
+import { storage } from '@utils/storage';
+import { useActiveExpiry } from '@hooks/useActiveExpiry';
+import { useFormattedDateTime } from '@hooks/useFormattedDateTime';
+import {
+  CANCEL_CONFIG_BY_TYPE,
+  CONDENSED_STATUS_LABEL_KEYS,
+  getNotificationVariant,
+  willForceStop
+} from './notificationCancel';
 import './UnifiedNotificationItem.css';
 
 const FORCE_KILL_TOOLTIP_KEY = 'common.notifications.forceKillOperation';
@@ -46,7 +57,6 @@ const getNotificationIcon = (notification: UnifiedNotification): React.ReactNode
   // sideways when its run ends. A repair still running after its job ended is work in flight too.
   if (
     notification.status === 'running' ||
-    notification.status === 'pending' ||
     notification.status === 'canceling' ||
     notification.status === 'repairing'
   ) {
@@ -59,7 +69,7 @@ const getNotificationIcon = (notification: UnifiedNotification): React.ReactNode
     );
   }
 
-  if (notification.status === 'waiting') {
+  if (notification.status === 'queued') {
     // Waiting behind a conflicting operation - clock, not spinner (nothing is running yet).
     return <Clock className="notification-card__icon w-4 h-4 flex-shrink-0" />;
   }
@@ -122,6 +132,7 @@ const renderCompletionDetails = ({ notification, t, formatBytesLocal }: ContentR
       );
 
     case 'service_removal':
+    case 'unmapped_file_removal':
       if (notification.status !== 'completed') return null;
       return (
         <div>
@@ -239,12 +250,12 @@ function useNotificationAnnouncement(
   const terminalText =
     notification.type === 'scheduled_prefill' && isTerminalNotificationStatus(notification.status)
       ? notification.status === 'canceled' || notification.details?.canceled
-        ? t('prefill.runs.canceled')
+        ? t('status.words.canceled')
         : notification.status === 'failed'
-          ? t('prefill.runs.failed')
+          ? t('status.words.failed')
           : notification.status === 'skipped'
             ? t('prefill.runs.skipped')
-            : t('prefill.runs.completed')
+            : t('status.words.completed')
       : null;
   const accessibleText = [
     terminalText,
@@ -332,6 +343,7 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
   connectionLost: boolean;
 }) {
   const { t } = useTranslation();
+  const { isAdmin, sessionType } = useAuth();
   const { status: webApiStatus } = useSteamWebApiStatus();
   // A second press would reach a repair the first one already restarted, so Retry waits for the
   // answer. An accepted Retry stays off until the card stops showing the failure, which lets a
@@ -351,11 +363,21 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
   const icon = getNotificationIcon(notification);
   const titleKey = NOTIFICATION_TITLE_KEYS[notification.type];
   const announcement = useNotificationAnnouncement(notification, connectionLost);
+  const isFinishedCount =
+    notification.type === 'cache_file_count' &&
+    notification.status === 'completed' &&
+    !notification.details?.canceled;
+  const activeResultExpiresAt = useActiveExpiry(notification.resultExpiresAt, isFinishedCount);
+  const formattedExpiry = useFormattedDateTime(activeResultExpiresAt);
 
   if (notification.controlOnly && !isTerminalNotificationStatus(notification.status)) {
     const canForceStop = willForceStop(notification);
-    // A waiting row says what it waits for; its message is already a sentence.
-    const isWaiting = notification.status === 'waiting' && !notification.details?.cancelRequested;
+    // A queued row says what it waits for; its message is already a sentence.
+    const isWaiting = notification.status === 'queued' && !notification.details?.cancelRequested;
+    const statusKey =
+      CONDENSED_STATUS_LABEL_KEYS[
+        notification.details?.cancelRequested ? 'canceling' : notification.status
+      ];
 
     return (
       <div className="background-task-control-row rounded text-sm text-themed-secondary">
@@ -371,10 +393,11 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
           role="status"
         >
           {isWaiting
-            ? notification.message
-            : t(
-                `common.notifications.condensedStatus.${notification.details?.cancelRequested ? 'canceling' : notification.status}`
-              )}
+            ? t('common.notifications.backgroundTaskQueuedDetail', {
+                status: t(statusKey),
+                message: notification.message
+              })
+            : t(statusKey)}
         </span>
         {/* A cancel cannot reach an unreachable server, so the row offers none until the
             connection returns; it has no close button either. A repairing row's job already
@@ -410,6 +433,17 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
     notification.details?.operationIds !== undefined &&
     !isTerminalNotificationStatus(notification.status);
   const completionSummary = renderCompletionDetails(rendererProps);
+  const showKeptUntil = Boolean(activeResultExpiresAt && formattedExpiry);
+  const canOpenRemove =
+    isAdmin &&
+    sessionType !== 'user' &&
+    isFinishedCount &&
+    Boolean(notification.targetKind && notification.targetKey);
+  const bulkQueuedLeft =
+    notification.type === 'bulk_removal' && !isTerminalNotificationStatus(notification.status)
+      ? (notification.queuedLeft ?? 0)
+      : 0;
+  const isWaitingCard = notification.status === 'queued';
   // Depot mapping says how it reached Steam: signed in or anonymous, and whether a Web API key
   // is configured.
   const authBadges =
@@ -430,7 +464,7 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
     <div
       className={`notification-card notification-status--${getNotificationVariant(notification)}${
         isAnimatingOut ? ' opacity-0' : ''
-      } flex items-start sm:items-center gap-3 p-2 rounded bg-[var(--theme-bg-secondary)] transition-opacity duration-300 ease-out motion-reduce:transition-none`}
+      } flex items-start sm:items-center${canOpenRemove ? ' flex-wrap gap-x-3 gap-y-2 sm:flex-nowrap' : ' gap-3'} p-2 rounded bg-[var(--theme-bg-secondary)] transition-opacity duration-300 ease-out motion-reduce:transition-none`}
     >
       {icon}
 
@@ -447,9 +481,23 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
       </div>
 
       <div className="flex-1 min-w-0">
-        {titleKey && (
-          <div className="mb-1.5 font-mono text-[11px] leading-none font-semibold tracking-[0.08em] uppercase text-themed-secondary">
-            {t(titleKey)}
+        {(titleKey || isWaitingCard || bulkQueuedLeft > 0) && (
+          <div className="mb-1.5 flex flex-wrap items-center gap-2">
+            {titleKey && (
+              <span className="font-mono text-[11px] leading-none font-semibold tracking-[0.08em] uppercase text-themed-secondary">
+                {t(titleKey)}
+              </span>
+            )}
+            {bulkQueuedLeft > 0 && (
+              <Badge variant="neutral" className="badge-count">
+                {t('common.notifications.bulkQueuedLeft', { count: bulkQueuedLeft })}
+              </Badge>
+            )}
+            {isWaitingCard && (
+              <span className="notification-card__icon font-mono text-[11px] leading-none font-semibold tracking-[0.08em] uppercase">
+                {t('status.words.queued')}
+              </span>
+            )}
           </div>
         )}
 
@@ -470,12 +518,15 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
               </p>
             )}
 
-          {/* Detail slot: the detail message, then a finished card's summary, then depot
-              mapping's sign-in badges. */}
-          {(notification.detailMessage || completionSummary || authBadges) && (
+          {/* Detail slot: the detail message, then a finished card's summary, kept-until expiry,
+              then depot mapping's sign-in badges. */}
+          {(notification.detailMessage || completionSummary || showKeptUntil || authBadges) && (
             <div className="mt-0.5 min-w-0 space-y-0.5 text-xs text-themed-muted whitespace-normal break-words tabular-nums">
               {notification.detailMessage && <div>{notification.detailMessage}</div>}
               {completionSummary}
+              {showKeptUntil && (
+                <div>{t('modals.cacheRemoval.keptUntil', { time: formattedExpiry })}</div>
+              )}
               {authBadges}
             </div>
           )}
@@ -490,9 +541,28 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
         </div>
       </div>
 
+      {canOpenRemove && (
+        <div className="notification-card__remove">
+          <Button
+            size="sm"
+            className="pointer-target-44"
+            onClick={() => {
+              if (!notification.targetKind || !notification.targetKey) return;
+              storage.setItem('management-active-section', 'storage');
+              requestRemoveJump({ kind: notification.targetKind, key: notification.targetKey });
+              window.dispatchEvent(
+                new CustomEvent(APP_EVENTS.NAVIGATE_TO_TAB, { detail: { tab: 'management' } })
+              );
+            }}
+          >
+            {t('modals.cacheRemoval.removeButton')}
+          </Button>
+        </div>
+      )}
+
       {/* Action buttons */}
       <div className="flex items-center gap-2 flex-shrink-0">
-        {/* Cancel button for operations that support cancellation. 'waiting' is cancelable
+        {/* Cancel button for operations that support cancellation. 'queued' is cancelable
             too: the waiting op is a real tracker registration, so the universal cancel path
             dequeues it and its run row ends the card.
             A serverOp cancel is an API call keyed by details.operationId - the same field
@@ -502,7 +572,7 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
         {!closable &&
           notification.type in CANCEL_CONFIG_BY_TYPE &&
           (notification.status === 'running' ||
-            notification.status === 'waiting' ||
+            notification.status === 'queued' ||
             notification.status === 'canceling') &&
           (CANCEL_CONFIG_BY_TYPE[notification.type].cancelKind !== 'serverOp' ||
             Boolean(notification.details?.operationId)) &&

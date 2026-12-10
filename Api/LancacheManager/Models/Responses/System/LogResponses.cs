@@ -104,6 +104,12 @@ public class DatasourceServiceCountsResponse
     [JsonPropertyName("logsWritable")]
     public bool LogsWritable { get; set; }
 
+    /// <summary>
+    /// Whether the logs directory refuses writes because its disk or quota has no space left.
+    /// </summary>
+    [JsonPropertyName("logsDiskFull")]
+    public bool LogsDiskFull { get; set; }
+
     [JsonPropertyName("enabled")]
     public bool Enabled { get; set; }
 

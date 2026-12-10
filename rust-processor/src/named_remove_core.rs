@@ -17,7 +17,7 @@ use clap::Parser;
 use serde_json::json;
 use sqlx::PgPool;
 use sqlx::Row;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::cache_repair;
@@ -94,9 +94,13 @@ struct Args {
     #[arg(long = "operation-id")]
     operation_id: Option<String>,
 
-    /// Path to save or load a KEY-header sweep result between count and removal.
-    #[arg(long = "sweep-file")]
-    sweep_file: Option<PathBuf>,
+    /// How cache slices behind an eviction hole are found: "thorough" (default) | "fast"
+    #[arg(long = "removal-mode", value_enum, default_value = "thorough")]
+    removal_mode: removal_core::RemovalMode,
+
+    /// Per-datasource KEY-header index file shared across Thorough counts and removals.
+    #[arg(long = "key-index")]
+    key_index: Option<PathBuf>,
 }
 
 /// Named services reuse the Steam removal stage keys (`signalr.gameRemove.*`)
@@ -162,7 +166,7 @@ fn in_family(pinned: &str, service: &str) -> bool {
 /// out, so its cache file stays: World of Warcraft products share one CDN path and request the same
 /// archive files. A same-service download with no key counts as another download, since it requested
 /// the file too. A download of another datasource holds a file in that datasource's own cache root.
-const KEYED_URL_QUERY: &str = "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"BytesServed\"
+const KEYED_URL_QUERY: &str = "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"BytesServed\", le.\"HttpRange\"
          FROM \"LogEntries\" le
          INNER JOIN \"Downloads\" d ON le.\"DownloadId\" = d.\"Id\"
          WHERE COALESCE(d.\"BattleNetAppId\", d.\"RiotAppId\", d.\"XboxAppId\") = $2
@@ -180,14 +184,14 @@ const KEYED_URL_QUERY: &str = "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"
 /// Query the database for all URLs associated with a named game.
 /// Joins LogEntries with Downloads via DownloadId, scoped to the game's key, where the Download
 /// has neither a Steam AppId nor an Epic AppId.
-/// Returns: HashMap<URL, (service_lowercase, max_bytes_served)>
+/// Returns: (HashMap<URL, (service_lowercase, max_bytes_served)>, HashMap<URL, distinct non-empty HttpRange>)
 async fn get_named_game_urls_from_db(
     pool: &PgPool,
     service: &str,
     game_name: &str,
     game_key: &str,
     datasource: &str,
-) -> Result<HashMap<String, (String, i64)>> {
+) -> Result<(HashMap<String, (String, i64)>, HashMap<String, Vec<String>>)> {
     eprintln!("Querying database for named game URLs...");
 
     let rows = sqlx::query(KEYED_URL_QUERY)
@@ -198,12 +202,25 @@ async fn get_named_game_urls_from_db(
         .await?;
 
     let mut url_data: HashMap<String, (String, i64)> = HashMap::new();
+    let mut range_sets: HashMap<String, HashSet<String>> = HashMap::new();
 
     for row in rows {
         let row_service: String = row.get("Service");
         let url: String = row.get("Url");
         let bytes_served: i64 = row.get("BytesServed");
+        let http_range: Option<String> = row.get("HttpRange");
         let service_lower = row_service.to_lowercase();
+
+        if let Some(range) = http_range
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && *value != "-")
+        {
+            range_sets
+                .entry(url.clone())
+                .or_default()
+                .insert(range.to_string());
+        }
 
         let entry = url_data
             .entry(url)
@@ -213,13 +230,18 @@ async fn get_named_game_urls_from_db(
         entry.1 = entry.1.max(bytes_served);
     }
 
+    let logged_ranges: HashMap<String, Vec<String>> = range_sets
+        .into_iter()
+        .map(|(url, ranges)| (url, ranges.into_iter().collect()))
+        .collect();
+
     eprintln!(
         "  Found {} unique URLs for named game '{}/{}'",
         url_data.len(),
         service,
         game_name
     );
-    Ok(url_data)
+    Ok((url_data, logged_ranges))
 }
 
 /// Entry point for the named removal bins. `service` is the lowercased owning
@@ -320,7 +342,7 @@ pub async fn run(service: &str) -> Result<()> {
         // Read before the keep set, so a download logged after this id is reread during the sweep.
         let keep_set_boundary =
             removal_core::keep_set_boundary(&pool, args.newest_log_entry_id).await?;
-        let url_data = get_named_game_urls_from_db(
+        let (url_data, logged_ranges) = get_named_game_urls_from_db(
             &pool,
             &service,
             game_name,
@@ -328,6 +350,10 @@ pub async fn run(service: &str) -> Result<()> {
             &args.datasource,
         )
         .await?;
+        let key_index = args
+            .key_index
+            .as_deref()
+            .map(|path| (path, args.datasource.as_str()));
 
         // A count run stops here. It walks the same list a removal would walk, reports how many of
         // those files exist on disk, and returns before the cache sweep below is reachable. A
@@ -339,11 +365,6 @@ pub async fn run(service: &str) -> Result<()> {
                 reporter: &reporter,
                 stage_key: "signalr.gameRemove.counting.progress",
             };
-            let save_sweep = args.sweep_file.as_deref().map(|path| removal_core::SweepSave {
-                path,
-                datasource: &args.datasource,
-                log_boundary: keep_set_boundary,
-            });
             let cache_files_found = removal_core::count_cache_files(
                 &cache_dir,
                 &url_data,
@@ -351,13 +372,14 @@ pub async fn run(service: &str) -> Result<()> {
                 game_name,
                 cache_utils::active_key_scheme(),
                 &slice_sizes,
-                removal_core::SliceReach::SweepKeyHeaders {
-                    stage_key: NAMED_SWEEP_STAGE_KEY,
+                removal_core::slice_reach(
+                    args.removal_mode,
+                    &logged_ranges,
+                    NAMED_SWEEP_STAGE_KEY,
                     one_slice_size,
-                    saved_sweep: None,
-                },
+                    key_index,
+                ),
                 &collection_progress,
-                save_sweep,
             )?;
             removal_core::write_progress(
                 &progress_path,
@@ -408,41 +430,6 @@ pub async fn run(service: &str) -> Result<()> {
         let write_failure_report = |tail: &removal_core::RemovalTail| -> Result<()> {
             RemovalReport::from_tail(game_name, tail).write(&output_json)
         };
-        let saved_sweep = if let Some(sweep_path) = args.sweep_file.as_deref() {
-            let bases = removal_core::object_key_bases(
-                url_data.iter().map(|(url, (service, _))| (service, url)),
-            );
-            match removal_core::load_saved_sweep(
-                sweep_path,
-                &args.datasource,
-                &cache_dir,
-                cache_utils::active_key_scheme(),
-                &slice_sizes,
-                &bases,
-            ) {
-                Some(saved) => {
-                    let late_bases = removal_core::object_bases_logged_since(
-                        &pool,
-                        &args.datasource,
-                        saved.log_boundary,
-                    )
-                    .await?;
-                    if bases.iter().any(|base| late_bases.contains(base)) {
-                        eprintln!(
-                            "Ignoring saved sweep {}: newer log rows exist for this removal's objects after id {}",
-                            sweep_path.display(),
-                            saved.log_boundary
-                        );
-                        None
-                    } else {
-                        Some(saved)
-                    }
-                }
-                None => None,
-            }
-        } else {
-            None
-        };
         cache_repair::prepare_receipt(&cache_dir, args.operation_id.as_deref())?;
         let Some(tail) = removal_core::run_url_removal_steps(
             &cache_dir,
@@ -453,13 +440,15 @@ pub async fn run(service: &str) -> Result<()> {
             &lifecycle,
             ProgressCadence::OnPercentAdvance,
             &slice_sizes,
-            // Blizzard TACT archives, Riot bundles and Xbox payloads are range-served, so a slice
-            // can sit behind an eviction hole the forward walk cannot cross.
-            removal_core::SliceReach::SweepKeyHeaders {
-                stage_key: NAMED_SWEEP_STAGE_KEY,
+            // Reach behind eviction holes is governed by --removal-mode (Fast probes logged ranges
+            // and Content-Range totals; Thorough sweeps KEY headers or reuses a datasource key index).
+            removal_core::slice_reach(
+                args.removal_mode,
+                &logged_ranges,
+                NAMED_SWEEP_STAGE_KEY,
                 one_slice_size,
-                saved_sweep: saved_sweep.as_ref(),
-            },
+                key_index,
+            ),
             Some(&removal_core::late_holder_reader(
                 &pool,
                 &args.datasource,
@@ -591,13 +580,13 @@ mod tests {
         assert!(KEYED_URL_QUERY.contains("NOT EXISTS"));
         assert!(!KEYED_URL_QUERY.contains("LOWER(le.\"Service\")"));
         assert!(KEYED_URL_QUERY.starts_with(
-            "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"BytesServed\"\n         FROM \"LogEntries\" le\n         INNER JOIN \"Downloads\" d ON le.\"DownloadId\" = d.\"Id\""
+            "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"BytesServed\", le.\"HttpRange\"\n         FROM \"LogEntries\" le\n         INNER JOIN \"Downloads\" d ON le.\"DownloadId\" = d.\"Id\""
         ));
     }
 
     /// World of Warcraft products share the `tpr/wow` CDN path, so two games of one service can
     /// hold the same cache file. Removing one keeps that file for the other and still returns the
-    /// files only it requested.
+    /// files only it requested, along with their distinct non-empty logged byte ranges.
     #[sqlx::test(migrations = false)]
     async fn removing_one_game_keeps_a_file_another_game_of_the_service_holds(pool: PgPool) {
         sqlx::raw_sql(
@@ -617,21 +606,25 @@ mod tests {
                 "Service" text NOT NULL,
                 "Url" text NOT NULL,
                 "BytesServed" bigint NOT NULL,
+                "HttpRange" text,
                 "Datasource" text NOT NULL DEFAULT 'default'
             );
             INSERT INTO "Downloads" ("Id", "Service", "BattleNetAppId")
                 VALUES (1, 'blizzard', 'wow'), (2, 'blizzard', 'wow_classic');
-            INSERT INTO "LogEntries" ("DownloadId", "Service", "Url", "BytesServed") VALUES
-                (1, 'blizzard', '/tpr/wow/data/ab/cd/abcd0011.index', 100),
-                (2, 'blizzard', '/tpr/wow/data/ab/cd/abcd0011.index', 100),
-                (2, 'blizzard', '/tpr/wow/data/ef/01/ef012233', 200);
+            INSERT INTO "LogEntries" ("DownloadId", "Service", "Url", "BytesServed", "HttpRange") VALUES
+                (1, 'blizzard', '/tpr/wow/data/ab/cd/abcd0011.index', 100, 'bytes=0-99'),
+                (2, 'blizzard', '/tpr/wow/data/ab/cd/abcd0011.index', 100, 'bytes=0-99'),
+                (2, 'blizzard', '/tpr/wow/data/ef/01/ef012233', 200, 'bytes=12582912-13631487'),
+                (2, 'blizzard', '/tpr/wow/data/ef/01/ef012233', 200, 'bytes=12582912-13631487'),
+                (2, 'blizzard', '/tpr/wow/data/ef/01/ef012233', 150, NULL),
+                (2, 'blizzard', '/tpr/wow/data/ef/01/ef012233', 150, '-');
             "#,
         )
         .execute(&pool)
         .await
         .expect("create fixture rows");
 
-        let urls = get_named_game_urls_from_db(
+        let (urls, logged_ranges) = get_named_game_urls_from_db(
             &pool,
             "blizzard",
             "WoW Mists of Pandaria Classic",
@@ -648,6 +641,10 @@ mod tests {
                 ("blizzard".to_string(), 200)
             )],
             "removing wow_classic must keep the index file wow still holds"
+        );
+        assert_eq!(
+            logged_ranges.get("/tpr/wow/data/ef/01/ef012233"),
+            Some(&vec!["bytes=12582912-13631487".to_string()])
         );
     }
 

@@ -30,6 +30,7 @@ const saveAllowedFormats = async (outcome) => {
   };
   const shared = {
     defaultPrefsPushesRef: { current: new Map() },
+    defaultPrefsRequestRef: { current: 0 },
     fetch: async (path, options) => {
       requests.push(path);
       return { status: 200, ...answers[path](options.body) };

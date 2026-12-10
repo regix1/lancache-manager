@@ -1,5 +1,6 @@
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Mvc;
@@ -39,8 +40,9 @@ internal static class CacheRouteGuards
 
     /// <summary>
     /// Checks cache and logs directory write permissions.
-    /// Returns a BadRequest result with the PUID/PGID error message if either directory is
-    /// read-only, or null when both are writable. Logs a warning with the given context.
+    /// Returns a BadRequest result naming the reason by key (see <see cref="WriteRefusal"/>), or null when the cache
+    /// files can be deleted (a full cache disk included) and the logs are writable.
+    /// Logs a warning with the given context.
     /// </summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing method name is retained.")]
     internal static async Task<BadRequestObjectResult?> EnsureDirectoriesWritable(
@@ -50,23 +52,78 @@ internal static class CacheRouteGuards
         string logContext,
         CancellationToken cancellationToken)
     {
-        var cacheWritable = pathResolver.IsCacheWritable();
+        // The path resolvers tell a full disk from a permission denial; a resolver without the typed probe
+        // answers only whether each directory is writable.
+        var typed = pathResolver as PathResolverBase;
+        var cacheAccess = typed?.GetDirectoryWriteAccess(typed.GetCacheDirectory())
+            ?? (pathResolver.IsCacheWritable() ? DirectoryWriteAccess.Writable : DirectoryWriteAccess.Indeterminate);
         // The probe writes into the log mount, which a stalled mount never answers.
-        var logsWritable = await LogMount.AskAsync(pathResolver.IsLogsWritable, pathResolver.GetLogsDirectory(), cancellationToken);
+        var logsAccess = await LogMount.AskAsync(
+            () => typed?.GetDirectoryWriteAccess(typed.GetLogsDirectory())
+                ?? (pathResolver.IsLogsWritable() ? DirectoryWriteAccess.Writable : DirectoryWriteAccess.Indeterminate),
+            pathResolver.GetLogsDirectory(),
+            cancellationToken);
+        var cacheWritable = cacheAccess == DirectoryWriteAccess.Writable;
+        var logsWritable = logsAccess == DirectoryWriteAccess.Writable;
+        // Every route behind this check only deletes in the cache folder, which a full disk allows and needs to get
+        // space back; its log rewrite writes a new file, which a full logs disk refuses.
+        var cacheRemovable = ResolvedDatasource.FilesRemovable(cacheWritable, cacheAccess);
 
-        if (cacheWritable && logsWritable)
+        if (cacheRemovable && logsWritable)
             return null;
 
+        var refused = new List<DirectoryWriteAccess>();
         var errors = new List<string>();
-        if (!cacheWritable) errors.Add("cache directory is read-only");
-        if (!logsWritable) errors.Add("logs directory is read-only");
+        if (!cacheRemovable)
+        {
+            refused.Add(cacheAccess);
+            errors.Add($"cache directory {FolderRefusal(cacheAccess)}");
+        }
+        if (!logsWritable)
+        {
+            refused.Add(logsAccess);
+            errors.Add($"logs directory {FolderRefusal(logsAccess)}");
+        }
 
-        var errorMessage = $"Cannot {operationDescription}: {string.Join(" and ", errors)}. " +
-            "This is typically caused by incorrect PUID/PGID settings in your docker-compose.yml. " +
-            $"The lancache container is configured to run as UID/GID {ContainerEnvironment.UidGid} (configured via PUID/PGID environment variables).";
+        var refusal = WriteRefusal($"Cannot {operationDescription}: {string.Join(" and ", errors)}.", refused);
+        logger.LogWarning("{Context} Permission check failed: {Error}", logContext, refusal.Error);
+        return new BadRequestObjectResult(refusal);
+    }
 
-        logger.LogWarning("{Context} Permission check failed: {Error}", logContext, errorMessage);
-        return new BadRequestObjectResult(ApiResponse.Error(errorMessage));
+    /// <summary>
+    /// How a cache or logs folder that cannot be written is named in a refusal, by the reason its write probe gave.
+    /// </summary>
+    internal static string FolderRefusal(DirectoryWriteAccess access) => access switch
+    {
+        DirectoryWriteAccess.DirectoryMissing => "does not exist",
+        DirectoryWriteAccess.DiskFull => "has no free disk space",
+        DirectoryWriteAccess.ReadOnlyMount => "is mounted read-only",
+        DirectoryWriteAccess.OwnershipOrModeDenied => "is read-only",
+        _ => "could not be checked for write access"
+    };
+
+    /// <summary>
+    /// The refusal for folders that cannot be written, named by one reason so the page shows it by key. Only an
+    /// ownership or mode denial gets the PUID/PGID advice: a missing folder needs its mount or path fixed, a
+    /// read-only mount is a choice made in the volume, a full disk needs space, and a folder the probe could not
+    /// check may answer the next try. When several folders refuse, the reason a person must fix first wins.
+    /// </summary>
+    internal static ErrorResponse WriteRefusal(string refusal, IReadOnlyCollection<DirectoryWriteAccess> refused)
+    {
+        var (advice, stageKey) =
+            refused.Contains(DirectoryWriteAccess.OwnershipOrModeDenied)
+                ? (" This is typically caused by incorrect PUID/PGID settings in your docker-compose.yml. " +
+                    $"The lancache container is configured to run as UID/GID {ContainerEnvironment.UidGid} (configured via PUID/PGID environment variables).",
+                    "errors.corruption.datasourceNotWritable")
+                : refused.Contains(DirectoryWriteAccess.DirectoryMissing)
+                    ? (string.Empty, "errors.corruption.datasourceFolderMissing")
+                    : refused.Contains(DirectoryWriteAccess.ReadOnlyMount)
+                        ? (" The folder is mounted read-only; remove the read-only flag (:ro) from its volume to allow removals.",
+                            "errors.corruption.datasourceReadOnlyMount")
+                        : refused.All(access => access == DirectoryWriteAccess.DiskFull)
+                            ? (" Free some space, then try again; no ownership (PUID/PGID) change is needed.", "errors.cache.diskFull")
+                            : (" Write access could not be checked; try again in a moment.", "errors.corruption.datasourceUnchecked");
+        return new ErrorResponse { Error = refusal + advice, StageKey = stageKey };
     }
 
     /// <summary>

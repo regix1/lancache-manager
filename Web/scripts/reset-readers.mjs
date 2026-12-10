@@ -123,6 +123,9 @@ export const signalRTypes = await import(
   await compileTree('../src/contexts/SignalRContext/types.ts')
 );
 
+const { parseUtcDate } = await import(await compileTree('../src/utils/timezone.ts'));
+const { filterActiveEvents } = await import(await compileTree('../src/utils/eventUtils.ts'));
+
 /**
  * A signed-in account and one client group, and the client group list mounted for that account.
  * Moved unchanged from `test-failed-reset-drops-deleted-rows.mjs`.
@@ -181,6 +184,77 @@ export const mountClientGroups = () => {
     rowsAfter: [],
     tables: ['ClientGroups'],
     elsewhere: ['Events']
+  };
+};
+
+/**
+ * One event and the event list provider mounted for a signed-in account. Moved from
+ * `test-failed-reset-drops-deleted-rows.mjs`; `bindings` was added: it gets the mount's own hooks
+ * and returns imported names to bind beyond the mount's own, so a hook can run on that store.
+ */
+export const lanParty = {
+  id: 7,
+  name: 'LAN party',
+  description: null,
+  startTimeUtc: '2026-11-20T10:00:00Z',
+  endTimeUtc: '2099-11-21T10:00:00Z',
+  colorIndex: 1
+};
+
+/** The event picker and the active-event banner. */
+export const mountEvents = (bindings = () => ({})) => {
+  const { hooks, draw, unmount } = hookStore();
+  const socket = eventHub();
+  let page;
+  const timeFilter = {
+    selectedEventIds: [],
+    setSelectedEventIds: () => undefined,
+    timeRange: 'live',
+    setTimeRange: () => undefined
+  };
+  const Events = make(
+    'src/contexts/EventContext.tsx',
+    'EventProvider',
+    withStubs('src/contexts/EventContext.tsx', {
+      ...signalRTypes,
+      React: { ...React, ...hooks },
+      ...hooks,
+      storage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined },
+      getErrorMessage: (error) => error.message,
+      ApiService: {
+        getEvents: (...args) => page.held('getEvents')(...args),
+        getActiveEvents: (...args) => page.held('getActiveEvents')(...args)
+      },
+      useAuth: () => signedIn,
+      useSignalR: () => socket,
+      useTimeFilter: () => timeFilter,
+      useReconnectRefetch: () => undefined,
+      parseUtcDate,
+      filterActiveEvents,
+      pruneMissingEventIds: make(
+        'src/contexts/TimeFilterContext.utils.ts',
+        'pruneMissingEventIds',
+        withStubs('src/contexts/TimeFilterContext.utils.ts', {})
+      ),
+      ...bindings(hooks)
+    })
+  );
+  const shown = () => draw(() => Events({ children: null })).props.value;
+  page = heldPage(shown, unmount);
+  return {
+    ...page,
+    socket,
+    before: () => [lanParty],
+    after: () => [],
+    changeBeforeReset: () => socket.deliver('EventUpdated', lanParty),
+    rows: () => ({
+      events: shown().events.map((event) => event.id),
+      activeEvents: shown().activeEvents.map((event) => event.id)
+    }),
+    rowsBefore: { events: [7], activeEvents: [7] },
+    rowsAfter: { events: [], activeEvents: [] },
+    tables: ['Events'],
+    elsewhere: ['UserPreferences']
   };
 };
 

@@ -9,6 +9,5 @@ public enum EpicMappingStatus
     Authenticating,
     RefreshingCatalog,
     Completed,
-    Error,
     Unknown
 }

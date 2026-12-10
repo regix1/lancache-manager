@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mountPage, sessionNamed } from './prefill-page.mjs';
+import { mountPage, RUN_ID, runningSession, SESSION_ID } from './prefill-page.mjs';
 import { compileToUrl } from './transpile-module.mjs';
 
 // One failed read of the run list marks the running prefill as reconnecting. The connection is fine and
@@ -12,59 +12,6 @@ import { compileToUrl } from './transpile-module.mjs';
 const { getPrefillRunProgress } = await import(
   await compileToUrl('../src/components/features/prefill/hooks/prefillTypes.ts')
 );
-
-const RUN_ID = 'run-1';
-const SESSION_ID = 'session';
-
-const runningRun = () => ({
-  runId: RUN_ID,
-  sessionId: SESSION_ID,
-  daemonInstanceId: 'daemon',
-  options: {
-    appIds: ['10'],
-    selection: 'selected',
-    operatingSystems: ['windows'],
-    force: false,
-    maxConcurrency: 4
-  },
-  snapshot: {
-    operationId: RUN_ID,
-    daemonInstanceId: 'daemon',
-    sequence: 1,
-    startedAt: '2026-09-12T10:00:00Z',
-    updatedAt: '2026-09-12T10:01:00Z',
-    state: 'downloading',
-    totalApps: 3,
-    completedApps: 0,
-    cachedApps: 0,
-    failedApps: 0,
-    canceledApps: 0,
-    skippedApps: 0,
-    bytesTransferred: 12,
-    selectionResolved: true
-  },
-  recovering: false,
-  cancelRequested: false,
-  historyIncomplete: false
-});
-
-const runningSession = () => ({
-  ...sessionNamed(SESSION_ID, 'Active'),
-  userId: 'admin',
-  createdAt: '2026-09-12T09:00:00Z',
-  authState: 'Authenticated',
-  loginAttempt: 1,
-  daemonInstanceId: 'daemon',
-  features: [
-    'concurrentPrefill',
-    'operationProgress',
-    'targetedCancel',
-    'inlineSelection',
-    'activeOperations'
-  ],
-  maxConcurrentRuns: 3,
-  runs: [runningRun()]
-});
 
 /**
  * A hub that is always connected: it lists one running session, accepts the subscribe, and holds every

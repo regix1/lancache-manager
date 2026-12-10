@@ -373,6 +373,7 @@ function GameMappingsCatalog<TMapping extends GameMappingRow>({
                 data={mappings}
                 keyExtractor={identifierColumn.value}
                 maxHeight="400px"
+                scrollClassName="csb--flow"
                 accentColor={() => themeColorVar(accentColor)}
                 resizable
                 striped

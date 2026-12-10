@@ -95,7 +95,10 @@ export const ThemeSlider: React.FC<ThemeSliderProps> = ({
 
   useEffect(() => {
     committedId.current = activeThemeId;
-    pendingRestore.current = null;
+    // A theme committed while the pointer is still down is what a canceled drag puts back, unless
+    // the thumb already sits on it
+    pendingRestore.current =
+      moving.current && appliedIndex.current !== activeIndex ? committedTheme : null;
     if (moving.current) return;
     appliedIndex.current = activeIndex;
     if (committing.current === null) rest();
@@ -157,12 +160,15 @@ export const ThemeSlider: React.FC<ThemeSliderProps> = ({
   // once per stop crossed and never once per pointer frame
   const applyStop = (nextIndex: number): void => {
     if (nextIndex === appliedIndex.current) return;
+    // A save that answered before the page named its theme leaves committedTheme on the old theme
+    // while the stop being left is already the saved one
+    const leaving: Theme | undefined = stops[appliedIndex.current];
     appliedIndex.current = nextIndex;
     const next = stops[nextIndex];
     if (next.meta.id === committedId.current) {
       pendingRestore.current = null;
-    } else if (pendingRestore.current === null && committedTheme) {
-      pendingRestore.current = committedTheme;
+    } else if (pendingRestore.current === null) {
+      pendingRestore.current = leaving?.meta.id === committedId.current ? leaving : committedTheme;
     }
     onScrub(next);
   };
@@ -258,7 +264,8 @@ export const ThemeSlider: React.FC<ThemeSliderProps> = ({
         return;
       }
       committedId.current = theme.meta.id;
-      pendingRestore.current = null;
+      // Saved during a later drag to another stop: a cancel of that drag puts this theme back
+      pendingRestore.current = moving.current && appliedIndex.current !== chosen ? theme : null;
     };
     void onCommit(theme.meta.id).then(finishCommit, (): void => finishCommit(false));
   };

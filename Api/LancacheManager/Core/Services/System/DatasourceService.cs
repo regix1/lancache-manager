@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using LancacheManager.Configuration;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Infrastructure.Platform;
 
 namespace LancacheManager.Core.Services;
 
@@ -582,8 +583,7 @@ public class DatasourceService
                 LogFilePath = Path.Combine(logDir, "access.log"),
                 Enabled = config.Enabled,
                 Origin = origin,
-                SchemeOverride = schemeOverride,
-                CacheWritable = Directory.Exists(cachePath) && _pathResolver.IsDirectoryWritable(cachePath)
+                SchemeOverride = schemeOverride
             };
             // RefreshLogSources performs the bare-metal <logs> -> <logs>/http descent from
             // the configured root; doing it per refresh (not once here) means an http/
@@ -592,8 +592,7 @@ public class DatasourceService
             // actually writes positions against, not a parent mount whose ownership or mode
             // differs from the resolved http/ child.
             datasource.RefreshLogSources();
-            datasource.LogsWritable = Directory.Exists(datasource.LogPath)
-                && _pathResolver.IsDirectoryWritable(datasource.LogPath);
+            RefreshWriteAccess(datasource);
             return datasource;
         }
         catch (Exception ex)
@@ -655,31 +654,6 @@ public class DatasourceService
     }
 
     /// <summary>
-    /// Get datasource info for all configured datasources (for API responses).
-    /// </summary>
-    public List<DatasourceInfo> GetDatasourceInfos()
-    {
-        return _datasources.Select(d =>
-        {
-            d.RefreshLogSources();
-            d.CacheWritable = Directory.Exists(d.CachePath) && _pathResolver.IsDirectoryWritable(d.CachePath);
-            d.LogsWritable = Directory.Exists(d.LogPath) && _pathResolver.IsDirectoryWritable(d.LogPath);
-            return new DatasourceInfo
-            {
-                Name = d.Name,
-                CachePath = d.CachePath,
-                LogsPath = d.LogPath,
-                CacheWritable = d.CacheWritable,
-                LogsWritable = d.LogsWritable,
-                Enabled = d.Enabled,
-                Layout = d.Layout,
-                SourceCount = d.LogSourceStems.Count,
-                SchemeOverride = d.SchemeOverride.ToWireValue()
-            };
-        }).ToList();
-    }
-
-    /// <summary>
     /// Re-check directory permissions for all datasources and update cached writable flags.
     /// Call this when permissions may have changed (e.g., Docker volume remount, PUID/PGID change).
     /// </summary>
@@ -687,13 +661,23 @@ public class DatasourceService
     {
         foreach (var ds in _datasources)
         {
-            ds.CacheWritable = Directory.Exists(ds.CachePath) && _pathResolver.IsDirectoryWritable(ds.CachePath);
             // Re-run the <logs> -> <logs>/http descent before probing writability so
             // LogsWritable is measured against the resolved LogPath rather than a parent
             // mount whose permissions differ from the http/ child that holds the sources.
             ds.RefreshLogSources();
-            ds.LogsWritable = Directory.Exists(ds.LogPath) && _pathResolver.IsDirectoryWritable(ds.LogPath);
+            RefreshWriteAccess(ds);
         }
+    }
+
+    /// <summary>
+    /// Probes both folders of <paramref name="datasource"/> and stores each folder's access, which its writable flag
+    /// derives from, so a refusal can tell a full disk from a permission denial. Runs after the log-source descent, on
+    /// the resolved log folder.
+    /// </summary>
+    private void RefreshWriteAccess(ResolvedDatasource datasource)
+    {
+        datasource.CacheWriteAccess = PathResolverBase.ProbeWriteAccess(_pathResolver, datasource.CachePath);
+        datasource.LogsWriteAccess = PathResolverBase.ProbeWriteAccess(_pathResolver, datasource.LogPath);
     }
 
     private static bool PathsOverlap(string left, string right)

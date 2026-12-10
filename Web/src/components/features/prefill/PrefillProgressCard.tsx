@@ -19,8 +19,10 @@ import { Alert } from '../../ui/Alert';
 import { CollapsibleRegion } from '../../ui/CollapsibleRegion';
 import { ProgressBar } from '../../ui/ProgressBar';
 import Badge from '@components/ui/Badge';
+import { VARIANT_BY_STATUS } from '@utils/statusVariant';
 import { FormattedTimestamp } from '@components/common/FormattedDateTime';
 import type { GameServiceId } from '@/types/gameService';
+import type { TerminalOperationStatus } from '@/types/operations';
 
 interface PrefillProgressCardProps {
   run?: PrefillRun;
@@ -132,7 +134,7 @@ export function PrefillProgressCard({
         ? t('prefill.progress.reconnecting')
         : active
           ? getStateLabel()
-          : t(`prefill.runs.${snapshot.state}`);
+          : t(`status.words.${snapshot.state}`);
     const reasonKey = getPrefillRunReasonKey(snapshot.reason, serviceId);
     const itemsText = t('prefill.runs.items', {
       count: finished,
@@ -141,7 +143,7 @@ export function PrefillProgressCard({
     // A run on a picked value runs its options' count; an Auto run's count moves and is 0 until the daemon accepts one.
     const connectionCount =
       run.autoConcurrencyCap == null ? run.options.maxConcurrency : run.currentMaxConcurrency;
-    const outcomes: { kind: 'completed' | 'failed' | 'skipped' | 'canceled'; count: number }[] = [
+    const outcomes: { kind: TerminalOperationStatus; count: number }[] = [
       { kind: 'completed', count: snapshot.completedApps + snapshot.cachedApps },
       { kind: 'failed', count: snapshot.failedApps },
       { kind: 'skipped', count: snapshot.skippedApps },
@@ -228,15 +230,9 @@ export function PrefillProgressCard({
                 variant={
                   active
                     ? run.recovering
-                      ? 'warning'
-                      : 'info'
-                    : snapshot.state === 'completed'
-                      ? 'success'
-                      : snapshot.state === 'failed'
-                        ? 'error'
-                        : snapshot.state === 'skipped'
-                          ? 'warning'
-                          : 'neutral'
+                      ? VARIANT_BY_STATUS.warning
+                      : VARIANT_BY_STATUS.running
+                    : (VARIANT_BY_STATUS[snapshot.state] ?? VARIANT_BY_STATUS.unknown)
                 }
               >
                 {label}
@@ -296,9 +292,9 @@ export function PrefillProgressCard({
             )}
             {reasonKey && <p className="text-sm text-themed-muted">{t(reasonKey)}</p>}
             {run.historyIncomplete && (
-              <Alert color="yellow">{t('prefill.runs.historyIncomplete')}</Alert>
+              <Alert color="warning">{t('prefill.runs.historyIncomplete')}</Alert>
             )}
-            {error && <Alert color="red">{error}</Alert>}
+            {error && <Alert color="error">{error}</Alert>}
             <div className="text-sm text-themed-muted">
               <button
                 type="button"

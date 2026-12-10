@@ -81,7 +81,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
     // registry's kept-endings lock -> an operation lock -> _pendingRunsLock, and an operation
     // lock -> a notice lock (through token callbacks). Nothing takes an operation lock while
     // holding _pendingRunsLock or a notice lock, and no new path holds two operation locks.
-    private readonly Queue<OperationRun> _pendingRuns = new();
+    private readonly Queue<(OperationRun Run, bool MainAdminOnly)> _pendingRuns = new();
     private readonly object _pendingRunsLock = new();
     // Serializes the async sends so rows leave in the order their revisions were stamped.
     private readonly SemaphoreSlim _publishGate = new(1, 1);
@@ -158,8 +158,9 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             Notice = notice,
             LiveIngest = liveIngest,
             OwnerSessionId = ownerSessionId,
+            MainAdminOnly = notice?.MainAdminOnly == true,
             OwnerCompletes = ownerCompletes,
-            WorkerStarted = initialStatus != OperationStatus.Waiting
+            WorkerStarted = initialStatus != OperationStatus.Queued
         };
 
         // Held from before the insert until the first row is stamped, so a snapshot taken
@@ -295,7 +296,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         // answers that the card already finished, so it never reaches the run.
         lock (waiting)
         {
-            if (waiting.CompletedFlag != 0 || waiting.Status != OperationStatus.Waiting || waiting.Canceled
+            if (waiting.CompletedFlag != 0 || waiting.Status != OperationStatus.Queued || waiting.Canceled
                 || !_handoffs.TryAdd(waitingId, new Handoff(runId, CancelFollows: false)))
                 return false;
         }
@@ -327,7 +328,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         {
             // A cancel already claimed this operation, so refusing here leaves the queue's
             // parked-cancel path to finish it rather than starting work that must stop at once.
-            if (operation.CompletedFlag != 0 || operation.Status != OperationStatus.Waiting || operation.Canceled)
+            if (operation.CompletedFlag != 0 || operation.Status != OperationStatus.Queued || operation.Canceled)
             {
                 return false;
             }
@@ -385,7 +386,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
     /// </summary>
     private static bool IsParked(OperationInfo operation) =>
         !operation.WorkerStarted &&
-        (operation.Status == OperationStatus.Waiting || operation.Status == OperationStatus.Canceling);
+        (operation.Status == OperationStatus.Queued || operation.Status == OperationStatus.Canceling);
 
     /// <summary>
     /// Follow any recorded handoff to the operation actually doing the work. Returns the id
@@ -699,7 +700,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         return _operations.Values.Where(IsParked).ToList();
     }
 
-    public OperationRunsSnapshot GetRuns()
+    public OperationRunsSnapshot GetRuns(bool includeMainAdminOnly = true)
     {
         // Read before listing: a run that is missing from the list is dropped by the browser only
         // when its own last revision is not newer than this one.
@@ -707,6 +708,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         var runs = new List<OperationRun>();
         foreach (var operation in _operations.Values)
         {
+            if (!includeMainAdminOnly && operation.MainAdminOnly) continue;
             lock (operation)
             {
                 if (ToRun(operation) is { } run) runs.Add(run);
@@ -717,14 +719,15 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
     }
 
     public void SetBlockedByName(Guid operationId, string? name, OperationType? type = null, string? target = null,
-        bool fullRepair = false)
+        bool fullRepair = false, bool waitingForLogLock = false)
     {
         if (!_operations.TryGetValue(operationId, out var operation)) return;
         lock (operation)
         {
             if (operation.Status.IsTerminal()
                 || (operation.BlockedByName == name && operation.BlockedByType == type && operation.BlockedByTarget == target
-                    && operation.BlockedByFullRepair == fullRepair && !operation.WaitingForDownload))
+                    && operation.BlockedByFullRepair == fullRepair && operation.WaitingForLogLock == waitingForLogLock
+                    && !operation.WaitingForDownload))
                 return;
             // A new or cleared blocker means the download no longer holds this run back.
             operation.WaitingForDownload = false;
@@ -732,6 +735,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             operation.BlockedByType = type;
             operation.BlockedByTarget = target;
             operation.BlockedByFullRepair = fullRepair;
+            operation.WaitingForLogLock = waitingForLogLock;
             Publish(operation);
         }
 
@@ -905,6 +909,18 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         }
     }
 
+    public void SetResultExpiry(Guid operationId, DateTime expiresAt)
+    {
+        if (!_operations.TryGetValue(operationId, out var operation)) return;
+        lock (operation)
+        {
+            operation.ResultExpiresAt = expiresAt;
+            Publish(operation);
+        }
+
+        _ = DrainRunsAsync();
+    }
+
     public void NotifyBlockerCleared()
     {
         // Fire-and-forget off the caller's stack, like OperationTerminal; handler faults are contained.
@@ -944,7 +960,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         if (_promotion.Value is { } promotion && promotion.Type == type) return promotion.WaitingId;
         return notice?.OperationId is { } noticeId
             && _operations.TryGetValue(noticeId, out var previous)
-            && previous.Status == OperationStatus.Waiting
+            && previous.Status == OperationStatus.Queued
                 ? noticeId
                 : null;
     }
@@ -1204,7 +1220,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
                 operation.CompletedRevision = operation.Revision;
             }
 
-            if (_notifications != null) _pendingRuns.Enqueue(ToRun(operation)!);
+            if (_notifications != null) _pendingRuns.Enqueue((ToRun(operation)!, operation.MainAdminOnly));
         }
     }
 
@@ -1218,7 +1234,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         {
             while (true)
             {
-                OperationRun? next;
+                (OperationRun Run, bool MainAdminOnly)? next;
                 lock (_pendingRunsLock)
                 {
                     next = _pendingRuns.Count > 0 ? _pendingRuns.Dequeue() : null;
@@ -1232,7 +1248,10 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
                 // change that lets one through: it must not strand every row waiting behind this one.
                 try
                 {
-                    await _notifications.NotifyAdminAsync(SignalREvents.OperationUpdated, next);
+                    await _notifications.NotifyAdminAsync(
+                        SignalREvents.OperationUpdated,
+                        next.Value.Run,
+                        next.Value.MainAdminOnly);
                 }
                 catch
                 {
@@ -1262,6 +1281,9 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         }
 
         var prefill = operation.Metadata as ScheduledPrefillServiceRunState;
+        var scope = OperationConflictChecker.DeriveScope(operation);
+        var hasTargetScope = scope.Kind != "bulk";
+        var removal = terminal ? operation.Metadata as RemovalMetrics : null;
         return new OperationRun(
             operation.Id,
             operation.Type.ToWireString(),
@@ -1311,7 +1333,13 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             operation.WaitingForDownload,
             operation.FailedDatasource,
             operation.DatabaseError,
-            operation.Status == OperationStatus.Failed ? operation.FailureReason : null);
+            operation.Status == OperationStatus.Failed ? operation.FailureReason : null,
+            operation.WaitingForLogLock,
+            hasTargetScope ? scope.Kind : null,
+            hasTargetScope ? scope.Key : null,
+            operation.ResultExpiresAt,
+            removal?.FilesDeleted,
+            removal?.BytesFreed);
     }
 
     /// <summary>

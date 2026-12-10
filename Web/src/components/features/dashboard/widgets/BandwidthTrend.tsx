@@ -477,7 +477,17 @@ const BandwidthTrend: React.FC<BandwidthTrendProps> = memo(({ badge }) => {
               </div>
             </>
           ) : loadError !== null ? (
-            loadErrorBlock
+            batchFailed ? (
+              <div className="dash-line-chart-placeholder">
+                <EmptyState
+                  icon={Activity}
+                  title={t('widgets.bandwidthTrend.loadFailed')}
+                  variant="panel"
+                />
+              </div>
+            ) : (
+              loadErrorBlock
+            )
           ) : (
             <div className="dash-line-chart-placeholder">
               <EmptyState

@@ -196,6 +196,20 @@ test('a failed ending read after a reconnect is worded without a missing error d
   assert.equal(describeEpicMappingRun(run.render().run, translator.t), 'Epic game mapping failed');
 });
 
+test('a signed-out scheduled run read after a reconnect ends done, not failed', async () => {
+  const server = startServer();
+  const run = await mount();
+  run.arm(true);
+  globalThis.__emit('EpicMappingStarted', started('x'));
+  server.tracked = { id: 'x', active: false, status: 'skipped' };
+
+  await run.reconnect();
+
+  const ended = run.render().run;
+  assert.equal(ended.phase, 'done');
+  assert.equal(ended.stageKey, 'signalr.epicMapping.skippedNotSignedIn');
+});
+
 const reconnectToCompletedRun = async (configure) => {
   const server = startServer();
   configure(server);

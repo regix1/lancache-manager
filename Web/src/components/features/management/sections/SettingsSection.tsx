@@ -134,7 +134,7 @@ const SettingsSection: React.FC = () => {
             </div>
             {mockMode && (
               <div className="mt-4">
-                <Alert color="blue">
+                <Alert color="info">
                   <span className="text-sm">
                     {t('management.sections.settings.mockModeActive')}
                   </span>

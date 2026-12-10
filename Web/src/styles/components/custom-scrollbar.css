@@ -89,3 +89,21 @@
     box-shadow: 0 0 0 1px var(--theme-bg-secondary);
   }
 }
+
+/* Below 1024px, page-flow lists grow to their full content height instead of scrolling inside a
+   bounded box, so touch drags on their rows scroll the page in both directions. Placed outside
+   @layer with a compound selector so it beats Tailwind's overflow utilities and DataTable's
+   resizable overflow-x rule in any production bundle order; !important overrides the inline
+   maxHeight style set on CustomScrollbar. */
+@media (max-width: 1023.98px) {
+  .csb.csb--flow,
+  .csb.csb--flow > .csb-viewport {
+    max-height: none !important;
+  }
+
+  .csb.csb--flow > .csb-viewport {
+    overflow-x: clip;
+    overflow-y: visible;
+    padding-right: 0;
+  }
+}

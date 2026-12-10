@@ -120,7 +120,7 @@ public sealed class SignInRaceTests : IDisposable
                 await DeleteElsewhereAsync(scene, accounts[load - 1].Id);
         });
 
-        var deleted = await access.DeleteEveryAccountAsync(null, null, scene.App);
+        var deleted = (await access.DeleteEveryAccountAsync(null, null, scene.App)).Deleted;
 
         Assert.Equal(3, loads());
         Assert.Equal(3, deleted);

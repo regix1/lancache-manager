@@ -91,7 +91,7 @@ public class CacheSizeScanScheduledService : ScheduledBackgroundService
                 reportRefusal: true,
                 notice: notice);
 
-            if (outcome.Status == OperationStartStatus.Waiting)
+            if (outcome.Status == OperationStartStatus.Queued)
             {
                 _logger.LogInformation(
                     "[CacheSizeScan] Cache file scan waiting (trigger: {Trigger}, waiting operation: {OperationId})",

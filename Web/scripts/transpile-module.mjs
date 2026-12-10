@@ -295,6 +295,12 @@ export const operationRunRow = (operationId, overrides = {}) => {
     message: 'signalr.evictionScan.scanning',
     startedAt: runStartTimes.get(operationId),
     revision,
+    waitingForLogLock: false,
+    targetKind: null,
+    targetKey: null,
+    resultExpiresAt: null,
+    filesDeleted: null,
+    bytesFreed: null,
     ...(terminal ? { completedRevision: revision } : {}),
     ...overrides
   };
@@ -410,7 +416,7 @@ export class MemoryStorage {
 }
 
 const LOCALE_FOLDER = new URL('../src/i18n/locales/', import.meta.url);
-const locales = Object.fromEntries(
+export const locales = Object.fromEntries(
   readdirSync(LOCALE_FOLDER)
     .filter((file) => file.endsWith('.json'))
     .map((file) => [
@@ -530,7 +536,8 @@ export const localFunction = (sourceFile, name) => {
 };
 
 /**
- * Source text of the arrow function assigned to a `const <constName> = (...) => {...}`.
+ * Source text of the arrow function assigned to a `const <constName> = (...) => {...}`,
+ * unwrapping a `useCallback(...)` or `useMemo(...)` call around the arrow when present.
  *
  * @param {string} relativePath Path to the file, relative to the repo's `Web/` directory.
  * @param {string} constName Name the arrow is assigned to.
@@ -538,6 +545,17 @@ export const localFunction = (sourceFile, name) => {
  */
 export const liftConstArrow = (relativePath, constName) => {
   const sourceFile = parseSource(relativePath);
+  const unwrapHook = (initializer) => {
+    if (
+      typescript.isCallExpression(initializer) &&
+      (initializer.expression.getText(sourceFile) === 'useCallback' ||
+        initializer.expression.getText(sourceFile) === 'useMemo') &&
+      initializer.arguments.length > 0
+    ) {
+      return initializer.arguments[0];
+    }
+    return initializer;
+  };
   const declaration = findSoleNode(
     sourceFile,
     `${constName} declaration`,
@@ -545,9 +563,9 @@ export const liftConstArrow = (relativePath, constName) => {
       typescript.isVariableDeclaration(node) &&
       node.name.getText(sourceFile) === constName &&
       node.initializer !== undefined &&
-      typescript.isArrowFunction(node.initializer)
+      typescript.isArrowFunction(unwrapHook(node.initializer))
   );
-  return declaration.initializer.getText(sourceFile);
+  return unwrapHook(declaration.initializer).getText(sourceFile);
 };
 
 /**

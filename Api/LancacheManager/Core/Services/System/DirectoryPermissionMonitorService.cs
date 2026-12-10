@@ -18,8 +18,8 @@ public class DirectoryPermissionMonitorService : ScheduledBackgroundService
     private readonly ISignalRNotificationService _signalRNotificationService;
     private readonly IStateService _stateService;
 
-    // Last known permission state per datasource: (cacheWritable, logsWritable)
-    private readonly Dictionary<string, (bool CacheWritable, bool LogsWritable)> _lastKnownState = new();
+    // Last known write access per datasource. A move between two causes that both refuse writes is a change too.
+    private readonly Dictionary<string, (DirectoryWriteAccess CacheAccess, DirectoryWriteAccess LogsAccess)> _lastKnownState = new();
 
     protected override string ServiceName => "DirectoryPermissionMonitor";
     protected override TimeSpan Interval => TimeSpan.FromSeconds(30);
@@ -50,13 +50,11 @@ public class DirectoryPermissionMonitorService : ScheduledBackgroundService
         var datasources = _datasourceService.GetDatasources();
         foreach (var ds in datasources)
         {
-            var cacheAccess = GetWriteAccess(ds.CachePath);
-            var logsAccess = await LogMount.AskAsync(() => GetWriteAccess(ds.LogPath), ds.LogPath, stoppingToken);
+            var cacheAccess = PathResolverBase.ProbeWriteAccess(_pathResolver, ds.CachePath);
+            var logsAccess = await LogMount.AskAsync(
+                () => PathResolverBase.ProbeWriteAccess(_pathResolver, ds.LogPath), ds.LogPath, stoppingToken);
 
-            _lastKnownState[ds.Name] = (
-                CacheWritable: cacheAccess == DirectoryWriteAccess.Writable,
-                LogsWritable: logsAccess == DirectoryWriteAccess.Writable
-            );
+            _lastKnownState[ds.Name] = (CacheAccess: cacheAccess, LogsAccess: logsAccess);
 
             // Surface a not-writable directory once at startup with an accurate reason. This is a
             // single message per datasource per boot, not the per-poll spam it replaces.
@@ -85,25 +83,24 @@ public class DirectoryPermissionMonitorService : ScheduledBackgroundService
         var hasChanges = false;
         // Kept only once the refresh and the push below have run: a log mount that stops answering partway
         // leaves the last answered state, so the next run still sees the change.
-        var currentState = new Dictionary<string, (bool CacheWritable, bool LogsWritable)>();
+        var currentState = new Dictionary<string, (DirectoryWriteAccess CacheAccess, DirectoryWriteAccess LogsAccess)>();
 
         foreach (var ds in datasources)
         {
-            var cacheAccess = GetWriteAccess(ds.CachePath);
-            var logsAccess = await LogMount.AskAsync(() => GetWriteAccess(ds.LogPath), ds.LogPath, stoppingToken);
-            var currentCacheWritable = cacheAccess == DirectoryWriteAccess.Writable;
-            var currentLogsWritable = logsAccess == DirectoryWriteAccess.Writable;
+            var cacheAccess = PathResolverBase.ProbeWriteAccess(_pathResolver, ds.CachePath);
+            var logsAccess = await LogMount.AskAsync(
+                () => PathResolverBase.ProbeWriteAccess(_pathResolver, ds.LogPath), ds.LogPath, stoppingToken);
 
             if (_lastKnownState.TryGetValue(ds.Name, out var lastState))
             {
-                if (lastState.CacheWritable != currentCacheWritable || lastState.LogsWritable != currentLogsWritable)
+                if (lastState.CacheAccess != cacheAccess || lastState.LogsAccess != logsAccess)
                 {
                     hasChanges = true;
 
-                    // Log once per transition per directory. Unchanged state is throttled: nothing is
-                    // logged here on a poll where the writable flags did not move.
-                    LogWriteAccessTransition(ds.Name, "cache", ds.CachePath, lastState.CacheWritable, cacheAccess);
-                    LogWriteAccessTransition(ds.Name, "logs", ds.LogPath, lastState.LogsWritable, logsAccess);
+                    // Log once per change per directory. Unchanged state is throttled: nothing is logged here on a
+                    // poll where neither folder's access moved.
+                    LogWriteAccessTransition(ds.Name, "cache", ds.CachePath, lastState.CacheAccess, cacheAccess);
+                    LogWriteAccessTransition(ds.Name, "logs", ds.LogPath, lastState.LogsAccess, logsAccess);
                 }
             }
             else
@@ -112,7 +109,7 @@ public class DirectoryPermissionMonitorService : ScheduledBackgroundService
                 hasChanges = true;
             }
 
-            currentState[ds.Name] = (CacheWritable: currentCacheWritable, LogsWritable: currentLogsWritable);
+            currentState[ds.Name] = (CacheAccess: cacheAccess, LogsAccess: logsAccess);
         }
 
         if (hasChanges)
@@ -138,29 +135,17 @@ public class DirectoryPermissionMonitorService : ScheduledBackgroundService
     }
 
     /// <summary>
-    /// Resolves the typed write-access reason for a directory. The path resolvers expose this on the
-    /// concrete base; if a resolver ever does not, fall back to the boolean writability check.
+    /// Emits a single message when a directory's write access changes. A loss of write access, or a move to another
+    /// cause that also refuses writes, is a warning that names the cause; a recovery is informational.
     /// </summary>
-    private DirectoryWriteAccess GetWriteAccess(string directoryPath)
-        => _pathResolver is PathResolverBase resolver
-            ? resolver.GetDirectoryWriteAccess(directoryPath)
-            : _pathResolver.IsDirectoryWritable(directoryPath)
-                ? DirectoryWriteAccess.Writable
-                : DirectoryWriteAccess.Indeterminate;
-
-    /// <summary>
-    /// Emits a single message when a directory's writability transitions. A loss of write access is a
-    /// warning that names the actual cause; a recovery is informational.
-    /// </summary>
-    private void LogWriteAccessTransition(string datasourceName, string directoryKind, string path, bool wasWritable, DirectoryWriteAccess current)
+    private void LogWriteAccessTransition(string datasourceName, string directoryKind, string path, DirectoryWriteAccess previous, DirectoryWriteAccess current)
     {
-        var isWritable = current == DirectoryWriteAccess.Writable;
-        if (wasWritable == isWritable)
+        if (previous == current)
         {
             return;
         }
 
-        if (isWritable)
+        if (current == DirectoryWriteAccess.Writable)
         {
             _logger.LogInformation(
                 "Datasource '{Name}': {Kind} write access restored at {Path}.",
@@ -183,6 +168,8 @@ public class DirectoryPermissionMonitorService : ScheduledBackgroundService
             "The path is mounted read-only, so writes are disabled by design. No ownership change is needed.",
         DirectoryWriteAccess.OwnershipOrModeDenied =>
             "Write access is denied by ownership or file mode, commonly a PUID/PGID mismatch. Match the container's ownership to the lancache files.",
+        DirectoryWriteAccess.DiskFull =>
+            "The disk or the quota has no space left. Free some space; no ownership change is needed.",
         DirectoryWriteAccess.DirectoryMissing =>
             "The directory no longer exists.",
         _ =>

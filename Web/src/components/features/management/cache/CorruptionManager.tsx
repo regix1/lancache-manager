@@ -122,7 +122,7 @@ const REMOVE_ALL_READ_RETRY_MS = 2000;
 const isActiveCorruptionRemoval = (notification: UnifiedNotification): boolean =>
   notification.type === 'corruption_removal' &&
   (notification.status === 'running' ||
-    notification.status === 'waiting' ||
+    notification.status === 'queued' ||
     notification.status === 'canceling');
 
 const sameOperationId = (left: string, right: string): boolean =>
@@ -146,7 +146,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
   const { config } = useConfig();
   const datasources = config.dataSources;
   const repeatedMissNginxReopenGate = getNginxReopenGate(datasources);
-  const { logsReadOnly, cacheReadOnly, logsExist, cacheExist, checkingPermissions } =
+  const { logsReadOnly, cacheReadOnly, logsDiskFull, logsExist, cacheExist, checkingPermissions } =
     useDirectoryPermissionsContext();
   // Corruption detection and removal map cache files back to logical objects, so every enabled
   // datasource needs one resolved cache-key scheme. Disable both actions with the backend reason.
@@ -158,9 +158,13 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     types: ['corruption_detection'],
     status: ['running', 'canceling']
   });
+  const isScanCanceling = useOperationBusy({
+    types: ['corruption_detection'],
+    status: 'canceling'
+  });
   const isScanWaitingFromNotification = useOperationBusy({
     types: ['corruption_detection'],
-    status: 'waiting'
+    status: 'queued'
   });
   const [startingScanAction, setStartingScanAction] = useState<
     'repeated_miss' | StructuralScanMode | null
@@ -171,7 +175,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
   const isScanBusy = isScanning || isScanWaitingFromNotification;
   const isCorruptionRemovalActive = useOperationBusy({
     types: ['corruption_removal'],
-    status: ['running', 'waiting', 'canceling']
+    status: ['running', 'queued', 'canceling']
   });
 
   const [corruptionCounts, setCorruptionCounts] = useState<Record<string, number>>({});
@@ -198,7 +202,9 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
   const activeDetectionNotification = runs.find(
     (notification) =>
       notification.type === 'corruption_detection' &&
-      (notification.status === 'running' || notification.status === 'waiting')
+      (notification.status === 'running' ||
+        notification.status === 'queued' ||
+        notification.status === 'canceling')
   );
   const activeNotificationMethod = activeDetectionNotification?.details?.detectionMethod;
   const activeNotificationScanMode = activeDetectionNotification?.details?.scanMode;
@@ -654,10 +660,14 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     [clearLoadedResults, scanId]
   );
 
-  const requiresRepeatedMissResources = displayedDetectionMethod === 'repeated_miss';
+  // The loaded rows belong to the selected method (changing it clears them), so the removal's
+  // logs and nginx needs follow it, not the method of a scan another client is running.
+  const requiresRepeatedMissResources = detectionMethod === 'repeated_miss';
   const directoryMissing = !cacheExist || (requiresRepeatedMissResources && !logsExist);
   const isReadOnly = cacheReadOnly || (requiresRepeatedMissResources && logsReadOnly);
-  const hasRemovalPermissionIssue = directoryMissing || isReadOnly;
+  // A repeated-miss removal rewrites the logs, which a full logs disk refuses.
+  const logsFull = requiresRepeatedMissResources && logsDiskFull;
+  const hasRemovalPermissionIssue = directoryMissing || isReadOnly || logsFull;
   const nginxReopenAvailable =
     !requiresRepeatedMissResources || repeatedMissNginxReopenGate.available;
   const nginxReopenUnavailableMessage =
@@ -680,11 +690,12 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     directoryMissing ||
     mockMode ||
     authMode !== 'authenticated';
+  const scanActiveReason = t('management.corruption.removalActive', {
+    operation: t('common.notifications.titles.corruptionDetection')
+  });
   // Load is disabled only while a scan, a removal or a load runs, and these are its reasons.
   const loadReason = isScanBusy
-    ? t('management.corruption.removalActive', {
-        operation: t('common.notifications.titles.corruptionDetection')
-      })
+    ? scanActiveReason
     : corruptionRemovalBusy
       ? t('management.corruption.removalActive', {
           operation: t('common.notifications.titles.corruptionRemoval')
@@ -910,6 +921,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     projection.total === 0 ||
     mockMode ||
     isRefreshing ||
+    isScanBusy ||
     isCorruptionRemovalActive ||
     authMode !== 'authenticated' ||
     checkingPermissions ||
@@ -1174,39 +1186,43 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
 
   const removeAllReason = mockMode
     ? t('management.sections.settings.mockModeActive')
-    : isCorruptionRemovalActive ||
-        startingRemoveAll ||
-        removeAllPostPending ||
-        anyServiceRemovalPending ||
-        startingRemoveSelected
-      ? t('management.corruption.removalActive', {
-          operation: t('common.notifications.titles.corruptionRemoval')
-        })
-      : checkingPermissions
-        ? t('management.corruption.checkingPermissions')
-        : directoryMissing
-          ? t(
-              !cacheExist
-                ? 'management.directoryNotice.cacheMissingTitle'
-                : 'management.directoryNotice.logsMissingTitle'
-            )
-          : isReadOnly
+    : isScanBusy
+      ? scanActiveReason
+      : isCorruptionRemovalActive ||
+          startingRemoveAll ||
+          removeAllPostPending ||
+          anyServiceRemovalPending ||
+          startingRemoveSelected
+        ? t('management.corruption.removalActive', {
+            operation: t('common.notifications.titles.corruptionRemoval')
+          })
+        : checkingPermissions
+          ? t('management.corruption.checkingPermissions')
+          : directoryMissing
             ? t(
-                cacheReadOnly
-                  ? 'management.directoryNotice.cacheReadOnlyTitle'
-                  : 'management.directoryNotice.logsReadOnlyTitle'
+                !cacheExist
+                  ? 'management.directoryNotice.cacheMissingTitle'
+                  : 'management.directoryNotice.logsMissingTitle'
               )
-            : isRefreshing
-              ? t('management.corruption.loadingCachedData')
-              : !diskObjectsAvailable
-                ? diskObjectReason
-                : !nginxReopenAvailable
-                  ? nginxReopenUnavailableMessage
-                  : !scanId
-                    ? t('management.corruption.emptyStates.noCachedData.title')
-                    : projection.total === 0
-                      ? t('management.corruption.history.zeroResultTitle')
-                      : '';
+            : isReadOnly
+              ? t(
+                  cacheReadOnly
+                    ? 'management.directoryNotice.cacheReadOnlyTitle'
+                    : 'management.directoryNotice.logsReadOnlyTitle'
+                )
+              : logsFull
+                ? t('management.directoryNotice.logsDiskFullTitle')
+                : isRefreshing
+                  ? t('management.corruption.loadingCachedData')
+                  : !diskObjectsAvailable
+                    ? diskObjectReason
+                    : !nginxReopenAvailable
+                      ? nginxReopenUnavailableMessage
+                      : !scanId
+                        ? t('management.corruption.emptyStates.noCachedData.title')
+                        : projection.total === 0
+                          ? t('management.corruption.history.zeroResultTitle')
+                          : '';
   // A state that blocks every removal explains itself first, so an empty selection is named only
   // when choosing a service would make the item usable.
   const removeSelectedReason =
@@ -1470,17 +1486,19 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
             <LoadingState
               variant="spinner"
               message={t(
-                displayedDetectionMethod !== 'structural'
-                  ? 'management.corruption.scanningRepeatedMissMessage'
-                  : isInitialBaselineBuild
-                    ? 'management.corruption.buildingStructuralBaselineMessage'
-                    : activeScanResumed && activeRunningScanAction === 'incremental'
-                      ? 'management.corruption.resumingStructuralIncrementalMessage'
-                      : activeRunningScanAction === 'incremental'
-                        ? 'management.corruption.scanningStructuralIncrementalMessage'
-                        : activeRunningScanAction === 'full'
-                          ? 'management.corruption.scanningStructuralFullMessage'
-                          : 'management.corruption.scanningStructuralMessage'
+                isScanCanceling
+                  ? 'common.notifications.canceling'
+                  : displayedDetectionMethod !== 'structural'
+                    ? 'management.corruption.scanningRepeatedMissMessage'
+                    : isInitialBaselineBuild
+                      ? 'management.corruption.buildingStructuralBaselineMessage'
+                      : activeScanResumed && activeRunningScanAction === 'incremental'
+                        ? 'management.corruption.resumingStructuralIncrementalMessage'
+                        : activeRunningScanAction === 'incremental'
+                          ? 'management.corruption.scanningStructuralIncrementalMessage'
+                          : activeRunningScanAction === 'full'
+                            ? 'management.corruption.scanningStructuralFullMessage'
+                            : 'management.corruption.scanningStructuralMessage'
               )}
             />
           )}
@@ -1673,7 +1691,10 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
                             message={t('management.corruption.loadingDetails')}
                           />
                         ) : corruptionDetails[service]?.length > 0 ? (
-                          <CorruptionChunkList chunks={corruptionDetails[service]} />
+                          <CorruptionChunkList
+                            chunks={corruptionDetails[service]}
+                            className="csb--flow"
+                          />
                         ) : (
                           <EmptyState
                             variant="text"

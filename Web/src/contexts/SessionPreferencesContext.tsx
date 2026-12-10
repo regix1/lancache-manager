@@ -58,6 +58,38 @@ const settlePendingToggles = (prefs: UserPreferences): UserPreferences => {
   return settled;
 };
 
+/** Tells the app that preference `key` of this window's own session now holds `value`. */
+const dispatchPreferenceChanged = (key: string, value: unknown): void => {
+  window.dispatchEvent(
+    new CustomEvent(APP_EVENTS.PREFERENCE_CHANGED, {
+      detail: { key, value }
+    })
+  );
+};
+
+/**
+ * Tells the app about each key of this window's own session that the server's row moved. The theme
+ * service keeps its own copies of these values and hears of a change only through this event.
+ */
+const announceChangedPreferences = (baseline: UserPreferences, settled: UserPreferences): void => {
+  const keysToCheck: (keyof UserPreferences)[] = [
+    'useLocalTimezone',
+    'useUtcTimezone',
+    'use24HourFormat',
+    'selectedTheme',
+    'sharpCorners',
+    'disableTooltips',
+    'picsAlwaysVisible',
+    'disableStickyNotifications',
+    'showDatasourceLabels',
+    'allowedTimeFormats'
+  ];
+
+  keysToCheck.forEach((key) => {
+    if (baseline[key] !== settled[key]) dispatchPreferenceChanged(key, settled[key]);
+  });
+};
+
 export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }> = ({
   children
 }) => {
@@ -211,6 +243,12 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
             announcedRate === undefined
               ? clockSettledPrefs
               : { ...clockSettledPrefs, refreshRate: announcedRate };
+
+          // A read again of this window's own row (a reconnect, a Retry, the card's read after a
+          // refused save) can carry a change whose broadcast this window missed or held back, so it
+          // is announced the way a broadcast is. The first read has nothing held to differ from.
+          const held = preferencesRef.current[sessionId];
+          if (isCurrentSession && held) announceChangedPreferences(held, settledPrefs);
 
           // Keep the ref and loaded marker in step with the state write. A SignalR callback can run after
           // this function returns but before React commits the update; it must see the settled preferences
@@ -367,30 +405,7 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
       const baseline = existing ?? DEFAULT_PREFERENCES;
 
       // Dispatch preference-changed events for the current session
-      if (isCurrentSession) {
-        const keysToCheck: (keyof UserPreferences)[] = [
-          'useLocalTimezone',
-          'useUtcTimezone',
-          'use24HourFormat',
-          'selectedTheme',
-          'sharpCorners',
-          'disableTooltips',
-          'picsAlwaysVisible',
-          'disableStickyNotifications',
-          'showDatasourceLabels',
-          'allowedTimeFormats'
-        ];
-
-        keysToCheck.forEach((key) => {
-          if (baseline[key] !== settledPrefs[key]) {
-            window.dispatchEvent(
-              new CustomEvent(APP_EVENTS.PREFERENCE_CHANGED, {
-                detail: { key, value: settledPrefs[key] }
-              })
-            );
-          }
-        });
-      }
+      if (isCurrentSession) announceChangedPreferences(baseline, settledPrefs);
 
       setPreferences((prev) => ({ ...prev, [sessionId]: settledPrefs }));
       // Another session's row now lacks its thread caps, so the next ask for it reads it again, and
@@ -591,14 +606,6 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
     [applyOptimisticPreferences]
   );
 
-  const dispatchPreferenceChanged = useCallback((key: string, value: unknown) => {
-    window.dispatchEvent(
-      new CustomEvent(APP_EVENTS.PREFERENCE_CHANGED, {
-        detail: { key, value }
-      })
-    );
-  }, []);
-
   const isGuestWithLoadedPrefs = useCallback((): UserPreferences | null => {
     if (isAdmin || !hasSession) return null;
 
@@ -621,7 +628,7 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
       setOptimisticPreference('selectedTheme', null);
       dispatchPreferenceChanged('selectedTheme', data.newThemeId);
     },
-    [isGuestWithLoadedPrefs, setOptimisticPreference, dispatchPreferenceChanged]
+    [isGuestWithLoadedPrefs, setOptimisticPreference]
   );
 
   /**
@@ -637,7 +644,7 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
       applyOptimisticPreferences(clock);
       CLOCK_KEYS.forEach((key) => dispatchPreferenceChanged(key, clock[key]));
     },
-    [applyOptimisticPreferences, dispatchPreferenceChanged]
+    [applyOptimisticPreferences]
   );
 
   const handleDefaultGuestPreferencesChanged = useCallback(
@@ -679,7 +686,6 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
       applyDefaultGuestClock,
       isGuestWithLoadedPrefs,
       setOptimisticPreference,
-      dispatchPreferenceChanged,
       isAdmin,
       hasSession,
       getCurrentSessionId
@@ -700,7 +706,7 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
       setOptimisticPreference('allowedTimeFormats', data.formats);
       dispatchPreferenceChanged('allowedTimeFormats', data.formats);
     },
-    [isGuestWithLoadedPrefs, setOptimisticPreference, dispatchPreferenceChanged]
+    [isGuestWithLoadedPrefs, setOptimisticPreference]
   );
 
   useEffect(() => {

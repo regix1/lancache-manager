@@ -30,20 +30,18 @@ public partial class CacheManagementService
             var appIds = await PrefillCacheService.MatchingCachedApps(dbContext,
                 dbContext.Downloads.Where(d => d.Service == "epicgames" && d.EpicAppId == epicAppId))
                 .Select(a => a.Id).ToListAsync(cancellationToken);
+            var planArgs = EpicRemovalPlanArgs(gameName, epicAppId);
             var aggregatedReport = await RunGameRemovalAcrossDatasourcesAsync(
-                logTag: "[EpicGameRemoval]",
-                rustBinaryPath: _pathResolver.GetRustEpicRemoverPath(),
-                planDescription: "Epic game cache remover",
-                planName: "epic_removal",
-                target: gameName,
+                logTag: planArgs.LogTag,
+                rustBinaryPath: planArgs.RustBinaryPath,
+                planDescription: planArgs.BinaryDescription,
+                outputPrefix: planArgs.OutputPrefix,
+                progressPrefix: planArgs.ProgressPrefix,
+                target: planArgs.Target,
                 targetDescription: $"Epic game '{gameName}'",
                 rustProcessName: "cache_epic_remove",
                 outputReadLabel: "EpicGameRemoval",
-                removalSelection: new RemovalSelection(
-                    Array.Empty<string>(),
-                    RemovalKind.Epic,
-                    GameName: gameName,
-                    GameKey: epicAppId),
+                removalSelection: planArgs.Selection,
                 aggregatedReport: new GameCacheRemovalReport { SteamAppId = 0, GameName = gameName },
                 cancellationToken: cancellationToken,
                 onProgress: onProgress,
@@ -53,19 +51,10 @@ public partial class CacheManagementService
             // Epic detection rows carry EpicAppId; removal is keyed by it (mirrors the Rust
             // cache_epic_remove selection). Mirrors the Steam/named detection-row cleanup; without it
             // the Epic detection row only got pruned later by the Epic mapping loop's full re-detection.
-            // A datasource that failed still holds the game's files, so the game keeps its detection row.
+            // A datasource whose cache step failed still holds the game's files, so the game keeps its detection row.
             if (!aggregatedReport.EntityKept)
             {
-                await _gameCacheDetectionService.RemoveEpicGameFromCacheAsync(epicAppId);
-
-                // A kept game still has files on a datasource, so its prefill record of them stays true.
-                var removedApps = await dbContext.PrefillCachedApps
-                    .Where(a => a.Platform == PrefillPlatform.Epic && appIds.Contains(a.Id))
-                    .ExecuteDeleteAsync();
-                if (removedApps > 0)
-                {
-                    await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
-                }
+                await DeleteDetectionAfterRemovalAsync(planArgs.LogTag, () => DeleteEpicGameDetectionAsync(epicAppId, appIds));
             }
 
             if (!operationId.HasValue)
@@ -78,6 +67,26 @@ public partial class CacheManagementService
         finally
         {
             _cacheLock.Release();
+        }
+    }
+
+    private async Task DeleteEpicGameDetectionAsync(
+        string epicAppId,
+        IReadOnlyCollection<long>? matchedAppIds = null)
+    {
+        await _gameCacheDetectionService.RemoveEpicGameFromCacheAsync(epicAppId);
+
+        await using var dbContext = await _dbContextFactory.CreateDbContextAsync();
+        var removedApps = matchedAppIds is not null
+            ? await dbContext.PrefillCachedApps
+                .Where(a => a.Platform == PrefillPlatform.Epic && matchedAppIds.Contains(a.Id))
+                .ExecuteDeleteAsync()
+            : await dbContext.PrefillCachedApps
+                .Where(a => a.Platform == PrefillPlatform.Epic && a.AppId == epicAppId)
+                .ExecuteDeleteAsync();
+        if (removedApps > 0)
+        {
+            await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
         }
     }
 }

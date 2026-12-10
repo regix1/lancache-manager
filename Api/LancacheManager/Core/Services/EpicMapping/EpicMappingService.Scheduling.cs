@@ -258,6 +258,7 @@ public partial class EpicMappingService
         }
         if (caller is not null && (_loginAttempt is not null || attemptId is not null))
         {
+            IntegrationLogin? kept = null;
             _authStorage.CancelIntegrationLogin(caller, attemptId, () =>
             {
                 if (_processingLogin?.AttemptId == attemptId)
@@ -272,8 +273,14 @@ public partial class EpicMappingService
                         // A sign-in that ended between the read and the cancel has nothing left to stop.
                     }
                 }
+                else
+                {
+                    // An attempt waiting for its code has no running sign-in whose end announces the cancel.
+                    kept = _loginAttempt;
+                }
                 _loginAttempt = null;
             });
+            if (kept is not null) _ = NotifyLoginEndedAsync(kept);
             return Task.FromResult(true);
         }
         // The source and the card's reporter are read as one pair. A pair whose source is no longer the current refresh

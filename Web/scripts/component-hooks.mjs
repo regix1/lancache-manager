@@ -55,7 +55,23 @@ export const heldPage = (drawOnce, unmount) => {
       drawOnce();
     }
   };
-  return { reads, held, settle, drawOnce, unmount };
+  /** Answers each held read in `chosen` with `rows`, leaving every other read held. */
+  const answer = async (chosen, rows) => {
+    for (const read of chosen) {
+      reads.splice(reads.indexOf(read), 1);
+      read.resolve(rows);
+    }
+    await settle();
+  };
+  return { reads, held, settle, answer, drawOnce, unmount };
+};
+
+/** The reads `run` sends on `page`, a `heldPage`. */
+export const readsSentBy = async (page, run) => {
+  const before = [...page.reads];
+  run();
+  await page.settle();
+  return page.reads.filter((read) => !before.includes(read));
 };
 
 const LOAD_LIFECYCLE = 'src/hooks/useLoadLifecycle.ts';
@@ -190,6 +206,18 @@ export const eventHub = () => {
   };
 };
 
+/**
+ * Drops `hub` for one draw of `page` and brings it back, so a reconnect hook on the page fires its
+ * read, then lets the page settle.
+ */
+export const reconnectHub = async (hub, page) => {
+  hub.isConnected = false;
+  page.drawOnce();
+  hub.isConnected = true;
+  page.drawOnce();
+  await page.settle();
+};
+
 const DOWNLOAD_LABELS = 'src/contexts/DownloadAssociationsContext.tsx';
 
 /**
@@ -294,9 +322,11 @@ const sessionPreferenceModules = () =>
 
 /**
  * The session preferences provider for the signed-in admin of `sessionId`, with every preference
- * read held until the test answers it (`reads`, from `heldPage`).
+ * read held until the test answers it (`reads`, from `heldPage`). `reconnects: true` runs the
+ * shipped reconnect hook, so a test that drops `socket.isConnected` and brings it back sees the
+ * provider read again.
  */
-export const mountSessionPreferences = async (sessionId) => {
+export const mountSessionPreferences = async (sessionId, { reconnects = false } = {}) => {
   const [signalRTypes, pending, guestGate, preferenceTypes] = await sessionPreferenceModules();
   const { hooks, draw, unmount } = hookStore();
   const socket = eventHub();
@@ -313,7 +343,9 @@ export const mountSessionPreferences = async (sessionId) => {
       ...hooks,
       useSignalR: () => socket,
       useAuth: () => ({ isAdmin: true, hasSession: true, sessionId, isLoading: false }),
-      useReconnectRefetch: () => undefined,
+      useReconnectRefetch: reconnects
+        ? make(EDGE_HOOK, 'useReconnectRefetch', hooks)
+        : () => undefined,
       ApiService: { getFetchOptions: () => ({}) },
       assertOk: async (response) => response,
       getErrorMessage: (error) => error.message,

@@ -639,6 +639,7 @@ const AddressPicker: React.FC<AddressPickerProps> = ({
         radius="none"
         paddingMode="none"
         maxHeight={PICKER_MAX_HEIGHT}
+        className="csb--flow"
       >
         <div
           role="listbox"

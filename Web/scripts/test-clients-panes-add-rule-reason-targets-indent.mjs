@@ -170,7 +170,7 @@ test(
       React.createElement(
         Alert,
         {
-          color: 'yellow',
+          color: 'warning',
           className: 'max-w-md',
           withCloseButton: true,
           onClose: () => undefined,

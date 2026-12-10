@@ -137,7 +137,7 @@ public abstract partial class PrefillDaemonServiceBase
         {
             // Dispatch physical teardown before cancellation callbacks, history or notification work.
             var removal = termination.Removed ? Task.CompletedTask : StopContainerAsync(termination, force);
-            session.Status = DaemonSessionStatus.Error;
+            session.Status = DaemonSessionStatus.Failed;
             session.IsStopping = true;
             session.ErrorMessage = "errors.prefill.cleanupInProgress";
             ClearPendingLoginChallenge(session);
@@ -221,14 +221,14 @@ public abstract partial class PrefillDaemonServiceBase
                     replaceOrphaned: session.IsPersistent && !termination.KeepLogin);
                 termination.Persisted = true;
             }
-            session.Status = DaemonSessionStatus.Terminated;
+            session.Status = DaemonSessionStatus.Canceled;
             session.EndedAt ??= DateTime.UtcNow;
             session.ErrorMessage = null;
             if (termination.ImageChange is null && !termination.GlobalSent)
             {
                 // The owner's tabs get SessionEnded below, where a failed send is retried; a subscriber
                 // copy here would drop a connection that fails before it gets that retry.
-                await _notifications.NotifyAdminAsync(EventSessionTerminated, new { sessionId = session.Id, reason = termination.Reason });
+                await NotifySessionAdminsAsync(session, EventSessionTerminated, new { sessionId = session.Id, reason = termination.Reason });
                 termination.GlobalSent = true;
             }
             if (termination.ImageChange is null && !termination.OwnerSent)
@@ -270,9 +270,12 @@ public abstract partial class PrefillDaemonServiceBase
         }
         catch (Exception ex)
         {
-            session.Status = DaemonSessionStatus.Error;
-            session.IsStopping = false;
-            session.ErrorMessage = "errors.prefill.cleanupIncomplete";
+            lock (session.PrefillLock)
+            {
+                session.Status = DaemonSessionStatus.Failed;
+                session.IsStopping = false;
+                session.ErrorMessage = "errors.prefill.cleanupIncomplete";
+            }
             if (session.IsTemporary && PrefillSessionService.IsTerminatableByAdmin(session))
                 GuestGate.Retain(session.UserId, session.Id);
             _logger.LogWarning(ex, "Session cleanup remains incomplete for {SessionId}", session.Id);
@@ -280,7 +283,21 @@ public abstract partial class PrefillDaemonServiceBase
             // After the Stop caller has its failure, so the admin Prefill Sessions page shows the error state
             // without a reload; the answer never waits behind this send. Admins only: the session's own pages
             // already get the Stop's answer, and a retried Stop resends their end only to unfinished connections.
-            await _notifications.NotifyAdminAsync(EventSessionUpdated, DaemonSessionDto.FromSession(session));
+            var ownedByMainAdmin = await IsOwnedByMainAdminAsync(session);
+            await session.SessionUpdateSend.WaitAsync();
+            try
+            {
+                DaemonSessionDto update;
+                lock (session.PrefillLock)
+                {
+                    update = DaemonSessionDto.FromSession(session);
+                }
+                await _notifications.NotifyAdminAsync(EventSessionUpdated, update, ownedByMainAdmin);
+            }
+            finally
+            {
+                session.SessionUpdateSend.Release();
+            }
             // The runs whose end saved ended in the finally above while the session stays listed for a retried Stop, so its
             // downloading mark clears; the report also recomputes the platform's container dot.
             if (termination.ActivityRetired)

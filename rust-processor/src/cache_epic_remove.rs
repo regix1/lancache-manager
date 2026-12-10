@@ -3,7 +3,7 @@ use clap::Parser;
 use serde_json::json;
 use sqlx::PgPool;
 use sqlx::Row;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use lancache_processor::cache_repair;
@@ -81,6 +81,14 @@ struct Args {
     /// Operation that owns the durable cache-root receipt.
     #[arg(long = "operation-id")]
     operation_id: Option<String>,
+
+    /// How cache slices behind an eviction hole are found: "thorough" (default) | "fast"
+    #[arg(long = "removal-mode", value_enum, default_value = "thorough")]
+    removal_mode: removal_core::RemovalMode,
+
+    /// Per-datasource KEY-header index file shared across Thorough counts and removals.
+    #[arg(long = "key-index")]
+    key_index: Option<PathBuf>,
 }
 
 /// Epic removal stage keys (`signalr.epicRemove.*`). Only the per-file cache progress
@@ -98,19 +106,19 @@ const EPIC_STAGE_KEYS: RemovalStageKeys = RemovalStageKeys {
 /// `LOWER(le."Service") = 'epicgames'` on top. Its comment said it caught rows with no DownloadId,
 /// but requiring `DownloadId IN (...)` excludes exactly those. Every Epic removal read the table
 /// twice for nothing.
-const PRIMARY_URL_QUERY: &str = "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"BytesServed\"
+const PRIMARY_URL_QUERY: &str = "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"BytesServed\", le.\"HttpRange\"
          FROM \"LogEntries\" le
          INNER JOIN \"Downloads\" d ON le.\"DownloadId\" = d.\"Id\"
          WHERE d.\"EpicAppId\" = $1 AND le.\"Url\" IS NOT NULL";
 
 /// Query the database for all URLs associated with an Epic game.
 /// Joins LogEntries with Downloads via DownloadId to find URLs for the specific game.
-/// Returns: HashMap<URL, (service_lowercase, max_bytes_served)>
+/// Returns: (HashMap<URL, (service_lowercase, max_bytes_served)>, HashMap<URL, distinct non-empty HttpRange>)
 async fn get_epic_game_urls_from_db(
     pool: &PgPool,
     epic_app_id: &str,
     game_name: &str,
-) -> Result<HashMap<String, (String, i64)>> {
+) -> Result<(HashMap<String, (String, i64)>, HashMap<String, Vec<String>>)> {
     eprintln!("Querying database for Epic game URLs...");
 
     // Query LogEntries joined with Downloads to find all URLs for this Epic game
@@ -120,12 +128,25 @@ async fn get_epic_game_urls_from_db(
         .await?;
 
     let mut url_data: HashMap<String, (String, i64)> = HashMap::new();
+    let mut range_sets: HashMap<String, HashSet<String>> = HashMap::new();
 
     for row in rows {
         let service: String = row.get("Service");
         let url: String = row.get("Url");
         let bytes_served: i64 = row.get("BytesServed");
+        let http_range: Option<String> = row.get("HttpRange");
         let service_lower = service.to_lowercase();
+
+        if let Some(range) = http_range
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && *value != "-")
+        {
+            range_sets
+                .entry(url.clone())
+                .or_default()
+                .insert(range.to_string());
+        }
 
         let entry = url_data
             .entry(url)
@@ -135,12 +156,17 @@ async fn get_epic_game_urls_from_db(
         entry.1 = entry.1.max(bytes_served);
     }
 
+    let logged_ranges: HashMap<String, Vec<String>> = range_sets
+        .into_iter()
+        .map(|(url, ranges)| (url, ranges.into_iter().collect()))
+        .collect();
+
     eprintln!(
         "  Found {} unique URLs for Epic game '{}'",
         url_data.len(),
         game_name
     );
-    Ok(url_data)
+    Ok((url_data, logged_ranges))
 }
 
 #[tokio::main]
@@ -181,7 +207,10 @@ async fn main() -> Result<()> {
         anyhow::bail!("{}", msg);
     }
     // A sample read error stops the removal here, before it touches anything.
-    let slice_sizes = cache_utils::slice_sizes_for_run(&cache_dir, manual_slice_size)?;
+    let slice_sample = cache_utils::sample_slice_sizes(&cache_dir)?;
+    let slice_sizes = cache_utils::cache_slice_sizes(manual_slice_size, &slice_sample.sizes);
+    let one_slice_size =
+        cache_utils::cache_holds_one_slice_size(manual_slice_size, &slice_sample.sizes);
 
     let pool = db::create_pool().await?;
 
@@ -201,7 +230,11 @@ async fn main() -> Result<()> {
     } else {
         removal_core::keep_set_boundary(&pool, args.newest_log_entry_id).await?
     };
-    let url_data = get_epic_game_urls_from_db(&pool, &args.epic_app_id, game_name).await?;
+    let (url_data, logged_ranges) = get_epic_game_urls_from_db(&pool, &args.epic_app_id, game_name).await?;
+    let key_index = args
+        .key_index
+        .as_deref()
+        .map(|path| (path, args.datasource.as_str()));
 
     // A count run stops here. It walks the same list a removal would walk, reports how many of
     // those files exist on disk, and returns before the cache sweep below is reachable. A game
@@ -220,9 +253,14 @@ async fn main() -> Result<()> {
             game_name,
             cache_utils::active_key_scheme(),
             &slice_sizes,
-            removal_core::SliceReach::ForwardWalkIsComplete,
+            removal_core::slice_reach(
+                args.removal_mode,
+                &logged_ranges,
+                "signalr.gameRemove.cache.sweeping",
+                one_slice_size,
+                key_index,
+            ),
             &collection_progress,
-            None,
         )?;
         removal_core::write_progress(&progress_path, &reporter, "completed", "signalr.epicRemove.counting.complete", json!({ "files": cache_files_found, "gameName": game_name }), 100.0, cache_files_found, cache_files_found)?;
         return Ok(());
@@ -261,8 +299,15 @@ async fn main() -> Result<()> {
         &lifecycle,
         ProgressCadence::OnPercentAdvance,
         &slice_sizes,
-        // An Epic chunk object is at most two slices, which a walk from slice 0 always reaches.
-        removal_core::SliceReach::ForwardWalkIsComplete,
+        // Reach behind eviction holes is governed by --removal-mode (Fast probes logged ranges
+        // and Content-Range totals; Thorough sweeps KEY headers or reuses a datasource key index).
+        removal_core::slice_reach(
+            args.removal_mode,
+            &logged_ranges,
+            "signalr.gameRemove.cache.sweeping",
+            one_slice_size,
+            key_index,
+        ),
         Some(&late_holders),
         &write_failure_report,
     )?
@@ -292,8 +337,10 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, PRIMARY_URL_QUERY};
+    use super::{get_epic_game_urls_from_db, Args, PRIMARY_URL_QUERY};
     use clap::Parser;
+    use lancache_processor::removal_core;
+    use sqlx::PgPool;
 
     #[test]
     fn operation_id_argument_is_optional() {
@@ -345,5 +392,70 @@ mod tests {
             "default",
         ])
         .is_err());
+    }
+
+    #[test]
+    fn removal_mode_and_key_index_arguments_parse() {
+        let base = [
+            "cache_epic_remove",
+            "/logs",
+            "/cache",
+            "Fortnite",
+            "report.json",
+            "progress.json",
+            "--epic-app-id=A1",
+            "--datasource",
+            "default",
+        ];
+        let defaults = Args::try_parse_from(base).unwrap();
+        assert_eq!(defaults.removal_mode, removal_core::RemovalMode::Thorough);
+        assert!(defaults.key_index.is_none());
+
+        let mut fast = base.to_vec();
+        fast.extend(["--removal-mode", "fast", "--key-index", "/ops/index.txt"]);
+        let parsed = Args::try_parse_from(fast).unwrap();
+        assert_eq!(parsed.removal_mode, removal_core::RemovalMode::Fast);
+        assert_eq!(
+            parsed.key_index.as_deref(),
+            Some(std::path::Path::new("/ops/index.txt"))
+        );
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn primary_query_collects_distinct_logged_ranges(pool: PgPool) {
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE "Downloads" (
+                "Id" bigint PRIMARY KEY,
+                "EpicAppId" text
+            );
+            CREATE TABLE "LogEntries" (
+                "Id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                "DownloadId" bigint NOT NULL REFERENCES "Downloads"("Id"),
+                "Service" text NOT NULL,
+                "Url" text NOT NULL,
+                "BytesServed" bigint NOT NULL,
+                "HttpRange" text
+            );
+            INSERT INTO "Downloads" ("Id", "EpicAppId") VALUES (1, 'A1');
+            INSERT INTO "LogEntries" ("DownloadId", "Service", "Url", "BytesServed", "HttpRange") VALUES
+                (1, 'epicgames', '/Builds/Org/o-1/chunk.chunk', 1048576, 'bytes=12582912-13631487'),
+                (1, 'epicgames', '/Builds/Org/o-1/chunk.chunk', 1048576, 'bytes=12582912-13631487'),
+                (1, 'epicgames', '/Builds/Org/o-1/chunk.chunk', 200, NULL),
+                (1, 'epicgames', '/Builds/Org/o-1/chunk.chunk', 200, '-');
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .expect("create fixture tables");
+
+        let (urls, logged_ranges) = get_epic_game_urls_from_db(&pool, "A1", "Fortnite")
+            .await
+            .expect("query epic game urls");
+        assert!(urls.contains_key("/Builds/Org/o-1/chunk.chunk"));
+        assert_eq!(
+            logged_ranges.get("/Builds/Org/o-1/chunk.chunk"),
+            Some(&vec!["bytes=12582912-13631487".to_string()])
+        );
     }
 }

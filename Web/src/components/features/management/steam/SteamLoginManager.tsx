@@ -159,7 +159,7 @@ const SteamLoginManager: React.FC<SteamLoginManagerProps> = ({ mockMode, onError
 
         {autoLogoutMessage && (
           <Alert
-            color="red"
+            color="error"
             title={t('management.steamAuth.autoLogout.title')}
             withCloseButton
             onClose={clearAutoLogoutMessage}

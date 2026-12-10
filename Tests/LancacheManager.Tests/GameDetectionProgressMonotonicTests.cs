@@ -6,7 +6,7 @@ namespace LancacheManager.Tests;
 /// Game detection scans each datasource with its own Rust process, and every process restarts its
 /// progress count at 0. The scan-phase percent must therefore fold each datasource into an equal
 /// slice of the shared 1..30 band so the emitted percent never drops when the next datasource
-/// begins. These tests pin that global-denominator mapping and the running-max backstop.
+/// begins. These tests pin that global-denominator mapping.
 /// </summary>
 public class GameDetectionProgressMonotonicTests
 {
@@ -16,16 +16,12 @@ public class GameDetectionProgressMonotonicTests
         const int datasourceCount = 2;
         var rustTicksPerDatasource = new[] { 0.0, 10, 25, 50, 75, 90, 100 };
 
-        double runningMax = 0;
         var emitted = new List<double>();
         for (var index = 0; index < datasourceCount; index++)
         {
             foreach (var rust in rustTicksPerDatasource)
             {
-                var mapped = GameCacheDetectionService.MapDatasourceScanPercent(rust, index, datasourceCount);
-                // Running-max clamp mirrors the backstop the service applies at the emission point.
-                runningMax = Math.Max(runningMax, mapped);
-                emitted.Add(runningMax);
+                emitted.Add(GameCacheDetectionService.MapDatasourceScanPercent(rust, index, datasourceCount));
             }
         }
 

@@ -71,6 +71,7 @@ export const useLayoutEffect = () => undefined;
 const { useCountdownTimer } = await import(
   await compileToUrl('../src/hooks/useCountdownTimer.ts', { react: reactUrl })
 );
+const { VARIANT_BY_STATUS } = await import(await compileToUrl('../src/utils/statusVariant.ts'));
 const platformUiPath =
   'src/components/features/management/schedules/scheduled-prefill/scheduledPrefillPlatformUi.ts';
 const isScheduledPrefillAnonymousService = (key) => key === 'battleNet';
@@ -82,7 +83,7 @@ const bindings = {
   ),
   getScheduledPrefillStatusFact: bindLifted(
     liftConstArrow(platformUiPath, 'getScheduledPrefillStatusFact'),
-    {}
+    { VARIANT_BY_STATUS }
   ),
   SCHEDULED_PREFILL_PLATFORM_UI: {
     steam: { icon: 'SteamIcon' },
@@ -145,20 +146,71 @@ const text = (nodes) =>
       typeof node === 'string' ? [node] : node?.type === 'Tooltip' ? [node.props.content] : []
     )
     .join(' ');
-test('a container whose first status is still loading reads Checking and guesses no status', () => {
+test('a container whose first status is still loading reads Running while account reads Checking and guesses no stopped status', () => {
   const nodes = card({ container: undefined, listLoaded: false });
   const checking = en.management.schedules.services.scheduledPrefill.config.serviceStatus.checking;
+  const running = en.status.words.running;
 
   assert.equal(nodes.filter((node) => node.type === 'StatusDot').length, 0);
   assert.equal(nodes.filter((node) => node.type === 'LoadingSpinner').length, 0);
-  assert.equal(nodes.filter((node) => node === checking).length, 2);
-  assert.equal(text(nodes).includes(en.prefill.persistent.states.stopped), false);
+  assert.equal(nodes.filter((node) => node === checking).length, 1);
+  assert.equal(nodes.filter((node) => node === running).length, 1);
+  assert.equal(text(nodes).includes(en.status.words.canceled), false);
   const start = nodes.find(
     (node) =>
       node.type === 'Button' &&
       node.children.includes(translate('prefill.persistent.actions.start'))
   );
   assert.equal(start.props.disabled, true);
+});
+
+test('container lifecycle states render shared status words in English and Chinese', () => {
+  for (const [locale, expected] of [
+    [
+      en,
+      {
+        checking: en.management.schedules.services.scheduledPrefill.config.serviceStatus.checking,
+        running: en.status.words.running,
+        canceling: en.status.words.canceling,
+        canceled: en.status.words.canceled
+      }
+    ],
+    [
+      zh,
+      {
+        checking: zh.management.schedules.services.scheduledPrefill.config.serviceStatus.checking,
+        running: zh.status.words.running,
+        canceling: zh.status.words.canceling,
+        canceled: zh.status.words.canceled
+      }
+    ]
+  ]) {
+    const t = (key) => key.split('.').reduce((value, name) => value?.[name], locale) ?? key;
+    assert.equal(
+      bindings.getScheduledPrefillStatusFact('checking', undefined, t, 'container').label,
+      expected.running
+    );
+    assert.equal(
+      bindings.getScheduledPrefillStatusFact('checking', undefined, t, 'account').label,
+      expected.checking
+    );
+    assert.equal(
+      bindings.getScheduledPrefillStatusFact('starting', undefined, t, 'container').label,
+      expected.running
+    );
+    assert.equal(
+      bindings.getScheduledPrefillStatusFact('stopping', undefined, t, 'container').label,
+      expected.canceling
+    );
+    assert.equal(
+      bindings.getScheduledPrefillStatusFact('stopped', undefined, t, 'container').label,
+      expected.canceled
+    );
+    assert.equal(
+      bindings.getScheduledPrefillStatusFact('running', undefined, t, 'container').label,
+      expected.running
+    );
+  }
 });
 
 for (const [reason, sentence] of [
@@ -227,7 +279,7 @@ test('REST false flags override stale activity and remove download state', () =>
   const stopped = card({
     container: { isRunning: false, isAuthenticated: false, activeRunCount: 0 }
   });
-  assert.ok(text(stopped).includes(translate('prefill.persistent.states.stopped')));
+  assert.ok(text(stopped).includes(translate('status.words.canceled')));
   assert.ok(
     stopped.some(
       (node) =>

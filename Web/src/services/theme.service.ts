@@ -13,6 +13,7 @@ import { assertOk } from './apiError';
 import { getErrorMessage } from '@utils/error';
 import i18n from '@/i18n';
 import { APP_EVENTS } from '@utils/constants';
+import type { OptimisticToggleKey } from '@/types/userPreferences';
 
 interface ThemeMeta {
   id: string;
@@ -84,6 +85,14 @@ class ThemeService {
   private _picsAlwaysVisible = false;
   private _disableStickyNotifications = false;
   private _preferencesInitialized = false;
+  // One run of saves per display switch: the value the server held before the run, moved by each
+  // save it takes, the newest save of the run, and how many server pushes of the key arrived while
+  // it was out. Saves of one key answer in order, so a refused newest save puts back the last value
+  // the server took rather than the click before it, which may have been refused too.
+  private switchSaves = new Map<
+    OptimisticToggleKey,
+    { confirmed: boolean; newest: number; pushes: number }
+  >();
 
   /**
    * Setup listeners for live preference updates
@@ -97,6 +106,9 @@ class ThemeService {
 
     window.addEventListener(APP_EVENTS.PREFERENCE_CHANGED, async (event: Event) => {
       const { key, value } = (event as CustomEvent<{ key: string; value: unknown }>).detail;
+      // A save of this switch still out reads the server again when it is refused; this push is newer
+      const run = this.switchSaves.get(key as OptimisticToggleKey);
+      if (run) run.pushes += 1;
 
       // Apply preference changes without showing notifications
       try {
@@ -365,7 +377,9 @@ class ThemeService {
           successText: '#62bc9e', // 5.37:1; 5.23:1 on successBg
           warning: '#df9f68', // 5.42:1; 4.55:1 on warningBg
           warningText: '#d3b769', // 6.27:1; 5.26:1 on warningBg
+          error: '#eb8383', // 4.73:1; 5.67:1 on cardBg, 6.85:1 on bgPrimary
           errorText: '#d89797', // 5.20:1 on errorBg; the old #fca5a5 was a neon pink
+          waiting: '#a164db', // 3.13:1; 3.75:1 on cardBg, 4.53:1 on bgPrimary
           iconBgGreen: '#4ab591',
           iconBgEmerald: '#4ab591',
           iconBgOrange: '#df9f68',
@@ -489,7 +503,7 @@ class ThemeService {
           info: '#1658ea', // 4.76:1 on infoBg, 5.80:1 on a white card
           infoBg: '#dbeafe', // blue-100
           infoText: '#1d4ed8', // blue-700
-          waiting: '#9333ea', // purple-600
+          waiting: '#802ccc', // 6.67:1 on a white card, 5.89:1 on bgPrimary
           waitingBg: '#f3e8ff', // purple-100
           waitingText: '#7e22ce', // purple-700
           repairing: '#0d9488', // teal-600: 3.74:1 on the card fill
@@ -782,7 +796,8 @@ class ThemeService {
           publicAccessText: '#69b585',
           publicAccessBg: 'rgba(105, 181, 133, 0.2)',
           publicAccessBorder: 'rgba(105, 181, 133, 0.3)',
-          error: '#f5767c', // 4.76:1 on bgSecondary; the old #f4636a was 4.19:1 there
+          error: '#e77f84', // 4.76:1 on bgSecondary, 5.61:1 on cardBg
+          waiting: '#a065d7', // 3.27:1 on bgSecondary, 3.86:1 on cardBg
 
           // Status and series blues - the shared defaults for these keys are the deep blue
           // slate theme's accent, so without an override the page would show two blues at once
@@ -1766,6 +1781,37 @@ class ThemeService {
   }
 
   /**
+   * Saves one display switch. When the newest save of its run is refused, `restore` gets the value
+   * the server holds: read again, or the run's last confirmed value when that read fails.
+   */
+  private async saveSwitch(
+    key: OptimisticToggleKey,
+    enabled: boolean,
+    previous: boolean,
+    restore: (value: boolean) => void
+  ): Promise<boolean> {
+    const run = this.switchSaves.get(key) ?? { confirmed: previous, newest: 0, pushes: 0 };
+    const save = ++run.newest;
+    this.switchSaves.set(key, run);
+    const saved = await preferencesService.setPreference(key, enabled);
+    if (saved) run.confirmed = enabled;
+    if (save !== run.newest) return saved;
+    if (!saved) {
+      restore(run.confirmed);
+      // Another session of this account may have saved the key while the run was out, and its
+      // broadcast is held back while this window's pick is pending, so the server says what it holds.
+      const pushes = run.pushes;
+      const held = await preferencesService.readPreferences();
+      // A click made during the read joined this run, and its own save ends the run.
+      if (save !== run.newest) return saved;
+      // A push that arrived during the read already set the value, and it is newer than the answer.
+      if (held !== null && run.pushes === pushes) restore(held[key]);
+    }
+    this.switchSaves.delete(key);
+    return saved;
+  }
+
+  /**
    * Reports what the save answered so a caller can put its switch back.
    *
    * The local field moves first and is put back when the save says no, because it is read
@@ -1778,10 +1824,9 @@ class ThemeService {
     this._sharpCorners = enabled;
 
     // Save to API (this will trigger SignalR broadcast to other users)
-    const saved = await preferencesService.setPreference('sharpCorners', enabled);
-    if (!saved) {
-      this._sharpCorners = previous;
-    }
+    const saved = await this.saveSwitch('sharpCorners', enabled, previous, (value: boolean) => {
+      this._sharpCorners = value;
+    });
 
     // Apply immediately for current user
     if (this.currentTheme) {
@@ -1840,10 +1885,9 @@ class ThemeService {
     this._disableTooltips = enabled;
 
     // Save to API
-    const saved = await preferencesService.setPreference('disableTooltips', enabled);
-    if (!saved) {
-      this._disableTooltips = previous;
-    }
+    const saved = await this.saveSwitch('disableTooltips', enabled, previous, (value: boolean) => {
+      this._disableTooltips = value;
+    });
 
     // Trigger update
     document.documentElement.setAttribute(
@@ -1867,10 +1911,14 @@ class ThemeService {
     this._picsAlwaysVisible = enabled;
 
     // Save to API (this will trigger SignalR broadcast to other users)
-    const saved = await preferencesService.setPreference('picsAlwaysVisible', enabled);
-    if (!saved) {
-      this._picsAlwaysVisible = previous;
-    }
+    const saved = await this.saveSwitch(
+      'picsAlwaysVisible',
+      enabled,
+      previous,
+      (value: boolean) => {
+        this._picsAlwaysVisible = value;
+      }
+    );
 
     // Apply immediately for current user
     window.dispatchEvent(new Event(APP_EVENTS.NOTIFICATION_VISIBILITY_CHANGE));
@@ -1888,10 +1936,14 @@ class ThemeService {
     this._disableStickyNotifications = enabled;
 
     // Save to API (this will trigger SignalR broadcast to other users)
-    const saved = await preferencesService.setPreference('disableStickyNotifications', enabled);
-    if (!saved) {
-      this._disableStickyNotifications = previous;
-    }
+    const saved = await this.saveSwitch(
+      'disableStickyNotifications',
+      enabled,
+      previous,
+      (value: boolean) => {
+        this._disableStickyNotifications = value;
+      }
+    );
 
     // Apply immediately for current user
     window.dispatchEvent(new Event(APP_EVENTS.STICKY_NOTIFICATIONS_CHANGE));

@@ -165,13 +165,13 @@
   background: var(--theme-text-muted);
 }
 
-/* Severity tones for a point-in-time reading - e.g. a container's current running/idle/warning
-   state, not live presence. */
-.status-dot.idle {
+/* Seriousness levels for a point-in-time reading - e.g. a container's current running (info, blue),
+   stopped (neutral, gray), or finished-well (success, green) state, not live presence. */
+.status-dot.neutral {
   background: var(--theme-text-muted);
 }
 
-.status-dot.running {
+.status-dot.success {
   background: var(--theme-success-indicator);
 }
 

@@ -126,6 +126,18 @@ const CacheGrowthTrend: React.FC<CacheGrowthTrendProps> = memo(
           />
         )}
 
+        {/* On a whole-batch failure without cached data, show a quiet title inside the well while
+            the page-level ErrorBlock carries the reason and Retry. */}
+        {loadError !== null && batchFailed && !growth && (
+          <div className="well-surface dash-well p-3 flex-1 flex flex-col justify-center">
+            <EmptyState
+              icon={TrendingUp}
+              title={t('widgets.cacheGrowthTrend.loadFailed')}
+              variant="panel"
+            />
+          </div>
+        )}
+
         {/* A failed refetch keeps the previous snapshot, so the growth figures stay under the box. */}
         {(loadError === null || growth) && (
           <div className="well-surface dash-well p-3 flex-1 flex flex-col justify-center">

@@ -43,7 +43,7 @@ public sealed class ScanDeclineReasonKeyTests
 
         var waiting = await queue.EnqueueAsync(type, ConflictScope.Bulk(), name, start, CancellationToken.None,
             OperationConflictTestServices.RequestKeyFor(type));
-        Assert.Equal(OperationStartStatus.Waiting, waiting.Status);
+        Assert.Equal(OperationStartStatus.Queued, waiting.Status);
 
         // The gate turns the scan away only after the request was parked, so only the re-check at
         // promotion sees it.

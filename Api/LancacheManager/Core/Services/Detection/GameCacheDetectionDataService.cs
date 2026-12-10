@@ -930,83 +930,93 @@ public sealed partial class GameCacheDetectionDataService
 
     private async Task RefreshDiskSummaryCoreAsync(CancellationToken cancellationToken)
     {
-        await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var cachedGames = await dbContext.CachedGameDetections.OrderBy(g => g.Id).ToListAsync(cancellationToken);
-        var cachedServices = await dbContext.CachedServiceDetections.OrderBy(s => s.Id).ToListAsync(cancellationToken);
-
-        if (cachedGames.Count == 0 && cachedServices.Count == 0)
+        // A scan save un-evicts a row and stores its new size. Zeroing from a read taken before that save
+        // would overwrite the size, so this read and the save below run under the detection-row lock.
+        await DetectionRowWriteLock.WaitAsync(cancellationToken);
+        try
         {
-            // The singleton summary row also carries UnmappedServicesJson - the Unmapped
-            // bucket the last FULL scan measured. A cache holding only unrecognized content
-            // legitimately has zero games and services while that bucket is non-empty, and
-            // deleting the row here (this refresh runs on every scan, incremental included)
-            // wiped the Unmapped section. Zero the aggregates and keep the bucket instead.
-            await ClearDetectionSummaryPreservingUnmappedAsync(dbContext, cancellationToken);
-            return;
+            await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var cachedGames = await dbContext.CachedGameDetections.OrderBy(g => g.Id).ToListAsync(cancellationToken);
+            var cachedServices = await dbContext.CachedServiceDetections.OrderBy(s => s.Id).ToListAsync(cancellationToken);
+
+            if (cachedGames.Count == 0 && cachedServices.Count == 0)
+            {
+                // The singleton summary row also carries UnmappedServicesJson - the Unmapped
+                // bucket the last FULL scan measured. A cache holding only unrecognized content
+                // legitimately has zero games and services while that bucket is non-empty, and
+                // deleting the row here (this refresh runs on every scan, incremental included)
+                // wiped the Unmapped section. Zero the aggregates and keep the bucket instead.
+                await ClearDetectionSummaryPreservingUnmappedAsync(dbContext, cancellationToken);
+                return;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // Sizes come from the last scan that measured them: detection already resolved which row
+            // owns each shared cache file, so re-deriving sizes here would only repeat that work.
+            // Eviction is the one state change this refresh knows about, so an evicted row drops to
+            // zero and a partially evicted row keeps its scanned size until the next full detection.
+            ulong gameBytes = 0;
+            var activeGameCount = 0;
+
+            foreach (var cached in cachedGames)
+            {
+                if (cached.IsEvicted)
+                {
+                    cached.TotalSizeBytes = 0;
+                    continue;
+                }
+
+                gameBytes += cached.TotalSizeBytes;
+                if (cached.TotalSizeBytes > 0)
+                {
+                    activeGameCount++;
+                }
+            }
+
+            ulong serviceBytes = 0;
+            var activeServiceCount = 0;
+
+            foreach (var cached in cachedServices)
+            {
+                if (cached.IsEvicted)
+                {
+                    cached.TotalSizeBytes = 0;
+                    continue;
+                }
+
+                serviceBytes += cached.TotalSizeBytes;
+                if (cached.TotalSizeBytes > 0)
+                {
+                    activeServiceCount++;
+                }
+            }
+
+            var aggregate = new IdentifiedCacheAggregate(
+                gameBytes + serviceBytes,
+                gameBytes,
+                serviceBytes,
+                activeGameCount,
+                activeServiceCount);
+
+            await UpsertDetectionSummaryAsync(dbContext, aggregate, cancellationToken);
+            await dbContext.SaveChangesAsync(cancellationToken);
+
+            _logger.LogInformation(
+                "[GameDetection] Refreshed disk summary: {GameCount} games ({GameGb:F2} GB), {ServiceCount} services ({ServiceGb:F2} GB), {IdentifiedGb:F2} GB identified total",
+                aggregate.ActiveGameCount,
+                aggregate.GameBytes / 1_073_741_824.0,
+                aggregate.ActiveServiceCount,
+                aggregate.ServiceBytes / 1_073_741_824.0,
+                aggregate.TotalBytes / 1_073_741_824.0);
         }
-
-        cancellationToken.ThrowIfCancellationRequested();
-
-        // Sizes come from the last scan that measured them: detection already resolved which row
-        // owns each shared cache file, so re-deriving sizes here would only repeat that work.
-        // Eviction is the one state change this refresh knows about, so an evicted row drops to
-        // zero and a partially evicted row keeps its scanned size until the next full detection.
-        ulong gameBytes = 0;
-        var activeGameCount = 0;
-
-        foreach (var cached in cachedGames)
+        finally
         {
-            if (cached.IsEvicted)
-            {
-                cached.TotalSizeBytes = 0;
-                continue;
-            }
-
-            gameBytes += cached.TotalSizeBytes;
-            if (cached.TotalSizeBytes > 0)
-            {
-                activeGameCount++;
-            }
+            DetectionRowWriteLock.Release();
         }
-
-        ulong serviceBytes = 0;
-        var activeServiceCount = 0;
-
-        foreach (var cached in cachedServices)
-        {
-            if (cached.IsEvicted)
-            {
-                cached.TotalSizeBytes = 0;
-                continue;
-            }
-
-            serviceBytes += cached.TotalSizeBytes;
-            if (cached.TotalSizeBytes > 0)
-            {
-                activeServiceCount++;
-            }
-        }
-
-        var aggregate = new IdentifiedCacheAggregate(
-            gameBytes + serviceBytes,
-            gameBytes,
-            serviceBytes,
-            activeGameCount,
-            activeServiceCount);
-
-        await UpsertDetectionSummaryAsync(dbContext, aggregate, cancellationToken);
-        await dbContext.SaveChangesAsync(cancellationToken);
-
-        _logger.LogInformation(
-            "[GameDetection] Refreshed disk summary: {GameCount} games ({GameGb:F2} GB), {ServiceCount} services ({ServiceGb:F2} GB), {IdentifiedGb:F2} GB identified total",
-            aggregate.ActiveGameCount,
-            aggregate.GameBytes / 1_073_741_824.0,
-            aggregate.ActiveServiceCount,
-            aggregate.ServiceBytes / 1_073_741_824.0,
-            aggregate.TotalBytes / 1_073_741_824.0);
     }
 
     private static async Task<(IdentifiedCacheAggregate? Aggregate, DateTime? ComputedAtUtc, List<UnmappedService>? UnmappedServices)> LoadDetectionSummaryAsync(

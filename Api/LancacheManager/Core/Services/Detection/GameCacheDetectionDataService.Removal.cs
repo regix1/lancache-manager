@@ -1,4 +1,6 @@
+using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace LancacheManager.Core.Services;
 
@@ -33,31 +35,159 @@ public sealed partial class GameCacheDetectionDataService
         }
     }
 
-    public async Task RemoveServiceFromCacheAsync(
+    /// <summary>
+    /// Deletes the service detection row and its platform prefill cache rows inside one transaction
+    /// under <see cref="DetectionRowWriteLock"/>. When <paramref name="requireNoLoggedUrls"/> is true,
+    /// locks <c>LogEntries</c> in <c>SHARE</c> mode on PostgreSQL before checking for logged URLs so
+    /// concurrent log inserts cannot commit a first logged URL before the deletes commit.
+    /// </summary>
+    public async Task<(bool DetectionDeleted, bool PrefillChanged)> RemoveServiceFromCacheAsync(
         string serviceName,
+        bool requireNoLoggedUrls = false,
         CancellationToken cancellationToken = default)
     {
         await DetectionRowWriteLock.WaitAsync(cancellationToken);
         try
         {
-            await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-            var normalizedServiceName = serviceName.ToLower();
-            var service = await dbContext.CachedServiceDetections
-                .FirstOrDefaultAsync(s => s.ServiceName.ToLower() == normalizedServiceName, cancellationToken);
-
-            if (service == null)
+            await using var retryContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+            if (retryContext.Database.IsRelational())
             {
-                return;
+                var execution = retryContext.Database.CreateExecutionStrategy();
+                return await execution.ExecuteAsync(async () =>
+                {
+                    await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+                    await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+                    if (requireNoLoggedUrls && dbContext.Database.IsNpgsql())
+                    {
+                        await dbContext.Database.ExecuteSqlRawAsync(
+                            "LOCK TABLE \"LogEntries\" IN SHARE MODE",
+                            cancellationToken);
+                    }
+
+                    return await ExecuteRemoveServiceFromCacheAsync(
+                        dbContext,
+                        serviceName,
+                        requireNoLoggedUrls,
+                        isRelational: true,
+                        transaction,
+                        cancellationToken);
+                });
             }
 
-            dbContext.CachedServiceDetections.Remove(service);
-            await dbContext.SaveChangesAsync(cancellationToken);
-            _logger.LogInformation("[GameDetection] Removed service '{ServiceName}' from cache", serviceName);
+            return await ExecuteRemoveServiceFromCacheAsync(
+                retryContext,
+                serviceName,
+                requireNoLoggedUrls,
+                isRelational: false,
+                transaction: null,
+                cancellationToken);
         }
         finally
         {
             DetectionRowWriteLock.Release();
         }
+    }
+
+    private async Task<(bool DetectionDeleted, bool PrefillChanged)> ExecuteRemoveServiceFromCacheAsync(
+        Infrastructure.Data.AppDbContext dbContext,
+        string serviceName,
+        bool requireNoLoggedUrls,
+        bool isRelational,
+        IDbContextTransaction? transaction,
+        CancellationToken cancellationToken)
+    {
+        if (requireNoLoggedUrls
+            && await ServiceRemovalPathService.HasLoggedServiceUrlsAsync(dbContext, serviceName, cancellationToken))
+        {
+            if (transaction != null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+
+            return (false, false);
+        }
+
+        var normalizedServiceName = serviceName.ToLower();
+        var service = await dbContext.CachedServiceDetections
+            .FirstOrDefaultAsync(s => s.ServiceName.ToLower() == normalizedServiceName, cancellationToken);
+
+        var detectionDeleted = false;
+        if (service != null)
+        {
+            dbContext.CachedServiceDetections.Remove(service);
+            await dbContext.SaveChangesAsync(cancellationToken);
+            detectionDeleted = true;
+        }
+
+        var platform = serviceName.ToPrefillPlatform();
+        var prefillAppsDeleted = 0;
+        var prefillDepotsDeleted = 0;
+        if (platform.HasValue)
+        {
+            if (isRelational)
+            {
+                prefillAppsDeleted = await dbContext.PrefillCachedApps
+                    .Where(a => a.Platform == platform.Value)
+                    .ExecuteDeleteAsync(cancellationToken);
+                if (platform == PrefillPlatform.Steam)
+                {
+                    prefillDepotsDeleted = await dbContext.PrefillCachedDepots
+                        .ExecuteDeleteAsync(cancellationToken);
+                }
+            }
+            else
+            {
+                var apps = await dbContext.PrefillCachedApps
+                    .Where(a => a.Platform == platform.Value)
+                    .ToListAsync(cancellationToken);
+                prefillAppsDeleted = apps.Count;
+                if (apps.Count > 0)
+                {
+                    dbContext.PrefillCachedApps.RemoveRange(apps);
+                }
+
+                if (platform == PrefillPlatform.Steam)
+                {
+                    var depots = await dbContext.PrefillCachedDepots.ToListAsync(cancellationToken);
+                    prefillDepotsDeleted = depots.Count;
+                    if (depots.Count > 0)
+                    {
+                        dbContext.PrefillCachedDepots.RemoveRange(depots);
+                    }
+                }
+
+                if (prefillAppsDeleted + prefillDepotsDeleted > 0)
+                {
+                    await dbContext.SaveChangesAsync(cancellationToken);
+                }
+            }
+        }
+
+        if (requireNoLoggedUrls
+            && await ServiceRemovalPathService.HasLoggedServiceUrlsAsync(dbContext, serviceName, cancellationToken))
+        {
+            if (transaction != null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+
+            _logger.LogInformation(
+                "[GameDetection] Kept service '{ServiceName}' because a logged URL arrived before commit",
+                serviceName);
+            return (false, false);
+        }
+
+        if (transaction != null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        if (detectionDeleted)
+        {
+            _logger.LogInformation("[GameDetection] Removed service '{ServiceName}' from cache", serviceName);
+        }
+
+        return (detectionDeleted, prefillAppsDeleted + prefillDepotsDeleted > 0);
     }
 
     /// <summary>

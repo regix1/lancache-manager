@@ -50,6 +50,7 @@ const dialog = (file, name) =>
       Button,
       formatBytes: String,
       formatCount: String,
+      formatPercent: (value) => `${value}%`,
       formatServiceLabel: String,
       detectionGameKey: () => null
     })
@@ -134,6 +135,11 @@ for (const { name, open, attributes, Dialog, startName } of dialogs) {
             cacheFileBytes: state.bytes.value,
             countedUnmappedServices: [],
             countStatusMessage: 'the count failed',
+            countPercent: null,
+            formattedCountExpiresAt: '',
+            countResultExpired: false,
+            formattedBulkCountExpiresAt: '',
+            bulkCountExpired: false,
             removalConfirming: false,
             removalError: null,
             backgroundableCountId: null,
@@ -151,6 +157,7 @@ for (const { name, open, attributes, Dialog, startName } of dialogs) {
     const start = Promise.withResolvers();
     const stop = bindLifted(countEffect, {
       ...open,
+      bulkNeedsUnmappedCount: false,
       ApiService: {
         [startName]: (...args) => {
           starts.push(args);
@@ -164,10 +171,15 @@ for (const { name, open, attributes, Dialog, startName } of dialogs) {
       FAILED_TO_REMOVE_GAME_I18N_KEY: 'errors.removeGame',
       setCacheFileCount: state.files.set,
       setCountStage: state.stage.set,
+      setCountPercent: noop,
       setCountFailed: state.failed.set,
       setCountFailures: noop,
       setCountStarting: state.starting.set,
       setCacheFileBytes: state.bytes.set,
+      setCountRemovalPath: noop,
+      setCountExpiryByTarget: noop,
+      setBulkCountExpiresAt: noop,
+      targetScopeOf: () => null,
       setCountedUnmappedServices: noop,
       setUnmappedRemovalError: noop,
       setBackgroundableCountId: noop,

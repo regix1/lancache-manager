@@ -38,6 +38,8 @@ const removeAllReason = (overrides = {}) => {
   ).getText(sourceFile);
   return bindLifted(`() => (${declaration.slice(declaration.indexOf('=') + 1)})`, {
     mockMode: false,
+    isScanBusy: false,
+    scanActiveReason: 'scan-active',
     isCorruptionRemovalActive: false,
     startingRemoveAll: false,
     removeAllPostPending: false,
@@ -46,6 +48,7 @@ const removeAllReason = (overrides = {}) => {
     checkingPermissions: false,
     directoryMissing: false,
     isReadOnly: false,
+    logsFull: false,
     cacheExist: true,
     cacheReadOnly: false,
     isRefreshing: false,
@@ -77,6 +80,8 @@ test('Remove all names the missing or read-only folder that disables it', () => 
     removeAllReason({ isReadOnly: true }),
     'management.directoryNotice.logsReadOnlyTitle'
   );
+  // A repeated-miss removal rewrites the logs, so a full logs disk is named as the reason.
+  assert.equal(removeAllReason({ logsFull: true }), 'management.directoryNotice.logsDiskFullTitle');
   // The permission check still runs, so its own reason comes first.
   assert.equal(
     removeAllReason({ checkingPermissions: true, directoryMissing: true, cacheExist: false }),
@@ -119,7 +124,11 @@ const scanReason = (overrides = {}) => {
     t: (key, options) => (options ? `${key}:${options.operation}` : key),
     ...overrides
   };
-  return lifted('scanReason', { ...bindings, loadReason: lifted('loadReason', bindings) });
+  const scanActiveReason = lifted('scanActiveReason', bindings);
+  return lifted('scanReason', {
+    ...bindings,
+    loadReason: lifted('loadReason', { ...bindings, scanActiveReason })
+  });
 };
 
 test('every state that blocks a scan gives the Scan items a reason', () => {
@@ -267,6 +276,7 @@ const menuBase = {
   checkingPermissions: false,
   directoryMissing: false,
   isReadOnly: false,
+  logsFull: false,
   cacheExist: true,
   cacheReadOnly: false,
   isRefreshing: false,
@@ -300,6 +310,7 @@ const menuState = (overrides) => {
   const state = { ...menuBase, ...overrides };
   for (const name of [
     'diskObjectReason',
+    'scanActiveReason',
     'loadReason',
     'scanBlocked',
     'scanReason',
@@ -626,7 +637,7 @@ const rowIsRemoving = (runs, service) => {
 
 test('the row whose own removal is waiting or canceling shows its spinner and no reason box', () => {
   const [removeGate] = enclosingGates(rowRemove, 'DisabledActionGate');
-  for (const status of ['waiting', 'canceling']) {
+  for (const status of ['queued', 'canceling']) {
     const isRemoving = rowIsRemoving(corruptionRemovalCards([['steam', status]]), 'steam');
     assert.equal(isRemoving, true, status);
     const state = menuState({ isRemoving, isCorruptionRemovalActive: true });
@@ -637,7 +648,7 @@ test('the row whose own removal is waiting or canceling shows its spinner and no
 
 test('every row with an active removal keeps its spinner, whichever removal is listed first', () => {
   const runs = corruptionRemovalCards([
-    ['steam', 'waiting'],
+    ['steam', 'queued'],
     ['epicgames', 'running']
   ]);
   assert.equal(rowIsRemoving(runs, 'steam'), true);
@@ -844,6 +855,9 @@ test('a refused game or service removal keeps its dialog open with the reason; a
       const dialog = dialogState(item);
       const handler = bindLifted(handlerSource, {
         [targetName]: item,
+        countRemovalPath: null,
+        cacheFileCount: 10,
+        cacheFileBytes: 1024,
         removalConfirming: false,
         setRemovalConfirming: dialog.setBusy,
         [setterName]: dialog.setOpened,

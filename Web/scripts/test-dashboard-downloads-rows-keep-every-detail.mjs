@@ -123,7 +123,7 @@ const DISK = detail('size on disk', ['23.42 GB on disk']);
 const HIT = detail('hit percent', ['5.8% hit']);
 const RUNNING = [
   detail('title', ['Counter-Strike 2']),
-  detail('In progress badge', ['In progress'], true),
+  detail('Running badge', ['Running'], true),
   detail('service badge', ['steam', 'Steam', 'STEAM'], true),
   detail('client', ['10.0.0.7']),
   detail('speed', ['95.4 Mb/s']),

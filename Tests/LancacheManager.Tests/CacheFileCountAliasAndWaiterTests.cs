@@ -150,7 +150,7 @@ public sealed class CacheFileCountAliasAndWaiterTests
             parked = await enqueueRemoval(harness, removalStarted);
             laterCountId = StartedId(await StartCountAsync(harness, laterCount));
         }
-        Assert.Equal(OperationStartStatus.Waiting, parked.Status);
+        Assert.Equal(OperationStartStatus.Queued, parked.Status);
 
         // Every count that was running when the removal parked ends; a count opened after it does not.
         GateFor(gates.Released, runningCount.GameKey).TrySetResult();
@@ -263,6 +263,17 @@ public sealed class CacheFileCountAliasAndWaiterTests
     private static async Task<bool> ServiceCountJoinedAfterGameRemovalEndsAsync(SharedService member)
     {
         await using var harness = await CacheFileCountBackgroundTests.CountRunHarness.CreateAsync();
+        await using (var db = await harness.Contexts.CreateDbContextAsync())
+        {
+            db.LogEntries.Add(new LogEntryRecord
+            {
+                Service = member.Service,
+                Url = "/test/service-count",
+                ClientIp = "10.0.0.1",
+                Timestamp = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
         var countId = await harness.FinishBackgroundCountAsync(() => StartServiceCountAsync(harness, member), 5);
 
         var gameScope = ConflictScope.NamedGame(member.Game.Service, member.Game.GameKey);

@@ -11,58 +11,23 @@ namespace LancacheManager.Core.Services;
 
 public partial class CacheManagementService
 {
-    private List<string> RemoverArguments(ResolvedDatasource datasource) =>
+    private List<string> RemoverArguments(ResolvedDatasource datasource, CacheRemovalMode mode) =>
     [
         "--progress",
         "--key-scheme",
         _capabilityService.GetKeySchemeWireValue(datasource),
         .. RustProcessHelper.SliceSizeArguments(_stateService.GetCacheSliceSizeBytes()),
+        "--removal-mode",
+        mode == CacheRemovalMode.Fast ? "fast" : "thorough",
+        "--key-index",
+        Path.Combine(
+            _pathResolver.GetOperationsDirectory(),
+            $"cache-key-index-{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(datasource.Name)))}.txt"),
         // The removers keep a file a download of this datasource holds, so every
         // launch names the datasource.
         "--datasource",
         datasource.Name
     ];
-
-    private static string CountSweepFilePath(string operationsDirectory, string sweepKey, string datasourceName) =>
-        Path.Combine(
-            operationsDirectory,
-            $"count_sweep_{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sweepKey + "\n" + datasourceName)))}.json");
-
-    private async Task DeleteSavedSweepFilesAsync(string sweepKey)
-    {
-        var operationsDirectory = _pathResolver.GetOperationsDirectory();
-        foreach (var datasource in _datasourceService.GetDatasources())
-        {
-            await _rustProcessHelper.DeleteTempFileAsync(
-                CountSweepFilePath(operationsDirectory, sweepKey, datasource.Name));
-        }
-    }
-
-    private async Task DisarmSavedSweepAsync(string sweepKey, ArmedSweep? expected = null)
-    {
-        ArmedSweep? removed = null;
-        if (expected != null)
-        {
-            if (!_armedSweeps.TryRemove(new KeyValuePair<string, ArmedSweep>(sweepKey, expected)))
-            {
-                return;
-            }
-
-            removed = expected;
-        }
-        else if (_armedSweeps.TryRemove(sweepKey, out var existing))
-        {
-            removed = existing;
-        }
-
-        if (removed != null)
-        {
-            await removed.Stop.CancelAsync();
-            removed.Stop.Dispose();
-        }
-
-        await DeleteSavedSweepFilesAsync(sweepKey);
-    }
 
     /// <summary>
     /// Counts the cache files a removal would delete, and deletes none of them.
@@ -86,38 +51,14 @@ public partial class CacheManagementService
         Guid operationId,
         Func<double, string, Task> onProgress,
         CancellationToken cancellationToken,
-        string? sweepKey = null,
-        string? countService = null)
+        string? countService = null,
+        string? noLogService = null)
     {
         // Same fail-closed key-scheme gate every removal uses: an ambiguous scheme would count
         // files under a recipe the removal would refuse to run.
         RequireUnambiguousKeyScheme();
 
-        ArmedSweep? armed = null;
-        if (sweepKey != null)
-        {
-            await DisarmSavedSweepAsync(sweepKey);
-            if (_cacheScanGate.StartDownloadWatch() is { } watchStart)
-            {
-                armed = new ArmedSweep(new CancellationTokenSource(), watchStart);
-                _armedSweeps[sweepKey] = armed;
-                async Task WatchDownloadAsync(string watchKey, ArmedSweep watchArmed)
-                {
-                    try
-                    {
-                        await _cacheScanGate.WaitForDownloadAsync(watchArmed.WatchStart, watchArmed.Stop.Token);
-                        await DisarmSavedSweepAsync(watchKey, watchArmed);
-                    }
-                    catch (OperationCanceledException) when (watchArmed.Stop.IsCancellationRequested)
-                    {
-                    }
-                }
-
-                _ = WatchDownloadAsync(sweepKey, armed);
-            }
-        }
-
-        var walk = new ActiveCountWalk(countService, sweepKey);
+        var walk = new ActiveCountWalk(countService);
         var lockTaken = false;
         try
         {
@@ -136,12 +77,18 @@ public partial class CacheManagementService
                 entityToken,
                 requireWritableLogs);
 
-            var operationsDirectory = _pathResolver.GetOperationsDirectory();
             for (var attempt = 0; attempt <= MaxStaleCountRetries; attempt++)
             {
                 lock (_unreadCounts)
                 {
                     walk.Reset();
+                }
+
+                var mode = _stateService.GetCacheRemovalMode();
+                if (noLogService is not null
+                    && await RemovalPaths.DecideAsync(noLogService, mode, cancellationToken) == ServiceRemovalPath.NoLog)
+                {
+                    throw new CountPathChangedException();
                 }
 
                 var logBoundary = await ReadNewestLogEntryIdAsync(cancellationToken);
@@ -162,21 +109,14 @@ public partial class CacheManagementService
                         execution,
                         () =>
                         {
-                            string[] sweepFileArguments = sweepKey != null
-                                && armed != null
-                                && _armedSweeps.TryGetValue(sweepKey, out var currentArmed)
-                                && ReferenceEquals(currentArmed, armed)
-                                    ? ["--sweep-file", CountSweepFilePath(operationsDirectory, sweepKey, datasource.Name)]
-                                    : [];
                             // One entry per argument, so a game name reaches the remover exactly as stored.
                             // The service or game is the entity token, and it follows `--`, which clap
                             // reads as the end of the flags, so a name that begins with "-" stays a value.
                             var launch = _rustProcessHelper.CreateProcessStartInfo(
                                 rustBinaryPath,
                                 [
-                                    .. RemoverArguments(datasource),
+                                    .. RemoverArguments(datasource, mode),
                                     "--count-only",
-                                    .. sweepFileArguments,
                                     .. identityArgument,
                                     "--",
                                     datasource.LogPath,
@@ -216,15 +156,6 @@ public partial class CacheManagementService
                     bytesFound += dsCount.BytesFound;
                 }
 
-                // If the download watch fired during the walk, delete any sweep file a Rust launch
-                // wrote after the watch's own cleanup ran.
-                if (sweepKey != null
-                    && armed != null
-                    && (!_armedSweeps.TryGetValue(sweepKey, out var finalArmed) || !ReferenceEquals(finalArmed, armed)))
-                {
-                    await DeleteSavedSweepFilesAsync(sweepKey);
-                }
-
                 // Published only after every datasource finished without a concurrent writer tainting
                 // the walk. A number from a partial or stale walk would disagree with what removal reaches.
                 if (!walk.IsStale
@@ -236,23 +167,13 @@ public partial class CacheManagementService
                             cacheFilesFound,
                             bytesFound,
                             null,
-                            LogBoundary: logBoundary)))
+                            LogBoundary: logBoundary,
+                            RemovalPath: noLogService is not null ? ServiceRemovalPath.Logged : null)))
                 {
                     _logger.LogInformation(
                         "{LogPrefix} '{Entity}': {Files} cache file(s) found across {Processed} datasource(s), {Skipped} skipped",
                         logPrefix, entityToken, cacheFilesFound, executionPlan.RunnableDatasources.Count, executionPlan.DatasourcesSkipped);
                     return cacheFilesFound;
-                }
-
-                if (sweepKey != null)
-                {
-                    if (armed != null)
-                    {
-                        await DisarmSavedSweepAsync(sweepKey, armed);
-                        armed = null;
-                    }
-
-                    await DeleteSavedSweepFilesAsync(sweepKey);
                 }
 
                 if (attempt < MaxStaleCountRetries)
@@ -268,23 +189,6 @@ public partial class CacheManagementService
             throw new InvalidOperationException(
                 $"Cache file count for '{entityToken}' remained stale after {MaxStaleCountRetries} recount(s).");
         }
-        catch
-        {
-            if (sweepKey != null)
-            {
-                if (armed != null)
-                {
-                    await DisarmSavedSweepAsync(sweepKey, armed);
-                }
-
-                if (lockTaken)
-                {
-                    await DeleteSavedSweepFilesAsync(sweepKey);
-                }
-            }
-
-            throw;
-        }
         finally
         {
             _activeCountWalks.TryRemove(new KeyValuePair<Guid, ActiveCountWalk>(operationId, walk));
@@ -295,26 +199,67 @@ public partial class CacheManagementService
         }
     }
 
-    public Task<int> CountServiceCacheFilesAsync(
+    public async Task<int> CountServiceCacheFilesAsync(
         string serviceName,
         Guid operationId,
         Func<double, string, Task> onProgress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ServiceRemovalPath? admittedPath = null)
     {
-        return RunCacheFileCountAsync(
-            "[ServiceCount]",
-            _pathResolver.GetRustServiceRemoverPath(),
-            "Service remover",
-            "service_count_output",
-            "service_count",
-            serviceName,
-            [],
-            requireWritableLogs: true,
-            operationId,
-            onProgress,
-            cancellationToken,
-            sweepKey: $"service:{serviceName.ToLowerInvariant()}",
-            countService: ServiceOf(ConflictScope.Service(serviceName)));
+        RequireUnambiguousKeyScheme();
+
+        for (var pass = 0; pass <= MaxStaleCountRetries; pass++)
+        {
+            var mode = _stateService.GetCacheRemovalMode();
+            var path = await RemovalPaths.DecideAsync(serviceName, mode, cancellationToken);
+            if (admittedPath.HasValue && path != admittedPath.Value)
+            {
+                throw new Middleware.ConflictException(
+                    $"The removal path for '{serviceName}' changed while counting; start a new count.")
+                {
+                    StageKey = "signalr.serviceRemove.countChanged"
+                };
+            }
+            try
+            {
+                if (path == ServiceRemovalPath.NoLog)
+                {
+                    return await CountUnmappedCacheFilesAsync(
+                        operationId,
+                        onProgress,
+                        cancellationToken,
+                        serviceName.ToLowerInvariant());
+                }
+
+                return await RunCacheFileCountAsync(
+                    "[ServiceCount]",
+                    _pathResolver.GetRustServiceRemoverPath(),
+                    "Service remover",
+                    "service_count_output",
+                    "service_count",
+                    serviceName,
+                    [],
+                    requireWritableLogs: true,
+                    operationId,
+                    onProgress,
+                    cancellationToken,
+                    countService: ServiceOf(ConflictScope.Service(serviceName)),
+                    noLogService: serviceName);
+            }
+            catch (CountPathChangedException)
+            {
+                if (pass < MaxStaleCountRetries)
+                {
+                    _logger.LogInformation(
+                        "[ServiceCount] Removal path changed while counting '{Service}' (pass {Pass}); recounting",
+                        serviceName,
+                        pass + 1);
+                }
+            }
+        }
+
+        throw new InvalidOperationException(
+            $"Cache file count for '{serviceName}' remained stale after {MaxStaleCountRetries} recount(s).");
     }
 
     public Task<int> CountGameCacheFilesAsync(
@@ -334,7 +279,6 @@ public partial class CacheManagementService
             operationId,
             onProgress,
             cancellationToken,
-            sweepKey: null,
             countService: ServiceOf(ConflictScope.SteamGame(steamAppId)));
 
     public Task<int> CountEpicGameCacheFilesAsync(
@@ -357,7 +301,6 @@ public partial class CacheManagementService
             operationId,
             onProgress,
             cancellationToken,
-            sweepKey: null,
             countService: ServiceOf(ConflictScope.EpicGame(epicAppId)));
     }
 
@@ -384,7 +327,6 @@ public partial class CacheManagementService
             operationId,
             onProgress,
             cancellationToken,
-            sweepKey: $"named:{service.ToLowerInvariant()}:{gameKey}",
             countService: ServiceOf(ConflictScope.NamedGame(service, gameKey)));
     }
 
@@ -418,7 +360,9 @@ public partial class CacheManagementService
     /// it, so a late poll still reads its result however many other counts, of this game or any
     /// other, finished since. Guarded by locking itself.
     /// </summary>
-    private readonly List<List<Guid>> _unreadCounts = new();
+    private readonly List<(List<Guid> AnswerIds, string? Service)> _unreadCounts = new();
+    // Answer ids that RestoreRecentlyReadCount moved back into _unreadCounts, guarded by lock (_unreadCounts).
+    private readonly HashSet<Guid> _restoredCountIds = new();
 
     /// <summary>
     /// How many answers stay unread before the oldest is dropped. An answer whose dialog closed
@@ -436,7 +380,7 @@ public partial class CacheManagementService
     private const int MaxStaleCountRetries = 2;
     private readonly ConcurrentDictionary<Guid, ActiveCountWalk> _activeCountWalks = new();
 
-    private sealed record ArmedSweep(CancellationTokenSource Stop, long WatchStart);
+    private sealed class CountPathChangedException : Exception;
 
     private sealed record RecentlyReadCount(
         CacheFileCountState State,
@@ -444,12 +388,11 @@ public partial class CacheManagementService
         string? Service,
         DateTime ExpiresAt);
 
-    private sealed class ActiveCountWalk(string? service, string? sweepKey)
+    private sealed class ActiveCountWalk(string? service)
     {
         private volatile bool _isStale;
 
         public string? Service { get; } = service;
-        public string? SweepKey { get; } = sweepKey;
         public bool IsStale => _isStale;
 
         public void MarkStale() => _isStale = true;
@@ -476,7 +419,8 @@ public partial class CacheManagementService
         string? EndingKey = null,
         string? StageKey = null,
         long? LogBoundary = null,
-        DateTime? ExpiresAt = null);
+        DateTime? ExpiresAt = null,
+        ServiceRemovalPath? RemovalPath = null);
 
     /// <summary>The named count's latest state, or null if it is unknown, was dropped as an unanswered progress entry, or its dialog already read its answer.</summary>
     public CacheFileCountState? GetCacheFileCount(Guid operationId)
@@ -507,8 +451,8 @@ public partial class CacheManagementService
             List<Guid> answerIds;
             lock (_unreadCounts)
             {
-                var unread = _unreadCounts.FindIndex(ids => ids.Contains(operationId));
-                answerIds = unread >= 0 ? [.. _unreadCounts[unread]] : [operationId];
+                var unread = _unreadCounts.FindIndex(entry => entry.AnswerIds.Contains(operationId));
+                answerIds = unread >= 0 ? [.. _unreadCounts[unread].AnswerIds] : [operationId];
             }
 
             foreach (var (_, backgroundId) in _backgroundCounts)
@@ -568,6 +512,22 @@ public partial class CacheManagementService
                 var now = DateTime.UtcNow;
                 _recentlyReadCounts.RemoveAll(entry => entry.ExpiresAt <= now);
 
+                if ((_restoredCountIds.Contains(countOperationId) || _restoredCountIds.Contains(browserOperationId))
+                    && (_cacheFileCounts.TryGetValue(countOperationId, out var existing)
+                        || (browserOperationId != countOperationId
+                            && _cacheFileCounts.TryGetValue(browserOperationId, out existing)))
+                    && (existing.CacheFilesFound != null || existing.EndingKey != null))
+                {
+                    var unreadIndex = _unreadCounts.FindLastIndex(entry =>
+                        entry.AnswerIds.Contains(browserOperationId) || entry.AnswerIds.Contains(countOperationId));
+                    var existingService = unreadIndex >= 0
+                        ? _unreadCounts[unreadIndex].Service
+                        : (_operationTracker.GetOperation(countOperationId, followHandoff: true) is { } existingOp
+                            ? ServiceOf(OperationConflictChecker.DeriveScope(existingOp))
+                            : null);
+                    return !HasActiveConflictingWriter(existingService);
+                }
+
                 var index = _recentlyReadCounts.FindLastIndex(entry =>
                     entry.AnswerIds.Contains(browserOperationId)
                     || entry.AnswerIds.Contains(countOperationId));
@@ -582,12 +542,6 @@ public partial class CacheManagementService
                 if (HasActiveConflictingWriter(entry.Service))
                 {
                     return false;
-                }
-
-                if (_cacheFileCounts.TryGetValue(countOperationId, out var existing)
-                    && (existing.CacheFilesFound != null || existing.EndingKey != null))
-                {
-                    return true;
                 }
 
                 List<Guid> answerIds = [.. entry.AnswerIds];
@@ -606,11 +560,12 @@ public partial class CacheManagementService
                     _cacheFileCounts[id] = entry.State.OperationId == id
                         ? entry.State
                         : entry.State with { OperationId = id };
+                    _restoredCountIds.Add(id);
                 }
 
-                if (!_unreadCounts.Any(ids => ids.Any(answerIds.Contains)))
+                if (!_unreadCounts.Any(existingEntry => existingEntry.AnswerIds.Any(answerIds.Contains)))
                 {
-                    _unreadCounts.Add(answerIds);
+                    _unreadCounts.Add((answerIds, entry.Service));
                 }
 
                 return true;
@@ -622,16 +577,22 @@ public partial class CacheManagementService
     {
         lock (_unreadCounts)
         {
-            var unread = _unreadCounts.FindIndex(ids => ids.Contains(operationId));
+            var unread = _unreadCounts.FindIndex(entry => entry.AnswerIds.Contains(operationId));
             List<Guid> ids;
+            string? storedService = null;
             if (unread >= 0)
             {
-                ids = _unreadCounts[unread];
+                (ids, storedService) = _unreadCounts[unread];
                 _unreadCounts.RemoveAt(unread);
             }
             else
             {
                 ids = [operationId];
+            }
+
+            foreach (var id in ids)
+            {
+                _restoredCountIds.Remove(id);
             }
 
             CacheFileCountState? retainedState = null;
@@ -659,15 +620,18 @@ public partial class CacheManagementService
 
                 if (expiresAt > now)
                 {
-                    string? service = null;
-                    foreach (var id in ids)
+                    var service = storedService;
+                    if (service == null)
                     {
-                        if (_operationTracker.GetOperation(id, followHandoff: true) is { } op)
+                        foreach (var id in ids)
                         {
-                            service = ServiceOf(OperationConflictChecker.DeriveScope(op));
-                            if (service != null)
+                            if (_operationTracker.GetOperation(id, followHandoff: true) is { } op)
                             {
-                                break;
+                                service = ServiceOf(OperationConflictChecker.DeriveScope(op));
+                                if (service != null)
+                                {
+                                    break;
+                                }
                             }
                         }
                     }
@@ -761,6 +725,7 @@ public partial class CacheManagementService
     {
         try
         {
+            _parkedCountTargets.TryRemove(ended.Id, out _);
             if (ended.Type == OperationType.CacheFileCount)
             {
                 var resolved = _operationTracker.GetOperation(ended.Id, followHandoff: true);
@@ -785,65 +750,7 @@ public partial class CacheManagementService
             }
 
             var endedService = ServiceOf(OperationConflictChecker.DeriveScope(ended));
-            List<ArmedSweep>? disarmedSweeps = null;
-            lock (_unreadCounts)
-            {
-                var now = DateTime.UtcNow;
-                _recentlyReadCounts.RemoveAll(entry =>
-                    entry.ExpiresAt <= now
-                    || endedService == null
-                    || entry.Service == null
-                    || string.Equals(endedService, entry.Service, StringComparison.Ordinal));
-
-                foreach (var walk in _activeCountWalks.Values)
-                {
-                    if (endedService == null
-                        || walk.Service == null
-                        || string.Equals(endedService, walk.Service, StringComparison.Ordinal))
-                    {
-                        walk.MarkStale();
-                        if (walk.SweepKey != null && _armedSweeps.TryRemove(walk.SweepKey, out var armed))
-                        {
-                            disarmedSweeps ??= [];
-                            disarmedSweeps.Add(armed);
-                        }
-                    }
-                }
-            }
-
-            if (disarmedSweeps != null)
-            {
-                foreach (var armed in disarmedSweeps)
-                {
-                    try
-                    {
-                        armed.Stop.Cancel();
-                    }
-                    finally
-                    {
-                        armed.Stop.Dispose();
-                    }
-                }
-            }
-
-            foreach (var (scope, operationId) in _backgroundCounts)
-            {
-                var live = ResolveCountOperation(operationId, out var isLive);
-                if (isLive
-                    && (!TryGetCountState(operationId, live, out var state)
-                        || (state.CacheFilesFound == null && state.EndingKey == null)))
-                {
-                    continue;
-                }
-
-                var entryService = ServiceOf(new ConflictScope(scope.Kind, scope.Key));
-                if (endedService == null
-                    || entryService == null
-                    || string.Equals(endedService, entryService, StringComparison.Ordinal))
-                {
-                    DropBackgroundCount(scope, operationId);
-                }
-            }
+            ForgetCountWork(endedService);
         }
         catch (Exception ex)
         {
@@ -855,6 +762,118 @@ public partial class CacheManagementService
         }
     }
 
+    /// <summary>
+    /// Discards kept count answers, marks running counts stale, and deletes
+    /// per-datasource key index files after a mode or slice-size change.
+    /// </summary>
+    public void DiscardKeptCountWork()
+    {
+        ForgetCountWork(service: null);
+
+        var operationsDirectory = _pathResolver.GetOperationsDirectory();
+        foreach (var entry in Directory.EnumerateFileSystemEntries(operationsDirectory, "cache-key-index-*.txt"))
+        {
+            try
+            {
+                File.Delete(entry);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Could not delete cache count artifact {Path}; leaving it for later cleanup", entry);
+            }
+        }
+    }
+
+    private void ForgetCountWork(string? service)
+    {
+        List<Guid>? closeIds = null;
+        lock (_backgroundCountSync)
+        {
+            // Check kept background counts before dropping unread answers so a live count that
+            // already published its answer still sees that answer here and is dropped cleanly.
+            foreach (var (scope, operationId) in _backgroundCounts)
+            {
+                var live = ResolveCountOperation(operationId, out var isLive);
+                if (isLive
+                    && (!TryGetCountState(operationId, live, out var state)
+                        || (state.CacheFilesFound == null && state.EndingKey == null)))
+                {
+                    continue;
+                }
+
+                var entryService = ServiceOf(new ConflictScope(scope.Kind, scope.Key));
+                if (service == null
+                    || entryService == null
+                    || string.Equals(service, entryService, StringComparison.Ordinal))
+                {
+                    _backgroundCounts.TryRemove(new KeyValuePair<(string Kind, string Key), Guid>(scope, operationId));
+                    _joinedBackgroundCounts.TryRemove(operationId, out _);
+                    var droppedIds = DropAnswer(operationId, retainRecentlyRead: false);
+                    closeIds ??= [];
+                    closeIds.Add(operationId);
+                    closeIds.AddRange(droppedIds);
+                }
+            }
+
+            lock (_unreadCounts)
+            {
+                var now = DateTime.UtcNow;
+                _recentlyReadCounts.RemoveAll(entry =>
+                    entry.ExpiresAt <= now
+                    || service == null
+                    || entry.Service == null
+                    || string.Equals(service, entry.Service, StringComparison.Ordinal));
+
+                for (var i = _unreadCounts.Count - 1; i >= 0; i--)
+                {
+                    var (ids, unreadService) = _unreadCounts[i];
+                    if (service == null
+                        || unreadService == null
+                        || string.Equals(service, unreadService, StringComparison.Ordinal))
+                    {
+                        DropCounts(ids);
+                        foreach (var id in ids)
+                        {
+                            _restoredCountIds.Remove(id);
+                        }
+                        _unreadCounts.RemoveAt(i);
+                    }
+                }
+
+                foreach (var walk in _activeCountWalks.Values)
+                {
+                    if (service == null
+                        || walk.Service == null
+                        || string.Equals(service, walk.Service, StringComparison.Ordinal))
+                    {
+                        walk.MarkStale();
+                    }
+                }
+            }
+        }
+
+        if (closeIds != null)
+        {
+            var closed = new HashSet<Guid>();
+            foreach (var id in closeIds)
+            {
+                var closeId = _operationTracker.GetOperation(id, followHandoff: true)?.Id ?? id;
+                if (closed.Add(closeId))
+                {
+                    _operationTracker.CloseRun(closeId);
+                }
+
+                if (id != closeId && closed.Add(id))
+                {
+                    _operationTracker.CloseRun(id);
+                }
+            }
+        }
+    }
+
+    // Sibling cache-mutating OperationType lists: OperationConflictChecker (IsCacheMutatingRemoval, UsesCacheLock,
+    // ConflictsWithCacheSizeScan, IsHeavyDataOp, RepairBlocks) and OperationStateService (ScansCacheAtRepair,
+    // RemovesCacheFiles). Kept separate because log and database changes also invalidate counted cache file totals.
     private static bool ChangesCountedFiles(OperationType type) => type is
         OperationType.CacheClearing
         or OperationType.CorruptionRemoval
@@ -889,6 +908,8 @@ public partial class CacheManagementService
         // tracker drops that id's link to this count 10 s after the count ends, so the finished count
         // is also kept under the waiting id. Both are written under the lock, so a poll that sees the
         // answer drops it only after it is listed.
+        Guid? expiryTargetId = null;
+        DateTime? resultExpiresAt = null;
         lock (_unreadCounts)
         {
             if (walk is { IsStale: true })
@@ -898,13 +919,24 @@ public partial class CacheManagementService
 
             List<Guid> answerIds = [state.OperationId];
             _cacheFileCounts[state.OperationId] = state;
-            if (_operationTracker.GetOperation(state.OperationId)?.PreviousOperationId is { } waitingId)
+            Guid? waitingId = _operationTracker.GetOperation(state.OperationId)?.PreviousOperationId;
+            if (waitingId is { } waiting)
             {
-                answerIds.Add(waitingId);
-                _cacheFileCounts[waitingId] = state with { OperationId = waitingId };
+                answerIds.Add(waiting);
+                _cacheFileCounts[waiting] = state with { OperationId = waiting };
             }
 
-            _unreadCounts.Add(answerIds);
+            if (state.ExpiresAt is { } expiresAt)
+            {
+                expiryTargetId = waitingId ?? state.OperationId;
+                resultExpiresAt = expiresAt;
+            }
+
+            var publishedService = walk?.Service
+                ?? (_operationTracker.GetOperation(state.OperationId, followHandoff: true) is { } publishedOp
+                    ? ServiceOf(OperationConflictChecker.DeriveScope(publishedOp))
+                    : null);
+            _unreadCounts.Add((answerIds, publishedService));
             if (_unreadCounts.Count > MaxUnreadCounts)
             {
                 var backgroundIds = new HashSet<Guid>(_backgroundCounts.Values);
@@ -912,7 +944,7 @@ public partial class CacheManagementService
                 var oldestNonBackground = -1;
                 for (var index = 0; index < _unreadCounts.Count; index++)
                 {
-                    if (_unreadCounts[index].Any(backgroundIds.Contains))
+                    if (_unreadCounts[index].AnswerIds.Any(backgroundIds.Contains))
                     {
                         continue;
                     }
@@ -926,13 +958,23 @@ public partial class CacheManagementService
 
                 if (nonBackgroundCount > MaxUnreadCounts && oldestNonBackground >= 0)
                 {
-                    DropCounts(_unreadCounts[oldestNonBackground]);
+                    var evicted = _unreadCounts[oldestNonBackground].AnswerIds;
+                    DropCounts(evicted);
+                    foreach (var id in evicted)
+                    {
+                        _restoredCountIds.Remove(id);
+                    }
                     _unreadCounts.RemoveAt(oldestNonBackground);
                 }
             }
-
-            return true;
         }
+
+        if (expiryTargetId is { } targetId && resultExpiresAt is { } expiry)
+        {
+            _operationTracker.SetResultExpiry(targetId, expiry);
+        }
+
+        return true;
     }
 
     internal void PublishCount(CacheFileCountState state)

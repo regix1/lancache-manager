@@ -23,6 +23,7 @@ namespace LancacheManager.Tests;
 /// and the row deletes run either way, and skipping the sweep leaves the files attributable to no
 /// game and no service, where no named removal path can reach them again.
 /// </summary>
+[Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class SteamGameRemovalCacheSweepTests : IDisposable
 {
     private const long SteamAppId = 570;

@@ -8,10 +8,21 @@ public partial class GameCacheDetectionService
         InvalidateDetectionCache();
     }
 
-    public async Task RemoveServiceFromCacheAsync(string serviceName)
+    public async Task<(bool DetectionDeleted, bool PrefillChanged)> RemoveServiceFromCacheAsync(
+        string serviceName,
+        bool requireNoLoggedUrls = false,
+        CancellationToken cancellationToken = default)
     {
-        await _detectionDataService.RemoveServiceFromCacheAsync(serviceName);
-        InvalidateDetectionCache();
+        var result = await _detectionDataService.RemoveServiceFromCacheAsync(
+            serviceName,
+            requireNoLoggedUrls,
+            cancellationToken);
+        if (result.DetectionDeleted)
+        {
+            InvalidateDetectionCache();
+        }
+
+        return result;
     }
 
     public async Task RemoveNamedGameFromCacheAsync(string service, string gameKey)

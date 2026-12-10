@@ -105,7 +105,11 @@ public sealed class ApiKeyFileModeTests : IDisposable
         var root = directory?.FullName ?? throw new DirectoryNotFoundException("Repository root not found");
         var startup = File.ReadAllText(Path.Combine(root, "Api", "LancacheManager", "Program.cs"));
 
-        var read = startup.IndexOf("apiKeyService.GetApiKey();", StringComparison.Ordinal);
+        var read = startup.IndexOf("GetRequiredService<ApiKeyService>().GetApiKey();", StringComparison.Ordinal);
+        if (read < 0)
+        {
+            read = startup.IndexOf("apiKeyService.GetApiKey();", StringComparison.Ordinal);
+        }
         var banner = startup.IndexOf("apiKeyService.DisplayApiKey(", StringComparison.Ordinal);
 
         Assert.True(read >= 0, "Startup never reads the API key, so the banner masks it on a first start");

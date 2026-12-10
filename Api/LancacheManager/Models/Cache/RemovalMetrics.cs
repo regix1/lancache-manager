@@ -24,6 +24,11 @@ public class RemovalMetrics
     public string? EntityKind { get; set; }
 
     /// <summary>
+    /// True when a service-scoped count walks the full unmapped cache tree instead of probing logged URLs.
+    /// </summary>
+    public bool FullScan { get; set; }
+
+    /// <summary>
     /// Cache service of a game removal - the named route's service, "epicgames" for Epic.
     /// Null for Steam and for non-game removal types.
     /// </summary>

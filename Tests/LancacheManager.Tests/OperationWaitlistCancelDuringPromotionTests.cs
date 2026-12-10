@@ -129,7 +129,7 @@ public sealed class OperationWaitlistCancelDuringPromotionTests
             OperationType.CacheFileCount,
             "Cache file count: Valorant",
             waitingCts,
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         var promotedId = tracker.RegisterOperation(
             OperationType.CacheFileCount,
             "Cache file count: Valorant",
@@ -197,7 +197,7 @@ public sealed class OperationWaitlistCancelDuringPromotionTests
 
         var again = await harness.EnqueueBehindBlockerAsync();
 
-        Assert.Equal(OperationStartStatus.Waiting, again.Status);
+        Assert.Equal(OperationStartStatus.Queued, again.Status);
         Assert.NotEqual(canceling.OperationId, again.OperationId);
     }
 
@@ -309,7 +309,7 @@ public sealed class OperationWaitlistCancelDuringPromotionTests
                 StartAsync,
                 CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
 
-            Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+            Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
             return waitingRun;
         }
 
@@ -325,7 +325,7 @@ public sealed class OperationWaitlistCancelDuringPromotionTests
             var waiting = await _queue.EnqueueAsync(type, ConflictScope.Bulk(), displayName, start, CancellationToken.None,
                 OperationConflictTestServices.RequestKeyFor(type));
 
-            Assert.Equal(OperationStartStatus.Waiting, waiting.Status);
+            Assert.Equal(OperationStartStatus.Queued, waiting.Status);
             return waiting;
         }
 

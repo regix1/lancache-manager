@@ -245,6 +245,9 @@ public class SignalRNotificationService : ISignalRNotificationService
     public Task NotifyAdminAsync(string eventName, object? data = null)
         => NotifyGroupAsync(DownloadHub.AdminGroup, eventName, data);
 
+    public Task NotifyAdminAsync(string eventName, object? body, bool mainAdminOnly)
+        => NotifyGroupAsync(mainAdminOnly ? DownloadHub.MainAdminGroup : DownloadHub.AdminGroup, eventName, body);
+
     public Task NotifyGuestAsync(string eventName, object? data = null)
         => NotifyGroupAsync(DownloadHub.GuestGroup, eventName, data);
 

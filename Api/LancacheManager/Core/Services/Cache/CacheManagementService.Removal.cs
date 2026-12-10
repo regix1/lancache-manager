@@ -67,6 +67,7 @@ public partial class CacheManagementService
 
         // A log step that started is finished (the dispatch already reset its positions); a crash
         // or failure after a cache step rolls its log step forward, a cancel leaves the history.
+        var redoneAny = false;
         foreach (var source in repair.Sources.Where(source => OperationStateService.NeedsLogStepRedo(repair, source)))
         {
             await RunRemovalLogStepAsync(
@@ -80,7 +81,60 @@ public partial class CacheManagementService
                 [],
                 onProgress: null,
                 cancellationToken);
+            redoneAny = true;
         }
+
+        // Once every datasource's cache step deleted its files and every log step finished, drop
+        // the detection and prefill rows through the same per-type helpers the live paths use.
+        if (repair.Outcome != OperationStatus.Canceled)
+        {
+            var stored = _operationStateService.GetPendingRepairs().Single(pending => pending.Id == repair.Id);
+            if (stored.Sources.Count > 0
+                && stored.Sources.All(source => source.NativeCompletionAccepted && source.LogPositionsKept))
+            {
+                if (redoneAny || repair.Outcome != OperationStatus.Completed)
+                {
+                    await DeleteRemovalTargetDetectionAsync(repair.Type, target);
+                }
+                else
+                {
+                    // A completed run deleted the rows already; the delete is repeated so one that faulted
+                    // in the run is finished here, and a fault now is logged rather than holding the repair.
+                    await DeleteDetectionAfterRemovalAsync(
+                        repair.Type == OperationType.ServiceRemoval ? "[ServiceRemoval]" : "[GameRemoval]",
+                        () => DeleteRemovalTargetDetectionAsync(repair.Type, target));
+                }
+            }
+        }
+    }
+
+    private Task DeleteRemovalTargetDetectionAsync(
+        OperationType operationType,
+        CacheRepairTarget target)
+    {
+        if (operationType == OperationType.ServiceRemoval)
+        {
+            return DeleteServiceDetectionAsync(target.Service!);
+        }
+
+        if (target.SteamAppId is { } steamAppId)
+        {
+            return DeleteSteamGameDetectionAsync(steamAppId);
+        }
+
+        if (target.EpicGame is not null && !string.IsNullOrWhiteSpace(target.GameKey))
+        {
+            return DeleteEpicGameDetectionAsync(target.GameKey);
+        }
+
+        if (target.GameName is not null
+            && !string.IsNullOrWhiteSpace(target.Service)
+            && !string.IsNullOrWhiteSpace(target.GameKey))
+        {
+            return DeleteNamedGameDetectionAsync(target.Service, target.GameKey);
+        }
+
+        return Task.CompletedTask;
     }
 
     private Task EmitRestoredRemovalAsync(
@@ -88,8 +142,13 @@ public partial class CacheManagementService
         RemovalRepair metrics,
         OperationTerminalInfo terminal)
     {
-        // A run that kept the entry carries the warning on its record, so the restored event says so too.
-        var entityKept = repair.Warnings is { } warnings
+        // A run that kept the entry carries the warning on its record and has a source whose cache
+        // step was not accepted (or no recorded sources). A log-only failure deleted every cache
+        // file and does not keep the entry.
+        var hasFailedCacheSource = repair.Sources.Count == 0
+            || repair.Sources.Any(source => !source.NativeCompletionAccepted);
+        var entityKept = hasFailedCacheSource
+            && repair.Warnings is { } warnings
             && warnings.Any(warning => warning.StageKey == "common.notifications.warnings.datasourcesFailed");
         var target = repair.Target!;
         // A failure is worded by its key with the values its run kept (the error text as errorDetail), and sends no
@@ -282,6 +341,125 @@ public partial class CacheManagementService
                 })
                 .ToList()
         };
+    }
+
+    internal Task PreflightServiceRemovalAsync(string serviceName, CancellationToken cancellationToken) =>
+        ValidateRemovalSelectionAsync(ServiceRemovalPlanArgs(serviceName), cancellationToken);
+
+    internal Task PreflightGameRemovalAsync(long steamAppId, CancellationToken cancellationToken) =>
+        ValidateRemovalSelectionAsync(SteamRemovalPlanArgs(steamAppId), cancellationToken);
+
+    internal Task PreflightEpicGameRemovalAsync(string gameName, string epicAppId, CancellationToken cancellationToken) =>
+        ValidateRemovalSelectionAsync(EpicRemovalPlanArgs(gameName, epicAppId), cancellationToken);
+
+    internal Task PreflightNamedGameRemovalAsync(
+        string service,
+        string gameName,
+        string gameKey,
+        CancellationToken cancellationToken) =>
+        ValidateRemovalSelectionAsync(NamedRemovalPlanArgs(service, gameName, gameKey), cancellationToken);
+
+    private (string LogTag, string RustBinaryPath, string BinaryDescription, string OutputPrefix, string ProgressPrefix, string Target, RemovalSelection Selection)
+        ServiceRemovalPlanArgs(string serviceName) => (
+            "[ServiceRemoval]",
+            _pathResolver.GetRustServiceRemoverPath(),
+            "Service remover",
+            "service_removal_output",
+            "service_removal",
+            serviceName,
+            new RemovalSelection(Array.Empty<string>(), RemovalKind.Service, Service: serviceName.ToLowerInvariant()));
+
+    private (string LogTag, string RustBinaryPath, string BinaryDescription, string OutputPrefix, string ProgressPrefix, string Target, RemovalSelection Selection)
+        SteamRemovalPlanArgs(long steamAppId) => (
+            "[GameRemoval]",
+            _pathResolver.GetRustSteamRemoverPath(),
+            "Game cache remover",
+            "game_removal",
+            "game_removal_progress",
+            steamAppId.ToString(),
+            new RemovalSelection(Array.Empty<string>(), RemovalKind.Steam, SteamAppId: steamAppId));
+
+    private (string LogTag, string RustBinaryPath, string BinaryDescription, string OutputPrefix, string ProgressPrefix, string Target, RemovalSelection Selection)
+        EpicRemovalPlanArgs(string gameName, string epicAppId) => (
+            "[EpicGameRemoval]",
+            _pathResolver.GetRustEpicRemoverPath(),
+            "Epic game cache remover",
+            "epic_removal",
+            "epic_removal_progress",
+            gameName,
+            new RemovalSelection(Array.Empty<string>(), RemovalKind.Epic, GameName: gameName, GameKey: epicAppId));
+
+    private (string LogTag, string RustBinaryPath, string BinaryDescription, string OutputPrefix, string ProgressPrefix, string Target, RemovalSelection Selection)
+        NamedRemovalPlanArgs(string service, string gameName, string gameKey) => (
+            "[NamedGameRemoval]",
+            _pathResolver.GetRustNamedGameRemoverPath(service),
+            "Named game cache remover",
+            "named_removal",
+            "named_removal_progress",
+            gameName,
+            new RemovalSelection(Array.Empty<string>(), RemovalKind.Named, GameName: gameName, Service: service.ToLowerInvariant(), GameKey: gameKey));
+
+    private Task<(RemovalExecutionPlan ExecutionPlan, RemovalSelection ValidatedSelection)>
+        ValidateRemovalSelectionAsync(
+            (string LogTag, string RustBinaryPath, string BinaryDescription, string OutputPrefix, string ProgressPrefix, string Target, RemovalSelection Selection) planArgs,
+            CancellationToken cancellationToken) =>
+        ValidateRemovalSelectionAsync(
+            planArgs.LogTag,
+            planArgs.RustBinaryPath,
+            planArgs.BinaryDescription,
+            planArgs.OutputPrefix,
+            planArgs.ProgressPrefix,
+            planArgs.Target,
+            planArgs.Selection,
+            cancellationToken);
+
+    private async Task<(RemovalExecutionPlan ExecutionPlan, RemovalSelection ValidatedSelection)>
+        ValidateRemovalSelectionAsync(
+            string logTag,
+            string rustBinaryPath,
+            string binaryDescription,
+            string outputPrefix,
+            string progressPrefix,
+            string target,
+            RemovalSelection selection,
+            CancellationToken cancellationToken)
+    {
+        RequireUnambiguousKeyScheme();
+
+        // Re-reading every datasource's folders waits no longer than the log mount answers, so a stalled
+        // mount does not hold the cache lock.
+        await LogMount.AskAsync(() =>
+        {
+            _datasourceService.RefreshPermissions();
+            return true;
+        }, string.Join(", ", _datasourceService.GetDatasources().Select(source => source.LogPath)), cancellationToken);
+
+        var executionPlan = PrepareRemovalExecutionPlan(
+            logTag,
+            rustBinaryPath,
+            binaryDescription,
+            outputPrefix,
+            progressPrefix,
+            target,
+            requireWritableLogs: true);
+        if (executionPlan.RunnableDatasources.Count == 0)
+        {
+            throw new InvalidOperationException("No enabled datasource can run this removal");
+        }
+        if (executionPlan.DatasourcesSkipped > 0)
+        {
+            throw new InvalidOperationException(
+                "Every enabled datasource must pass root and permission preflight before removal");
+        }
+
+        var validatedSelection = selection with
+        {
+            DatasourceNames = executionPlan.RunnableDatasources
+                .Select(execution => execution.Datasource.Name)
+                .ToList()
+        };
+        await ValidateRemovalSelectionAsync(validatedSelection, cancellationToken);
+        return (executionPlan, validatedSelection);
     }
 
     internal Task PrepareRepairAsync(

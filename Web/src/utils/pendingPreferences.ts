@@ -64,20 +64,28 @@ export const preferPendingValue = <T extends PreferenceValue>(key: string, incom
 };
 
 /**
- * Hold the value a toggle was just switched to until its own save answers.
- *
- * A single preference stands alone, so it is held and released by its key rather than by the pick
- * number the clock needs: the clock's three columns are one choice and have to be taken back
- * together, while nothing else here writes more than the one key.
+ * Hold the value a toggle was just switched to until its own save answers. Returns the click
+ * number that identifies this hold so an earlier save answering never drops a later click's hold
+ * on the same key.
  */
-export const setPendingPreference = (key: string, value: PreferenceValue): void => {
-  pending.set(key, { value, click: (clicks += 1) });
+export const setPendingPreference = (key: string, value: PreferenceValue): number => {
+  const click = (clicks += 1);
+  pending.set(key, { value, click });
   notify();
+  return click;
 };
 
-/** Release a value held by setPendingPreference, whatever its save answered. */
-export const dropPendingPreference = (key: string): void => {
-  if (pending.delete(key)) notify();
+/**
+ * Release a value held by setPendingPreference. When `click` is given, only that click's hold is
+ * dropped so an earlier save never releases a newer click on the same key. Returns true when a
+ * hold was dropped.
+ */
+export const dropPendingPreference = (key: string, click?: number): boolean => {
+  const entry = pending.get(key);
+  if (!entry || (click !== undefined && entry.click !== click)) return false;
+  pending.delete(key);
+  notify();
+  return true;
 };
 
 // ============================================================================

@@ -3,6 +3,7 @@ import React, {
   useRef,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   forwardRef,
   useImperativeHandle
@@ -45,6 +46,7 @@ interface DataTableProps<T> {
   maxHeight?: string;
   accentColor?: (item: T) => string | undefined;
   className?: string;
+  scrollClassName?: string;
   stickyHeader?: boolean;
   striped?: boolean;
   compact?: boolean;
@@ -217,6 +219,7 @@ function DataTableInner<T>(
     maxHeight,
     accentColor,
     className = '',
+    scrollClassName,
     stickyHeader = true,
     striped = false,
     compact = false,
@@ -228,6 +231,8 @@ function DataTableInner<T>(
 ) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
+  const bodyScrollRef = useRef<HTMLDivElement>(null);
 
   // --- Column width state (resizable mode only) ---
   const [columnWidths, setColumnWidths] = useState<Record<string, number>>(() =>
@@ -248,6 +253,27 @@ function DataTableInner<T>(
     }
     return buildStaticGridTemplate(columns);
   }, [columns, columnWidths, resizable]);
+
+  const syncHeaderScroll = useCallback((scrollLeft: number) => {
+    if (!headerRef.current) return;
+    headerRef.current.style.transform = scrollLeft !== 0 ? `translateX(${-scrollLeft}px)` : '';
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!maxHeight) return;
+    syncHeaderScroll(bodyScrollRef.current?.scrollLeft ?? 0);
+  }, [maxHeight, gridTemplate, data.length, syncHeaderScroll]);
+
+  useEffect(() => {
+    if (!maxHeight) return;
+    const scrollBox = bodyScrollRef.current;
+    if (!scrollBox) return;
+    const observer = new ResizeObserver(() => {
+      syncHeaderScroll(scrollBox.scrollLeft);
+    });
+    observer.observe(scrollBox);
+    return () => observer.disconnect();
+  }, [maxHeight, syncHeaderScroll]);
 
   // --- Drag handling (same technique as RetroView) ---
   const handleMouseDown = useCallback(
@@ -344,7 +370,12 @@ function DataTableInner<T>(
 
   // --- Render header ---
   const renderHeader = () => (
-    <div className={headerClasses} style={{ gridTemplateColumns: gridTemplate }} role="row">
+    <div
+      ref={maxHeight ? headerRef : undefined}
+      className={headerClasses}
+      style={{ gridTemplateColumns: gridTemplate }}
+      role="row"
+    >
       {columns.map((col: DataTableColumn<T>, index: number) => {
         const isLastColumn = index === columns.length - 1;
         const alignClass = getAlignClass(col.align, 'header');
@@ -442,8 +473,16 @@ function DataTableInner<T>(
     return (
       <div ref={containerRef} className={containerClasses} role="table">
         {renderHeader()}
-        <CustomScrollbar maxHeight={maxHeight} paddingMode="none">
-          <div className="data-table-scroll-wrapper">{renderBody()}</div>
+        <CustomScrollbar maxHeight={maxHeight} paddingMode="none" className={scrollClassName}>
+          <div
+            ref={bodyScrollRef}
+            className="data-table-scroll-wrapper"
+            onScroll={(e: React.UIEvent<HTMLDivElement>) =>
+              syncHeaderScroll(e.currentTarget.scrollLeft)
+            }
+          >
+            {renderBody()}
+          </div>
         </CustomScrollbar>
       </div>
     );

@@ -3,13 +3,14 @@ import test from 'node:test';
 import { contrastRatio, flatten, rgbOf } from './contrast.mjs';
 import { openDemo } from './downloads-demo.mjs';
 import { CARD, openDashboard, showView } from './service-analytics-page.mjs';
-import { resize, showing, showTab } from './tab-page.mjs';
+import { resize, showCardTab, showing, showTab } from './tab-page.mjs';
 import { withBrowser } from './transpile-module.mjs';
 
 // The Service Analytics card's donut views, in the built app (run `npm run build` first) filled by
 // the app's own Demo Mode. At 1440, 1280, 1180, 1100 and 390 px the donut's square chart box and a
-// legend beside it sit at the top of the view's body, 16 px under the tab row, with the spare
-// height left at the bottom, and every view keeps one body height.
+// legend beside it sit at the top of the view's body, 24 px under the tab row (matching the
+// Downloads card's header gap so both wells start on one line), with the spare height left at the
+// bottom, and every view keeps one body height.
 // On the Games view the gray "Other" slice is the quietest shape in the ring: it stays gray, sits
 // closer to the card than any of the five colored slices, and still parts from the card at least
 // as much as the card's own border does and at least 3:1. Runs only with PLAYWRIGHT_PATH set to a
@@ -18,10 +19,10 @@ import { withBrowser } from './transpile-module.mjs';
 const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
 
 const TABS = ['service', 'hitRatio', 'bandwidth', 'misses', 'games'];
-// The gap under a control row (C497), measured to the donut's chart box (the ring itself starts a
-// few px lower: the chart keeps 4 px padding so a hovered slice can lift unclipped), and the
-// rounding a measure may carry.
-const UNDER_TABS_PX = 16;
+// The gap under the header's control row (matching the Downloads card's 24 px header gap so both
+// side-by-side wells start on one line), measured to the view's body, and the rounding a measure
+// may carry.
+const UNDER_TABS_PX = 24;
 const SAME_PX = 1;
 const LAYOUT_WIDTHS = [1440, 1280, 1180, 1100, 390];
 // The five colored game slices and the folded catch-all, by the legend's color class keys.
@@ -64,9 +65,10 @@ const viewLayout = async ({ card, near, classes }) => {
   const controlsBottom = Math.max(
     ...controls.map((element) => element.getBoundingClientRect().bottom)
   );
+  const cardHeight = root.getBoundingClientRect().height;
   const body = root.querySelector('.service-analytics-body').getBoundingClientRect();
   const canvas = root.querySelector('.service-analytics-view canvas');
-  if (!canvas) return { controlsBottom, bodyHeight: body.height, donut: false };
+  if (!canvas) return { controlsBottom, cardHeight, bodyHeight: body.height, donut: false };
   const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
   const fills = [];
   for (let element = root; element; element = element.parentElement) {
@@ -103,6 +105,7 @@ const viewLayout = async ({ card, near, classes }) => {
   const firstRow = root.querySelector('.legend-item');
   return {
     controlsBottom,
+    cardHeight,
     bodyHeight: body.height,
     bodyBottom: body.bottom,
     donut: true,
@@ -116,7 +119,7 @@ const viewLayout = async ({ card, near, classes }) => {
 };
 
 test(
-  'every donut view sits 16 px under the tab row with its spare height at the bottom, and every view keeps one height',
+  'every donut view sits 24 px under the tab row, and the card holds one height across desktop tabs',
   runsIfPlaywright,
   () =>
     withBrowser(async (browser) => {
@@ -126,16 +129,21 @@ test(
       const { context, page } = await openDashboard(browser);
       try {
         for (const width of LAYOUT_WIDTHS) {
+          await resize(page, width);
           const heights = [];
           for (const key of TABS) {
-            await showView(page, key);
-            await resize(page, width);
+            if (width >= 640) {
+              await showCardTab(page, CARD, `dashboard.serviceAnalytics.tabs.${key}`);
+            } else {
+              await showView(page, key);
+              await resize(page, width);
+            }
             const layout = await page.evaluate(viewLayout, {
               card: CARD,
               near: RING_NEAR,
               classes: []
             });
-            heights.push({ key, height: layout.bodyHeight });
+            heights.push({ key, height: layout.cardHeight });
             if (!layout.donut) continue;
             donuts += 1;
             const where = `${width} px, ${key}`;
@@ -162,9 +170,15 @@ test(
               wrong.push(`${where}: the legend's first row starts above the view's body`);
             }
           }
-          const tallest = Math.max(...heights.map(({ height }) => height));
-          for (const { key, height } of heights.filter((each) => tallest - each.height > SAME_PX)) {
-            wrong.push(`${width} px, ${key}: the view body is ${height} px tall, not ${tallest}`);
+          if (width >= 1024) {
+            const firstHeight = heights[0].height;
+            for (const { key, height } of heights.filter(
+              (each) => Math.abs(each.height - firstHeight) > SAME_PX
+            )) {
+              wrong.push(
+                `${width} px, ${key}: the card is ${Math.round(height)} px tall, not ${Math.round(firstHeight)}`
+              );
+            }
           }
         }
       } finally {

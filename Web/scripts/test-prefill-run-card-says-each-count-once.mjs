@@ -2,7 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { builtStyles, compileTree, make, translator, withBrowser } from './transpile-module.mjs';
+import {
+  builtStyles,
+  compileToUrl,
+  compileTree,
+  make,
+  translator,
+  withBrowser
+} from './transpile-module.mjs';
+
+const { VARIANT_BY_STATUS } = await import(await compileToUrl('../src/utils/statusVariant.ts'));
 
 // A prefill run card says each count once. While a run downloads, "1 of 3 items processed" is not
 // followed by a "1 completed" line that only says the same number again, and a finished card's
@@ -64,6 +73,7 @@ const render = (language, run) => {
         open ? React.createElement(React.Fragment, null, children) : null,
       ProgressBar: () => React.createElement('div', { className: 'progress-bar-fill h-1' }),
       Badge: ({ children }) => React.createElement('span', { className: 'themed-badge' }, children),
+      VARIANT_BY_STATUS,
       FormattedTimestamp: () => null,
       ChevronDown: () => null,
       Download: () => null,
@@ -254,6 +264,7 @@ const renderActivityRow = (language, run) => {
       ChevronDown: () => null,
       StatusDot: ({ label }) =>
         React.createElement('span', { className: 'status-dot', role: 'img', 'aria-label': label }),
+      VARIANT_BY_STATUS,
       Button,
       Alert: content,
       // A closed details region draws nothing, as the shipped one does once its close has run.

@@ -12,6 +12,7 @@ namespace LancacheManager.Tests;
 /// missing. A named-game removal that deletes the game's history and its detection row while that save is
 /// still to come must not have its game come back as an evicted row.
 /// </summary>
+[Collection(nameof(DetectionRowLockCollection))]
 public sealed class NamedRemovalBesideEvictedRecoveryTests
 {
     [Fact]

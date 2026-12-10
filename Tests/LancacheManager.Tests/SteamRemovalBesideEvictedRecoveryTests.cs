@@ -12,6 +12,7 @@ namespace LancacheManager.Tests;
 /// save of the rows it found missing. A Steam game removal that deletes the game's history inside that window must
 /// delete the game's detection row only after that save, or the saved row outlives the removal.
 /// </summary>
+[Collection(nameof(DetectionRowLockCollection))]
 public sealed class SteamRemovalBesideEvictedRecoveryTests
 {
     private const long SteamAppId = 570;
@@ -73,6 +74,7 @@ public sealed class SteamRemovalBesideEvictedRecoveryTests
                 cancellationToken,
                 onProgress,
                 operationId);
+        Func<CancellationToken, Task> preflightAsync = _ => Task.CompletedTask;
         // The removal's own detection-row delete is the one under test, so the controller's later delete does nothing.
         Func<long, Task> onSuccess = _ => Task.CompletedTask;
 
@@ -85,7 +87,7 @@ public sealed class SteamRemovalBesideEvictedRecoveryTests
                 .GetMethod("StartRemovalAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .Invoke(
                     controller,
-                    [SteamAppId.ToString(), "Dota 2", "Game Removal: Dota 2", SteamAppId, "steam", null, null, null, removeFunc, onSuccess])!;
+                    [SteamAppId.ToString(), "Dota 2", "Game Removal: Dota 2", SteamAppId, "steam", null, null, null, removeFunc, preflightAsync, onSuccess])!;
             for (var attempt = 0; attempt < 400; attempt++)
             {
                 await using var history = rust.Contexts.CreateDbContext();

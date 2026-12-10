@@ -82,7 +82,7 @@ public sealed class PrefillRemovalGateTests
 
         var answer = await PlayClearAsync(queue, tracker, [prefill.Daemon], paused: null, Task.CompletedTask).WaitAsync(Bound);
 
-        Assert.Equal(OperationStartStatus.Waiting, answer.Status);
+        Assert.Equal(OperationStartStatus.Queued, answer.Status);
         Assert.DoesNotContain(tracker.GetActiveOperations(null),
             operation => operation.Type == OperationType.CacheClearing && operation.Status == OperationStatus.Running);
     }

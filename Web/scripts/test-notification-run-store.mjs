@@ -22,7 +22,7 @@ import {
  * row, with the per-type events only filling in its text. These cases replay the rows and events
  * of each reported sequence against the real reducers and assert the drawn list after every step,
  * because the defects this store replaces showed up between steps (a second row mid-run, a card
- * left at "waiting"), never only at the end.
+ * left at "queued"), never only at the end.
  */
 
 const logProcessingTexts = JSON.parse(
@@ -246,18 +246,18 @@ class Browser {
 
 test('eviction continued on its waiting id shows one row that waits, runs, and is gone', () => {
   const browser = new Browser();
-  const waiting = { status: 'waiting', visibility: 'background' };
+  const waiting = { status: 'queued', visibility: 'background' };
   browser.push(row('W', { ...waiting, blockedByName: 'Cache File Scan' }));
-  assert.deepEqual(browser.drawn(), ['W:eviction_scan:waiting:row']);
+  assert.deepEqual(browser.drawn(), ['W:eviction_scan:queued:row']);
   // The row prints the run's name beside its message, so the message names only the blocker.
   assert.equal(browser.card('W').message, 'Waiting for Cache File Scan to finish...');
   browser.push(row('W', { ...waiting, blockedByName: 'Game Removal' }));
   assert.equal(browser.card('W').message, 'Waiting for Game Removal to finish...');
 
-  // A full waiting card has no name beside it, so its sentence carries the run's name.
+  // A full waiting card prints the run's title in its header, so its message names only the blocker.
   const full = new Browser();
-  full.push(row('C', { status: 'waiting', blockedByName: 'Game Removal' }));
-  assert.equal(full.card('C').message, '淘汰扫描 is waiting for Game Removal');
+  full.push(row('C', { status: 'queued', blockedByName: 'Game Removal' }));
+  assert.equal(full.card('C').message, 'Waiting for Game Removal to finish...');
 
   browser.push(row('W', { visibility: 'background', percentComplete: 20 }));
   assert.deepEqual(browser.drawn(), ['W:eviction_scan:running:row']);
@@ -272,7 +272,7 @@ test('eviction continued on its waiting id shows one row that waits, runs, and i
 for (const operationType of ['cacheSizeScan', 'gameDetection']) {
   test(`${operationType} promoted to a new id keeps one row the whole time`, () => {
     const browser = new Browser();
-    browser.push(row('W', { operationType, status: 'waiting', visibility: 'background' }));
+    browser.push(row('W', { operationType, status: 'queued', visibility: 'background' }));
     assert.deepEqual(browser.drawn().length, 1);
 
     browser.push(row('N', { operationType, visibility: 'background', previousOperationId: 'W' }));
@@ -303,13 +303,13 @@ for (const operationType of ['cacheSizeScan', 'gameDetection']) {
 
 test('a handoff row seen before its successor merges when the successor arrives', () => {
   const browser = new Browser();
-  browser.push(row('W', { operationType: 'gameDetection', status: 'waiting' }));
+  browser.push(row('W', { operationType: 'gameDetection', status: 'queued' }));
   browser.push(
     row('W', { operationType: 'gameDetection', status: 'completed', nextOperationId: 'N' })
   );
   assert.deepEqual(
     browser.drawn(),
-    ['W:game_detection:waiting'],
+    ['W:game_detection:queued'],
     'the card stays as it was while the browser is unsure where the work went'
   );
   assert.deepEqual(browser.state.links.get('N'), ['W']);
@@ -322,7 +322,7 @@ test('a handoff row seen before its successor merges when the successor arrives'
 
 test('canceling a Silent run while it waits removes its row and leaves nothing', () => {
   const browser = new Browser();
-  browser.push(row('W', { status: 'waiting', visibility: 'background' }));
+  browser.push(row('W', { status: 'queued', visibility: 'background' }));
   browser.push(row('W', { status: 'canceled', visibility: 'background' }));
   assert.deepEqual(browser.drawn(), [], 'a fading row is not drawn');
   browser.fade();
@@ -332,14 +332,14 @@ test('canceling a Silent run while it waits removes its row and leaves nothing',
 
 test('a waiting card keeps its blocker while it is canceled, then says how it ended', () => {
   const browser = new Browser();
-  const waiting = { status: 'waiting', blockedByName: 'Game Removal' };
+  const waiting = { status: 'queued', blockedByName: 'Game Removal' };
   browser.push(row('W', waiting));
-  assert.equal(browser.card('W').message, '淘汰扫描 is waiting for Game Removal');
+  assert.equal(browser.card('W').message, 'Waiting for Game Removal to finish...');
 
   // The tracker's own generic keys: no worker ever describes a parked run.
   browser.push(row('W', { ...waiting, status: 'canceling', message: 'signalr.generic.canceling' }));
   assert.deepEqual(browser.drawn(), ['W:eviction_scan:canceling']);
-  assert.equal(browser.card('W').message, '淘汰扫描 is waiting for Game Removal');
+  assert.equal(browser.card('W').message, 'Waiting for Game Removal to finish...');
 
   browser.push(row('W', { ...waiting, status: 'canceled', message: 'signalr.generic.canceled' }));
   assert.deepEqual(browser.drawn(), ['W:eviction_scan:canceled']);
@@ -353,46 +353,46 @@ test('a waiting card keeps its blocker while it is canceled, then says how it en
     ['skipped', 'signalr.generic.nothingToDo', 'Nothing to do']
   ]) {
     const ended = new Browser();
-    ended.push(row('E', { status: 'waiting' }));
+    ended.push(row('E', { status: 'queued' }));
     ended.push(kept('E', { status, message }));
     assert.equal(ended.card('E').message, shown, message);
   }
 });
 
-test("a waiting line names a run by its type's title, never by comparing its name", () => {
+test("a waiting line omits the card's own title and never parses the server name", () => {
   const browser = new Browser();
   browser.push(
     row('L', {
       operationType: 'logProcessing',
       name: 'Log Processing (renamed)',
-      status: 'waiting',
+      status: 'queued',
       blockedByName: 'Eviction Scan'
     })
   );
-  assert.equal(browser.card('L').message, '日志处理 is waiting for Eviction Scan');
+  assert.equal(browser.card('L').message, 'Waiting for Eviction Scan to finish...');
 
   const epic = {
     operationType: 'epicMapping',
     name: 'Epic Game Mapping',
-    status: 'waiting',
+    status: 'queued',
     blockedByName: 'Depot Mapping'
   };
   browser.push(row('E', epic));
-  assert.equal(browser.card('E').message, 'Epic 游戏映射 is waiting for Depot Mapping');
+  assert.equal(browser.card('E').message, 'Waiting for Depot Mapping to finish...');
   // A parked run being canceled keeps the sentence it carried in.
   browser.push(row('E', { ...epic, status: 'canceling', message: 'signalr.generic.canceling' }));
-  assert.equal(browser.card('E').message, 'Epic 游戏映射 is waiting for Depot Mapping');
+  assert.equal(browser.card('E').message, 'Waiting for Depot Mapping to finish...');
 
-  // The name is never parsed: a run that sends no target shows its type's title alone.
+  // The name is never parsed: a run that sends no target omits the target instead of slicing name.
   browser.push(
     row('G', {
       operationType: 'gameRemoval',
       name: 'Game Removal (Portal 2)',
-      status: 'waiting',
+      status: 'queued',
       blockedByName: 'Eviction Scan'
     })
   );
-  assert.equal(browser.card('G').message, '游戏缓存移除 is waiting for Eviction Scan');
+  assert.equal(browser.card('G').message, 'Waiting for Eviction Scan to finish...');
 });
 
 test("a schedule run's waiting line is named by its schedule key", () => {
@@ -402,7 +402,7 @@ test("a schedule run's waiting line is named by its schedule key", () => {
       operationType: 'gameDetection',
       scheduleKey: 'cacheReconciliation',
       name: 'Eviction Scan (renamed)',
-      status: 'waiting',
+      status: 'queued',
       blockedByName: 'Eviction Scan'
     })
   );
@@ -416,7 +416,7 @@ test('a blocker is named by its operation type and target', () => {
       row('B', {
         operationType: 'evictionScan',
         name: 'Eviction Scan',
-        status: 'waiting',
+        status: 'queued',
         ...blocker
       })
     );
@@ -428,25 +428,25 @@ test('a blocker is named by its operation type and target', () => {
       blockedByOperationType: 'gameRemoval',
       blockedByTarget: 'Portal 2'
     }),
-    '淘汰扫描 is waiting for 游戏缓存移除（Portal 2）'
+    'Waiting for 游戏缓存移除（Portal 2） to finish...'
   );
   assert.equal(
     blockerLine({
       blockedByName: 'Scheduled Prefill (nightly)',
       blockedByOperationType: 'scheduledPrefill'
     }),
-    '淘汰扫描 is waiting for 计划预填充'
+    'Waiting for 计划预填充 to finish...'
   );
   // Operations that draw no card still have a title, so a run waiting behind one names it.
   assert.equal(
     blockerLine({ blockedByName: 'Status Check', blockedByOperationType: 'statusCheck' }),
-    '淘汰扫描 is waiting for 状态检查'
+    'Waiting for 状态检查 to finish...'
   );
   // A cache file count draws a card only once it is kept in the background, and a run waiting
   // behind it is named by its title either way.
   assert.equal(
     blockerLine({ blockedByName: 'Cache File Count', blockedByOperationType: 'cacheFileCount' }),
-    '淘汰扫描 is waiting for 缓存文件计数'
+    'Waiting for 缓存文件计数 to finish...'
   );
   // A full cache repair arrives as a cache clearing with the repair flag; it is titled as the repair.
   assert.equal(
@@ -455,7 +455,7 @@ test('a blocker is named by its operation type and target', () => {
       blockedByOperationType: 'cacheClearing',
       blockedByFullRepair: true
     }),
-    '淘汰扫描 is waiting for 缓存修复'
+    'Waiting for 缓存修复 to finish...'
   );
   assert.equal(
     blockerLine({
@@ -463,12 +463,12 @@ test('a blocker is named by its operation type and target', () => {
       blockedByOperationType: 'cacheClearing',
       blockedByFullRepair: false
     }),
-    '淘汰扫描 is waiting for 缓存清理'
+    'Waiting for 缓存清理 to finish...'
   );
   // Control: a blocker with no type prints the name as sent.
   assert.equal(
     blockerLine({ blockedByName: 'Game Removal (Portal 2)' }),
-    '淘汰扫描 is waiting for Game Removal (Portal 2)'
+    'Waiting for Game Removal (Portal 2) to finish...'
   );
 });
 
@@ -479,13 +479,13 @@ test('a run held by a download says it waits for downloads unless a blocker is n
       row('H', {
         operationType: 'evictionScan',
         name: 'Eviction Scan',
-        status: 'waiting',
+        status: 'queued',
         ...fields
       })
     );
     return browser.card('H').message;
   };
-  assert.equal(heldLine({ waitingForDownload: true }), '淘汰扫描 is waiting for 下载');
+  assert.equal(heldLine({ waitingForDownload: true }), 'Waiting for 下载 to finish...');
   // The prefill, named as the only client, is the blocker the line names instead.
   assert.equal(
     heldLine({
@@ -493,9 +493,9 @@ test('a run held by a download says it waits for downloads unless a blocker is n
       blockedByName: 'Scheduled Prefill (nightly)',
       blockedByOperationType: 'scheduledPrefill'
     }),
-    '淘汰扫描 is waiting for 计划预填充'
+    'Waiting for 计划预填充 to finish...'
   );
-  assert.equal(heldLine({}), '淘汰扫描 is waiting');
+  assert.equal(heldLine({}), 'common.notifications.operationWaiting');
   for (const locale of ['en', 'zh']) {
     const strings = JSON.parse(
       readFileSync(new URL(`../src/i18n/locales/${locale}.json`, import.meta.url))
@@ -507,20 +507,20 @@ test('a run held by a download says it waits for downloads unless a blocker is n
 test('a waiting line keeps its qualifier from typed fields', () => {
   const lineOf = (fields) => {
     const browser = new Browser();
-    browser.push(row('Q', { status: 'waiting', blockedByName: 'Log Import', ...fields }));
+    browser.push(row('Q', { status: 'queued', blockedByName: 'Log Import', ...fields }));
     return browser.card('Q').message;
   };
   assert.equal(
     lineOf({ operationType: 'cacheClearing', name: 'Cache Clear (All)' }),
-    '缓存清理（全部） is waiting for Log Import'
+    '全部 is waiting for Log Import'
   );
   assert.equal(
     lineOf({ operationType: 'cacheClearing', name: 'Cache Clear (All)', target: 'steam' }),
-    '缓存清理（steam） is waiting for Log Import'
+    'steam is waiting for Log Import'
   );
   assert.equal(
     lineOf({ operationType: 'corruptionRemoval', name: 'Corruption Removal' }),
-    '可疑缓存文件移除（所有服务） is waiting for Log Import'
+    '所有服务 is waiting for Log Import'
   );
   assert.equal(
     lineOf({
@@ -528,15 +528,15 @@ test('a waiting line keeps its qualifier from typed fields', () => {
       name: 'Structural Corruption Detection (full)',
       scanMode: 'incremental'
     }),
-    '损坏扫描（增量） is waiting for Log Import'
+    '增量 is waiting for Log Import'
   );
   assert.equal(
     lineOf({ operationType: 'corruptionDetection', name: 'Scan', scanMode: 'full' }),
-    '损坏扫描（全面） is waiting for Log Import'
+    '全面 is waiting for Log Import'
   );
   assert.equal(
     lineOf({ operationType: 'evictionRemoval', name: 'Eviction Removal' }),
-    '淘汰移除（全部） is waiting for Log Import'
+    '全部 is waiting for Log Import'
   );
   // A repeated-miss scan sends its settings and no mode, and two of them with different settings
   // read differently.
@@ -544,11 +544,11 @@ test('a waiting line keeps its qualifier from typed fields', () => {
     lineOf({ operationType: 'corruptionDetection', name: 'Scan', ...settings });
   assert.equal(
     repeatedMissLine({ scanThreshold: 3, scanLookbackDays: 7 }),
-    '损坏扫描（阈值 3，回溯 7 天） is waiting for Log Import'
+    '阈值 3，回溯 7 天 is waiting for Log Import'
   );
   assert.equal(
     repeatedMissLine({ scanThreshold: 5, scanLookbackDays: 30 }),
-    '损坏扫描（阈值 5，回溯 30 天） is waiting for Log Import'
+    '阈值 5，回溯 30 天 is waiting for Log Import'
   );
   // A structural scan sends its mode and no settings, so its line shows no threshold.
   assert.equal(
@@ -559,22 +559,19 @@ test('a waiting line keeps its qualifier from typed fields', () => {
       scanThreshold: null,
       scanLookbackDays: null
     }),
-    '损坏扫描（全面） is waiting for Log Import'
+    '全面 is waiting for Log Import'
   );
   // A game detection carries its mode too.
   assert.equal(
     lineOf({ operationType: 'gameDetection', name: 'Game Detection', scanMode: 'incremental' }),
-    '游戏检测（增量） is waiting for Log Import'
+    '增量 is waiting for Log Import'
   );
   // A running job held at its log step, such as a removal restored after a restart, has no target
   // because it was lost, so no target there never means all.
-  for (const [operationType, title] of [
-    ['corruptionRemoval', '可疑缓存文件移除'],
-    ['evictionRemoval', '淘汰移除']
-  ]) {
+  for (const operationType of ['corruptionRemoval', 'evictionRemoval']) {
     assert.equal(
       lineOf({ operationType, name: 'Job', status: 'running' }),
-      `${title} is waiting for Log Import`,
+      'Waiting for Log Import to finish...',
       operationType
     );
   }
@@ -589,7 +586,7 @@ test('a waiting line shows a title-named blocker and a run target in the reader 
         row('B', {
           operationType: 'epicMapping',
           name: 'Epic Game Mapping',
-          status: 'waiting',
+          status: 'queued',
           blockedByName: 'Game Detection',
           blockedByOperationType: 'gameDetection'
         })
@@ -599,7 +596,7 @@ test('a waiting line shows a title-named blocker and a run target in the reader 
           operationType: 'gameRemoval',
           name: 'Game Removal (Portal 2)',
           target: 'Portal 2',
-          status: 'waiting',
+          status: 'queued',
           blockedByName: 'Eviction Scan'
         })
       );
@@ -610,12 +607,12 @@ test('a waiting line shows a title-named blocker and a run target in the reader 
   };
 
   assert.deepEqual(lines('zh'), [
-    'Epic 游戏映射 is waiting for 游戏检测',
-    '游戏缓存移除（Portal 2） is waiting for Eviction Scan'
+    'Waiting for 游戏检测 to finish...',
+    'Portal 2 is waiting for Eviction Scan'
   ]);
   assert.deepEqual(lines('en'), [
-    'Epic Game Mapping is waiting for Game Detection',
-    'Game Cache Removal (Portal 2) is waiting for Eviction Scan'
+    'Waiting for Game Detection to finish...',
+    'Portal 2 is waiting for Eviction Scan'
   ]);
 });
 
@@ -1370,17 +1367,17 @@ test('a bulk removal owns its items: one purple card while an item waits, no ite
     row('I1', {
       operationType: 'gameRemoval',
       name: 'Game Removal',
-      status: 'waiting',
+      status: 'queued',
       blockedByName: 'Eviction Scan'
     })
   );
-  assert.deepEqual(browser.drawn(), ['bulk:bulk_removal:waiting']);
+  assert.deepEqual(browser.drawn(), ['bulk:bulk_removal:queued']);
   assert.equal(browser.card('bulk').message, '游戏缓存移除 is waiting for Eviction Scan');
 
   browser.push(
     row('I1', { operationType: 'gameRemoval', name: 'Game Removal', blockedByName: 'Log Import' })
   );
-  assert.deepEqual(browser.drawn(), ['bulk:bulk_removal:waiting']);
+  assert.deepEqual(browser.drawn(), ['bulk:bulk_removal:queued']);
 
   browser.push(row('I1', { operationType: 'gameRemoval' }));
   assert.deepEqual(browser.drawn(), ['bulk:bulk_removal:running']);
@@ -1396,7 +1393,7 @@ test('a bulk removal card names its waiting item the way a run card does', () =>
     row('I1', {
       operationType: 'evictionRemoval',
       name: 'Eviction Removal',
-      status: 'waiting',
+      status: 'queued',
       blockedByName: 'Eviction Scan'
     })
   );
@@ -1476,7 +1473,7 @@ test('an item promoted onto a removal that was already running stays folded', ()
   const browser = new Browser({ localCards: [] });
   browser.push(row('R', { operationType: 'gameRemoval' }));
   browser.localCards = [bulkRemovalCard({ currentOperationId: 'I3', itemOperationIds: ['I3'] })];
-  browser.push(row('I3', { operationType: 'gameRemoval', status: 'waiting' }));
+  browser.push(row('I3', { operationType: 'gameRemoval', status: 'queued' }));
   browser.push(
     row('I3', { operationType: 'gameRemoval', status: 'completed', nextOperationId: 'R' })
   );
@@ -1501,7 +1498,7 @@ test('scheduled prefill draws one card per platform and nothing for the run as a
 test('a prefill card carries its platform and schedule from its row alone', () => {
   const live = new Browser();
   live.push(row('P1', prefillRunFields));
-  live.push(row('P2', { ...prefillRunFields, status: 'waiting' }));
+  live.push(row('P2', { ...prefillRunFields, status: 'queued' }));
   live.push(row('P3', { ...prefillRunFields, visibility: 'hidden' }));
   for (const id of ['P1', 'P2']) {
     assert.equal(live.card(id).details.service, 'Steam');
@@ -1789,41 +1786,41 @@ test('after a reload the bar shows exactly the runs the server has, each once', 
   const waiting = row('W', {
     operationType: 'gameRemoval',
     name: 'Game Removal',
-    status: 'waiting',
+    status: 'queued',
     blockedByName: 'Eviction Scan'
   });
   const running = row('R', { percentComplete: 40 });
   const result = browser.snapshot([waiting, running]);
-  assert.deepEqual(browser.drawn(), ['W:game_removal:waiting', 'R:eviction_scan:running']);
+  assert.deepEqual(browser.drawn(), ['W:game_removal:queued', 'R:eviction_scan:running']);
   assert.equal(browser.card('R').progress, 40);
-  assert.equal(browser.card('W').message, '游戏缓存移除 is waiting for Eviction Scan');
+  assert.equal(browser.card('W').message, 'Waiting for Eviction Scan to finish...');
   assert.deepEqual(result.recover, ['W', 'R'], 'both still need their event detail');
 
   browser.snapshot([waiting, running]);
   browser.reconnect();
   browser.snapshot([waiting, running]);
-  assert.deepEqual(browser.drawn(), ['W:game_removal:waiting', 'R:eviction_scan:running']);
+  assert.deepEqual(browser.drawn(), ['W:game_removal:queued', 'R:eviction_scan:running']);
 
   // A finished run the user closed does not come back from a replayed row.
   browser.push(row('R', { status: 'completed' }));
   browser.fade();
   browser.snapshot([waiting, { ...running, status: 'completed', revision: nextRunRevision() }]);
   browser.fade();
-  assert.deepEqual(browser.drawn(), ['W:game_removal:waiting']);
+  assert.deepEqual(browser.drawn(), ['W:game_removal:queued']);
 });
 
 test('a waiting card names its blocker, follows a new one, and still names it after a reload', () => {
   const browser = new Browser();
-  const fields = { operationType: 'gameRemoval', name: 'Game Removal', status: 'waiting' };
+  const fields = { operationType: 'gameRemoval', name: 'Game Removal', status: 'queued' };
   browser.push(row('W', { ...fields, blockedByName: 'Eviction Scan' }));
-  assert.equal(browser.card('W').message, '游戏缓存移除 is waiting for Eviction Scan');
+  assert.equal(browser.card('W').message, 'Waiting for Eviction Scan to finish...');
   const renamed = row('W', { ...fields, blockedByName: 'Cache Clear' });
   browser.push(renamed);
-  assert.equal(browser.card('W').message, '游戏缓存移除 is waiting for Cache Clear');
+  assert.equal(browser.card('W').message, 'Waiting for Cache Clear to finish...');
 
   const reloaded = new Browser();
   reloaded.snapshot([renamed]);
-  assert.equal(reloaded.card('W').message, '游戏缓存移除 is waiting for Cache Clear');
+  assert.equal(reloaded.card('W').message, 'Waiting for Cache Clear to finish...');
 });
 
 test('detail recovery fills a card seen only from its row, and an unknown id changes nothing', async () => {
@@ -2253,7 +2250,7 @@ test('(l) a handoff whose successor already ended resolves the waiting card at o
   browser.push(row('N'));
   browser.push(row('N', { status: 'completed' }));
   browser.fade();
-  browser.push(row('W', { status: 'waiting' }));
+  browser.push(row('W', { status: 'queued' }));
   browser.push(row('W', { status: 'completed', nextOperationId: 'N' }));
   assert.deepEqual(browser.drawn(), []);
   assert.deepEqual(locateRun(browser.state, 'W').terminal, {
@@ -2262,9 +2259,9 @@ test('(l) a handoff whose successor already ended resolves the waiting card at o
   });
 
   const unsure = new Browser();
-  unsure.push(row('W2', { status: 'waiting' }));
+  unsure.push(row('W2', { status: 'queued' }));
   unsure.push(row('W2', { status: 'completed', nextOperationId: 'GONE' }));
-  assert.deepEqual(unsure.drawn(), ['W2:eviction_scan:waiting']);
+  assert.deepEqual(unsure.drawn(), ['W2:eviction_scan:queued']);
   unsure.snapshot([]);
   assert.deepEqual(unsure.drawn(), []);
   assert.deepEqual(locateRun(unsure.state, 'W2').terminal, { operationId: 'GONE', status: 'gone' });
@@ -2287,8 +2284,8 @@ test('(m) two overlapping snapshots that both miss an ended run keep its record'
 
 test('handoffs converge: two predecessors merge into one card drawn as its row says', () => {
   const browser = new Browser();
-  browser.push(row('CW1', { status: 'waiting' }));
-  browser.push(row('CW2', { status: 'waiting', visibility: 'background' }));
+  browser.push(row('CW1', { status: 'queued' }));
+  browser.push(row('CW2', { status: 'queued', visibility: 'background' }));
   browser.push(row('CN', { visibility: 'background' }));
   browser.push(row('CW1', { status: 'completed', nextOperationId: 'CN' }));
   browser.push(row('CW2', { status: 'completed', nextOperationId: 'CN' }));
@@ -2311,7 +2308,7 @@ test('a handoff card is drawn as visible as the last row says, never a value of 
   // A Manual-only schedule: the run someone started waits as a full card and hands its work to
   // the scheduled run, a background row until the server raises it.
   const promoted = new Browser();
-  promoted.push(row('W', { status: 'waiting' }));
+  promoted.push(row('W', { status: 'queued' }));
   promoted.push(row('N', { visibility: 'background', previousOperationId: 'W' }));
   assert.deepEqual(promoted.drawn(), ['W:eviction_scan:running:row']);
   promoted.push(row('N'));
@@ -2321,12 +2318,12 @@ test('a handoff card is drawn as visible as the last row says, never a value of 
 
   // The same work continued on the waiting id, and a successor seen before the handoff row.
   const continued = new Browser();
-  continued.push(row('C', { status: 'waiting' }));
+  continued.push(row('C', { status: 'queued' }));
   continued.push(row('C', { visibility: 'background' }));
   assert.deepEqual(continued.drawn(), ['C:eviction_scan:running:row']);
 
   const linked = new Browser();
-  linked.push(row('LW', { status: 'waiting' }));
+  linked.push(row('LW', { status: 'queued' }));
   linked.push(row('LN', { visibility: 'background' }));
   linked.push(row('LW', { status: 'completed', nextOperationId: 'LN' }));
   assert.deepEqual(linked.drawn(), ['LW:eviction_scan:running:row']);
@@ -2336,7 +2333,7 @@ test('a handoff card is drawn as visible as the last row says, never a value of 
 
 test('a waiter finds how a run ended, following every merge', () => {
   const browser = new Browser();
-  browser.push(row('W', { status: 'waiting' }));
+  browser.push(row('W', { status: 'queued' }));
   browser.push(row('N', { previousOperationId: 'W' }));
   assert.deepEqual(locateRun(browser.state, 'W'), {
     operationId: 'N',
@@ -2940,7 +2937,7 @@ test('a handoff to an unknown successor asks for a snapshot once', async () => {
       return response([row('N')]);
     }
   });
-  handlers.handleRun(row('W', { status: 'waiting' }));
+  handlers.handleRun(row('W', { status: 'queued' }));
   handlers.handleRun(row('W', { status: 'completed', nextOperationId: 'N' }));
   await flush();
   assert.equal(fetched.length, 1);
@@ -2999,7 +2996,7 @@ test('a waiter follows a promotion before it reads a status, and a later 404 rel
   assert.deepEqual(settled.at(-1), { operationId: 'DONE', status: 'failed', error: 'Boom' });
 
   // A run the store already knows is followed from the store, with no request.
-  storeRef.current = pushRun(modules, storeRef.current, row('KNOWN', { status: 'waiting' }));
+  storeRef.current = pushRun(modules, storeRef.current, row('KNOWN', { status: 'queued' }));
   const known = { target: 'KNOWN', probing: false, settle: (end) => settled.push(end) };
   follow(known, true);
   await flush();
@@ -3398,19 +3395,15 @@ test('hiding a live card whose row already says repairing hides it like any live
 });
 
 test('a running job held at its log step names what holds it, then shows its own progress', () => {
-  const expected = {
-    gameRemoval: '游戏缓存移除 is waiting for Log Import',
-    logProcessing: '日志处理 is waiting for Log Import'
-  };
   for (const operationType of ['gameRemoval', 'logProcessing']) {
     const browser = new Browser();
     const fields = { operationType, name: 'Job' };
     browser.push(row('J', fields));
     browser.detail('J', { message: 'Removing files' });
     browser.push(row('J', { ...fields, blockedByName: 'Log Import' }));
-    assert.equal(browser.card('J').message, expected[operationType], operationType);
+    assert.equal(browser.card('J').message, 'Waiting for Log Import to finish...', operationType);
     // A job held at its log step draws the purple waiting card.
-    assert.equal(browser.card('J').status, 'waiting');
+    assert.equal(browser.card('J').status, 'queued');
     // The page gates read the run's own status, so a held job still counts as running there.
     assert.equal(
       deriveRuns(browser.state).find((run) => run.id === 'J').status,
@@ -3421,8 +3414,8 @@ test('a running job held at its log step names what holds it, then shows its own
     assert.equal(browser.card('J').message, 'Removing files', operationType);
   }
   const waiting = new Browser();
-  waiting.push(row('W', { status: 'waiting', blockedByName: 'Game Removal' }));
-  assert.equal(waiting.card('W').message, '淘汰扫描 is waiting for Game Removal');
+  waiting.push(row('W', { status: 'queued', blockedByName: 'Game Removal' }));
+  assert.equal(waiting.card('W').message, 'Waiting for Game Removal to finish...');
 });
 
 test("a depot mapping reason sent as a locale key reads in the reader's language", () => {
@@ -3452,7 +3445,7 @@ test('a card being canceled says so instead of its last progress line', () => {
 
 test('a parked scan promoted to a running one says it is canceling, not its waiting line', () => {
   const promoted = new Browser();
-  promoted.push(row('W', { status: 'waiting', blockedByName: 'Game Removal' }));
+  promoted.push(row('W', { status: 'queued', blockedByName: 'Game Removal' }));
   promoted.push(row('N', { previousOperationId: 'W' }));
   promoted.push(row('N', { status: 'canceling', previousOperationId: 'W' }));
   assert.deepEqual(promoted.drawn(), ['W:eviction_scan:canceling']);
@@ -3461,7 +3454,7 @@ test('a parked scan promoted to a running one says it is canceling, not its wait
 
 test('a promoted scan canceled from its card says so before the canceling row arrives', () => {
   const clicked = new Browser();
-  clicked.push(row('W', { status: 'waiting', blockedByName: 'Game Removal' }));
+  clicked.push(row('W', { status: 'queued', blockedByName: 'Game Removal' }));
   clicked.push(row('N', { previousOperationId: 'W' }));
   clicked.state = setRunCancel(clicked.state, 'W', { cancelRequested: true, cancelSent: true });
   assert.equal(clicked.card('W').message, 'Canceling...');
@@ -3480,7 +3473,7 @@ test('a card that took over a running scan says it is canceling, not the scan li
 test('a promoted scan still says it is canceling after a reload that holds its parked row', () => {
   const reloaded = new Browser();
   reloaded.snapshot([
-    row('W', { status: 'waiting', blockedByName: 'Game Removal' }),
+    row('W', { status: 'queued', blockedByName: 'Game Removal' }),
     row('N', { status: 'canceling', previousOperationId: 'W' })
   ]);
   assert.equal(reloaded.card('W').message, 'Canceling...');

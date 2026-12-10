@@ -114,7 +114,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             var stopped = await Assert.ThrowsAsync<ForbiddenException>(() => creating);
             Assert.Equal("errors.prefill.sessionStopped", stopped.StageKey);
             Assert.True((await stopping).Success);
-            Assert.Equal(PrefillSessionStatus.Terminated, (await history.GetSessionAsync(session.Id))!.Status);
+            Assert.Equal(PrefillSessionStatus.Canceled, (await history.GetSessionAsync(session.Id))!.Status);
             Assert.Empty(daemon.GetAllSessions(includeTerminating: true));
             Assert.Equal(holdPublication ? 1 : 0, recorder.EventNames.Count(name => name == "DaemonSessionCreated"));
             Assert.Equal(1, recorder.EventNames.Count(name => name == "DaemonSessionTerminated"));
@@ -378,9 +378,9 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.DoesNotContain(logger.Entries, entry => entry.Level >= LogLevel.Warning);
     }
 
-    // A failed removal answers the Stop with its failure, then tells the admin page the session is in error.
+    // A failed removal answers the Stop with its failure, then tells the admin page the session is Failed.
     [Fact]
-    public async Task Stop_RemovalFails_AdminPageReceivesTheErrorState()
+    public async Task Stop_RemovalFails_AdminPageReceivesTheFailedState()
     {
         var (_, contexts) = NewDatabase();
         var history = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
@@ -397,7 +397,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var update = recorder.Invocations.ToArray().Last(call =>
             call.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
             && (string?)call.Args[0] == SignalREvents.DaemonSessionUpdated);
-        Assert.Equal("Error", Assert.IsType<DaemonSessionDto>(update.Args[1]).Status);
+        Assert.Equal("Failed", Assert.IsType<DaemonSessionDto>(update.Args[1]).Status);
     }
 
     [Fact]
@@ -543,7 +543,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         await daemon.TerminateSessionAsync(session.Id, force: true);
         Assert.Equal(1, gateway.CountOf("Kill:"));
         Assert.Equal(1, gateway.CountOf("Remove:"));
-        Assert.Equal(PrefillSessionStatus.Terminated, (await history.GetSessionAsync(session.Id))!.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await history.GetSessionAsync(session.Id))!.Status);
     }
 
     [Fact]
@@ -590,7 +590,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.Empty(daemon.GetUserSessions(session.UserId));
         Assert.Empty(daemon.GetAllSessions());
         Assert.Same(session, Assert.Single(daemon.GetAllSessions(includeTerminating: true)));
-        Assert.Equal(DaemonSessionStatus.Error, session.Status);
+        Assert.Equal(DaemonSessionStatus.Failed, session.Status);
         Assert.Null(session.EndedAt);
         Assert.False(((FakeReconnectDaemonClient)session.Client).Disposed);
         Assert.True(gateway.ContainsContainer(session.ContainerId));
@@ -705,7 +705,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             Assert.True(gateway.ContainsContainer(session.ContainerId));
             return;
         }
-        await WaitUntilAsync(() => session.Status == DaemonSessionStatus.Terminated);
+        await WaitUntilAsync(() => session.Status == DaemonSessionStatus.Canceled);
         Assert.False(gateway.ContainsContainer(session.ContainerId));
         Assert.Equal("signalr.prefillSession.daemonDisconnected",
             SessionEndedReasonKey((EventRecordingNotificationsProxy)(object)notifications));
@@ -761,10 +761,15 @@ public sealed partial class PrefillContainerOrchestrationTests
         public bool FailRevocation { get; set; }
         public TaskCompletionSource RevocationEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseRevocation { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        /// <summary>Runs as a session's stop is saved, before the save goes to the database.</summary>
+        public Action? OnTerminationSave { get; set; }
 
         public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
             DbContextEventData eventContext, InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
+            if (OnTerminationSave is not null && eventContext.Context!.ChangeTracker.Entries<PrefillSession>()
+                .Any(entry => entry.State == EntityState.Modified && entry.Entity.Status == PrefillSessionStatus.Canceled))
+                OnTerminationSave();
             if (HoldRevocation && eventContext.Context!.ChangeTracker.Entries<UserSession>()
                 .Any(entry => entry.State == EntityState.Modified && entry.Entity.IsRevoked))
             {
@@ -780,7 +785,7 @@ public sealed partial class PrefillContainerOrchestrationTests
                 await ReleaseRegistration.Task;
             }
             if (FailTermination && eventContext.Context!.ChangeTracker.Entries<PrefillSession>()
-                .Any(entry => entry.State == EntityState.Modified && entry.Entity.Status == PrefillSessionStatus.Terminated))
+                .Any(entry => entry.State == EntityState.Modified && entry.Entity.Status == PrefillSessionStatus.Canceled))
             {
                 FailTermination = false;
                 throw new InvalidOperationException("Injected session persistence failure");
@@ -1247,12 +1252,12 @@ public sealed partial class PrefillContainerOrchestrationTests
             tracker.GetRuns().Runs.Single(row => row.OperationId == run.OperationId).Error);
     }
 
-    // While a stop is cleaning up, the session reads Terminated on the wire (an ordinary stop), and Error
-    // again only when the cleanup fails; the server's own status stays Error so no new work is admitted.
+    // While a stop is cleaning up, the session reads Canceled on the wire (an ordinary stop), and Failed
+    // again only when the cleanup fails; the server's own status stays Failed so no new work is admitted.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task GuestStop_WhileCleaningUp_ReadsTerminatedOnTheWireAndErrorWhenItFails(bool removalFails)
+    public async Task GuestStop_WhileCleaningUp_ReadsCanceledOnTheWireAndFailedWhenItFails(bool removalFails)
     {
         var (_, contexts) = NewDatabase();
         var history = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
@@ -1273,21 +1278,21 @@ public sealed partial class PrefillContainerOrchestrationTests
         var stopping = daemon.TerminateSessionAsync(session.Id);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-        Assert.Equal(DaemonSessionStatus.Error, session.Status);
-        Assert.Equal("Terminated", DaemonSessionDto.FromSession(session).Status);
+        Assert.Equal(DaemonSessionStatus.Failed, session.Status);
+        Assert.Equal("Canceled", DaemonSessionDto.FromSession(session).Status);
         var row = (await history.GetSessionAsync(session.Id))!;
-        Assert.Equal("Terminated", PrefillSessionDto.FromEntity(row, session).Status);
+        Assert.Equal("Canceled", PrefillSessionDto.FromEntity(row, session).Status);
 
         release.TrySetResult();
         if (removalFails)
         {
             await Assert.ThrowsAsync<ServiceUnavailableException>(() => stopping);
-            Assert.Equal("Error", DaemonSessionDto.FromSession(session).Status);
+            Assert.Equal("Failed", DaemonSessionDto.FromSession(session).Status);
         }
         else
         {
             await stopping;
-            Assert.Equal("Terminated", DaemonSessionDto.FromSession(session).Status);
+            Assert.Equal("Canceled", DaemonSessionDto.FromSession(session).Status);
         }
     }
 
@@ -1322,7 +1327,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.Null((string?)retried.StageKey);
 
         Assert.Equal(0, gateway.ContainerCount);
-        Assert.Equal(PrefillSessionStatus.Terminated, (await GetRowAsync(options, created))!.Status);
+        Assert.Equal(PrefillSessionStatus.Canceled, (await GetRowAsync(options, created))!.Status);
         var next = CreatedSessionId(await CreateAsPageAsync(hub));
         Assert.NotEqual(created, next);
         Assert.Equal(1, gateway.ContainerCount);

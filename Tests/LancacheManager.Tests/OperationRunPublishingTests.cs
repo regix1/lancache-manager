@@ -10,6 +10,7 @@ using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -41,7 +42,7 @@ public sealed class OperationRunPublishingTests
         var tracker = CreateTracker();
         var notice = new RunNotice(NotificationMode.All, RunTrigger.Scheduled);
         var id = tracker.RegisterOperation(OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting, notice: notice);
+            initialStatus: OperationStatus.Queued, notice: notice);
         notice.PendingId = id;
 
         Assert.True(tracker.BeginWaitingOperation(id, new Dictionary<string, object?>(), null, null));
@@ -60,7 +61,7 @@ public sealed class OperationRunPublishingTests
     {
         var tracker = CreateTracker();
         var id = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting, blockedByName: namedAtRegistration ? "Scheduled Prefill" : null);
+            initialStatus: OperationStatus.Queued, blockedByName: namedAtRegistration ? "Scheduled Prefill" : null);
         if (!namedAtRegistration)
         {
             tracker.SetBlockedByName(id, "Game Removal");
@@ -78,7 +79,7 @@ public sealed class OperationRunPublishingTests
         var tracker = CreateTracker();
         var running = tracker.RegisterOperation(OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource());
         var waiting = tracker.RegisterOperation(OperationType.GameDetection, "Game Detection", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting, blockedByName: "Cache File Scan");
+            initialStatus: OperationStatus.Queued, blockedByName: "Cache File Scan");
         var finished = tracker.RegisterOperation(OperationType.LogProcessing, "Log Processing", new CancellationTokenSource());
         tracker.CompleteOperation(finished, success: true);
         var container = tracker.RegisterOperation(OperationType.ScheduledPrefill, "Scheduled Prefill", new CancellationTokenSource(),
@@ -90,7 +91,7 @@ public sealed class OperationRunPublishingTests
         Assert.DoesNotContain(snapshot.Runs, run => run.OperationId == container);
         Assert.Equal("running", Assert.Single(snapshot.Runs, run => run.OperationId == running).Status);
         var parked = Assert.Single(snapshot.Runs, run => run.OperationId == waiting);
-        Assert.Equal("waiting", parked.Status);
+        Assert.Equal("queued", parked.Status);
         Assert.Equal("Cache File Scan", parked.BlockedByName);
         var ended = Assert.Single(snapshot.Runs, run => run.OperationId == finished);
         Assert.Equal("completed", ended.Status);
@@ -104,7 +105,7 @@ public sealed class OperationRunPublishingTests
     {
         var (tracker, recorder) = CreateRecordingTracker();
         var waiting = tracker.RegisterOperation(OperationType.GameDetection, "Game Detection", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         tracker.SetBlockedByName(waiting, "Cache File Scan");
         tracker.SetBlockedByName(waiting, "Cache File Scan");
         tracker.RefreshRun(waiting);
@@ -127,7 +128,7 @@ public sealed class OperationRunPublishingTests
 
         Assert.Equal(Enumerable.Range(1, 11).Select(revision => (long)revision), rows.Select(row => row.Revision));
         Assert.Equal(
-            new[] { "waiting", "waiting", "waiting", "running", "running", "canceling", "canceling", "canceled", "failed", "failed", "failed" },
+            new[] { "queued", "queued", "queued", "running", "running", "canceling", "canceling", "canceled", "failed", "failed", "failed" },
             rows.Select(row => row.Status));
         Assert.Equal("Cache File Scan", rows[1].BlockedByName);
         Assert.True(rows[^1].Closed);
@@ -161,7 +162,7 @@ public sealed class OperationRunPublishingTests
     {
         var (tracker, recorder) = CreateRecordingTracker();
         var id = tracker.RegisterOperation(OperationType.GameDetection, "Game Detection", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         using var start = new Barrier(2);
         var names = Task.Run(() =>
         {
@@ -187,7 +188,7 @@ public sealed class OperationRunPublishingTests
     {
         var (tracker, recorder) = CreateRecordingTracker();
         var waitingId = tracker.RegisterOperation(OperationType.GameDetection, "Game Detection", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         var nextId = tracker.RegisterOperation(OperationType.GameDetection, "Game Detection", new CancellationTokenSource());
         var waiting = tracker.GetOperation(waitingId)!;
         var next = tracker.GetOperation(nextId)!;
@@ -556,7 +557,7 @@ public sealed class OperationRunPublishingTests
     }
 
     [Fact]
-    public void TheCloseEndpointAnswersNoContentThenNotFound()
+    public async Task TheCloseEndpointAnswersNoContentThenNotFound()
     {
         var tracker = CreateTracker();
         var controller = new OperationsController(
@@ -567,8 +568,8 @@ public sealed class OperationRunPublishingTests
         var failed =tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource());
         tracker.CompleteOperation(failed, success: false, error: "Disk read failed");
 
-        Assert.IsType<NoContentResult>(controller.CloseRun(failed));
-        Assert.IsType<NotFoundObjectResult>(controller.CloseRun(failed));
+        Assert.IsType<NoContentResult>(await controller.CloseRun(failed));
+        Assert.IsType<NotFoundObjectResult>(await controller.CloseRun(failed));
     }
 
     [Fact]
@@ -785,7 +786,7 @@ public sealed class OperationRunPublishingTests
         var waitingNotice = new RunNotice(successorMode == NotificationMode.Manual ? NotificationMode.Manual : NotificationMode.All, RunTrigger.Manual);
         var successorNotice = new RunNotice(successorMode, RunTrigger.Scheduled);
         var waiting = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting, notice: waitingNotice);
+            initialStatus: OperationStatus.Queued, notice: waitingNotice);
         var successor = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(), notice: successorNotice);
         Assert.Equal(RunVisibility.Background, Run(tracker, successor).Visibility);
         var before = SentRows(recorder).Count;
@@ -811,7 +812,7 @@ public sealed class OperationRunPublishingTests
     {
         var (tracker, recorder) = CreateRecordingTracker();
         var waiting = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting, notice: new RunNotice(NotificationMode.All, RunTrigger.Manual));
+            initialStatus: OperationStatus.Queued, notice: new RunNotice(NotificationMode.All, RunTrigger.Manual));
         var successor = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
             notice: new RunNotice(NotificationMode.Silent, RunTrigger.Scheduled));
         tracker.CompleteOperation(successor, success: false, canceled: true);
@@ -833,7 +834,7 @@ public sealed class OperationRunPublishingTests
         var tracker = CreateTracker();
         var notice = new RunNotice(NotificationMode.Manual, RunTrigger.Scheduled);
         var waiting = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting, notice: notice);
+            initialStatus: OperationStatus.Queued, notice: notice);
         tracker.CompleteOperation(waiting, success: false, canceled: true);
 
         // The duplicate-request path raises a waiting notice's trigger without the operation lock.
@@ -845,7 +846,7 @@ public sealed class OperationRunPublishingTests
         Assert.False(UnifiedOperationTracker.KeepsUntilClosed(tracker.GetOperation(waiting)!));
 
         var handedOn = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         var next = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource());
         tracker.RecordHandoff(handedOn, next);
         tracker.CompleteOperation(handedOn, success: true);
@@ -871,7 +872,7 @@ public sealed class OperationRunPublishingTests
             started.TrySetResult(id);
             return id;
         }, CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
 
         tracker.CompleteOperation(blocker, success: true);
         var promoted = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -885,7 +886,7 @@ public sealed class OperationRunPublishingTests
         var (tracker, recorder) = CreateRecordingTracker();
         var notice = new RunNotice(NotificationMode.All, RunTrigger.Scheduled);
         var waiting = tracker.RegisterOperation(OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting, notice: notice);
+            initialStatus: OperationStatus.Queued, notice: notice);
         notice.Attach(tracker, waiting);
 
         var run = tracker.RegisterOperation(OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource(),
@@ -928,7 +929,7 @@ public sealed class OperationRunPublishingTests
         var (tracker, recorder) = CreateRecordingTracker();
         var notice = new RunNotice(NotificationMode.All, RunTrigger.Scheduled);
         var waiting = tracker.RegisterOperation(OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting, notice: notice);
+            initialStatus: OperationStatus.Queued, notice: notice);
         notice.Attach(tracker, waiting);
         var running =tracker.RegisterOperation(OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource());
         var before = SentRows(recorder).Count;
@@ -1055,7 +1056,7 @@ public sealed class OperationRunPublishingTests
         var tracker = CreateTracker();
         var kept = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource());
         var card = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
 
         Assert.True(tracker.TryCloseInto(card, kept));
 
@@ -1071,7 +1072,7 @@ public sealed class OperationRunPublishingTests
         // A handoff, unlike a join, carries the cancel on to the run it names.
         var handedKept = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource());
         var handedCard = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         tracker.RecordHandoff(handedCard, handedKept);
         tracker.CompleteOperation(handedCard, success: true);
         tracker.CancelOperation(handedCard);
@@ -1084,7 +1085,7 @@ public sealed class OperationRunPublishingTests
         var tracker = CreateTracker();
         var kept = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource());
         var card = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
 
         Assert.Equal(OperationCancelResult.Requested, tracker.CancelOperation(card));
 
@@ -1100,12 +1101,12 @@ public sealed class OperationRunPublishingTests
         var tracker = CreateTracker();
         var kept = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource());
         var card = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         tracker.CancelOperation(kept);
 
         Assert.False(tracker.TryCloseInto(card, kept));
         Assert.Equal(card, tracker.GetOperation(card, followHandoff: true)!.Id);
-        Assert.Equal(OperationStatus.Waiting, tracker.GetOperation(card)!.Status);
+        Assert.Equal(OperationStatus.Queued, tracker.GetOperation(card)!.Status);
     }
 
     [Fact]
@@ -1114,7 +1115,7 @@ public sealed class OperationRunPublishingTests
         var tracker = CreateTracker();
         var kept = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource());
         var card = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         Assert.True(tracker.TryCloseInto(card, kept));
         OperationWaitingBlockerTests.Reap(tracker, card);
 
@@ -1133,7 +1134,7 @@ public sealed class OperationRunPublishingTests
         var tracker = CreateTracker();
         var kept = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource());
         var card = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         Assert.True(tracker.TryCloseInto(card, kept));
 
         tracker.CompleteOperation(kept, success: false, error: "Disk read failed");
@@ -1151,9 +1152,9 @@ public sealed class OperationRunPublishingTests
         var tracker = CreateTracker();
         var kept = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource());
         var card = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         var followUp = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         tracker.RecordHandoff(followUp, card);
         Assert.True(tracker.TryCloseInto(card, kept));
         tracker.CompleteOperation(followUp, success: true);
@@ -1175,9 +1176,9 @@ public sealed class OperationRunPublishingTests
         var tracker = CreateTracker();
         var kept = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource());
         var card = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         var followUp = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         tracker.RecordHandoff(followUp, card);
         Assert.True(tracker.TryCloseInto(card, kept));
         tracker.CompleteOperation(followUp, success: true);
@@ -1195,9 +1196,9 @@ public sealed class OperationRunPublishingTests
     {
         var tracker = CreateTracker();
         var keptCard = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         var droppedCard = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         var kept = new RunNotice(NotificationMode.All, RunTrigger.Scheduled);
         kept.Attach(tracker, keptCard);
         var dropped = new RunNotice(NotificationMode.All, RunTrigger.Manual);
@@ -1207,14 +1208,14 @@ public sealed class OperationRunPublishingTests
 
         Assert.Equal(keptCard, tracker.GetOperation(droppedCard)!.NextOperationId);
         Assert.Equal(OperationCancelResult.AlreadyFinished, tracker.CancelOperation(droppedCard));
-        Assert.Equal(OperationStatus.Waiting, tracker.GetOperation(keptCard)!.Status);
+        Assert.Equal(OperationStatus.Queued, tracker.GetOperation(keptCard)!.Status);
         Assert.False(kept.Canceled);
 
         // Handing the dropped card on with Attach lets its cancel reach the kept card.
         var attachedKept = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         var attachedDropped = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         var attached = new RunNotice(NotificationMode.All, RunTrigger.Manual);
         attached.Attach(tracker, attachedDropped);
         attached.Attach(tracker, attachedKept);
@@ -1228,7 +1229,7 @@ public sealed class OperationRunPublishingTests
         var tracker = CreateTracker();
         var keptCard = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource());
         var droppedCard = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         var kept = new RunNotice(NotificationMode.All, RunTrigger.Scheduled);
         kept.Attach(tracker, keptCard);
         tracker.CancelOperation(keptCard);
@@ -1237,7 +1238,7 @@ public sealed class OperationRunPublishingTests
 
         Assert.False(kept.Adopt(tracker, dropped));
 
-        Assert.Equal(OperationStatus.Waiting, tracker.GetOperation(droppedCard)!.Status);
+        Assert.Equal(OperationStatus.Queued, tracker.GetOperation(droppedCard)!.Status);
         Assert.Equal(droppedCard, tracker.GetOperation(droppedCard, followHandoff: true)!.Id);
         Assert.Equal(RunTrigger.Scheduled, kept.Trigger);
     }
@@ -1254,6 +1255,196 @@ public sealed class OperationRunPublishingTests
 
         Assert.Equal(RunTrigger.RunAll, kept.Trigger);
     }
+
+    [Fact]
+    public async Task UnnamedLogLockWait_SetsWaitingForLogLockWhileStatusStaysRunningAndClearsOnReleaseAsync()
+    {
+        var (tracker, recorder) = CreateRecordingTracker();
+        var logs = CreateLogLockService(tracker);
+
+        await using var held = await logs.LockLogFilesAsync(
+            null,
+            OperationType.LogProcessing,
+            LogFileLockKind.Ingest,
+            CancellationToken.None);
+
+        var removalId = tracker.RegisterOperation(
+            OperationType.GameRemoval,
+            "Game Removal: Diablo IV",
+            new CancellationTokenSource());
+
+        var waitTask = logs.LockLogFilesAsync(
+            removalId,
+            OperationType.GameRemoval,
+            LogFileLockKind.Rewrite,
+            CancellationToken.None);
+
+        var waitingRow = await WaitForRowAsync(recorder, row => row.OperationId == removalId && row.WaitingForLogLock);
+        Assert.True(waitingRow.WaitingForLogLock);
+        Assert.Equal("running", waitingRow.Status);
+        Assert.Null(waitingRow.BlockedByName);
+        Assert.Contains(tracker.GetActiveOperations(), op => op.Id == removalId);
+
+        await held.DisposeAsync();
+        await using var acquired = await waitTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var clearedRow = await WaitForRowAsync(
+            recorder,
+            row => row.OperationId == removalId && row.Revision > waitingRow.Revision && !row.WaitingForLogLock);
+        Assert.False(clearedRow.WaitingForLogLock);
+        Assert.False(Run(tracker, removalId).WaitingForLogLock);
+    }
+
+    [Fact]
+    public async Task CanceledUnnamedLogLockWait_ClearsWaitingForLogLockAsync()
+    {
+        var (tracker, recorder) = CreateRecordingTracker();
+        var logs = CreateLogLockService(tracker);
+
+        await using var held = await logs.LockLogFilesAsync(
+            null,
+            OperationType.LogProcessing,
+            LogFileLockKind.Ingest,
+            CancellationToken.None);
+
+        var removalId = tracker.RegisterOperation(
+            OperationType.GameRemoval,
+            "Game Removal: Diablo IV",
+            new CancellationTokenSource());
+        using var waitCts = new CancellationTokenSource();
+
+        var waitTask = logs.LockLogFilesAsync(
+            removalId,
+            OperationType.GameRemoval,
+            LogFileLockKind.Rewrite,
+            waitCts.Token);
+
+        var waitingRow = await WaitForRowAsync(recorder, row => row.OperationId == removalId && row.WaitingForLogLock);
+        waitCts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => waitTask.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        var clearedRow = await WaitForRowAsync(
+            recorder,
+            row => row.OperationId == removalId && row.Revision > waitingRow.Revision && !row.WaitingForLogLock);
+        Assert.False(clearedRow.WaitingForLogLock);
+        Assert.False(Run(tracker, removalId).WaitingForLogLock);
+    }
+
+    [Fact]
+    public void SetBlockedByName_WithoutFlagArgument_LeavesWaitingForLogLockOff()
+    {
+        var tracker = CreateTracker();
+        var id = tracker.RegisterOperation(
+            OperationType.GameRemoval,
+            "Game Removal: Diablo IV",
+            new CancellationTokenSource());
+
+        tracker.SetBlockedByName(id, "Game Removal");
+        Assert.False(Run(tracker, id).WaitingForLogLock);
+
+        tracker.SetBlockedByName(id, null, waitingForLogLock: true);
+        Assert.True(Run(tracker, id).WaitingForLogLock);
+
+        tracker.SetBlockedByName(id, "Game Removal");
+        Assert.False(Run(tracker, id).WaitingForLogLock);
+    }
+
+    [Fact]
+    public void RunRow_CarriesRemovalCountsOnlyWhenTerminalAndTargetScopeOnlyWhenScoped()
+    {
+        var tracker = CreateTracker();
+        var removalId = tracker.RegisterOperation(
+            OperationType.ServiceRemoval,
+            "Service removal: steam",
+            new CancellationTokenSource(),
+            new RemovalMetrics
+            {
+                EntityKind = "service",
+                EntityKey = "steam",
+                EntityName = "steam",
+                FilesDeleted = 42,
+                BytesFreed = 1024 * 1024
+            });
+
+        var liveRemoval = Run(tracker, removalId);
+        Assert.Equal("service", liveRemoval.TargetKind);
+        Assert.Equal("steam", liveRemoval.TargetKey);
+        Assert.Null(liveRemoval.FilesDeleted);
+        Assert.Null(liveRemoval.BytesFreed);
+
+        tracker.CompleteOperation(removalId, success: true);
+        var terminalRemoval = Run(tracker, removalId);
+        Assert.Equal(42, terminalRemoval.FilesDeleted);
+        Assert.Equal(1024 * 1024, terminalRemoval.BytesFreed);
+
+        var countId = tracker.RegisterOperation(
+            OperationType.CacheFileCount,
+            "Cache File Count (Dota 2)",
+            new CancellationTokenSource(),
+            new RemovalMetrics
+            {
+                EntityKind = "steam",
+                EntityKey = "570",
+                EntityName = "Dota 2"
+            });
+        var countRow = Run(tracker, countId);
+        Assert.Equal("steam", countRow.TargetKind);
+        Assert.Equal("570", countRow.TargetKey);
+
+        var bulkId = tracker.RegisterOperation(
+            OperationType.GameDetection,
+            "Game Detection",
+            new CancellationTokenSource());
+        tracker.CompleteOperation(bulkId, success: true);
+        var bulkRow = Run(tracker, bulkId);
+        Assert.Null(bulkRow.TargetKind);
+        Assert.Null(bulkRow.TargetKey);
+        Assert.Null(bulkRow.FilesDeleted);
+        Assert.Null(bulkRow.BytesFreed);
+
+        var waitingCountId = tracker.RegisterOperation(
+            OperationType.CacheFileCount,
+            "Cache File Count (Dota 2)",
+            new CancellationTokenSource(),
+            new Dictionary<string, object?> { ["waiting"] = true },
+            initialStatus: OperationStatus.Queued);
+        var waitingCountRow = Run(tracker, waitingCountId);
+        Assert.Null(waitingCountRow.TargetKind);
+        Assert.Null(waitingCountRow.TargetKey);
+        Assert.Null(waitingCountRow.FilesDeleted);
+        Assert.Null(waitingCountRow.BytesFreed);
+    }
+
+    [Fact]
+    public void SetResultExpiry_PublishesResultExpiresAtOnRunRow()
+    {
+        var (tracker, recorder) = CreateRecordingTracker();
+        var id = tracker.RegisterOperation(
+            OperationType.CacheFileCount,
+            "Cache File Count (Dota 2)",
+            new CancellationTokenSource(),
+            new RemovalMetrics { EntityKind = "steam", EntityKey = "570", EntityName = "Dota 2" });
+        Assert.Null(Run(tracker, id).ResultExpiresAt);
+
+        var expiresAt = new DateTime(2026, 12, 8, 12, 30, 0, DateTimeKind.Utc);
+        tracker.SetResultExpiry(id, expiresAt);
+
+        Assert.Equal(expiresAt, Run(tracker, id).ResultExpiresAt);
+        Assert.Equal(expiresAt, SentRows(recorder).Last(row => row.OperationId == id).ResultExpiresAt);
+
+        tracker.SetResultExpiry(Guid.NewGuid(), expiresAt);
+    }
+
+    private static OperationStateService CreateLogLockService(IUnifiedOperationTracker tracker) => new(
+        NullLogger<OperationStateService>.Instance,
+        new ConfigurationBuilder().Build(),
+        stateService: null!,
+        scopes: null!,
+        applicationLifetime: null!,
+        new ProcessManager(NullLogger<ProcessManager>.Instance),
+        tracker);
 
     private static Guid Ended(UnifiedOperationTracker tracker, OperationType type, RunNotice? notice, bool canceled)
     {

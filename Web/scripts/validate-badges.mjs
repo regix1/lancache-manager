@@ -21,14 +21,9 @@ import { fileURLToPath } from 'url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SRC_DIR = resolve(__dirname, '..', 'src');
 
-// Files that are allowed to use raw badge patterns (the Badge component itself, CSS files)
-const ALLOWED_FILES = new Set([
-  'Badge.tsx',
-  'EvictedBadge.tsx',
-  'EventList.tsx',
-  'badges.css',
-  'BadgesRow.tsx'
-]);
+// Files that are allowed to use raw badge patterns (the Badge components themselves). Only .ts and
+// .tsx files are read, so a stylesheet needs no entry.
+const ALLOWED_FILES = new Set(['Badge.tsx', 'EvictedBadge.tsx', 'EventList.tsx', 'BadgesRow.tsx']);
 
 function* walkDir(dir) {
   let entries;

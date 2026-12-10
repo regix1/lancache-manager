@@ -252,7 +252,15 @@ public class ActivityRegistryTests
             RecordIfActivitySnapshot(eventName, data);
             return Task.CompletedTask;
         }
+        public Task NotifyAdminAsync(string eventName, object? body, bool mainAdminOnly) => NotifyAdminAsync(eventName, body);
         public Task NotifyGuestAsync(string eventName, object? data = null) => Task.CompletedTask;
-        public Task NotifyGroupAsync(string groupName, string eventName, object? data = null) => Task.CompletedTask;
+        public Task NotifyGroupAsync(string groupName, string eventName, object? message = null)
+        {
+            if (string.Equals(groupName, "MainAdminUsers", StringComparison.Ordinal))
+            {
+                RecordIfActivitySnapshot(eventName, message);
+            }
+            return Task.CompletedTask;
+        }
     }
 }

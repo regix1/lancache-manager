@@ -7,7 +7,11 @@ import type { GameCacheInfo, ServiceCacheInfo } from '../../types';
  * `kind`.
  */
 export type BulkQueueEntry =
-  | { kind: 'service'; service: ServiceCacheInfo }
+  | {
+      kind: 'service';
+      service: ServiceCacheInfo;
+      limits?: { maxFiles: number; maxBytes: number };
+    }
   | { kind: 'game'; game: GameCacheInfo };
 
 /**

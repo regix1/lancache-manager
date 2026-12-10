@@ -36,7 +36,7 @@ public sealed class DatabaseResetPrefillSessionsHttpTests
         await using (var seed = await contexts.CreateDbContextAsync())
         {
             seed.PrefillSessions.AddRange(
-                DatabaseResetPrefillSessionsTests.NewSession(endedSessionId, PrefillSessionStatus.Terminated, now),
+                DatabaseResetPrefillSessionsTests.NewSession(endedSessionId, PrefillSessionStatus.Canceled, now),
                 DatabaseResetPrefillSessionsTests.NewSession(liveSessionId, PrefillSessionStatus.Active, now));
             seed.PrefillRuns.AddRange(
                 DatabaseResetPrefillSessionsTests.NewRun(endedRunId, endedSessionId, now, completedAtUtc: now.AddMinutes(-20)),
@@ -45,7 +45,7 @@ public sealed class DatabaseResetPrefillSessionsHttpTests
             seed.PrefillHistoryEntries.AddRange(
                 DatabaseResetPrefillSessionsTests.NewEntry("10", endedSessionId, endedRunId, PrefillHistoryEntryStatus.Completed, now),
                 DatabaseResetPrefillSessionsTests.NewEntry("10", liveSessionId, finishedRunId, PrefillHistoryEntryStatus.Completed, now),
-                DatabaseResetPrefillSessionsTests.NewEntry("10", liveSessionId, runningRunId, PrefillHistoryEntryStatus.InProgress, now));
+                DatabaseResetPrefillSessionsTests.NewEntry("10", liveSessionId, runningRunId, PrefillHistoryEntryStatus.Running, now));
             await seed.SaveChangesAsync();
         }
 
@@ -216,7 +216,7 @@ public sealed class DatabaseResetPrefillSessionsHttpTests
             CompletedAtUtc = now
         });
         seed.PrefillSessions.Add(
-            DatabaseResetPrefillSessionsTests.NewSession(prefillSessionId, PrefillSessionStatus.Terminated, now));
+            DatabaseResetPrefillSessionsTests.NewSession(prefillSessionId, PrefillSessionStatus.Canceled, now));
         await seed.SaveChangesAsync();
 
         seed.LogEntries.Add(new LogEntryRecord

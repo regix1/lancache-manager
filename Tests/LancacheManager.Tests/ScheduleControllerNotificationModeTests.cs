@@ -63,7 +63,7 @@ public class ScheduleControllerNotificationModeTests
         Assert.Equal(OperationStartStatus.AlreadyRunning, response.Status);
         Assert.Equal(followUpWaiting, response.FollowUpWaiting);
         Assert.Equal(Guid.Empty, response.OperationId);
-        Assert.NotEqual(OperationStartStatus.Waiting, response.Status);
+        Assert.NotEqual(OperationStartStatus.Queued, response.Status);
         Assert.Equal(ScheduleActorKind.Unknown, registry.LastActor?.Kind);
     }
 

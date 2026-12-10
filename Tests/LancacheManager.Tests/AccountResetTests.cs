@@ -480,23 +480,30 @@ internal sealed class ResetCommandFault(string contains) : DbCommandInterceptor
 /// Fails the given commit, before it is sent or after the server committed it. With <c>cancel</c> set, a Cancel
 /// click lands at that commit instead: before it is sent, or while its answer is still on the wire, where the
 /// client gives up after the server committed, as Npgsql does once its cancellation timeout passes. Either way the
-/// commit throws only when it was handed the canceled token, as Npgsql's does.
+/// commit throws only when it was handed the canceled token, as Npgsql's does. With <c>refusal</c> set, the server
+/// refuses the commit instead: it ends the transaction (the session goes idle, as after a serialization failure at
+/// COMMIT) and the commit throws <c>refusal</c>.
 /// </summary>
-internal sealed class ResetCommitFault(int transactionNumber, bool after, CancellationTokenSource? cancel = null) : DbTransactionInterceptor
+internal sealed class ResetCommitFault(int transactionNumber, bool after, CancellationTokenSource? cancel = null, Exception? refusal = null) : DbTransactionInterceptor
 {
     private int _commits;
 
-    public override ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction, TransactionEventData evt,
+    public override async ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction, TransactionEventData evt,
         InterceptionResult result, CancellationToken cancellationToken = default)
     {
         _commits++;
         if (!after && _commits == transactionNumber)
         {
+            if (refusal is not null)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                throw refusal;
+            }
             if (cancel is null) throw new IOException("Injected commit failure");
             cancel.Cancel();
             cancellationToken.ThrowIfCancellationRequested();
         }
-        return base.TransactionCommittingAsync(transaction, evt, result, cancellationToken);
+        return await base.TransactionCommittingAsync(transaction, evt, result, cancellationToken);
     }
 
     public override Task TransactionCommittedAsync(DbTransaction transaction, TransactionEndEventData evt, CancellationToken cancellationToken = default)

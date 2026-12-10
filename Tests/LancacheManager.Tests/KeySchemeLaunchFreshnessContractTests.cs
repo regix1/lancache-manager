@@ -29,14 +29,14 @@ public sealed class KeySchemeLaunchFreshnessContractTests
         var source = ReadSource(fileName);
         var runnerCall = source.IndexOf("RunRustRemovalProcessAsync", StringComparison.Ordinal);
         var factory = source.IndexOf("() =>", runnerCall, StringComparison.Ordinal);
-        var prefix = source.IndexOf("RemoverArguments(datasource)", factory, StringComparison.Ordinal);
+        var prefix = source.IndexOf("RemoverArguments(datasource, ", factory, StringComparison.Ordinal);
 
         Assert.True(runnerCall >= 0, $"{fileName} does not use the shared removal runner");
         Assert.True(factory > runnerCall, $"{fileName} must pass a deferred ProcessStartInfo factory");
         Assert.True(prefix > factory, $"{fileName} must build RemoverArguments inside the deferred factory");
 
         var helperSource = ReadSource("Cache/CacheManagementService.CacheFileCount.cs");
-        var helper = helperSource.IndexOf("RemoverArguments(ResolvedDatasource datasource)", StringComparison.Ordinal);
+        var helper = helperSource.IndexOf("RemoverArguments(ResolvedDatasource datasource, CacheRemovalMode mode)", StringComparison.Ordinal);
         var scheme = helperSource.IndexOf("_capabilityService.GetKeySchemeWireValue(datasource)", helper, StringComparison.Ordinal);
         Assert.True(helper >= 0, "RemoverArguments helper is missing");
         Assert.True(scheme > helper, "RemoverArguments must resolve --key-scheme when invoked");

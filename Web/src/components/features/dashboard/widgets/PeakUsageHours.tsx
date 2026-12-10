@@ -301,7 +301,15 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
         <div className="flex items-center gap-2 mb-3">
           <h3 className="dash-panel-title">{t('widgets.peakUsageHours.title')}</h3>
         </div>
-        {!batchFailed && (
+        {batchFailed ? (
+          <div className="well-surface dash-well p-3 flex-1 flex flex-col">
+            <EmptyState
+              variant="panel"
+              icon={Clock}
+              title={t('widgets.peakUsageHours.loadFailed')}
+            />
+          </div>
+        ) : (
           <ErrorBlock
             title={t('widgets.peakUsageHours.loadFailed')}
             message={loadError}

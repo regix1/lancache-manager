@@ -246,14 +246,89 @@ public sealed class AccountHolderHubAccessTests
         var guest = await SessionCookieAsync(host, scope, SessionType.Guest);
 
         Assert.Equal(
-            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup },
+            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "OtherAdminUsers" },
             (await ConnectToDownloadHubAsync(host, scope, admin)).Groups.Joined);
         Assert.Equal(
-            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup },
+            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "OtherAdminUsers" },
             (await ConnectToDownloadHubAsync(host, scope, user)).Groups.Joined);
         Assert.Equal(
             new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.GuestGroup },
             (await ConnectToDownloadHubAsync(host, scope, guest)).Groups.Joined);
+    }
+
+    [Fact]
+    public async Task OwnerAndSecondaryAccountHoldersJoinSeparateGroupsAndSeeScopedActivityAsync()
+    {
+        using var host = new EndpointAuthorizationHost();
+        using var isolationClient = host.Application.CreateClient();
+        await host.AssertIsolationAsync(isolationClient);
+
+        using var scope = host.Application.Services.CreateScope();
+        var sessionService = scope.ServiceProvider.GetRequiredService<SessionService>();
+        var dbContexts = host.Application.Services.GetRequiredService<IDbContextFactory<AppDbContext>>();
+
+        var secondaryAccount = new UserAccount
+        {
+            Id = Guid.NewGuid(),
+            Username = $"secondary-{Guid.NewGuid():N}",
+            PasswordHash = "unused",
+            Role = SessionType.Admin,
+            IsMainAdmin = false,
+            CreatedAtUtc = DateTime.UtcNow
+        };
+        UserAccount ownerAccount;
+        await using (var database = await dbContexts.CreateDbContextAsync())
+        {
+            ownerAccount = await database.UserAccounts.SingleOrDefaultAsync(account => account.IsMainAdmin)
+                ?? new UserAccount
+                {
+                    Id = Guid.NewGuid(),
+                    Username = $"owner-{Guid.NewGuid():N}",
+                    PasswordHash = "unused",
+                    Role = SessionType.Admin,
+                    IsMainAdmin = true,
+                    CreatedAtUtc = DateTime.UtcNow
+                };
+            if (database.Entry(ownerAccount).State == EntityState.Detached)
+            {
+                database.UserAccounts.Add(ownerAccount);
+            }
+            database.UserAccounts.Add(secondaryAccount);
+            await database.SaveChangesAsync();
+        }
+
+        var ownerCreated = await sessionService.CreateAccountSessionAsync(new DefaultHttpContext(), ownerAccount);
+        var secondaryCreated = await sessionService.CreateAccountSessionAsync(new DefaultHttpContext(), secondaryAccount);
+
+        var ownerRequest = new DefaultHttpContext();
+        ownerRequest.Items["Session"] = await sessionService.ValidateSessionAsync(ownerCreated.RawToken);
+        var secondaryRequest = new DefaultHttpContext();
+        secondaryRequest.Items["Session"] = await sessionService.ValidateSessionAsync(secondaryCreated.RawToken);
+
+        var ownerConnection = await ConnectToDownloadHubAsync(host, scope, ownerRequest);
+        var secondaryConnection = await ConnectToDownloadHubAsync(host, scope, secondaryRequest);
+
+        Assert.Equal(
+            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "MainAdminUsers" },
+            ownerConnection.Groups.Joined);
+        Assert.Equal(
+            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "OtherAdminUsers" },
+            secondaryConnection.Groups.Joined);
+
+        var ownerSnapshot = Assert.IsType<ActivitySnapshot>(ownerConnection.Clients.Recorded.Sent.Last());
+        var secondarySnapshot = Assert.IsType<ActivitySnapshot>(secondaryConnection.Clients.Recorded.Sent.Last());
+
+        var ownerKey = ownerCreated.Session.Id.ToString();
+        var secondaryKey = secondaryCreated.Session.Id.ToString();
+
+        Assert.Contains(ownerSnapshot.Activities, item =>
+            item.Domain == ActivityDomains.UserSession && item.Key == ownerKey);
+        Assert.Contains(ownerSnapshot.Activities, item =>
+            item.Domain == ActivityDomains.UserSession && item.Key == secondaryKey);
+        Assert.DoesNotContain(secondarySnapshot.Activities, item =>
+            item.Domain == ActivityDomains.UserSession && item.Key == ownerKey);
+        Assert.Contains(secondarySnapshot.Activities, item =>
+            item.Domain == ActivityDomains.UserSession && item.Key == secondaryKey);
     }
 
     [Fact]

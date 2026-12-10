@@ -6,8 +6,8 @@ namespace LancacheManager.Tests;
 
 /// <summary>
 /// The unmapped-files count shows "N files (X GB) so far" while it walks the cache. With two datasources the walk of
-/// the second starts its own count from zero, so the figures shown have to add the datasources walked before it, as
-/// the detection card does, and never fall back when the second walk starts.
+/// the second starts its own count from zero, so each figure shown is the running sum: the datasources walked before
+/// it plus the walk so far, as the detection card does.
 /// </summary>
 public sealed class UnmappedCountAcrossDatasourcesTests
 {
@@ -62,12 +62,13 @@ public sealed class UnmappedCountAcrossDatasourcesTests
             .WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(2, launch);
-        var drops = shown.Zip(shown.Skip(1), (before, after) => (before, after))
-            .Where(pair => pair.after.Files < pair.before.Files || pair.after.Gigabytes < pair.before.Gigabytes)
-            .ToList();
+        // The second datasource's figures are added to the first one's whole walk: 20 files (1.0 GB) plus its own.
+        (double Files, double Gigabytes)[] expected = [(10, 0.5), (20, 1.0), (25, 1.2), (35, 1.6)];
         Assert.True(
-            drops.Count == 0,
-            "the count so far dropped when the second datasource's walk started; shown in order: "
+            shown.Count == expected.Length
+                && shown.Zip(expected).All(pair =>
+                    pair.First.Files == pair.Second.Files && Math.Abs(pair.First.Gigabytes - pair.Second.Gigabytes) < 0.01),
+            "the count so far is not the running sum across datasources; shown in order: "
             + string.Join(", ", shown.Select(value => string.Create(CultureInfo.InvariantCulture, $"{value.Files} files ({value.Gigabytes} GB)"))));
     }
 

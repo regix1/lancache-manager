@@ -1,9 +1,11 @@
 using System.Data.Common;
+using System.Reflection;
 using System.Text.Json;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Data.Migrations;
+using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -23,7 +25,7 @@ public sealed class PrefillRunHistoryTests
         await using var fixture = await RunFixture.CreateAsync();
         var first = await fixture.StartAsync("10");
         var second = await fixture.StartAsync("10");
-        fixture.Client.Set(first, "completed", 100, "success");
+        fixture.Client.Set(first, "completed", 100, "completed");
         fixture.Client.Set(second, "canceled", 12, "canceled");
         await fixture.RefreshAsync();
         await using var context = new AppDbContext(fixture.Options);
@@ -55,7 +57,7 @@ public sealed class PrefillRunHistoryTests
             context.PrefillHistoryEntries.Add(new PrefillHistoryEntry
             {
                 SessionId = fixture.Session.Id, AppId = "10", AppName = "Legacy game",
-                StartedAtUtc = DateTime.UtcNow, Status = PrefillHistoryEntryStatus.InProgress
+                StartedAtUtc = DateTime.UtcNow, Status = PrefillHistoryEntryStatus.Running
             });
             await context.SaveChangesAsync();
             var migration = new AddPrefillRuns();
@@ -97,9 +99,9 @@ public sealed class PrefillRunHistoryTests
     {
         await using var fixture = await RunFixture.CreateAsync();
         var run = await fixture.StartAsync("10");
-        fixture.Client.Set(run, "downloading", 50, "success");
+        fixture.Client.Set(run, "downloading", 50, "completed");
         await fixture.RefreshAsync();
-        fixture.Client.Set(run, "completed", 100, "success");
+        fixture.Client.Set(run, "completed", 100, "completed");
         await fixture.RefreshAsync();
         await using var context = new AppDbContext(fixture.Options);
         var row = await context.PrefillHistoryEntries.SingleAsync(entry => entry.RunId == run.PrefillRunId);
@@ -113,7 +115,7 @@ public sealed class PrefillRunHistoryTests
     {
         await using var fixture = await RunFixture.CreateAsync();
         var run = await fixture.StartAsync("10");
-        fixture.Client.Set(run, "completed", 100, "success");
+        fixture.Client.Set(run, "completed", 100, "completed");
         await fixture.RefreshAsync();
         var result = await fixture.History.SaveRunAsync(run, run.Snapshot with
         {
@@ -239,6 +241,151 @@ public sealed class PrefillRunHistoryTests
         }
     }
 
+    [Fact]
+    public async Task UseRunningAndCanceledWordsMigrationAsync()
+    {
+        await using var fixture = await TestDatabase.CreateAsync();
+        await using var existing = new AppDbContext(fixture.Options);
+        var connection = new NpgsqlConnectionStringBuilder(existing.Database.GetConnectionString())
+        {
+            Database = $"lancache_migration_tests_{Guid.NewGuid():N}",
+            SearchPath = "public",
+            Pooling = false,
+            CommandTimeout = 120
+        };
+        await using var context = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql(connection.ConnectionString, options =>
+                options.EnableRetryOnFailure(3, TimeSpan.FromSeconds(5), null)).Options);
+        var unfinishedOldRun = Guid.NewGuid();
+        var newWordsRun = Guid.NewGuid();
+        var notJsonRun = Guid.NewGuid();
+        var nullEscapeRun = Guid.NewGuid();
+        var nullCurrentItemRun = Guid.NewGuid();
+        var finishedResultRun = Guid.NewGuid();
+        const string newWordsSnapshot = """{"OperationId":"op-new","DaemonInstanceId":"daemon","State":"running","CurrentItem":{"AppId":"20","Name":"New words game","State":"queued","Result":"completed"}}""";
+        const string notJsonSnapshot = "not json";
+        const string nullEscapeSnapshot = """{"OperationId":"op-null","DaemonInstanceId":"daemon","State":"running","CurrentItem":{"AppId":"40","Name":"Null\u0000Byte","State":"queued","Result":"completed"}}""";
+        try
+        {
+            await context.GetService<IMigrator>().MigrateAsync("20261203005746_AddSessionTokenRenewalDueAt");
+            await context.Database.ExecuteSqlRawAsync(
+                "INSERT INTO \"PrefillSessions\" (\"SessionId\", \"CreatedBySessionId\", \"Status\", \"Platform\", \"CreatedAtUtc\", " +
+                "\"ExpiresAtUtc\", \"LastLoginAtUtc\", \"IsAuthenticated\", \"IsPersistent\", \"IsPrefilling\", " +
+                "\"LoggedInWhilePersonCanceled\", \"LoginCanceledByPerson\", \"SignedOut\") VALUES " +
+                "('terminated-session', 'creator', 'Terminated', 'Steam', now(), now(), now(), false, false, false, false, false, false), " +
+                "('active-session', 'creator', 'Active', 'Steam', now(), now(), now(), false, false, false, false, false, false), " +
+                "('orphaned-session', 'creator', 'Orphaned', 'Steam', now(), now(), now(), false, false, false, false, false, false), " +
+                "('cleaned-session', 'creator', 'Cleaned', 'Steam', now(), now(), now(), false, false, false, false, false, false), " +
+                "('canceled-session', 'creator', 'Canceled', 'Steam', now(), now(), now(), false, false, false, false, false, false)");
+
+            await context.Database.ExecuteSqlRawAsync(
+                "INSERT INTO \"PrefillRuns\" (\"Id\", \"SessionId\", \"DaemonInstanceId\", \"OptionsJson\", \"SnapshotJson\", \"Source\", " +
+                "\"State\", \"StartedAtUtc\", \"CompletedAtUtc\", \"Revision\", \"Sequence\", \"CancelRequested\", \"HistoryIncomplete\") VALUES " +
+                "({0}, 'terminated-session', 'daemon', '{{}}', {1}, 'manual', 'started', now(), NULL, 1, 1, false, false), " +
+                "({2}, 'terminated-session', 'daemon', '{{}}', {3}, 'manual', 'running', now(), NULL, 1, 1, false, false), " +
+                "({4}, 'terminated-session', 'daemon', '{{}}', {5}, 'manual', 'failed', now(), now(), 1, 1, false, false), " +
+                "({6}, 'terminated-session', 'daemon', '{{}}', {7}, 'manual', 'running', now(), NULL, 1, 1, false, false), " +
+                "({8}, 'terminated-session', 'daemon', '{{}}', {9}, 'manual', 'started', now(), NULL, 1, 1, false, false), " +
+                "({10}, 'terminated-session', 'daemon', '{{}}', {11}, 'manual', 'completed', now(), now(), 1, 1, false, false)",
+                unfinishedOldRun,
+                """{"OperationId":"op-old","DaemonInstanceId":"daemon","State":"started","CurrentItem":{"AppId":"10","Name":"success pending started error","State":"pending","Result":"success"}}""",
+                newWordsRun,
+                newWordsSnapshot,
+                notJsonRun,
+                notJsonSnapshot,
+                nullEscapeRun,
+                nullEscapeSnapshot,
+                nullCurrentItemRun,
+                """{"OperationId":"op-null-item","DaemonInstanceId":"daemon","State":"started","CurrentItem":null}""",
+                finishedResultRun,
+                """{"OperationId":"op-finished","DaemonInstanceId":"daemon","State":"completed","CurrentItem":{"AppId":"60","Name":"Finished game","State":"completed","Result":"success"}}""");
+
+            await context.Database.ExecuteSqlRawAsync(
+                "INSERT INTO \"PrefillHistoryEntries\" (\"SessionId\", \"RunId\", \"AppId\", \"AppName\", \"Status\", \"StartedAtUtc\", " +
+                "\"BytesDownloaded\", \"TotalBytes\", \"Sequence\") VALUES " +
+                "('terminated-session', {0}, '10', 'Old running game', 'InProgress', now(), 0, 0, 1), " +
+                "('terminated-session', {0}, '11', 'Completed game', 'Completed', now(), 0, 0, 2), " +
+                "('terminated-session', {0}, '12', 'Cached game', 'Cached', now(), 0, 0, 3), " +
+                "('terminated-session', {0}, '13', 'Failed game', 'Failed', now(), 0, 0, 4), " +
+                "('terminated-session', {0}, '14', 'Canceled game', 'Canceled', now(), 0, 0, 5), " +
+                "('terminated-session', {0}, '15', 'Skipped game', 'Skipped', now(), 0, 0, 6)",
+                unfinishedOldRun);
+
+            await context.Database.MigrateAsync();
+
+            async Task<Dictionary<Guid, string>> AssertMigratedRowsAsync()
+            {
+                var sessions = await context.PrefillSessions.AsNoTracking().ToDictionaryAsync(s => s.SessionId, s => s.Status);
+                Assert.Equal(PrefillSessionStatus.Canceled, sessions["terminated-session"]);
+                Assert.Equal(PrefillSessionStatus.Active, sessions["active-session"]);
+                Assert.Equal(PrefillSessionStatus.Orphaned, sessions["orphaned-session"]);
+                Assert.Equal(PrefillSessionStatus.Cleaned, sessions["cleaned-session"]);
+                Assert.Equal(PrefillSessionStatus.Canceled, sessions["canceled-session"]);
+
+                var entries = await context.PrefillHistoryEntries.AsNoTracking().ToDictionaryAsync(e => e.AppId, e => e.Status);
+                Assert.Equal(PrefillHistoryEntryStatus.Running, entries["10"]);
+                Assert.Equal(PrefillHistoryEntryStatus.Completed, entries["11"]);
+                Assert.Equal(PrefillHistoryEntryStatus.Cached, entries["12"]);
+                Assert.Equal(PrefillHistoryEntryStatus.Failed, entries["13"]);
+                Assert.Equal(PrefillHistoryEntryStatus.Canceled, entries["14"]);
+                Assert.Equal(PrefillHistoryEntryStatus.Skipped, entries["15"]);
+
+                var runs = await context.PrefillRuns.AsNoTracking().ToDictionaryAsync(r => r.Id);
+
+                var oldRow = runs[unfinishedOldRun];
+                Assert.Equal("running", oldRow.State);
+                var oldSnapshot = JsonSerializer.Deserialize<DaemonRunSnapshot>(oldRow.SnapshotJson)!;
+                Assert.Equal("running", oldSnapshot.State);
+                Assert.Equal("queued", oldSnapshot.CurrentItem!.State);
+                Assert.Equal("completed", oldSnapshot.CurrentItem.Result);
+                Assert.Equal("success pending started error", oldSnapshot.CurrentItem.Name);
+
+                var newRow = runs[newWordsRun];
+                Assert.Equal("running", newRow.State);
+                Assert.Equal(newWordsSnapshot, newRow.SnapshotJson);
+
+                var notJsonRow = runs[notJsonRun];
+                Assert.Equal("failed", notJsonRow.State);
+                Assert.Equal(notJsonSnapshot, notJsonRow.SnapshotJson);
+
+                var nullEscapeRow = runs[nullEscapeRun];
+                Assert.Equal("running", nullEscapeRow.State);
+                Assert.Equal(nullEscapeSnapshot, nullEscapeRow.SnapshotJson);
+
+                var nullItemRow = runs[nullCurrentItemRun];
+                Assert.Equal("running", nullItemRow.State);
+                var nullItemSnapshot = JsonSerializer.Deserialize<DaemonRunSnapshot>(nullItemRow.SnapshotJson)!;
+                Assert.Equal("running", nullItemSnapshot.State);
+                Assert.Null(nullItemSnapshot.CurrentItem);
+
+                var finishedRow = runs[finishedResultRun];
+                Assert.Equal("completed", finishedRow.State);
+                var finishedSnapshot = JsonSerializer.Deserialize<DaemonRunSnapshot>(finishedRow.SnapshotJson)!;
+                Assert.Equal("completed", finishedSnapshot.State);
+                Assert.Equal("completed", finishedSnapshot.CurrentItem!.State);
+                Assert.Equal("completed", finishedSnapshot.CurrentItem.Result);
+                Assert.Equal("Finished game", finishedSnapshot.CurrentItem.Name);
+
+                return runs.ToDictionary(pair => pair.Key, pair => pair.Value.SnapshotJson);
+            }
+
+            var firstSnapshots = await AssertMigratedRowsAsync();
+
+            await context.GetService<IMigrator>().MigrateAsync("20261203005746_AddSessionTokenRenewalDueAt");
+            await context.Database.MigrateAsync();
+
+            var secondSnapshots = await AssertMigratedRowsAsync();
+            foreach (var (id, snapshotJson) in firstSnapshots)
+            {
+                Assert.Equal(snapshotJson, secondSnapshots[id]);
+            }
+        }
+        finally
+        {
+            await context.Database.EnsureDeletedAsync();
+        }
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
@@ -271,7 +418,7 @@ public sealed class PrefillRunHistoryTests
             Sequence = snapshot.Sequence,
             BytesTransferred = 123,
             State = terminal ? "completed" : "downloading",
-            Result = terminal ? "success" : null
+            Result = terminal ? "completed" : null
         };
 
         var saved = await history.SaveRunAsync(run, snapshot, [item], terminal, CancellationToken.None);
@@ -286,7 +433,7 @@ public sealed class PrefillRunHistoryTests
         Assert.Equal(terminal, row.CompletedAtUtc.HasValue);
         var entry = await verification.PrefillHistoryEntries.SingleAsync(entry => entry.RunId == run.PrefillRunId);
         Assert.Equal(123, entry.BytesDownloaded);
-        Assert.Equal(terminal ? PrefillHistoryEntryStatus.Completed : PrefillHistoryEntryStatus.InProgress, entry.Status);
+        Assert.Equal(terminal ? PrefillHistoryEntryStatus.Completed : PrefillHistoryEntryStatus.Running, entry.Status);
 
         var duplicate = await history.SaveRunAsync(run, snapshot, [item], terminal, CancellationToken.None);
         // A terminal save that finds its own committed row answers the call's items, the case of a retry whose
@@ -317,7 +464,7 @@ public sealed class PrefillRunHistoryTests
             .AddInterceptors(commits).Options;
         PrefillRunTests.SetField(fixture.Daemon, "_sessionService",
             new PrefillSessionService(new TestDbContextFactory(options), NullLogger<PrefillSessionService>.Instance));
-        fixture.Client.Set(run, "completed", 100, "success");
+        fixture.Client.Set(run, "completed", 100, "completed");
         var page = fixture.Client.Pages[run.PrefillRunId];
         fixture.Client.Pages[run.PrefillRunId] = page with
         {
@@ -359,7 +506,7 @@ public sealed class PrefillRunHistoryTests
             NullLogger<PrefillSessionService>.Instance);
 
         var loser = await history.SaveRunAsync(run, snapshot,
-            [new DaemonRunItem { AppId = "20", Sequence = snapshot.Sequence, Result = "success" }],
+            [new DaemonRunItem { AppId = "20", Sequence = snapshot.Sequence, Result = "completed" }],
             true, CancellationToken.None);
 
         Assert.False(loser.Applied);
@@ -384,7 +531,7 @@ public sealed class PrefillRunHistoryTests
         [
             new DaemonRunItem { AppId = "40", Name = "Delta", Sequence = sequence + 4, Result = "failed", Reason = "runtime-exceeded" },
             new DaemonRunItem { AppId = "30", Name = "Charlie", Sequence = sequence + 3, Result = "failed" },
-            new DaemonRunItem { AppId = "20", Name = "Bravo", Sequence = sequence + 2, Result = "success" },
+            new DaemonRunItem { AppId = "20", Name = "Bravo", Sequence = sequence + 2, Result = "completed" },
             new DaemonRunItem { AppId = "10", Name = "Alpha", Sequence = sequence + 1, Result = "failed", Reason = "auth-lost" }
         ], true, CancellationToken.None);
         await fixture.History.SaveRunAsync(other, other.Snapshot with
@@ -459,7 +606,7 @@ public sealed class PrefillRunHistoryTests
         await fixture.History.SaveRunAsync(run, run.Snapshot with
         { Sequence = sequence + 10, State = "failed", Reason = "stalled", UpdatedAt = DateTimeOffset.UtcNow },
         [
-            new DaemonRunItem { AppId = "10", Sequence = sequence + 1, Result = "success" },
+            new DaemonRunItem { AppId = "10", Sequence = sequence + 1, Result = "completed" },
             new DaemonRunItem { AppId = "20", Name = "Pending game", Sequence = sequence + 2 }
         ], true, CancellationToken.None);
 
@@ -481,7 +628,7 @@ public sealed class PrefillRunHistoryTests
         await fixture.History.SaveRunAsync(stalled, stalled.Snapshot with
         { Sequence = sequence + 10, State = "failed", Reason = "stalled", UpdatedAt = DateTimeOffset.UtcNow },
         [
-            new DaemonRunItem { AppId = "10", Sequence = sequence + 1, Result = "success" },
+            new DaemonRunItem { AppId = "10", Sequence = sequence + 1, Result = "completed" },
             new DaemonRunItem { AppId = "20", Name = "In flight", Sequence = sequence + 2, State = "canceled", Result = "canceled", Reason = "notAttempted", BytesTransferred = 5 },
             new DaemonRunItem { AppId = "30", Name = "Not started", Sequence = sequence + 3, State = "canceled", Result = "canceled", Reason = "notAttempted" }
         ], true, CancellationToken.None);
@@ -555,7 +702,7 @@ public sealed class PrefillRunHistoryTests
         var run = await fixture.StartAsync("10");
         await fixture.History.SaveRunAsync(run, run.Snapshot with
         { Sequence = run.Snapshot.Sequence + 10, State = "completed", UpdatedAt = DateTimeOffset.UtcNow },
-        [new DaemonRunItem { AppId = "10", Sequence = run.Snapshot.Sequence + 10, Result = "success" }],
+        [new DaemonRunItem { AppId = "10", Sequence = run.Snapshot.Sequence + 10, Result = "completed" }],
         true, CancellationToken.None);
 
         var games = await fixture.History.GetFailedGamesAsync(run.PrefillRunId, PrefillPlatform.Steam, CancellationToken.None);
@@ -591,7 +738,7 @@ public sealed class PrefillRunHistoryTests
         await using (var context = new AppDbContext(fixture.Options))
         {
             var session = await context.PrefillSessions.SingleAsync(row => row.SessionId == fixture.Session.Id);
-            session.Status = PrefillSessionStatus.Terminated;
+            session.Status = PrefillSessionStatus.Canceled;
             session.EndedAtUtc = DateTime.UtcNow;
             await context.SaveChangesAsync();
         }
@@ -611,6 +758,109 @@ public sealed class PrefillRunHistoryTests
         Assert.Equal("daemon-outdated", outdated.ErrorCode);
         Assert.Equal("errors.prefill.daemonOutdated", outdated.StageKey);
         Assert.False(outdated.RequiresLogin);
+    }
+
+    [Fact]
+    public async Task CompletedAndQueuedPagesRecordHistoryCacheAndScheduledSummaryAsync()
+    {
+        await using var fixture = await RunFixture.CreateAsync(persistent: true);
+        var daemon = (TestableSteamDaemonService)fixture.Daemon;
+        var scheduleId = ScheduledPrefillConfigFactory.GetDefaultScheduleId(PrefillPlatform.Steam);
+        var started = await fixture.Daemon.PrefillAsync(fixture.Session.Id, appIds: ["10", "20"],
+            scheduleId: scheduleId, scheduleName: "Nightly", notificationMode: "silent");
+        await fixture.RefreshAsync();
+        var run = Assert.IsType<DaemonRun>(fixture.Daemon.GetRun(fixture.Session.Id, started.RunId!.Value));
+
+        var initial = fixture.Client.Pages[run.PrefillRunId];
+        var activeSeq = initial.Operation.Sequence + 1;
+        var downloadingItem = new DaemonRunItem
+        {
+            AppId = "10",
+            Name = "Alpha",
+            State = "downloading",
+            BytesTransferred = 40,
+            TotalBytes = 100,
+            Sequence = activeSeq
+        };
+        var queuedItem = new DaemonRunItem
+        {
+            AppId = "20",
+            Name = "Bravo",
+            State = "queued",
+            Sequence = activeSeq
+        };
+        fixture.Client.Pages[run.PrefillRunId] = initial with
+        {
+            Operation = initial.Operation with
+            {
+                State = "downloading",
+                Sequence = activeSeq,
+                UpdatedAt = DateTimeOffset.UtcNow,
+                CurrentItem = queuedItem,
+                BytesTransferred = 40
+            },
+            Items = [downloadingItem, queuedItem]
+        };
+        await fixture.RefreshAsync();
+
+        await using (var midContext = new AppDbContext(fixture.Options))
+        {
+            var queuedEntry = await midContext.PrefillHistoryEntries
+                .SingleAsync(entry => entry.RunId == run.PrefillRunId && entry.AppId == "20");
+            Assert.Equal(PrefillHistoryEntryStatus.Running, queuedEntry.Status);
+            Assert.Null(queuedEntry.CompletedAtUtc);
+        }
+
+        var finalSeq = activeSeq + 1;
+        var finishedItem = new DaemonRunItem
+        {
+            AppId = "10",
+            Name = "Alpha",
+            State = "completed",
+            Result = "completed",
+            BytesTransferred = 100,
+            TotalBytes = 100,
+            Sequence = finalSeq,
+            Depots = [new DepotManifestProgressInfo { DepotId = 11, ManifestId = 12, TotalBytes = 100 }]
+        };
+        var failedItem = new DaemonRunItem
+        {
+            AppId = "20",
+            Name = "Bravo",
+            State = "completed",
+            Result = "failed",
+            Sequence = finalSeq
+        };
+        fixture.Client.Pages[run.PrefillRunId] = initial with
+        {
+            Operation = initial.Operation with
+            {
+                State = "failed",
+                Sequence = finalSeq,
+                UpdatedAt = DateTimeOffset.UtcNow,
+                CurrentItem = finishedItem,
+                BytesTransferred = 100,
+                CompletedApps = 1,
+                FailedApps = 1
+            },
+            Items = [finishedItem, failedItem]
+        };
+        await fixture.RefreshAsync();
+
+        await using var context = new AppDbContext(fixture.Options);
+        var entries = await context.PrefillHistoryEntries
+            .Where(entry => entry.RunId == run.PrefillRunId)
+            .ToDictionaryAsync(entry => entry.AppId);
+        Assert.Equal(PrefillHistoryEntryStatus.Completed, entries["10"].Status);
+        Assert.Equal(PrefillHistoryEntryStatus.Failed, entries["20"].Status);
+        Assert.Equal("10", (await context.PrefillCachedApps.SingleAsync()).AppId);
+        Assert.Equal(1, await context.PrefillCachedDepots.CountAsync());
+        Assert.Equal(1, daemon.RunDownloadedCalls);
+
+        var someGamesFailed = (bool)typeof(ScheduledPrefillService)
+            .GetMethod("EndedWithSomeGamesFailed", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [run])!;
+        Assert.True(someGamesFailed);
     }
 
     private static async Task MarkPersistentAsync(RunFixture fixture)

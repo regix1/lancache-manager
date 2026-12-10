@@ -55,3 +55,13 @@ public class SetAccountDisabledRequest
     /// </summary>
     public required bool Disabled { get; set; }
 }
+
+/// <summary>Response for POST api/accounts/wipe.</summary>
+public sealed class AccountWipeResponse : MessageResponse
+{
+    /// <summary>
+    /// i18n key the page shows when every account was deleted but some sessions could not be ended.
+    /// Null when every session ended.
+    /// </summary>
+    public string? StageKey { get; init; }
+}

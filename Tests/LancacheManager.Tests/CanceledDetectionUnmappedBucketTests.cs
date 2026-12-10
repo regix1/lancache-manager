@@ -309,9 +309,22 @@ public sealed class CanceledDetectionUnmappedBucketTests
             return (await context.CachedDetectionSummaries.SingleOrDefaultAsync())?.UnmappedServicesJson;
         }
 
-        /// <summary>The detector's quoted arguments are the cache root, the report and the progress file.</summary>
-        public static string QuotedArgument(ProcessStartInfo process, int index) =>
-            Regex.Matches(process.Arguments, "\"([^\"]*)\"")[index].Groups[1].Value;
+        /// <summary>The detector's positional/flag arguments are the cache root (0), report (1), and progress file (2).</summary>
+        public static string QuotedArgument(ProcessStartInfo process, int index)
+        {
+            if (process.ArgumentList.Count > 0)
+            {
+                return index switch
+                {
+                    0 => process.ArgumentList[0],
+                    1 => process.ArgumentList[1],
+                    2 => process.ArgumentList[process.ArgumentList.IndexOf("--progress-file") + 1],
+                    _ => throw new ArgumentOutOfRangeException(nameof(index))
+                };
+            }
+
+            return Regex.Matches(process.Arguments, "\"([^\"]*)\"")[index].Groups[1].Value;
+        }
 
         public static Task WriteDeleteStageAsync(ProcessStartInfo process) =>
             File.WriteAllTextAsync(

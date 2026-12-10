@@ -16,6 +16,8 @@ import ApiService from '@services/api.service';
 import MockDataService from '@/test/mockData.service';
 import { Button } from '@components/ui/Button';
 import { Alert } from '@components/ui/Alert';
+import { ProgressBar } from '@components/ui/ProgressBar';
+import LoadingSpinner from '@components/common/LoadingSpinner';
 import { SectionActionsMenu } from '@components/ui/SectionActionsMenu';
 import {
   SectionErrorChip,
@@ -59,8 +61,10 @@ import { useSetupStatus } from '@contexts/useSetupStatus';
 import { useCacheScanBlocked } from '@hooks/useCacheScanBlocked';
 import { useDirectoryPermissionsContext } from '@contexts/useDirectoryPermissionsContext';
 import { useInvalidateImages } from '@components/common/ImageCacheContext';
+import { useActiveExpiry } from '@hooks/useActiveExpiry';
+import { useHeldValue } from '@hooks/useHeldValue';
 import { useFormattedDateTime } from '@hooks/useFormattedDateTime';
-import { formatBytes } from '@utils/formatters';
+import { formatBytes, formatPercent } from '@utils/formatters';
 import { MANAGEMENT_STORAGE_KEYS } from '../sections/managementStorageKeys';
 import { LoadingState, EmptyState } from '@components/ui/ManagerCard';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
@@ -70,6 +74,7 @@ import ServicesList from './ServicesList';
 import UnmappedServicesList from './UnmappedServicesList';
 import CacheRemovalModal from '@components/modals/cache/CacheRemovalModal';
 import UnmappedRemovalModal from '@components/modals/cache/UnmappedRemovalModal';
+import UnmappedCountServicesList from '@components/modals/cache/UnmappedCountServicesList';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import { NginxReopenActionGate } from '@components/features/management/NginxReopenActionGate';
 import { getActiveGames, getActiveServices } from './cacheEntityFilters';
@@ -89,7 +94,9 @@ import {
 } from './cacheRemovalHelpers';
 import type { GameCacheInfo, ServiceCacheInfo, UnmappedService } from '../../../../types';
 import { isCardDiskActionBlocked } from '@utils/cardDirectoryNotice';
-import { getNginxReopenGateForEntities } from '@utils/nginxReopenAvailability';
+import { APP_EVENTS } from '@utils/constants';
+import { getNginxReopenGate, getNginxReopenGateForEntities } from '@utils/nginxReopenAvailability';
+import { clearRemoveJump, readRemoveJump, type RemoveJumpKind } from '@utils/removeJump';
 import { sessionStore } from '@utils/storage';
 import { translateRecoveryStage } from '@utils/stageKeyMessage';
 import { useSectionExpanded } from '@hooks/useSectionExpanded';
@@ -113,6 +120,30 @@ const SHOWN_TABLES: readonly DatabaseResetTableId[] = [
   'CachedServiceDetections'
 ];
 
+/** Canonical typed scope for a game or service row, matching ConflictScope on the server. */
+const targetScopeOf = (
+  game: GameCacheInfo | null,
+  service: ServiceCacheInfo | null
+): { kind: RemoveJumpKind; key: string } | null => {
+  if (game) {
+    const classification = classifyGameFromCacheInfo(game);
+    if (classification.kind === 'epicGame') {
+      return classification.epicAppId ? { kind: 'epic', key: classification.epicAppId } : null;
+    }
+    if (classification.kind === 'namedGame') {
+      return {
+        kind: 'named',
+        key: `${classification.service.toLowerCase()}:${classification.gameKey ?? ''}`
+      };
+    }
+    return { kind: 'steam', key: String(classification.steamAppId) };
+  }
+  if (service) {
+    return { kind: 'service', key: service.service_name.toLowerCase() };
+  }
+  return null;
+};
+
 const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   mockMode = false,
   isAdmin = false,
@@ -120,12 +151,19 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   refreshKey = 0
 }) => {
   const { t } = useTranslation();
-  const { addNotification } = useNotifications();
+  const { addNotification, runs } = useNotifications();
   const { notifyError } = useErrorHandler();
   const { on, off, isConnected } = useSignalR();
   const { config } = useConfig();
-  const { cacheReadOnly, logsReadOnly, cacheExist, logsExist, checkingPermissions } =
-    useDirectoryPermissionsContext();
+  const {
+    cacheReadOnly,
+    logsReadOnly,
+    cacheDiskFull,
+    logsDiskFull,
+    cacheExist,
+    logsExist,
+    checkingPermissions
+  } = useDirectoryPermissionsContext();
   const invalidateImageCache = useInvalidateImages();
   const {
     setupStatus,
@@ -146,7 +184,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   // itself, Hidden ones included.
   const evictionScanActive = useOperationBusy({
     types: ['eviction_scan'],
-    status: ['running', 'waiting', 'canceling']
+    status: ['running', 'queued', 'canceling']
   });
 
   // Game detection state from the server's run list. The eviction scan's own detection phase is
@@ -155,10 +193,11 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     types: ['game_detection'],
     status: ['running', 'canceling']
   });
+  const isDetectionCanceling = useOperationBusy({ types: ['game_detection'], status: 'canceling' });
   // A WAITING detection scan also disables the scan buttons (re-click would only
   // join it), without flipping the blocking body loader that the
   // running flag drives.
-  const isDetectionWaiting = useOperationBusy({ types: ['game_detection'], status: 'waiting' });
+  const isDetectionWaiting = useOperationBusy({ types: ['game_detection'], status: 'queued' });
 
   // Any running/waiting removal in the game-cache domain (single, evicted, or bulk)
   // disables Remove All - single removes and Remove All gate together. Removals
@@ -191,6 +230,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   // The removal confirmation states what the removal will actually delete, counted against the
   // disk while the dialog is open. Null means there is no number to confirm against yet.
   const [cacheFileCount, setCacheFileCount] = useState<number | null>(null);
+  const [countPercent, setCountPercent] = useState<number | null>(null);
   const [countStage, setCountStage] = useState<{
     key: string;
     context: Record<string, string | number | boolean | null>;
@@ -201,7 +241,11 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   // True while a count's start request is out, so a failed count's Retry shows the run.
   const [countStarting, setCountStarting] = useState(false);
   const [cacheFileBytes, setCacheFileBytes] = useState<number | null>(null);
-  // Running, non-joined count id eligible for "Count in background".
+  const [countRemovalPath, setCountRemovalPath] = useState<'logged' | 'noLog' | null>(null);
+  // Last server-reported expiry per typed target key, kept across closes so a reopen past it warns.
+  const [countExpiryByTarget, setCountExpiryByTarget] = useState<Record<string, string>>({});
+  const [removeJumpVersion, setRemoveJumpVersion] = useState(0);
+  // Queued or running, non-joined count id eligible for "Count in background".
   const [backgroundableCountId, setBackgroundableCountId] = useState<string | null>(null);
   const [countBackgroundBusy, setCountBackgroundBusy] = useState<string | null>(null);
   const countBackgroundBusyRef = useRef<string | null>(null);
@@ -253,6 +297,14 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   // own log rewrite + cache-file delete + DB cleanup; a single failure does
   // not abort the remaining queue.
   const [showRemoveAllConfirm, setShowRemoveAllConfirm] = useState(false);
+  const [confirmRemoveSelected, setConfirmRemoveSelected] = useState(false);
+  // Snapshotted when a bulk confirmation opens so refreshes never restart an active count.
+  const [bulkCheckedServices, setBulkCheckedServices] = useState<string[] | null>(null);
+  const [bulkNoLogServices, setBulkNoLogServices] = useState<string[] | null>(null);
+  const [bulkPathCheckError, setBulkPathCheckError] = useState<FailureAttempt | null>(null);
+  const [bulkPathChecking, setBulkPathChecking] = useState(false);
+  const [bulkPathCheckAttempt, setBulkPathCheckAttempt] = useState(0);
+  const [bulkCountExpiresAt, setBulkCountExpiresAt] = useState<string | null>(null);
   const [removeAllRunning, setRemoveAllRunning] = useState(false);
   const [isLoadingInitialCache, setIsLoadingInitialCache] = useState(() => !mockMode);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -669,24 +721,27 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     }
   };
 
-  const handleRemoveClick = (game: GameCacheInfo) => {
-    if (!isAdmin) {
-      addNotification({
-        type: 'generic',
-        status: 'failed',
-        message: t('common.fullAuthRequired'),
-        details: { notificationType: 'error' }
-      });
-      return;
-    }
-    setRemovalError(null);
-    setGameToRemove(game);
-  };
+  const handleRemoveClick = useCallback(
+    (game: GameCacheInfo) => {
+      if (!isAdmin) {
+        addNotification({
+          type: 'generic',
+          status: 'failed',
+          message: t('common.fullAuthRequired'),
+          details: { notificationType: 'error' }
+        });
+        return;
+      }
+      setRemovalError(null);
+      setGameToRemove(game);
+    },
+    [isAdmin, addNotification, t]
+  );
 
   // The dialog closes only once the server accepts the removal; a refusal stays inside it with its
   // reason, and the removal's card shows the progress from there.
   const confirmRemoval = async () => {
-    if (!gameToRemove || removalConfirming) return;
+    if (!gameToRemove || removalConfirming || cacheFileCount === null) return;
 
     const game = gameToRemove;
     let refused = false;
@@ -710,19 +765,53 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     }
   };
 
-  const handleServiceRemoveClick = (service: ServiceCacheInfo) => {
-    if (!isAdmin) {
-      addNotification({
-        type: 'generic',
-        status: 'failed',
-        message: t('common.fullAuthRequired'),
-        details: { notificationType: 'error' }
-      });
+  const handleServiceRemoveClick = useCallback(
+    (service: ServiceCacheInfo) => {
+      if (!isAdmin) {
+        addNotification({
+          type: 'generic',
+          status: 'failed',
+          message: t('common.fullAuthRequired'),
+          details: { notificationType: 'error' }
+        });
+        return;
+      }
+      setRemovalError(null);
+      setServiceToRemove(service);
+    },
+    [isAdmin, addNotification, t]
+  );
+
+  const bulkDialogOpen = showRemoveAllConfirm || confirmRemoveSelected;
+  const bulkNeedsUnmappedCount =
+    bulkDialogOpen && bulkNoLogServices !== null && bulkNoLogServices.length > 0;
+
+  useEffect(() => {
+    if (!bulkDialogOpen || !bulkCheckedServices || bulkCheckedServices.length === 0) {
+      setBulkPathChecking(false);
       return;
     }
-    setRemovalError(null);
-    setServiceToRemove(service);
-  };
+
+    const controller = new AbortController();
+    setBulkPathChecking(true);
+    setBulkNoLogServices(null);
+
+    ApiService.getNoLogServices(bulkCheckedServices, controller.signal).then(
+      (services) => {
+        if (controller.signal.aborted) return;
+        setBulkPathChecking(false);
+        setBulkPathCheckError(null);
+        setBulkNoLogServices(services);
+      },
+      (err: unknown) => {
+        if (controller.signal.aborted || isAbortError(err)) return;
+        setBulkPathChecking(false);
+        setBulkPathCheckError(failedAttempt(getErrorMessage(err)));
+      }
+    );
+
+    return () => controller.abort();
+  }, [bulkDialogOpen, bulkCheckedServices, bulkPathCheckAttempt]);
 
   // Counting walks every URL the service ever logged and stat-probes each slice, so it runs as a
   // tracked operation with progress rather than a request that blocks. Closing the dialog cancels
@@ -733,8 +822,9 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   useEffect(() => {
     // A closed dialog drops the last count's failure, so the next dialog opens without it; a dialog
     // fading out keeps drawing what it showed. A Retry keeps the failure until its start answers.
-    if (!gameToRemove && !serviceToRemove && !unmappedRemovalOpen) {
+    if (!gameToRemove && !serviceToRemove && !unmappedRemovalOpen && !bulkNeedsUnmappedCount) {
       setCountStage(null);
+      setCountPercent(null);
       setCountFailed(false);
       setCountStarting(false);
       setBackgroundableCountId(null);
@@ -745,7 +835,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     // One start call per removal route, chosen the same way the removal itself is routed, so the
     // count always walks the entity the confirm button will delete.
     const startCount = (game: GameCacheInfo | null) => {
-      if (unmappedRemovalOpen) {
+      if (unmappedRemovalOpen || bulkNeedsUnmappedCount) {
         return ApiService.startUnmappedCacheFileCount();
       }
       if (!game) {
@@ -782,8 +872,10 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
     setCacheFileCount(null);
+    setCountPercent(null);
     setCountStarting(true);
     setCacheFileBytes(null);
+    setCountRemovalPath(null);
     setCountedUnmappedServices([]);
     setUnmappedRemovalError(null);
     setBackgroundableCountId(null);
@@ -800,9 +892,10 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         if (stopped || answered) return;
 
         if (status.isProcessing) {
+          setCountPercent(status.percentComplete);
           if (status.stageKey) {
             setCountStage({ key: status.stageKey, context: status.context ?? {} });
-            if (!unmappedRemovalOpen && !joined) {
+            if (!unmappedRemovalOpen && !bulkNeedsUnmappedCount && !joined) {
               setBackgroundableCountId(operationId);
             }
           }
@@ -830,11 +923,30 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
             pollTimer = null;
           }
           setCountFailed(false);
+          setCountPercent(null);
           setCacheFileCount(status.cacheFilesFound);
           setCacheFileBytes(status.bytesFound);
+          setCountRemovalPath(status.removalPath ?? null);
           setCountedUnmappedServices(status.unmappedServices ?? []);
+          if (bulkNeedsUnmappedCount || unmappedRemovalOpen) {
+            setBulkCountExpiresAt(status.expiresAt ?? null);
+          }
+          const answeredScope = targetScopeOf(gameToRemove, serviceToRemove);
+          if (answeredScope) {
+            const scopeKey = `${answeredScope.kind}:${answeredScope.key}`;
+            setCountExpiryByTarget((prev) => {
+              if (status.expiresAt) {
+                return { ...prev, [scopeKey]: status.expiresAt };
+              }
+              if (!(scopeKey in prev)) return prev;
+              const next = { ...prev };
+              delete next[scopeKey];
+              return next;
+            });
+          }
         } else {
           // A failed count answers with its reason key; the last progress key is not a reason.
+          setCountPercent(null);
           setCountStage(
             status.stageKey ? { key: status.stageKey, context: status.context ?? {} } : null
           );
@@ -845,6 +957,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         console.error('[GameCacheDetector] Cache file count failed:', err);
         if (!stopped && !answered && inFlightPolls === 0) {
           setBackgroundableCountId(null);
+          setCountPercent(null);
           setCountStage(null);
           setCountFailed(true);
           setCountFailures((failures: number) => failures + 1);
@@ -854,8 +967,8 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
 
     // A count draws no card, so a cancel that fails twice leaves a walk running that nobody can
     // stop; the second try waits out a brief drop. Every cancel is of a count its dialog already
-    // left (closed, or replaced by a Retry), so a failure is logged, not shown in a dialog about
-    // another count.
+    // left (closed, or replaced by a Retry), so a failure goes to the notification bar, not to a
+    // dialog about another count.
     const cancelCount = (operationId: string) => {
       void ApiService.stopCacheFileCount(operationId)
         .catch(() =>
@@ -864,7 +977,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
           )
         )
         .catch((err: unknown) => {
-          console.error('[GameCacheDetector] Could not cancel the cache file count:', err);
+          notifyError(t('common.notifications.cancelOperationFailed'), err);
         });
     };
 
@@ -893,9 +1006,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         setCountStage(null);
         setCountFailed(false);
         setBackgroundableCountId(
-          !unmappedRemovalOpen && !joined && started.status !== 'waiting'
-            ? started.operationId
-            : null
+          !unmappedRemovalOpen && !bulkNeedsUnmappedCount && !joined ? started.operationId : null
         );
         void poll(started.operationId);
       },
@@ -903,6 +1014,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         console.error('[GameCacheDetector] Could not start the cache file count:', err);
         if (!stopped) {
           setCountStarting(false);
+          setCountPercent(null);
           setCountStage(null);
           setCountFailed(true);
           setCountFailures((failures: number) => failures + 1);
@@ -923,7 +1035,9 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         cancelCount(startedOperationId);
       }
     };
-  }, [gameToRemove, serviceToRemove, unmappedRemovalOpen, countAttempt]);
+    // A language change must not restart or cancel the count; its stop notice uses this render's t.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gameToRemove, serviceToRemove, unmappedRemovalOpen, bulkNeedsUnmappedCount, countAttempt]);
 
   const keepCountInBackground = async () => {
     const operationId = backgroundableCountId;
@@ -983,6 +1097,50 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     }
   };
 
+  const openTargetScope = targetScopeOf(gameToRemove, serviceToRemove);
+  const openTargetKey = openTargetScope ? `${openTargetScope.kind}:${openTargetScope.key}` : null;
+  const dialogCountExpiresAt = openTargetKey ? (countExpiryByTarget[openTargetKey] ?? null) : null;
+  const latestCardExpiresAt = openTargetScope
+    ? (runs ?? []).reduce<string | null>((latest, run) => {
+        if (
+          run.type !== 'cache_file_count' ||
+          run.status !== 'completed' ||
+          run.details?.canceled ||
+          run.targetKind !== openTargetScope.kind ||
+          run.targetKey !== openTargetScope.key ||
+          !run.resultExpiresAt
+        ) {
+          return latest;
+        }
+        const candidateMs = Date.parse(run.resultExpiresAt);
+        if (!Number.isFinite(candidateMs)) return latest;
+        const latestMs = latest ? Date.parse(latest) : Number.NEGATIVE_INFINITY;
+        return candidateMs > latestMs ? run.resultExpiresAt : latest;
+      }, null)
+    : null;
+  const latestSeenExpiresAt = (() => {
+    if (dialogCountExpiresAt && latestCardExpiresAt) {
+      return Date.parse(dialogCountExpiresAt) >= Date.parse(latestCardExpiresAt)
+        ? dialogCountExpiresAt
+        : latestCardExpiresAt;
+    }
+    return dialogCountExpiresAt ?? latestCardExpiresAt;
+  })();
+  const currentCountExpiresAt = useActiveExpiry(dialogCountExpiresAt, cacheFileCount !== null);
+  const formattedCountTime = useFormattedDateTime(currentCountExpiresAt);
+  const formattedCountExpiresAt = currentCountExpiresAt !== null ? formattedCountTime : '';
+  const activeEarlierCountExpiresAt = useActiveExpiry(
+    latestSeenExpiresAt,
+    cacheFileCount === null && !countFailed
+  );
+  const lastExpiryMs = latestSeenExpiresAt ? Date.parse(latestSeenExpiresAt) : Number.NaN;
+  // Without a count on screen, an earlier kept result expired and a new count runs; with one, the
+  // shown count's own kept time passed while the dialog stayed open.
+  const countResultExpired =
+    cacheFileCount === null
+      ? !countFailed && Number.isFinite(lastExpiryMs) && activeEarlierCountExpiresAt === null
+      : dialogCountExpiresAt !== null && currentCountExpiresAt === null;
+
   // Translated at render rather than inside the effect, so switching language cannot restart a
   // walk that has been running for minutes.
   const countStatusMessage = translateRecoveryStage(
@@ -1008,14 +1166,19 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   };
 
   const confirmServiceRemoval = async () => {
-    if (!serviceToRemove || removalConfirming) return;
+    if (!serviceToRemove || removalConfirming || cacheFileCount === null) return;
 
     const service = serviceToRemove;
+    const limits =
+      countRemovalPath === 'noLog' && cacheFileCount !== null && cacheFileBytes !== null
+        ? { maxFiles: cacheFileCount, maxBytes: cacheFileBytes }
+        : undefined;
     let refused = false;
     setRemovalConfirming(true);
     try {
       await runTrackedServiceRemoval({
         service,
+        limits,
         notifyError: (_message: string, err?: unknown) => {
           refused = true;
           setRemovalError(failedAttempt(getErrorMessage(err)));
@@ -1071,8 +1234,6 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   const servicesSelection: SelectionSet<string> = useSelectionSet<string>();
   const gamesSelection: SelectionSet<string> = useSelectionSet<string>();
 
-  const [confirmRemoveSelected, setConfirmRemoveSelected] = useState(false);
-
   // Selected items derived from the CURRENTLY FILTERED lists, so a stale key can
   // never contribute to the count or the removal batch even before the prune
   // effect below runs.
@@ -1110,6 +1271,8 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   const directoryNoticeLiveState = {
     cacheReadOnly,
     logsReadOnly,
+    cacheDiskFull,
+    logsDiskFull,
     cacheExist,
     logsExist,
     checkingPermissions,
@@ -1119,6 +1282,66 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     directoryNoticeConditions,
     directoryNoticeLiveState
   );
+
+  // Re-check any queued jump from a finished count card when Management > Storage is already open.
+  useEffect(() => {
+    const handleOpenRemove = () => {
+      setRemoveJumpVersion((version) => version + 1);
+    };
+    globalThis.addEventListener(APP_EVENTS.OPEN_REMOVE_FOR_TARGET, handleOpenRemove);
+    return () =>
+      globalThis.removeEventListener(APP_EVENTS.OPEN_REMOVE_FOR_TARGET, handleOpenRemove);
+  }, []);
+
+  // Open the matching game or service Remove dialog once the initial cached list and permissions
+  // have settled; when the row's own Remove button would be disabled, leave the section open with
+  // no dialog.
+  useEffect(() => {
+    if (isLoadingInitialCache || checkingPermissions) return;
+    const jump = readRemoveJump();
+    if (!jump) return;
+
+    setSectionExpanded(true);
+    const canOpenRow = (itemDatasources: readonly string[]) =>
+      isAdmin &&
+      !diskActionBlocked &&
+      getNginxReopenGate(datasources, itemDatasources).available &&
+      !isCacheRemovalActive &&
+      diskObjectsAvailable;
+
+    if (jump.kind === 'service') {
+      const matchedService = getActiveServices(services).find(
+        (service) => targetScopeOf(null, service)?.key === jump.key
+      );
+      if (matchedService && canOpenRow(matchedService.datasources)) {
+        handleServiceRemoveClick(matchedService);
+      }
+    } else {
+      const matchedGame = getActiveGames(games).find((game) => {
+        const scope = targetScopeOf(game, null);
+        return scope !== null && scope.kind === jump.kind && scope.key === jump.key;
+      });
+      if (matchedGame && canOpenRow(matchedGame.datasources)) {
+        handleRemoveClick(matchedGame);
+      }
+    }
+
+    clearRemoveJump();
+  }, [
+    isLoadingInitialCache,
+    checkingPermissions,
+    removeJumpVersion,
+    games,
+    services,
+    isAdmin,
+    diskActionBlocked,
+    datasources,
+    isCacheRemovalActive,
+    diskObjectsAvailable,
+    setSectionExpanded,
+    handleRemoveClick,
+    handleServiceRemoveClick
+  ]);
 
   // Prune selection keys that dropped out of the visible list on refresh/scan so
   // a removed item never lingers in the set (plan §6). Keyed on a stable
@@ -1170,16 +1393,129 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     ]
   );
 
+  const bulkCheckingPaths =
+    bulkDialogOpen && bulkNoLogServices === null && bulkPathCheckError === null;
+  const bulkCounting = bulkNeedsUnmappedCount && cacheFileCount === null && !countFailed;
+  const bulkFailed = bulkPathCheckError !== null || (bulkNeedsUnmappedCount && countFailed);
+  const bulkConfirmBusy = bulkCheckingPaths || bulkCounting;
+  const bulkConfirmDisabled = bulkConfirmBusy || bulkFailed;
+  // The unmapped count's expiry, read by the bulk dialogs and the unmapped files dialog.
+  const unmappedCountShown =
+    (bulkNeedsUnmappedCount || unmappedRemovalOpen) && cacheFileCount !== null;
+  const activeBulkCountExpiresAt = useActiveExpiry(bulkCountExpiresAt, unmappedCountShown);
+  const formattedBulkCountTime = useFormattedDateTime(activeBulkCountExpiresAt);
+  const formattedBulkCountExpiresAt =
+    activeBulkCountExpiresAt !== null ? formattedBulkCountTime : '';
+  const bulkCountExpired =
+    unmappedCountShown && bulkCountExpiresAt !== null && activeBulkCountExpiresAt === null;
+
+  const bulkCountedRows = useMemo<UnmappedService[]>(() => {
+    if (!bulkNeedsUnmappedCount || cacheFileCount === null || !bulkNoLogServices) return [];
+    const byService = new Map<string, UnmappedService>(
+      countedUnmappedServices.map((row) => [row.service.toLowerCase(), row])
+    );
+    return bulkNoLogServices.map((serviceKey) => {
+      const matched = byService.get(serviceKey.toLowerCase());
+      return matched ?? { service: serviceKey, file_count: 0, total_bytes: 0, sample_urls: [] };
+    });
+  }, [bulkNeedsUnmappedCount, cacheFileCount, bulkNoLogServices, countedUnmappedServices]);
+
+  const liveBulkDialogState = useMemo(
+    () => ({
+      checkingPaths: bulkCheckingPaths,
+      counting: bulkCounting,
+      pathCheckError: bulkPathCheckError,
+      pathChecking: bulkPathChecking,
+      countFailed: bulkNeedsUnmappedCount && countFailed,
+      countFailures,
+      countStarting,
+      countStatusMessage,
+      countPercent: bulkCounting ? countPercent : null,
+      countedRows: bulkCountedRows,
+      keptUntilTime: formattedBulkCountExpiresAt,
+      countExpired: bulkCountExpired
+    }),
+    [
+      bulkCheckingPaths,
+      bulkCounting,
+      bulkPathCheckError,
+      bulkPathChecking,
+      bulkNeedsUnmappedCount,
+      countFailed,
+      countFailures,
+      countStarting,
+      countStatusMessage,
+      countPercent,
+      bulkCountedRows,
+      formattedBulkCountExpiresAt,
+      bulkCountExpired
+    ]
+  );
+  const heldBulkDialogState =
+    useHeldValue(bulkDialogOpen ? liveBulkDialogState : null) ?? liveBulkDialogState;
+
+  const closeBulkConfirm = useCallback(() => {
+    setShowRemoveAllConfirm(false);
+    setConfirmRemoveSelected(false);
+    setBulkCheckedServices(null);
+    setBulkNoLogServices(null);
+    setBulkPathCheckError(null);
+    setBulkPathChecking(false);
+    setBulkCountExpiresAt(null);
+  }, []);
+
+  const openBulkConfirm = useCallback(
+    (mode: 'selected' | 'all', serviceList: ServiceCacheInfo[]) => {
+      const names = serviceList.map((service) => service.service_name);
+      setBulkCheckedServices(names);
+      setBulkNoLogServices(names.length === 0 ? [] : null);
+      setBulkPathCheckError(null);
+      setBulkCountExpiresAt(null);
+      if (mode === 'selected') {
+        setConfirmRemoveSelected(true);
+      } else {
+        setShowRemoveAllConfirm(true);
+      }
+    },
+    []
+  );
+
+  const buildBulkServiceEntries = useCallback(
+    (servicesToQueue: ServiceCacheInfo[]): BulkQueueEntry[] => {
+      const noLogKeys = new Set(
+        (bulkNoLogServices ?? []).map((serviceKey) => serviceKey.toLowerCase())
+      );
+      const countedByKey = new Map<string, UnmappedService>(
+        countedUnmappedServices.map((row) => [row.service.toLowerCase(), row])
+      );
+      return servicesToQueue.map((service) => {
+        const key = service.service_name.toLowerCase();
+        if (!noLogKeys.has(key)) {
+          return { kind: 'service' as const, service };
+        }
+        const matched = countedByKey.get(key);
+        return {
+          kind: 'service' as const,
+          service,
+          limits: matched
+            ? { maxFiles: matched.file_count, maxBytes: matched.total_bytes }
+            : { maxFiles: 0, maxBytes: 0 }
+        };
+      });
+    },
+    [bulkNoLogServices, countedUnmappedServices]
+  );
+
   // Remove the selected services AND games in ONE runCacheRemoval batch (one
   // confirm, one progress card), exactly like Remove All but scoped to the
   // selected subset. Both sets clear on settle.
   const handleRemoveSelected = useCallback(async () => {
-    setConfirmRemoveSelected(false);
+    if (bulkConfirmDisabled) return;
+    const serviceEntries = buildBulkServiceEntries(selectedServiceItems);
+    const gameEntries = selectedGameItems.map((game) => ({ kind: 'game' as const, game }));
+    closeBulkConfirm();
     if (!isAdmin || !selectedNginxReopenGate.available) return;
-    const items: BulkQueueEntry[] = [
-      ...selectedServiceItems.map((service) => ({ kind: 'service' as const, service })),
-      ...selectedGameItems.map((game) => ({ kind: 'game' as const, game }))
-    ];
+    const items: BulkQueueEntry[] = [...serviceEntries, ...gameEntries];
     if (items.length === 0) return;
     await runCacheRemoval(items, {
       onRunningChange: setRemoveAllRunning,
@@ -1190,6 +1526,9 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
       }
     });
   }, [
+    bulkConfirmDisabled,
+    buildBulkServiceEntries,
+    closeBulkConfirm,
     isAdmin,
     selectedServiceItems,
     selectedGameItems,
@@ -1201,18 +1540,18 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   ]);
 
   const handleRemoveAllCached = useCallback(async () => {
-    setShowRemoveAllConfirm(false);
-    if (!isAdmin || !allNginxReopenGate.available) return;
-
+    if (bulkConfirmDisabled) return;
     const services = [...filteredServices];
     const games = [...filteredGames];
+    const serviceEntries = buildBulkServiceEntries(services);
+    const gameEntries = games.map((game) => ({ kind: 'game' as const, game }));
+    closeBulkConfirm();
+    if (!isAdmin || !allNginxReopenGate.available) return;
+
     const total = services.length + games.length;
     if (total === 0) return;
 
-    const items: BulkQueueEntry[] = [
-      ...services.map((service) => ({ kind: 'service' as const, service })),
-      ...games.map((game) => ({ kind: 'game' as const, game }))
-    ];
+    const items: BulkQueueEntry[] = [...serviceEntries, ...gameEntries];
 
     await runCacheRemoval(items, {
       onRunningChange: setRemoveAllRunning,
@@ -1221,6 +1560,9 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
       }
     });
   }, [
+    bulkConfirmDisabled,
+    buildBulkServiceEntries,
+    closeBulkConfirm,
     allNginxReopenGate.available,
     filteredGames,
     filteredServices,
@@ -1360,7 +1702,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
                         !selectedNginxReopenGate.available
                       }
                       onClick={() => {
-                        setConfirmRemoveSelected(true);
+                        openBulkConfirm('selected', selectedServiceItems);
                         close();
                       }}
                     >
@@ -1395,7 +1737,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
                         !allNginxReopenGate.available
                       }
                       onClick={() => {
-                        setShowRemoveAllConfirm(true);
+                        openBulkConfirm('all', filteredServices);
                         close();
                       }}
                     >
@@ -1475,11 +1817,13 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
               <LoadingState
                 variant="spinner"
                 message={
-                  datasources.length > 1
-                    ? t('management.gameDetection.scanningMultipleDatasources', {
-                        count: datasources.length
-                      })
-                    : t('management.gameDetection.scanningSingle')
+                  isDetectionCanceling
+                    ? t('common.notifications.canceling')
+                    : datasources.length > 1
+                      ? t('management.gameDetection.scanningMultipleDatasources', {
+                          count: datasources.length
+                        })
+                      : t('management.gameDetection.scanningSingle')
                 }
                 submessage={t('management.gameDetection.scanningNote')}
               />
@@ -1536,7 +1880,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
                 {/* Filter indicator */}
                 {selectedDatasource &&
                   (filteredGames.length > 0 || filteredServices.length > 0) && (
-                    <Alert color="blue">
+                    <Alert color="info">
                       <div className="flex items-center justify-between">
                         <span className="text-sm">
                           {t('management.gameDetection.filteredBy', {
@@ -1672,11 +2016,11 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         fileCount={cacheFileCount ?? undefined}
         fileBytes={cacheFileBytes}
         statusMessage={countStatusMessage}
-        // Disabled only while the count is still running. A count that failed or was canceled
-        // leaves no number, and gating on that alone left the dialog with a message saying the
-        // count failed and a Remove button that could never be pressed. The figure tells the
-        // reader how much is about to go; not having it is a reason to warn, not to refuse.
-        confirmDisabled={cacheFileCount === null && !countFailed}
+        countPercent={cacheFileCount === null && !countFailed ? countPercent : null}
+        keptUntilTime={formattedCountExpiresAt !== '' ? formattedCountExpiresAt : undefined}
+        countExpired={countResultExpired}
+        // Disabled until a count exists, including after a failed count; spins only while counting.
+        confirmDisabled={cacheFileCount === null}
         confirmBusy={cacheFileCount === null && !countFailed}
         confirming={removalConfirming}
         error={removalError}
@@ -1700,11 +2044,11 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         fileCount={cacheFileCount ?? undefined}
         fileBytes={cacheFileBytes}
         statusMessage={countStatusMessage}
-        // Disabled only while the count is still running. A count that failed or was canceled
-        // leaves no number, and gating on that alone left the dialog with a message saying the
-        // count failed and a Remove button that could never be pressed. The figure tells the
-        // reader how much is about to go; not having it is a reason to warn, not to refuse.
-        confirmDisabled={cacheFileCount === null && !countFailed}
+        countPercent={cacheFileCount === null && !countFailed ? countPercent : null}
+        keptUntilTime={formattedCountExpiresAt !== '' ? formattedCountExpiresAt : undefined}
+        countExpired={countResultExpired}
+        // Disabled until a count exists, including after a failed count; spins only while counting.
+        confirmDisabled={cacheFileCount === null}
         confirmBusy={cacheFileCount === null && !countFailed}
         confirming={removalConfirming}
         error={removalError}
@@ -1723,6 +2067,9 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         failed={countFailed}
         failures={countFailures}
         statusMessage={countStatusMessage}
+        countPercent={cacheFileCount === null && !countFailed ? countPercent : null}
+        keptUntilTime={formattedBulkCountExpiresAt !== '' ? formattedBulkCountExpiresAt : undefined}
+        countExpired={bulkCountExpired}
         failureReason={countFailed && countStage !== null ? countStatusMessage : null}
         confirming={unmappedRemoving}
         error={unmappedRemovalError}
@@ -1731,10 +2078,12 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
       {/* Remove All Cached Games/Services Confirmation Modal */}
       <ConfirmationModal
         opened={showRemoveAllConfirm}
-        onClose={() => setShowRemoveAllConfirm(false)}
+        onClose={closeBulkConfirm}
         onConfirm={handleRemoveAllCached}
         title={t('management.sections.data.gameCacheRemoveAllConfirmTitle')}
         confirmLabel={t('management.sections.data.gameCacheRemoveAll')}
+        confirmDisabled={bulkConfirmDisabled}
+        confirmBusy={bulkConfirmBusy}
       >
         <p className="text-themed-secondary">
           {t('management.sections.data.gameCacheRemoveAllConfirmMessage', {
@@ -1742,7 +2091,85 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
           })}
         </p>
         {removalScopeNote && <p className="text-themed-secondary">{removalScopeNote}</p>}
-        <Alert color="yellow" icon={null}>
+        {heldBulkDialogState.pathCheckError !== null ? (
+          <Alert
+            color="error"
+            icon={null}
+            key={heldBulkDialogState.pathCheckError.attempt}
+            action={
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                onClick={() => setBulkPathCheckAttempt((attempt) => attempt + 1)}
+                loading={heldBulkDialogState.pathChecking}
+              >
+                {t('common.retry')}
+              </Button>
+            }
+          >
+            <p className="text-sm">{heldBulkDialogState.pathCheckError.text}</p>
+          </Alert>
+        ) : heldBulkDialogState.countFailed ? (
+          <Alert
+            color="error"
+            icon={null}
+            key={heldBulkDialogState.countFailures}
+            action={
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                onClick={() => setCountAttempt(countAttempt + 1)}
+                loading={heldBulkDialogState.countStarting}
+              >
+                {t('common.retry')}
+              </Button>
+            }
+          >
+            <p className="text-sm">{heldBulkDialogState.countStatusMessage}</p>
+          </Alert>
+        ) : heldBulkDialogState.checkingPaths ? (
+          <div className="flex items-center gap-2 text-sm text-themed-secondary" role="status">
+            <LoadingSpinner inline size="sm" className="text-themed-accent flex-shrink-0" />
+            <span>{t('modals.cacheRemoval.checkingNoLogServices')}</span>
+          </div>
+        ) : heldBulkDialogState.counting ? (
+          <div className="space-y-2" role="status">
+            <div className="flex items-center gap-2 text-sm text-themed-secondary">
+              <LoadingSpinner inline size="sm" className="text-themed-accent flex-shrink-0" />
+              <span>{heldBulkDialogState.countStatusMessage}</span>
+            </div>
+            {heldBulkDialogState.countPercent !== null && heldBulkDialogState.countPercent > 0 && (
+              <ProgressBar
+                value={heldBulkDialogState.countPercent}
+                height="sm"
+                label={t('aria.progressLabel')}
+                caption={
+                  <p className="text-xs mt-1 text-right text-themed-muted tabular-nums">
+                    {formatPercent(heldBulkDialogState.countPercent, 1)}
+                  </p>
+                }
+              />
+            )}
+          </div>
+        ) : heldBulkDialogState.countedRows.length > 0 ? (
+          <div className="unmapped-removal-count space-y-2">
+            <p className="text-sm font-medium text-themed-primary">
+              {t('modals.cacheRemoval.bulkNoLogHeading')}
+            </p>
+            <UnmappedCountServicesList services={heldBulkDialogState.countedRows} />
+            {heldBulkDialogState.keptUntilTime !== '' && (
+              <p className="text-xs text-themed-muted tabular-nums">
+                {t('modals.cacheRemoval.keptUntil', { time: heldBulkDialogState.keptUntilTime })}
+              </p>
+            )}
+            {heldBulkDialogState.countExpired && (
+              <p className="text-xs text-themed-muted">{t('modals.cacheRemoval.countOutOfDate')}</p>
+            )}
+          </div>
+        ) : null}
+        <Alert color="warning" icon={null}>
           <p className="text-sm">
             {t('management.sections.data.gameCacheRemoveAllConfirmWarning')}
           </p>
@@ -1752,18 +2179,98 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
       {/* Remove Selected (combined services + games) Confirmation Modal */}
       <ConfirmationModal
         opened={confirmRemoveSelected}
-        onClose={() => setConfirmRemoveSelected(false)}
+        onClose={closeBulkConfirm}
         onConfirm={handleRemoveSelected}
         title={t('management.batchSelect.confirmTitle')}
         confirmLabel={t('management.batchSelect.removeSelected', {
           count: selectedCombinedCount
         })}
         confirmColor="red"
+        confirmDisabled={bulkConfirmDisabled}
+        confirmBusy={bulkConfirmBusy}
       >
         <p className="text-themed-secondary">
           {t('management.batchSelect.confirmBodyCacheFiles', { count: selectedCombinedCount })}
         </p>
         {removalScopeNote && <p className="text-themed-secondary">{removalScopeNote}</p>}
+        {heldBulkDialogState.pathCheckError !== null ? (
+          <Alert
+            color="error"
+            icon={null}
+            key={heldBulkDialogState.pathCheckError.attempt}
+            action={
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                onClick={() => setBulkPathCheckAttempt((attempt) => attempt + 1)}
+                loading={heldBulkDialogState.pathChecking}
+              >
+                {t('common.retry')}
+              </Button>
+            }
+          >
+            <p className="text-sm">{heldBulkDialogState.pathCheckError.text}</p>
+          </Alert>
+        ) : heldBulkDialogState.countFailed ? (
+          <Alert
+            color="error"
+            icon={null}
+            key={heldBulkDialogState.countFailures}
+            action={
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                onClick={() => setCountAttempt(countAttempt + 1)}
+                loading={heldBulkDialogState.countStarting}
+              >
+                {t('common.retry')}
+              </Button>
+            }
+          >
+            <p className="text-sm">{heldBulkDialogState.countStatusMessage}</p>
+          </Alert>
+        ) : heldBulkDialogState.checkingPaths ? (
+          <div className="flex items-center gap-2 text-sm text-themed-secondary" role="status">
+            <LoadingSpinner inline size="sm" className="text-themed-accent flex-shrink-0" />
+            <span>{t('modals.cacheRemoval.checkingNoLogServices')}</span>
+          </div>
+        ) : heldBulkDialogState.counting ? (
+          <div className="space-y-2" role="status">
+            <div className="flex items-center gap-2 text-sm text-themed-secondary">
+              <LoadingSpinner inline size="sm" className="text-themed-accent flex-shrink-0" />
+              <span>{heldBulkDialogState.countStatusMessage}</span>
+            </div>
+            {heldBulkDialogState.countPercent !== null && heldBulkDialogState.countPercent > 0 && (
+              <ProgressBar
+                value={heldBulkDialogState.countPercent}
+                height="sm"
+                label={t('aria.progressLabel')}
+                caption={
+                  <p className="text-xs mt-1 text-right text-themed-muted tabular-nums">
+                    {formatPercent(heldBulkDialogState.countPercent, 1)}
+                  </p>
+                }
+              />
+            )}
+          </div>
+        ) : heldBulkDialogState.countedRows.length > 0 ? (
+          <div className="unmapped-removal-count space-y-2">
+            <p className="text-sm font-medium text-themed-primary">
+              {t('modals.cacheRemoval.bulkNoLogHeading')}
+            </p>
+            <UnmappedCountServicesList services={heldBulkDialogState.countedRows} />
+            {heldBulkDialogState.keptUntilTime !== '' && (
+              <p className="text-xs text-themed-muted tabular-nums">
+                {t('modals.cacheRemoval.keptUntil', { time: heldBulkDialogState.keptUntilTime })}
+              </p>
+            )}
+            {heldBulkDialogState.countExpired && (
+              <p className="text-xs text-themed-muted">{t('modals.cacheRemoval.countOutOfDate')}</p>
+            )}
+          </div>
+        ) : null}
       </ConfirmationModal>
     </>
   );

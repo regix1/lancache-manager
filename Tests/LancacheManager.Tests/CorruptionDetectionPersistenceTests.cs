@@ -964,22 +964,7 @@ public sealed class CorruptionDetectionPersistenceTests
             sequence: 400,
             ScanStartedUtc.AddSeconds(1));
 
-        await using (var triggerContext = database.Factory.CreateDbContext())
-        {
-            await triggerContext.Database.ExecuteSqlRawAsync(
-                """
-                CREATE FUNCTION fail_corruption_scan_trim() RETURNS trigger AS $$
-                BEGIN
-                    RAISE EXCEPTION 'forced retention failure';
-                END;
-                $$ LANGUAGE plpgsql;
-
-                CREATE TRIGGER fail_corruption_scan_trim
-                BEFORE DELETE ON "CachedCorruptionScans"
-                FOR EACH ROW
-                EXECUTE FUNCTION fail_corruption_scan_trim();
-                """);
-        }
+        await TestDatabase.RefuseDeletesAsync(database.Factory, "CachedCorruptionScans");
 
         await Assert.ThrowsAnyAsync<Exception>(() => PersistScanAsync(
             service,
@@ -1106,22 +1091,7 @@ public sealed class CorruptionDetectionPersistenceTests
             sequence: 601,
             ScanStartedUtc.AddSeconds(1));
 
-        await using (var triggerContext = database.Factory.CreateDbContext())
-        {
-            await triggerContext.Database.ExecuteSqlRawAsync(
-                """
-                CREATE FUNCTION fail_corruption_scan_delete() RETURNS trigger AS $$
-                BEGIN
-                    RAISE EXCEPTION 'forced snapshot delete failure';
-                END;
-                $$ LANGUAGE plpgsql;
-
-                CREATE TRIGGER fail_corruption_scan_delete
-                BEFORE DELETE ON "CachedCorruptionScans"
-                FOR EACH ROW
-                EXECUTE FUNCTION fail_corruption_scan_delete();
-                """);
-        }
+        await TestDatabase.RefuseDeletesAsync(database.Factory, "CachedCorruptionScans");
 
         await Assert.ThrowsAnyAsync<Exception>(() => service.DeleteSnapshotAsync(scanId));
 
@@ -1344,7 +1314,7 @@ public sealed class CorruptionDetectionPersistenceTests
                 : null,
             ScanStartedWire);
 
-    private static async Task PersistScanAsync(
+    internal static async Task PersistScanAsync(
         CorruptionDetectionService service,
         Guid scanId,
         CorruptionDetectionMethod method,
@@ -1513,7 +1483,7 @@ public sealed class CorruptionDetectionPersistenceTests
         return scanId;
     }
 
-    private static CorruptionDetectionService NewService(TestDbContextFactory factory) =>
+    internal static CorruptionDetectionService NewService(TestDbContextFactory factory) =>
         new(
             NullLogger<CorruptionDetectionService>.Instance,
             configuration: new ConfigurationBuilder().Build(),

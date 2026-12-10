@@ -17,11 +17,12 @@ import { bindLifted, compileToUrl, liftConstArrow, liftHookCallback } from './tr
 const preferenceTypesUrl = await compileToUrl('../src/types/userPreferences.ts');
 const { OPTIMISTIC_TOGGLE_KEYS } = await import(preferenceTypesUrl);
 
-const { setPendingPreference, dropPendingPreference, preferPendingValue } = await import(
-  await compileToUrl('../src/utils/pendingPreferences.ts', {
-    '../types/userPreferences.ts': preferenceTypesUrl
-  })
-);
+const { setPendingPreference, dropPendingPreference, getPendingValue, preferPendingValue } =
+  await import(
+    await compileToUrl('../src/utils/pendingPreferences.ts', {
+      '../types/userPreferences.ts': preferenceTypesUrl
+    })
+  );
 
 /** The settle exactly as the context runs it, over the real pending store. */
 const settlePendingToggles = bindLifted(
@@ -91,8 +92,11 @@ const buildWriter = () => {
       setOptimisticPreference: (key, value) => calls.optimistic.push([key, value]),
       setPendingPreference,
       dropPendingPreference,
+      getPendingValue,
+      confirmedRef: { current: new Map() },
       notifyError: (message) => calls.errors.push(message),
-      t: (key) => key
+      t: (key) => key,
+      resyncPreferences: () => undefined
     }
   );
   return { writePreference, calls };

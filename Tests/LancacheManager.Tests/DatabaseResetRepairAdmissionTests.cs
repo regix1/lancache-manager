@@ -240,7 +240,7 @@ public sealed class DatabaseResetRepairAdmissionTests
             {
                 var accepted = Assert.IsType<AcceptedResult>(result);
                 var waiting = Assert.IsType<OperationStartResponse>(accepted.Value);
-                Assert.Equal(OperationStartStatus.Waiting, waiting.Status);
+                Assert.Equal(OperationStartStatus.Queued, waiting.Status);
                 return waiting;
             }
 
@@ -273,7 +273,7 @@ public sealed class DatabaseResetRepairAdmissionTests
                 await AssertRepairBlockAsync();
                 var first = AssertWaiting(await InvokeResetAsync());
                 waitingId = first.OperationId;
-                Assert.Equal(OperationStatus.Waiting, tracker.GetOperation(first.OperationId)!.Status);
+                Assert.Equal(OperationStatus.Queued, tracker.GetOperation(first.OperationId)!.Status);
                 Assert.False(ResetStarted());
                 Assert.False(resetContexts.Entered.IsCompleted);
                 await AssertCheckpointsAsync();
@@ -287,7 +287,7 @@ public sealed class DatabaseResetRepairAdmissionTests
                 // The same reset joins the waiting card: same id, still waiting.
                 var repeated = AssertWaiting(await InvokeResetAsync());
                 Assert.Equal(first.OperationId, repeated.OperationId);
-                Assert.Equal(OperationStatus.Waiting, tracker.GetOperation(first.OperationId)!.Status);
+                Assert.Equal(OperationStatus.Queued, tracker.GetOperation(first.OperationId)!.Status);
                 Assert.False(ResetStarted());
                 Assert.False(resetContexts.Entered.IsCompleted);
                 await AssertCheckpointsAsync();
@@ -310,7 +310,7 @@ public sealed class DatabaseResetRepairAdmissionTests
 
                 var reset = Assert.Single(
                     tracker.GetActiveOperations(OperationType.DatabaseReset),
-                    item => item.Id != first.OperationId && item.Status != OperationStatus.Waiting);
+                    item => item.Id != first.OperationId && item.Status != OperationStatus.Queued);
                 resetId = reset.Id;
                 Assert.True(ResetStarted());
 
@@ -335,7 +335,7 @@ public sealed class DatabaseResetRepairAdmissionTests
             finally
             {
                 resetId ??= tracker.GetActiveOperations(OperationType.DatabaseReset)
-                    .FirstOrDefault(item => item.Status != OperationStatus.Waiting)?.Id;
+                    .FirstOrDefault(item => item.Status != OperationStatus.Queued)?.Id;
                 if (resetId is { } runningId
                     && tracker.GetOperation(runningId) is { Status: not OperationStatus.Completed
                         and not OperationStatus.Failed and not OperationStatus.Canceled })
@@ -343,7 +343,7 @@ public sealed class DatabaseResetRepairAdmissionTests
                     tracker.CancelOperation(runningId);
                 }
                 if (waitingId is { } parkedId
-                    && tracker.GetOperation(parkedId) is { Status: OperationStatus.Waiting })
+                    && tracker.GetOperation(parkedId) is { Status: OperationStatus.Queued })
                 {
                     tracker.CancelOperation(parkedId);
                 }

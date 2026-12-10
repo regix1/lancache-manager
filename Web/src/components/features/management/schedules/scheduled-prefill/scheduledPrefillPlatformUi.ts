@@ -1,5 +1,7 @@
 import type { TFunction } from 'i18next';
 import type { LucideIcon } from 'lucide-react';
+import type { StatusLevel } from '@components/ui/Badge.types';
+import { VARIANT_BY_STATUS } from '@utils/statusVariant';
 import { BlizzardIcon } from '@components/ui/BlizzardIcon';
 import { EpicIcon } from '@components/ui/EpicIcon';
 import { RiotIcon } from '@components/ui/RiotIcon';
@@ -111,7 +113,7 @@ export const getScheduledPrefillServiceStatus = (
 
 /** A status reading as shown on screen: a dot (or none), or the one spinner, beside its words. */
 interface ScheduledPrefillStatusFact {
-  tone: 'idle' | 'running' | 'warning' | 'error' | 'info' | null;
+  tone: Exclude<StatusLevel, 'waiting' | 'repairing'> | null;
   busy: boolean;
   label: string;
 }
@@ -120,26 +122,42 @@ interface ScheduledPrefillStatusFact {
 export const getScheduledPrefillStatusFact = (
   status: ScheduledPrefillContainerStatus | ScheduledPrefillAccountStatus,
   container: PersistentPrefillContainerDto | undefined,
-  t: TFunction
+  t: TFunction,
+  subject: 'container' | 'account'
 ): ScheduledPrefillStatusFact => {
   const baseKey = 'management.schedules.services.scheduledPrefill.config';
   switch (status) {
     case 'checking':
-      return { tone: null, busy: false, label: t(`${baseKey}.serviceStatus.checking`) };
+      return {
+        tone: null,
+        busy: false,
+        label:
+          subject === 'container'
+            ? t('status.words.running')
+            : t(`${baseKey}.serviceStatus.checking`)
+      };
     case 'unknown':
-      return { tone: 'idle', busy: false, label: t('common.unknown') };
+      return { tone: VARIANT_BY_STATUS.unknown, busy: false, label: t('status.words.unknown') };
     case 'stopped':
-      return { tone: 'idle', busy: false, label: t('prefill.persistent.states.stopped') };
+      return {
+        tone: VARIANT_BY_STATUS.stopped,
+        busy: false,
+        label: t('status.words.canceled')
+      };
     case 'starting':
-      return { tone: null, busy: true, label: t(`${baseKey}.serviceStatus.starting`) };
+      return { tone: null, busy: true, label: t('status.words.running') };
     case 'stopping':
-      return { tone: null, busy: true, label: t(`${baseKey}.serviceStatus.stopping`) };
+      return { tone: null, busy: true, label: t('status.words.canceling') };
     case 'running':
-      return { tone: 'running', busy: false, label: t('prefill.persistent.states.running') };
+      return {
+        tone: VARIANT_BY_STATUS.running,
+        busy: false,
+        label: t('status.words.running')
+      };
     case 'downloading': {
       const count = container?.activeRunCount ?? 0;
       return {
-        tone: 'info',
+        tone: VARIANT_BY_STATUS.downloading,
         busy: false,
         label: `${t(`${baseKey}.persistentContainers.steps.downloading`)}, ${t(
           `${baseKey}.serviceStatus.runCount`,
@@ -156,20 +174,32 @@ export const getScheduledPrefillStatusFact = (
     case 'checkedAfterStart':
       return { tone: null, busy: false, label: t(`${baseKey}.serviceStatus.checkedAfterStart`) };
     case 'loggedIn':
-      return { tone: 'running', busy: false, label: t(`${baseKey}.platforms.status.loggedIn`) };
+      return {
+        tone: VARIANT_BY_STATUS.completed,
+        busy: false,
+        label: t(`${baseKey}.platforms.status.loggedIn`)
+      };
     case 'loginRequired':
       return {
-        tone: 'warning',
+        tone: VARIANT_BY_STATUS.needssignin,
         busy: false,
         label: t(`${baseKey}.platforms.status.loginRequired`)
       };
     case 'loginExpired':
-      return { tone: 'warning', busy: false, label: t(`${baseKey}.serviceStatus.loginExpired`) };
+      return {
+        tone: VARIANT_BY_STATUS.needssignin,
+        busy: false,
+        label: t(`${baseKey}.serviceStatus.loginExpired`)
+      };
     case 'loggingIn':
       return { tone: null, busy: true, label: t(`${baseKey}.serviceStatus.loggingIn`) };
     case 'loggingOut':
       return { tone: null, busy: true, label: t(`${baseKey}.serviceStatus.loggingOut`) };
     case 'loginFailed':
-      return { tone: 'error', busy: false, label: t(`${baseKey}.serviceStatus.loginFailed`) };
+      return {
+        tone: VARIANT_BY_STATUS.failed,
+        busy: false,
+        label: t(`${baseKey}.serviceStatus.loginFailed`)
+      };
   }
 };

@@ -6,7 +6,12 @@ import type { ChartLegendProps } from './types';
 const ChartLegend: React.FC<ChartLegendProps> = React.memo(({ items }) => {
   return (
     <div className="data-side">
-      <CustomScrollbar maxHeight="100%" paddingMode="none" radius="none" className="legend-scroll">
+      <CustomScrollbar
+        maxHeight="100%"
+        paddingMode="none"
+        radius="none"
+        className="legend-scroll csb--flow"
+      >
         <div className="legend-list divided-list">
           {/* Two games can share a title, so a row is keyed by its place in the list, never its label. */}
           {items.map((item, index) => (

@@ -1,0 +1,95 @@
+{
+  "words": [
+    "Queued",
+    "Running",
+    "Completed",
+    "Failed",
+    "Canceled",
+    "Canceling",
+    "Stalled",
+    "Unknown"
+  ],
+  "ownWords": [
+    "NeedsSignIn",
+    "Active",
+    "Orphaned",
+    "Cleaned",
+    "Skipped",
+    "Repairing",
+    "Cached"
+  ],
+  "oldWords": [
+    "pending",
+    "waiting",
+    "started",
+    "inprogress",
+    "done",
+    "success",
+    "error",
+    "errored",
+    "terminated",
+    "stopped",
+    "stopping",
+    "inconclusive",
+    "cancelled",
+    "cancelling"
+  ],
+  "checkedLists": [
+    {
+      "name": "DaemonSessionHealth",
+      "kind": "ts-union",
+      "file": "src/types/operations.ts",
+      "symbol": "DaemonSessionHealth",
+      "casing": "pascal"
+    },
+    {
+      "name": "OperationStatus",
+      "kind": "ts-union",
+      "file": "src/types/operations.ts",
+      "symbol": "OperationStatus",
+      "casing": "camel"
+    },
+    {
+      "name": "status.prefillHealth",
+      "kind": "json-keys",
+      "file": "src/i18n/locales/en.json",
+      "path": "status.prefillHealth",
+      "casing": "camel"
+    },
+    {
+      "name": "status.words",
+      "kind": "json-keys",
+      "file": "src/i18n/locales/en.json",
+      "path": "status.words",
+      "casing": "camel"
+    },
+    {
+      "name": "common.notifications.condensedStatus",
+      "kind": "json-keys",
+      "file": "src/i18n/locales/en.json",
+      "path": "common.notifications.condensedStatus",
+      "casing": "camel"
+    },
+    {
+      "name": "management.schedules.history.status",
+      "kind": "json-keys",
+      "file": "src/i18n/locales/en.json",
+      "path": "management.schedules.history.status",
+      "casing": "camel"
+    },
+    {
+      "name": "management.prefillSessions.historyStatusBadges",
+      "kind": "json-keys",
+      "file": "src/i18n/locales/en.json",
+      "path": "management.prefillSessions.historyStatusBadges",
+      "casing": "camel"
+    },
+    {
+      "name": "management.prefillSessions.statusBadges",
+      "kind": "json-keys",
+      "file": "src/i18n/locales/en.json",
+      "path": "management.prefillSessions.statusBadges",
+      "casing": "camel"
+    }
+  ]
+}

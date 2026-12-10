@@ -230,7 +230,7 @@ public partial class XboxCatalogMappingService
             {
                 await EmitAuthStateAsync(
                     reporter.OperationId,
-                    OperationStatus.Waiting,
+                    OperationStatus.Queued,
                     XboxAwaitingSignInStageKey,
                     "Waiting for Microsoft sign-in...");
 
@@ -506,7 +506,8 @@ public partial class XboxCatalogMappingService
     }
 
     /// <summary>
-    /// Logs out: cancels any in-flight login poll, clears saved credentials and in-memory auth state.
+    /// Logs out: cancels any in-flight login poll, clears saved credentials and in-memory auth state,
+    /// the in-memory state even when the file write fails.
     /// No Docker container to terminate (the login was daemon-free).
     /// </summary>
     public async Task LogoutAsync(IntegrationCaller? caller = null)
@@ -516,12 +517,20 @@ public partial class XboxCatalogMappingService
         await _authSessionLock.WaitAsync();
         try
         {
-            _authStorage.CompleteIntegrationRelease(release);
-            SetIsAuthenticated(false);
-            _displayName = null;
-            _lastCollectionUtc = null;
-            _gamesDiscovered = 0;
-            _xuid = null;
+            // The process signs out even when the file write fails, so a kept file never keeps the old
+            // account collecting until a restart.
+            try
+            {
+                _authStorage.CompleteIntegrationRelease(release);
+            }
+            finally
+            {
+                SetIsAuthenticated(false);
+                _displayName = null;
+                _lastCollectionUtc = null;
+                _gamesDiscovered = 0;
+                _xuid = null;
+            }
         }
         finally { _authSessionLock.Release(); }
     }

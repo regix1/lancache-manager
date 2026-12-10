@@ -27,6 +27,7 @@ import {
 
 interface CorruptionChunkListProps {
   chunks: CorruptedChunkDetail[];
+  className?: string;
 }
 
 // A single service can report thousands of corrupted chunks; cap what is mounted per
@@ -263,7 +264,7 @@ const StructuralDetectedAt: React.FC<{ detectedAt: string }> = ({ detectedAt }) 
  * Renders one service's actionable contract-v4 details with strict evidence validation,
  * one shared list, search, pagination, and the house CustomScrollbar.
  */
-const CorruptionChunkList: React.FC<CorruptionChunkListProps> = ({ chunks }) => {
+const CorruptionChunkList: React.FC<CorruptionChunkListProps> = ({ chunks, className }) => {
   const { t } = useTranslation();
   const [searchQuery, setSearchQuery] = useState('');
   // Unique per instance: the current actionable list and a history view modal can
@@ -532,7 +533,7 @@ const CorruptionChunkList: React.FC<CorruptionChunkListProps> = ({ chunks }) => 
 
   if (hasInvalidEvidence) {
     return (
-      <Alert color="red">
+      <Alert color="error">
         <p className="text-sm">{t('management.corruption.errors.unsafeDetails')}</p>
       </Alert>
     );
@@ -574,7 +575,7 @@ const CorruptionChunkList: React.FC<CorruptionChunkListProps> = ({ chunks }) => 
         </div>
       ) : (
         <>
-          <CustomScrollbar maxHeight="24rem" radius="none" paddingMode="none">
+          <CustomScrollbar maxHeight="24rem" radius="none" paddingMode="none" className={className}>
             <div className="mgmt-evidence-list">{visibleChunks.map(renderChunk)}</div>
           </CustomScrollbar>
           {filteredChunks.length > CHUNKS_PER_PAGE && (

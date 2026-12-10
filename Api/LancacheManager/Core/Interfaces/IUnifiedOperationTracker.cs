@@ -27,7 +27,7 @@ public interface IUnifiedOperationTracker
     /// <see cref="OperationTerminalInfo"/>. Must not throw (exceptions are swallowed/logged).</param>
     /// <param name="initialStatus">Initial status for the registered operation. Defaults to
     /// <see cref="OperationStatus.Running"/>; the operation wait-queue registers parked ops as
-    /// <see cref="OperationStatus.Waiting"/> (excluded from <see cref="GetActiveOperations"/>).</param>
+    /// <see cref="OperationStatus.Queued"/> (excluded from <see cref="GetActiveOperations"/>).</param>
     /// <param name="blockedByName">Display name of the operation a waiting registration is parked
     /// behind, carried on its run row; null when unknown.</param>
     /// <param name="notice">The run's notice, the only input to how its row is drawn; null draws a
@@ -182,14 +182,14 @@ public interface IUnifiedOperationTracker
 
     /// <summary>
     /// Gets all active operations, optionally filtered by type.
-    /// Excludes <see cref="OperationStatus.Waiting"/> operations: waiting ops have not started
+    /// Excludes <see cref="OperationStatus.Queued"/> operations: waiting ops have not started
     /// any work, must not block conflict checks, and must stay invisible to the per-type
     /// recovery/status endpoints that treat "active" as "actually running".
     /// </summary>
     IEnumerable<OperationInfo> GetActiveOperations(OperationType? filterType = null);
 
     /// <summary>
-    /// Gets all operations currently parked in <see cref="OperationStatus.Waiting"/> state
+    /// Gets all operations currently parked in <see cref="OperationStatus.Queued"/> state
     /// (the operation wait-queue). Used by the waiting-card recovery endpoint.
     /// </summary>
     IEnumerable<OperationInfo> GetWaitingOperations();
@@ -197,16 +197,17 @@ public interface IUnifiedOperationTracker
     /// <summary>
     /// Every tracked run the browser draws, including kept endings, and the revision read before
     /// they were listed. Each row is read under its operation's lock, so no row is half-updated.
+    /// With <paramref name="includeMainAdminOnly"/> false, runs only the installation's owner may see are left out.
     /// </summary>
-    OperationRunsSnapshot GetRuns();
+    OperationRunsSnapshot GetRuns(bool includeMainAdminOnly = true);
 
     /// <summary>
-    /// Records the name, type, target and full-repair flag of the operation a waiting run is now parked
-    /// behind and sends its row. Does nothing for an ended run or when all four are unchanged; a null name
-    /// with no type clears all four.
+    /// Records the name, type, target, full-repair flag and unnamed log-lock wait flag of the operation
+    /// a run is now blocked behind and sends its row. Does nothing for an ended run or when all five are
+    /// unchanged; a null name with no type clears all five.
     /// </summary>
     void SetBlockedByName(Guid operationId, string? name, OperationType? type = null, string? target = null,
-        bool fullRepair = false);
+        bool fullRepair = false, bool waitingForLogLock = false);
 
     /// <summary>
     /// Sends a live run's row again, for callers that changed a <see cref="RunNotice"/> the row
@@ -263,6 +264,12 @@ public interface IUnifiedOperationTracker
     /// nothing for an unknown operation.
     /// </summary>
     void SetWarning(Guid operationId, RunWarning warning);
+
+    /// <summary>
+    /// Records when a cache file count's stored result expires (UTC) and sends its row.
+    /// Does nothing for an unknown operation.
+    /// </summary>
+    void SetResultExpiry(Guid operationId, DateTime expiresAt);
 
     /// <summary>
     /// Raises <see cref="BlockerCleared"/> for something other than an operation ending that may let

@@ -62,6 +62,14 @@
   min-width: 0;
 }
 
+/* Every row keeps the dot's width, drawn or not, so the names of one list start at one edge.
+   0.5rem is the .status-dot width. */
+.session-row__lead {
+  display: flex;
+  width: 0.5rem;
+  flex-shrink: 0;
+}
+
 .session-row__titleline {
   display: flex;
   align-items: center;
@@ -333,7 +341,8 @@
     row-gap: 0.75rem;
   }
 
-  .mgmt-row--interactive.session-row > .status-dot {
+  .mgmt-row--interactive.session-row > .status-dot,
+  .mgmt-row--interactive.session-row > .session-row__lead {
     grid-column: 1;
     grid-row: 1;
   }

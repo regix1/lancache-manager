@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { NORMAL_ROWS, openDemo } from './downloads-demo.mjs';
+import { buildBatch, openWithBatch } from './live-refetch-harness.mjs';
 import { showing, showTab } from './tab-page.mjs';
 import { settle, withBrowser } from './transpile-module.mjs';
 
 // Moving between the Dashboard, Downloads and Clients pages, with the app's own Demo Mode data on
 // (Management > Settings > Demo Mode, the way a user turns it on), never draws an empty content
-// area or runs a long fade, and the Service Analytics card keeps its size across its tabs. Opens
-// the built app (run `npm run build` first) with every API answer faked. Runs only with
-// PLAYWRIGHT_PATH set to a playwright-core install whose Chromium is downloaded.
+// area or runs a long fade, and the Service Analytics card keeps its size across its tabs when
+// they differ in height. Opens the built app (run `npm run build` first) with every API answer
+// faked. Runs only with PLAYWRIGHT_PATH set to a playwright-core install whose Chromium is
+// downloaded.
 
 const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
 
@@ -97,7 +99,7 @@ const ROUTE = [
 ];
 
 test(
-  'a page or card tab switch never shows an empty content area, runs one fade of at most 150 ms and keeps the card size',
+  'a page or card tab switch never shows an empty content area and runs one fade of at most 150 ms',
   runsIfPlaywright,
   () =>
     withBrowser(async (browser) => {
@@ -131,26 +133,6 @@ test(
           }
           if (long.size) rough.push(`${from} to ${to}: runs ${[...long].join(', ')}`);
         }
-        const segments = page.locator('.service-chart-panel .segmented-control-button');
-        const count = await segments.count();
-        assert.ok(count > 1, 'the Service Analytics card shows more than one tab');
-        // The region a tab draws: the first box inside the card's body.
-        const tabHeight = () =>
-          page
-            .locator('.service-chart-panel .service-analytics-body > *')
-            .first()
-            .evaluate((region) => region.getBoundingClientRect().height);
-        const heights = [];
-        for (const index of [...Array(count).keys(), 0]) {
-          await segments.nth(index).click();
-          await page.evaluate(settle);
-          heights.push(Math.round(await tabHeight()));
-        }
-        if (new Set(heights).size > 1) {
-          rough.push(
-            `the Service Analytics tab region is ${heights.join(', ')} px tall across its tabs`
-          );
-        }
       } finally {
         await context.close();
       }
@@ -158,5 +140,46 @@ test(
         rough.push(`switches run ${durations.size} durations: ${[...durations].join(', ')} ms`);
       }
       assert.deepEqual(rough, [], `rough switches:\n${rough.join('\n')}`);
+    })
+);
+
+// A short Recent Downloads list leaves the analytics row below its cap, so only the held height
+// keeps the card one size while its tabs differ in height.
+test(
+  'the Service Analytics card keeps one height across tabs that differ in height',
+  runsIfPlaywright,
+  () =>
+    withBrowser(async (browser) => {
+      const batch = buildBatch({ servicesCount: 1, downloadsCount: 1, gamesCount: 20 });
+      const { context, page } = await openWithBatch(browser, { width: 1440, batch });
+      try {
+        await page
+          .locator('.service-chart-panel .legend-item')
+          .first()
+          .waitFor({ state: 'attached', timeout: 5000 });
+        await page.evaluate(settle);
+        const segments = page.locator('.service-chart-panel .segmented-control-button');
+        const count = await segments.count();
+        assert.ok(count > 1, 'the Service Analytics card shows more than one tab');
+        // The card frame holds one height across desktop tab switches while its inner body follows content.
+        const tabHeight = () =>
+          page
+            .locator('.service-chart-panel')
+            .first()
+            .evaluate((card) => card.getBoundingClientRect().height);
+        const heights = [];
+        for (const index of [...Array(count).keys(), 0]) {
+          await segments.nth(index).click();
+          await page.evaluate(settle);
+          heights.push(Math.round(await tabHeight()));
+        }
+        assert.equal(
+          new Set(heights).size,
+          1,
+          `the Service Analytics card is ${heights.join(', ')} px tall across its tabs`
+        );
+      } finally {
+        await context.close();
+      }
     })
 );

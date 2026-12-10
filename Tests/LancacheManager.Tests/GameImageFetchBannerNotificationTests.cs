@@ -234,9 +234,7 @@ public sealed class GameImageFetchBannerNotificationTests
             NullProxy<IServiceScopeFactory>(),
             NullProxy<IStateService>());
         // Signed in with a token that has not expired, so RefreshImagesAsync goes on to ask Epic for the catalog.
-        typeof(EpicMappingService)
-            .GetField("_isAuthenticated", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(epicMapping, true);
+        StateTestMethods.SignIn(epicMapping);
         typeof(EpicMappingService)
             .GetField("_currentTokens", BindingFlags.Instance | BindingFlags.NonPublic)!
             .SetValue(epicMapping, new EpicOAuthTokens

@@ -79,17 +79,22 @@ fn start_remover(
 }
 
 /// Waits for the remover to exit and returns what it wrote to stderr.
-async fn finish(mut child: tokio::process::Child, stderr: &Path) -> String {
+async fn finish(mut child: tokio::process::Child, stderr: &Path) -> Result<String, String> {
     let status = match tokio::time::timeout(Duration::from_secs(60), child.wait()).await {
-        Ok(status) => status.unwrap(),
+        Ok(Ok(status)) => status,
+        Ok(Err(err)) => return Err(format!("waiting for the remover failed: {err}")),
         Err(_) => {
-            child.kill().await.unwrap();
-            panic!("the remover did not exit within 60 s");
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err("the remover did not exit within 60 s".to_string());
         }
     };
-    let log = fs::read_to_string(stderr).unwrap();
-    assert!(status.success(), "the remover failed:\n{log}");
-    log
+    let log = fs::read_to_string(stderr)
+        .map_err(|err| format!("reading remover stderr failed: {err}"))?;
+    if !status.success() {
+        return Err(format!("the remover failed:\n{log}"));
+    }
+    Ok(log)
 }
 
 /// The removed game's download in `alpha` requested a file that only another game's download in `beta`
@@ -104,9 +109,10 @@ async fn a_url_only_another_datasources_download_holds_leaves_this_datasources_c
     fs::write(&file, header).unwrap();
 
     let (child, stderr) = start_remover(&schema, temp.path(), "blizzard", "alpha");
-    let log = finish(child, &stderr).await;
+    let outcome = finish(child, &stderr).await;
     schema.drop().await;
 
+    let log = outcome.unwrap_or_else(|err| panic!("{err}"));
     assert!(
         !file.exists(),
         "alpha's cache file for {URL} stayed although only beta's download holds that URL:\n{log}"
@@ -125,6 +131,7 @@ async fn a_download_logged_during_the_sweep_keeps_the_file_it_requested() {
         }
         let temp = tempfile::tempdir().unwrap();
         let (file, header) = first_slice(&temp.path().join("cache"), "blizzard", URL);
+        let mut fifo_error: Option<String> = None;
         if logged_during_the_sweep {
             // Seed one regular 1 MiB slice so the slice-size sample observes a single-size cache;
             // a FIFO is not a regular file, so an empty sample would run the sweep without opening slice 0.
@@ -134,35 +141,66 @@ async fn a_download_logged_during_the_sweep_keeps_the_file_it_requested() {
             // The sweep reads the first slice's header after it has read which downloads hold each URL and
             // before it deletes anything, so a FIFO there holds the sweep until the test answers it.
             let path = CString::new(file.as_os_str().as_bytes()).unwrap();
-            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o644) }, 0, "mkfifo");
+            let rc = unsafe { libc::mkfifo(path.as_ptr(), 0o644) };
+            if rc != 0 {
+                fifo_error = Some(format!("mkfifo failed with exit {rc}"));
+            }
         } else {
             fs::write(&file, &header).unwrap();
         }
 
-        let (child, stderr) = start_remover(&schema, temp.path(), "blizzard", "alpha");
-        if logged_during_the_sweep {
-            let fifo = file.clone();
-            let opened = tokio::time::timeout(
-                Duration::from_secs(60),
-                tokio::task::spawn_blocking(move || fs::OpenOptions::new().write(true).open(fifo)),
-            )
-            .await;
-            let Ok(writer) = opened else {
-                // Opening the read end frees the blocked writer thread before the test fails.
-                let _ = fs::OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_NONBLOCK)
-                    .open(&file);
-                panic!("the remover never read the first slice of {URL}");
-            };
-            let mut writer = writer.unwrap().unwrap();
-            add_download(&schema.pool, "blizzard", OTHER_KEY, "alpha", URL).await;
-            std::io::Write::write_all(&mut writer, header.as_bytes()).unwrap();
-            drop(writer);
-        }
-        let log = finish(child, &stderr).await;
+        let outcome = if let Some(err) = fifo_error {
+            Err(err)
+        } else {
+            let (mut child, stderr) = start_remover(&schema, temp.path(), "blizzard", "alpha");
+            if logged_during_the_sweep {
+                let fifo = file.clone();
+                let opened = tokio::time::timeout(
+                    Duration::from_secs(60),
+                    tokio::task::spawn_blocking(move || {
+                        fs::OpenOptions::new().write(true).open(fifo)
+                    }),
+                )
+                .await;
+                let writer = match opened {
+                    Ok(Ok(Ok(writer))) => Ok(writer),
+                    Ok(Ok(Err(err))) => Err(format!("opening FIFO for {URL} failed: {err}")),
+                    Ok(Err(err)) => Err(format!("FIFO open task panicked for {URL}: {err}")),
+                    Err(_) => {
+                        // Opening the read end frees the blocked writer thread before the test fails.
+                        let _ = fs::OpenOptions::new()
+                            .read(true)
+                            .custom_flags(libc::O_NONBLOCK)
+                            .open(&file);
+                        Err(format!("the remover never read the first slice of {URL}"))
+                    }
+                };
+                match writer {
+                    Ok(mut writer) => {
+                        add_download(&schema.pool, "blizzard", OTHER_KEY, "alpha", URL).await;
+                        if let Err(err) = std::io::Write::write_all(&mut writer, header.as_bytes()) {
+                            drop(writer);
+                            let _ = child.kill().await;
+                            let _ = child.wait().await;
+                            Err(format!("writing FIFO header for {URL} failed: {err}"))
+                        } else {
+                            drop(writer);
+                            finish(child, &stderr).await
+                        }
+                    }
+                    Err(err) => {
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                        Err(err)
+                    }
+                }
+            } else {
+                finish(child, &stderr).await
+            }
+        };
         schema.drop().await;
 
+        let log = outcome.unwrap_or_else(|err| panic!("{err}"));
         assert!(
             file.symlink_metadata().is_ok(),
             "logged during the sweep: {logged_during_the_sweep}; the removal deleted the file of {URL}, which \
@@ -183,9 +221,10 @@ async fn a_game_stored_under_another_blizzard_service_name_is_removed_by_the_bli
         fs::write(&file, header).unwrap();
 
         let (child, stderr) = start_remover(&schema, temp.path(), service, "alpha");
-        let log = finish(child, &stderr).await;
+        let outcome = finish(child, &stderr).await;
         schema.drop().await;
 
+        let log = outcome.unwrap_or_else(|err| panic!("{err}"));
         assert!(
             !file.exists(),
             "the Blizzard remover kept the file of a game stored under '{service}':\n{log}"
@@ -208,9 +247,10 @@ async fn removing_a_game_under_one_blizzard_service_name_keeps_its_files_under_a
     fs::write(&removed, removed_header).unwrap();
 
     let (child, stderr) = start_remover(&schema, temp.path(), "blizzard-eu", "alpha");
-    let log = finish(child, &stderr).await;
+    let outcome = finish(child, &stderr).await;
     schema.drop().await;
 
+    let log = outcome.unwrap_or_else(|err| panic!("{err}"));
     assert!(
         kept.exists() && !removed.exists(),
         "removing the 'blizzard-eu' card must delete its file and keep the 'blizzard' card's; \

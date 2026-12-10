@@ -294,11 +294,11 @@ public sealed class DatasourceServiceAutoDiscoveryTests
 
         AssertDatasources(service, ("alpha", alphaCache, alphaLogs));
         Assert.Equal(DatasourceSchemeOverride.Auto, Assert.Single(service.GetDatasources()).SchemeOverride);
-        Assert.Equal("auto", Assert.Single(service.GetDatasourceInfos()).SchemeOverride);
+        Assert.Equal("auto", Assert.Single(service.GetDatasources()).SchemeOverride.ToWireValue());
     }
 
     [Fact]
-    public void ExplicitDatasource_SchemeOverrideFlowsIntoResolvedDatasourceAndApiInfo()
+    public void ExplicitDatasource_SchemeOverrideFlowsIntoResolvedDatasource()
     {
         using var fixture = new Fixture();
 
@@ -312,9 +312,8 @@ public sealed class DatasourceServiceAutoDiscoveryTests
         });
 
         var resolved = Assert.Single(service.GetDatasources());
-        var info = Assert.Single(service.GetDatasourceInfos());
         Assert.Equal(DatasourceSchemeOverride.BareMetal, resolved.SchemeOverride);
-        Assert.Equal("bare_metal", info.SchemeOverride);
+        Assert.Equal("bare_metal", resolved.SchemeOverride.ToWireValue());
     }
 
     [Fact]
@@ -383,14 +382,14 @@ public sealed class DatasourceServiceAutoDiscoveryTests
         DatasourceService service,
         params (string Name, string CachePath, string LogsPath)[] expected)
     {
-        var actual = service.GetDatasourceInfos();
+        var actual = service.GetDatasources();
 
         Assert.Equal(expected.Length, actual.Count);
         for (var i = 0; i < expected.Length; i++)
         {
             Assert.Equal(expected[i].Name, actual[i].Name);
             Assert.Equal(expected[i].CachePath, actual[i].CachePath, StringComparer.OrdinalIgnoreCase);
-            Assert.Equal(expected[i].LogsPath, actual[i].LogsPath, StringComparer.OrdinalIgnoreCase);
+            Assert.Equal(expected[i].LogsPath, actual[i].LogPath, StringComparer.OrdinalIgnoreCase);
         }
     }
 

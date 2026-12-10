@@ -27,10 +27,12 @@ export function useMediaQuery(query: string): boolean {
   return matches;
 }
 
+export const DESKTOP_MEDIA_QUERY = '(min-width: 1024px)';
+
 /**
  * Convenience hook for desktop detection (lg breakpoint = 1024px)
  * Returns true when viewport is >= 1024px
  */
 export function useIsDesktop(): boolean {
-  return useMediaQuery('(min-width: 1024px)');
+  return useMediaQuery(DESKTOP_MEDIA_QUERY);
 }

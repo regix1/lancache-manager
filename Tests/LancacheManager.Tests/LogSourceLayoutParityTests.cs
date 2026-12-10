@@ -112,26 +112,22 @@ public sealed class LogSourceLayoutParityTests
             regionStart: "private ResolvedDatasource? ResolveDatasource",
             regionEnd: "public IReadOnlyList<ResolvedDatasource> GetDatasources",
             first: "datasource.RefreshLogSources();",
-            second: "datasource.LogsWritable = Directory.Exists(datasource.LogPath)");
-        AssertOrderedWithin(
-            source,
-            regionStart: "private ResolvedDatasource? ResolveDatasource",
-            regionEnd: "public IReadOnlyList<ResolvedDatasource> GetDatasources",
-            first: "datasource.LogsWritable = Directory.Exists(datasource.LogPath)",
-            second: "_pathResolver.IsDirectoryWritable(datasource.LogPath)");
+            second: "RefreshWriteAccess(datasource);");
 
         AssertOrderedWithin(
             source,
             regionStart: "public void RefreshPermissions",
-            regionEnd: "public bool HasMultipleDatasources",
+            regionEnd: "private void RefreshWriteAccess",
             first: "ds.RefreshLogSources();",
-            second: "ds.LogsWritable = Directory.Exists(ds.LogPath)");
+            second: "RefreshWriteAccess(ds);");
+
+        // The shared probe measures the datasource's resolved log folder, never a parent mount.
         AssertOrderedWithin(
             source,
-            regionStart: "public void RefreshPermissions",
+            regionStart: "private void RefreshWriteAccess",
             regionEnd: "public bool HasMultipleDatasources",
-            first: "ds.LogsWritable = Directory.Exists(ds.LogPath)",
-            second: "_pathResolver.IsDirectoryWritable(ds.LogPath)");
+            first: "datasource.LogsWriteAccess = ",
+            second: "ProbeWriteAccess(_pathResolver, datasource.LogPath)");
     }
 
     private static void AssertOrderedWithin(

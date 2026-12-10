@@ -10,6 +10,7 @@ namespace LancacheManager.Tests;
 /// its save of the service rows it found missing. A service removal that deletes the service's history inside that
 /// window must delete the service's detection row only after that save, or the saved row outlives the removal.
 /// </summary>
+[Collection(nameof(DetectionRowLockCollection))]
 public sealed class ServiceRemovalBesideEvictedRecoveryTests
 {
     private const string Service = "steam";

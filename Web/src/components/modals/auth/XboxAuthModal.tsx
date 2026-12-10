@@ -1,6 +1,6 @@
 import React from 'react';
 import { Modal } from '@components/ui/Modal';
-import { CustomScrollbar } from '@components/ui/CustomScrollbar';
+import { ModalScrollLayout } from '@components/ui/ModalScrollLayout';
 import { Button } from '@components/ui/Button';
 import { XboxIcon } from '@components/ui/XboxIcon';
 import { LoginSteps } from './LoginSteps';
@@ -174,159 +174,154 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
       }
       size="md"
     >
-      <div className="modal-body-layout">
-        <CustomScrollbar
-          maxHeight="none"
-          className="modal-body-scroll"
-          contentClassName="space-y-4 sm:space-y-6"
-          railPlacement="outer"
-          radius="none"
-        >
-          {shown.canAuthenticate === false && (
-            <p className="text-sm text-themed-muted" role="status">
-              {shown.accessUnavailable
-                ? t('errors.integration.statusUnavailable')
-                : t(getIntegrationReasonKey(shown.ownershipReason))}
-            </p>
-          )}
-          {shown.recovering && (
-            <p className="text-sm text-themed-muted">{t('errors.integration.recovery')}</p>
-          )}
-          <LoginSteps
-            steps={[t('modals.xboxAuth.steps.code'), t('modals.xboxAuth.steps.approve')]}
-            pastFirstStep={shown.needsDeviceCode}
+      <ModalScrollLayout
+        contentClassName="space-y-4 sm:space-y-6"
+        actions={
+          <div className="confirmation-modal__actions">
+            <Button
+              variant="default"
+              onClick={isKeepPending ? handleExplicitCancel : handleCloseModal}
+              className="min-h-[44px] sm:min-h-10"
+            >
+              {t('common.cancel')}
+            </Button>
+            {!shown.needsDeviceCode &&
+              (shown.onRetry ? (
+                <Button
+                  variant="filled"
+                  color="primary"
+                  onClick={onRetry}
+                  loading={shown.loading}
+                  className="min-h-[44px] sm:min-h-10"
+                >
+                  {t('common.retry')}
+                </Button>
+              ) : (
+                <Button
+                  variant="filled"
+                  color="primary"
+                  onClick={handleSubmit}
+                  loading={shown.loading || isSubmitting}
+                  disabled={shown.canAuthenticate === false}
+                  className="min-h-[44px] sm:min-h-10"
+                >
+                  {t('modals.xboxAuth.actions.continue')}
+                </Button>
+              ))}
+          </div>
+        }
+      >
+        {shown.canAuthenticate === false && (
+          <p className="text-sm text-themed-muted" role="status">
+            {shown.accessUnavailable
+              ? t('errors.integration.statusUnavailable')
+              : t(getIntegrationReasonKey(shown.ownershipReason))}
+          </p>
+        )}
+        {shown.recovering && (
+          <p className="text-sm text-themed-muted">{t('errors.integration.recovery')}</p>
+        )}
+        <LoginSteps
+          steps={[t('modals.xboxAuth.steps.code'), t('modals.xboxAuth.steps.approve')]}
+          pastFirstStep={shown.needsDeviceCode}
+        />
+
+        <div className="login-states">
+          {/* Rendered in every state, so the live region is already in the page when the login
+            moves on and its label changes. The error rides under it: it is the same title and
+            reason the notification bar gets, drawn where the person is actually looking,
+            because the modal sits over the bar and a refused sign-in used to change nothing on
+            screen at all. */}
+          <LoginAttemptStatus
+            label={
+              isConnecting && shown.loginWaitKey
+                ? t(shown.loginWaitKey)
+                : isConnecting
+                  ? t('modals.xboxAuth.connectingSubtitle')
+                  : shown.needsDeviceCode
+                    ? t('modals.xboxAuth.waitingMessage')
+                    : shown.onRetry
+                      ? t('common.pressRetry')
+                      : ''
+            }
+            busy={isConnecting || shown.needsDeviceCode}
+            deadline={shown.loginDeadline}
+            error={shown.error}
+            errorTitle={t('common.errors.signInFailed', {
+              platform: t('prefill.persistent.services.xbox')
+            })}
           />
 
-          <div className="login-states">
-            {/* Rendered in every state, so the live region is already in the page when the login
-              moves on and its label changes. The error rides under it: it is the same title and
-              reason the notification bar gets, drawn where the person is actually looking,
-              because the modal sits over the bar and a refused sign-in used to change nothing on
-              screen at all. */}
-            <LoginAttemptStatus
-              label={
-                isConnecting && shown.loginWaitKey
-                  ? t(shown.loginWaitKey)
-                  : isConnecting
-                    ? t('modals.xboxAuth.connectingSubtitle')
-                    : shown.needsDeviceCode
-                      ? t('modals.xboxAuth.waitingMessage')
-                      : shown.onRetry
-                        ? t('common.pressRetry')
-                        : ''
-              }
-              busy={isConnecting || shown.needsDeviceCode}
-              deadline={shown.loginDeadline}
-              error={shown.error}
-              errorTitle={t('common.errors.signInFailed', {
-                platform: t('prefill.persistent.services.xbox')
-              })}
-            />
+          {/* Sign-in prompt, and the connect that follows it: the same box either way, so pressing
+            Continue changes the line in the strip and moves the panel no pixels. A failed attempt
+            swaps it for the error, so the prompt keeps about the same height. */}
+          {!shown.needsDeviceCode && !shown.onRetry && (
+            <div>
+              <h3 className="text-base font-semibold text-themed-primary">
+                {t('modals.xboxAuth.signInTitle')}
+              </h3>
+              <p className="mt-1 text-sm text-themed-muted">
+                {t('modals.xboxAuth.signInDescription')}
+              </p>
+            </div>
+          )}
 
-            {/* Sign-in prompt, and the connect that follows it: the same box either way, so pressing
-              Continue changes the line in the strip and moves the panel no pixels. A failed attempt
-              swaps it for the error, so the prompt keeps about the same height. */}
-            {!shown.needsDeviceCode && !shown.onRetry && (
-              <div>
-                <h3 className="text-base font-semibold text-themed-primary">
-                  {t('modals.xboxAuth.signInTitle')}
-                </h3>
-                <p className="mt-1 text-sm text-themed-muted">
-                  {t('modals.xboxAuth.signInDescription')}
-                </p>
-              </div>
-            )}
-
-            {/* Device-code state - show the user code + verification URL */}
-            {shown.needsDeviceCode && (
-              <>
-                <h3 className="text-base font-semibold text-themed-primary">
-                  {t('modals.xboxAuth.enterCodeTitle')}
-                </h3>
-                <div className="login-task">
-                  {shown.deviceUserCode && (
-                    <div className="well-surface flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-                      <span className="font-mono text-xl font-bold tracking-widest text-themed-primary select-all break-all">
-                        {shown.deviceUserCode}
-                      </span>
-                      <span className="caps-label">{t('modals.xboxAuth.yourCode')}</span>
-                    </div>
-                  )}
-
-                  {/* Copy and open share one width, so the copied/failed feedback never moves them.
-                      They stack below 640px: at 390px half the row is narrower than "Open
-                      Microsoft page" on one line. */}
-                  <div className="flex flex-col gap-3 sm:flex-row">
-                    {shown.deviceUserCode && (
-                      <Button
-                        variant="default"
-                        onClick={handleCopyCode}
-                        disabled={shown.canAuthenticate === false}
-                        className="sm:w-48 min-h-[44px] sm:min-h-10"
-                      >
-                        {copied
-                          ? t('modals.xboxAuth.codeCopied')
-                          : copyFailed
-                            ? t('modals.xboxAuth.copyFailed')
-                            : t('modals.xboxAuth.copyCode')}
-                      </Button>
-                    )}
-                    {shown.deviceVerificationUri && (
-                      <Button
-                        variant="default"
-                        onClick={handleOpenVerificationUrl}
-                        disabled={shown.canAuthenticate === false}
-                        className="sm:w-48 min-h-[44px] sm:min-h-10"
-                      >
-                        {t('modals.xboxAuth.openVerification')}
-                      </Button>
-                    )}
+          {/* Device-code state - show the user code + verification URL */}
+          {shown.needsDeviceCode && (
+            <>
+              <h3 className="text-base font-semibold text-themed-primary">
+                {t('modals.xboxAuth.enterCodeTitle')}
+              </h3>
+              <div className="login-task">
+                {shown.deviceUserCode && (
+                  <div className="well-surface flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+                    <span className="font-mono text-xl font-bold tracking-widest text-themed-primary select-all break-all">
+                      {shown.deviceUserCode}
+                    </span>
+                    <span className="caps-label">{t('modals.xboxAuth.yourCode')}</span>
                   </div>
+                )}
 
-                  <ol className="list-decimal pl-5 text-sm text-themed-secondary">
-                    <li>{t('modals.xboxAuth.instructions.open')}</li>
-                    <li>{t('modals.xboxAuth.instructions.approve')}</li>
-                    <li>{t('modals.xboxAuth.instructions.closes')}</li>
-                  </ol>
+                {/* Copy and open share one width, so the copied/failed feedback never moves them.
+                    They stack below 640px: at 390px half the row is narrower than "Open
+                    Microsoft page" on one line. */}
+                <div className="flex flex-col gap-3 sm:flex-row">
+                  {shown.deviceUserCode && (
+                    <Button
+                      variant="default"
+                      onClick={handleCopyCode}
+                      disabled={shown.canAuthenticate === false}
+                      className="sm:w-48 min-h-[44px] sm:min-h-10"
+                    >
+                      {copied
+                        ? t('modals.xboxAuth.codeCopied')
+                        : copyFailed
+                          ? t('modals.xboxAuth.copyFailed')
+                          : t('modals.xboxAuth.copyCode')}
+                    </Button>
+                  )}
+                  {shown.deviceVerificationUri && (
+                    <Button
+                      variant="default"
+                      onClick={handleOpenVerificationUrl}
+                      disabled={shown.canAuthenticate === false}
+                      className="sm:w-48 min-h-[44px] sm:min-h-10"
+                    >
+                      {t('modals.xboxAuth.openVerification')}
+                    </Button>
+                  )}
                 </div>
-              </>
-            )}
-          </div>
-        </CustomScrollbar>
 
-        <div className="confirmation-modal__actions">
-          <Button
-            variant="default"
-            onClick={isKeepPending ? handleExplicitCancel : handleCloseModal}
-            className="min-h-[44px] sm:min-h-10"
-          >
-            {t('common.cancel')}
-          </Button>
-          {!shown.needsDeviceCode &&
-            (shown.onRetry ? (
-              <Button
-                variant="filled"
-                color="primary"
-                onClick={onRetry}
-                loading={shown.loading}
-                className="min-h-[44px] sm:min-h-10"
-              >
-                {t('common.retry')}
-              </Button>
-            ) : (
-              <Button
-                variant="filled"
-                color="primary"
-                onClick={handleSubmit}
-                loading={shown.loading || isSubmitting}
-                disabled={shown.canAuthenticate === false}
-                className="min-h-[44px] sm:min-h-10"
-              >
-                {t('modals.xboxAuth.actions.continue')}
-              </Button>
-            ))}
+                <ol className="list-decimal pl-5 text-sm text-themed-secondary">
+                  <li>{t('modals.xboxAuth.instructions.open')}</li>
+                  <li>{t('modals.xboxAuth.instructions.approve')}</li>
+                  <li>{t('modals.xboxAuth.instructions.closes')}</li>
+                </ol>
+              </div>
+            </>
+          )}
         </div>
-      </div>
+      </ModalScrollLayout>
     </Modal>
   );
 };

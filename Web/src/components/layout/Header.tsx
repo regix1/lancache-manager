@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import TimeFilter from '../common/TimeFilter';
 import RefreshRateSelector from '../common/RefreshRateSelector';
@@ -10,11 +10,186 @@ import { Tooltip } from '@components/ui/Tooltip';
 import Badge from '@components/ui/Badge';
 import LancacheIcon from '../ui/LancacheIcon';
 import LoadingSpinner from '../common/LoadingSpinner';
+import StatusDot from '../common/StatusDot';
 import { useMockMode } from '@contexts/useMockMode';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
+import type {
+  DaemonSessionCreatedEvent,
+  DaemonSessionTerminatedEvent,
+  DaemonSessionUpdatedEvent
+} from '@contexts/SignalRContext/types';
 import { useAuth } from '@contexts/useAuth';
 import { useStats } from '@contexts/DashboardDataContext/hooks';
+import { useLoadLifecycle } from '@hooks/useLoadLifecycle';
+import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
+import ApiService, { type DaemonSessionDto } from '@services/api.service';
+import type { DaemonSessionHealth } from '@/types/operations';
+import { PERSISTENT_PREFILL_SERVICES } from '@components/features/prefill/persistentPrefillConstants';
+import { getEventName } from '@components/features/prefill/hooks/prefillConstants';
+import {
+  getPersistentPrefillSessionUpdatedEvent,
+  persistentPrefillServiceToEventKey
+} from '@components/features/management/schedules/scheduled-prefill/persistentPrefillSignalREvents';
+import {
+  overlayPushedSessions,
+  pushedSessionsSince,
+  recordSessionPush,
+  snapshotSessionPushes
+} from '@components/features/prefill/hooks/sessionPushOrder';
 import { formatSessionTimeRemaining } from '@utils/timeFormatters';
+
+type UnhealthyDaemonSession = DaemonSessionDto & {
+  health: Exclude<DaemonSessionHealth, 'Running'>;
+};
+
+const PREFILL_CREATED_EVENTS = PERSISTENT_PREFILL_SERVICES.map(({ service }) =>
+  getEventName('DaemonSessionCreated', persistentPrefillServiceToEventKey(service))
+);
+const PREFILL_UPDATED_EVENTS = PERSISTENT_PREFILL_SERVICES.map(({ service }) =>
+  getPersistentPrefillSessionUpdatedEvent(service)
+);
+const PREFILL_TERMINATED_EVENTS = PERSISTENT_PREFILL_SERVICES.map(({ service }) =>
+  getEventName('DaemonSessionTerminated', persistentPrefillServiceToEventKey(service))
+);
+
+const PREFILL_HEALTH_ORDER: Record<Exclude<DaemonSessionHealth, 'Running'>, number> = {
+  Failed: 0,
+  Stalled: 1,
+  NeedsSignIn: 2
+};
+
+const PREFILL_HEALTH_KEYS: Record<Exclude<DaemonSessionHealth, 'Running'>, string> = {
+  Failed: 'status.prefillHealth.failed',
+  Stalled: 'status.prefillHealth.stalled',
+  NeedsSignIn: 'status.prefillHealth.needsSignIn'
+};
+
+function useHeaderPrefillHealth(enabled: boolean): {
+  sessions: DaemonSessionDto[];
+  loadFailed: boolean;
+} {
+  const { on, off, isConnected } = useSignalR();
+  const [sessions, setSessions] = useState<DaemonSessionDto[]>([]);
+  const sessionsRef = useRef<DaemonSessionDto[]>([]);
+  const heldSessionsRef = useRef<Map<string, DaemonSessionDto>>(new Map());
+  const sessionPushesRef = useRef<Map<string, number>>(new Map());
+  const pushesAtStartRef = useRef<Map<string, number>>(new Map());
+  const inFlightRef = useRef(false);
+  const hasErrorRef = useRef(false);
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+
+  const { load, error, reset } = useLoadLifecycle<DaemonSessionDto[]>({
+    request: (signal) => ApiService.getActivePrefillSessions(signal),
+    canLoad: () => enabledRef.current,
+    onStarted: () => {
+      inFlightRef.current = true;
+      pushesAtStartRef.current = snapshotSessionPushes(sessionPushesRef.current);
+    },
+    onLoaded: (activeRes) => {
+      hasErrorRef.current = false;
+      const held = heldSessionsRef.current;
+      const candidates = [
+        ...Array.from(held.values()),
+        ...sessionsRef.current.filter((session) => !held.has(session.id))
+      ];
+      const pushed = pushedSessionsSince(
+        candidates,
+        sessionPushesRef.current,
+        pushesAtStartRef.current
+      );
+      const next = overlayPushedSessions(activeRes, pushed);
+      held.clear();
+      sessionsRef.current = next;
+      setSessions(next);
+    },
+    onFailed: (_err, owned) => {
+      if (owned) {
+        hasErrorRef.current = true;
+      }
+    },
+    onSettled: () => {
+      inFlightRef.current = false;
+    }
+  });
+
+  useEffect(() => {
+    if (!enabled) {
+      reset();
+      inFlightRef.current = false;
+      hasErrorRef.current = false;
+      heldSessionsRef.current.clear();
+      sessionsRef.current = [];
+      setSessions([]);
+      return;
+    }
+    void load(true);
+  }, [enabled, load, reset]);
+
+  useReconnectRefetch(isConnected, () => {
+    if (enabledRef.current) {
+      void load(true);
+    }
+  });
+
+  useEffect(() => {
+    if (!enabled) return;
+
+    const handleSessionCreated = (session: DaemonSessionCreatedEvent) => {
+      heldSessionsRef.current.set(session.id, session as DaemonSessionDto);
+      recordSessionPush(sessionPushesRef.current, session.id);
+      void load(true);
+    };
+
+    const handleSessionUpdated = (session: DaemonSessionUpdatedEvent) => {
+      const inDrawn = sessionsRef.current.some((entry) => entry.id === session.id);
+      if (inDrawn) {
+        recordSessionPush(sessionPushesRef.current, session.id);
+        const next = sessionsRef.current.map((entry) =>
+          entry.id === session.id ? (session as DaemonSessionDto) : entry
+        );
+        sessionsRef.current = next;
+        setSessions(next);
+        return;
+      }
+      if (heldSessionsRef.current.has(session.id) || inFlightRef.current) {
+        recordSessionPush(sessionPushesRef.current, session.id);
+        heldSessionsRef.current.set(session.id, session as DaemonSessionDto);
+        return;
+      }
+      if (hasErrorRef.current) {
+        recordSessionPush(sessionPushesRef.current, session.id);
+        heldSessionsRef.current.set(session.id, session as DaemonSessionDto);
+        void load(true);
+      }
+    };
+
+    const handleSessionTerminated = (event: DaemonSessionTerminatedEvent) => {
+      const inDrawn = sessionsRef.current.some((entry) => entry.id === event.sessionId);
+      const inHeld = heldSessionsRef.current.has(event.sessionId);
+      if (!inDrawn && !inHeld) return;
+      heldSessionsRef.current.delete(event.sessionId);
+      if (inDrawn) {
+        const next = sessionsRef.current.filter((entry) => entry.id !== event.sessionId);
+        sessionsRef.current = next;
+        setSessions(next);
+      }
+      void load(true);
+    };
+
+    for (const eventName of PREFILL_CREATED_EVENTS) on(eventName, handleSessionCreated);
+    for (const eventName of PREFILL_UPDATED_EVENTS) on(eventName, handleSessionUpdated);
+    for (const eventName of PREFILL_TERMINATED_EVENTS) on(eventName, handleSessionTerminated);
+
+    return () => {
+      for (const eventName of PREFILL_CREATED_EVENTS) off(eventName, handleSessionCreated);
+      for (const eventName of PREFILL_UPDATED_EVENTS) off(eventName, handleSessionUpdated);
+      for (const eventName of PREFILL_TERMINATED_EVENTS) off(eventName, handleSessionTerminated);
+    };
+  }, [enabled, on, off, load]);
+
+  return { sessions, loadFailed: error !== null };
+}
 
 interface HeaderProps {
   title?: string;
@@ -24,7 +199,7 @@ interface HeaderProps {
 const Header: React.FC<HeaderProps> = ({ title, subtitle }) => {
   const { t } = useTranslation();
   const { mockMode } = useMockMode();
-  const { authMode, sessionExpiresAt } = useAuth();
+  const { authMode, isAdmin, sessionExpiresAt } = useAuth();
   const { isRefreshing, dataStale } = useStats();
   const { connectionState } = useSignalR();
   // The badge reports the live socket. It used to follow the dashboard fetch, so a heavy operation
@@ -34,6 +209,9 @@ const Header: React.FC<HeaderProps> = ({ title, subtitle }) => {
   const showStaleData = connectionStatus === 'connected' && dataStale;
   const isGuestMode = authMode === 'guest';
   const [timeRemaining, setTimeRemaining] = useState<string | null>(null);
+  const { sessions: prefillSessions, loadFailed: prefillLoadFailed } = useHeaderPrefillHealth(
+    isAdmin && !mockMode
+  );
 
   // Update countdown every 30 seconds for guest sessions
   useEffect(() => {
@@ -52,6 +230,65 @@ const Header: React.FC<HeaderProps> = ({ title, subtitle }) => {
 
   const resolvedTitle = title ?? t('app.title');
   const resolvedSubtitle = subtitle ?? t('app.subtitle');
+
+  const unhealthyPrefillSessions = prefillSessions
+    .filter(
+      (session): session is UnhealthyDaemonSession =>
+        session.health === 'Failed' ||
+        session.health === 'Stalled' ||
+        session.health === 'NeedsSignIn'
+    )
+    .sort((a, b) => PREFILL_HEALTH_ORDER[a.health] - PREFILL_HEALTH_ORDER[b.health]);
+
+  const prefillHealthEntries = unhealthyPrefillSessions.flatMap((session) => {
+    const platformKey = session.platform?.toLowerCase();
+    const serviceEntry = PERSISTENT_PREFILL_SERVICES.find(
+      (item) => item.service.toLowerCase() === platformKey
+    );
+    if (!serviceEntry) return [];
+    return [
+      {
+        id: session.id,
+        line: t(PREFILL_HEALTH_KEYS[session.health], { service: t(serviceEntry.labelKey) })
+      }
+    ];
+  });
+  const prefillHealthLines = prefillHealthEntries.map((entry) => entry.line);
+
+  const prefillHealthTone: 'error' | 'warning' | null =
+    unhealthyPrefillSessions.length === 0
+      ? null
+      : unhealthyPrefillSessions.some((session) => session.health === 'Failed')
+        ? 'error'
+        : 'warning';
+
+  const prefillHealthTooltip =
+    prefillHealthEntries.length === 1 ? (
+      prefillHealthEntries[0].line
+    ) : (
+      <div className="flex flex-col gap-0.5">
+        {prefillHealthEntries.map((entry) => (
+          <span key={entry.id}>{entry.line}</span>
+        ))}
+      </div>
+    );
+
+  const mobileStatusLines: string[] = [];
+  if (showStaleData) mobileStatusLines.push(t('status.staleDataTooltip'));
+  if (connectionStatus === 'disconnected') mobileStatusLines.push(t('status.disconnectedTooltip'));
+  if (connectionStatus === 'reconnecting') mobileStatusLines.push(t('status.reconnectingTooltip'));
+  mobileStatusLines.push(...prefillHealthLines);
+  if (prefillLoadFailed) mobileStatusLines.push(t('status.prefillHealth.unknown'));
+
+  const mobileWorstTone: 'error' | 'warning' | null =
+    connectionStatus === 'disconnected' || prefillHealthTone === 'error'
+      ? 'error'
+      : connectionStatus === 'reconnecting' ||
+          showStaleData ||
+          prefillHealthTone === 'warning' ||
+          prefillLoadFailed
+        ? 'warning'
+        : null;
 
   return (
     <>
@@ -77,23 +314,37 @@ const Header: React.FC<HeaderProps> = ({ title, subtitle }) => {
                   </h1>
                   {showStaleData && (
                     <Tooltip content={t('status.staleDataTooltip')}>
-                      <div className="flex items-center">
-                        <div className="w-2 h-2 rounded-full flex-shrink-0 bg-[var(--theme-warning-indicator)]"></div>
-                      </div>
+                      <span tabIndex={0} className="header-status-dot-trigger">
+                        <StatusDot tone="warning" label={t('status.staleDataTooltip')} />
+                      </span>
                     </Tooltip>
                   )}
                   {connectionStatus === 'disconnected' && (
                     <Tooltip content={t('status.disconnectedTooltip')}>
-                      <div className="flex items-center">
-                        <div className="w-2 h-2 rounded-full flex-shrink-0 bg-[var(--theme-error)]"></div>
-                      </div>
+                      <span tabIndex={0} className="header-status-dot-trigger">
+                        <StatusDot tone="error" label={t('status.disconnectedTooltip')} />
+                      </span>
                     </Tooltip>
                   )}
                   {connectionStatus === 'reconnecting' && (
                     <Tooltip content={t('status.reconnectingTooltip')}>
-                      <div className="flex items-center">
-                        <div className="w-2 h-2 rounded-full flex-shrink-0 bg-[var(--theme-warning-indicator)]"></div>
-                      </div>
+                      <span tabIndex={0} className="header-status-dot-trigger">
+                        <StatusDot tone="warning" label={t('status.reconnectingTooltip')} />
+                      </span>
+                    </Tooltip>
+                  )}
+                  {prefillHealthTone && (
+                    <Tooltip content={prefillHealthTooltip}>
+                      <span tabIndex={0} className="header-status-dot-trigger">
+                        <StatusDot tone={prefillHealthTone} label={prefillHealthLines.join(', ')} />
+                      </span>
+                    </Tooltip>
+                  )}
+                  {prefillLoadFailed && (
+                    <Tooltip content={t('status.prefillHealth.unknown')}>
+                      <span tabIndex={0} className="header-status-dot-trigger">
+                        <StatusDot tone="warning" label={t('status.prefillHealth.unknown')} />
+                      </span>
                     </Tooltip>
                   )}
                 </div>
@@ -134,11 +385,30 @@ const Header: React.FC<HeaderProps> = ({ title, subtitle }) => {
                     <div className="absolute bottom-0 left-1 w-7 h-1.5 rounded-full pointer-events-none z-0 header-icon-shadow header-shadow-pulse" />
                   </div>
                 </div>
-                {/* Status indicator: only when the connection or its data needs attention */}
-                {(connectionStatus !== 'connected' || showStaleData) && (
-                  <div
-                    className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full connection-dot connection-dot--${connectionStatus} ${showStaleData ? 'connection-dot--stale' : ''} z-10`}
-                  />
+                {/* Status indicator: worst of connection and prefill health */}
+                {mobileWorstTone && (
+                  <Tooltip
+                    className="absolute -bottom-1 -right-1 z-10 inline-flex"
+                    content={
+                      mobileStatusLines.length === 1 ? (
+                        mobileStatusLines[0]
+                      ) : (
+                        <div className="flex flex-col gap-0.5">
+                          {mobileStatusLines.map((line, index) => (
+                            <span key={`${index}-${line}`}>{line}</span>
+                          ))}
+                        </div>
+                      )
+                    }
+                  >
+                    <span tabIndex={0} className="header-status-dot-trigger">
+                      <StatusDot
+                        tone={mobileWorstTone}
+                        label={mobileStatusLines.join(', ')}
+                        className="connection-dot"
+                      />
+                    </span>
+                  </Tooltip>
                 )}
               </div>
 

@@ -128,9 +128,10 @@ public sealed class BackgroundCountAnswerTests
     }
 
     [Fact]
-    public async Task CompletedCount_ReadByInFlightPollBeforeBackgroundConflict_RestoresAnswerForFollowUpPollAndRespectsWriterInvalidationAsync()
+    public async Task CompletedCount_ReadByInFlightPollBeforeBackground_KeepsAnswerForReopenAndRespectsWriterInvalidationAsync()
     {
-        // Sub-case B: Publish -> Complete -> Poll -> (optional empty concurrent Poll) -> Background(409) -> follow-up Poll returns CountedFiles.
+        // Sub-case B: Publish -> Complete -> Poll -> (optional empty concurrent Poll) -> Background(204) ->
+        // keeps the restored answer for both a follow-up poll and a reopen, without raising a card for the ended run.
         await using (var harness = await CacheFileCountBackgroundTests.CountRunHarness.CreateAsync())
         {
             var countId = RegisterRunningCount(harness);
@@ -144,20 +145,27 @@ public sealed class BackgroundCountAnswerTests
             var emptyConcurrentPoll = CacheFileCountContractTests.Status(harness.Controller, countId);
             Assert.Null(emptyConcurrentPoll.CacheFilesFound);
 
-            var conflict = Assert.Throws<ConflictException>(() =>
-                harness.Controller.KeepCacheFileCountInBackground(countId));
-            Assert.Equal("errors.cache.countNotRunning", conflict.StageKey);
-            Assert.False(harness.HasBackgroundEntry("named", "riot:valorant"));
+            Assert.IsType<NoContentResult>(harness.Controller.KeepCacheFileCountInBackground(countId));
+            Assert.True(harness.HasBackgroundEntry("named", "riot:valorant"));
             var row = Assert.Single(harness.Tracker.GetRuns().Runs, run => run.OperationId == countId);
             Assert.Equal(RunVisibility.Hidden, row.Visibility);
 
+            // A follow-up poll from the closing dialog before reopen still sees the restored answer without dropping it.
             var followUpPoll = CacheFileCountContractTests.Status(harness.Controller, countId);
             Assert.False(followUpPoll.IsProcessing);
             Assert.Equal(CountedFiles, followUpPoll.CacheFilesFound);
+
+            // Reopening joins the kept answer and its poll consumes the stored entry.
+            Assert.True(await CacheFileCountAliasAndWaiterTests.ReopenJoinsAsync(
+                harness, () => CacheFileCountAliasAndWaiterTests.StartCountAsync(harness, Valorant), countId));
+            var reopenedPoll = CacheFileCountContractTests.Status(harness.Controller, countId);
+            Assert.False(reopenedPoll.IsProcessing);
+            Assert.Equal(CountedFiles, reopenedPoll.CacheFilesFound);
             Assert.Null(harness.Service.GetCacheFileCount(countId));
+            Assert.False(harness.HasBackgroundEntry("named", "riot:valorant"));
         }
 
-        // A same-service writer completing after the poll prevents restoring the stale number on 409.
+        // A same-service writer completing after the poll prevents restoring the stale number and keeps 409.
         await using (var harness = await CacheFileCountBackgroundTests.CountRunHarness.CreateAsync())
         {
             var countId = RegisterRunningCount(harness);
@@ -170,6 +178,7 @@ public sealed class BackgroundCountAnswerTests
             var conflict = Assert.Throws<ConflictException>(() =>
                 harness.Controller.KeepCacheFileCountInBackground(countId));
             Assert.Equal("errors.cache.countNotRunning", conflict.StageKey);
+            Assert.False(harness.HasBackgroundEntry("named", "riot:valorant"));
 
             var followUpPoll = CacheFileCountContractTests.Status(harness.Controller, countId);
             Assert.Null(followUpPoll.CacheFilesFound);

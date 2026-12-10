@@ -8,6 +8,7 @@ import { HelpPopover, HelpSection } from '@components/ui/HelpPopover';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { useCopyFeedback } from '@hooks/useCopyFeedback';
 import { copyText } from '@utils/clipboard';
+import { CLIENT_PROBE_LEVEL } from '@utils/statusVariant';
 import { CLIENT_PROBE_HOST, CLIENT_PROBE_TIMEOUT_MS, CLIENT_PROBE_URL } from './constants';
 import type { ClientProbeState, ClientProbeStatus } from './types';
 
@@ -28,14 +29,6 @@ interface ClientProbeCardProps {
    *  different DNS resolver than the network's - see the probeResolverMismatch caveat below. */
   hostHeartbeatVerified: boolean;
 }
-
-const GLYPH_CLASS_BY_STATUS: Record<ClientProbeStatus, string> = {
-  checking: 'status-check-glyph--neutral',
-  intercepted: 'status-check-glyph--success',
-  inconclusive: 'status-check-glyph--warning',
-  unreachable: 'status-check-glyph--error',
-  blocked: 'status-check-glyph--info'
-};
 
 const ClientProbeCard: React.FC<ClientProbeCardProps> = ({
   state,
@@ -81,7 +74,9 @@ const ClientProbeCard: React.FC<ClientProbeCardProps> = ({
     <Card>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-3 min-w-0">
-          <div className={`status-check-glyph ${GLYPH_CLASS_BY_STATUS[state.status]}`}>
+          <div
+            className={`status-check-glyph status-check-glyph--${CLIENT_PROBE_LEVEL[state.status]}`}
+          >
             {state.status === 'checking' ? (
               <LoadingSpinner inline size="md" />
             ) : (

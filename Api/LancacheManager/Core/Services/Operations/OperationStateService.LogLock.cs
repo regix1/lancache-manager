@@ -11,6 +11,7 @@ public partial class OperationStateService
     private LogFileLock? _reopenHolder;
     private int _logStepWaiters;
     private int _ingestWaiters;
+    private int _logReaders;
     private bool _ingestTurnOwed;
     private bool _speedTrackerRunning;
     // Set while an unmapped removal runs. A step stops the download tracker the removal watches,
@@ -121,13 +122,19 @@ public partial class OperationStateService
                     }
                     granted = kind == LogFileLockKind.Reopen
                         ? _reopenHolder is null && (_logHolder is null || _logHolder.Kind == LogFileLockKind.Ingest)
-                        : _logHolder is null
-                            && (step ? _reopenHolder is null && !_ingestTurnOwed : _logStepWaiters == 0 || _ingestTurnOwed || (_reopenHolder is not null && liveIngest));
+                        : kind == LogFileLockKind.Read
+                            ? _logStepWaiters == 0 && (_logHolder is null || _logHolder.Kind == LogFileLockKind.Ingest)
+                            : _logHolder is null
+                                && (step ? _reopenHolder is null && !_ingestTurnOwed : _logStepWaiters == 0 || _ingestTurnOwed || (_reopenHolder is not null && liveIngest));
                     if (granted)
                     {
                         if (kind == LogFileLockKind.Reopen)
                         {
                             _reopenHolder = request;
+                        }
+                        else if (kind == LogFileLockKind.Read)
+                        {
+                            _logReaders++;
                         }
                         else
                         {
@@ -165,7 +172,8 @@ public partial class OperationStateService
                         : null;
                     _operationTracker.SetBlockedByName(
                         operationId.Value, holderOperation?.Name, holderOperation?.Type, holderOperation?.Target,
-                        holderOperation?.Metadata is CacheClearingRepair { FullRepair: true });
+                        holderOperation?.Metadata is CacheClearingRepair { FullRepair: true },
+                        waitingForLogLock: holderOperation is null);
                 }
                 await workChanged.WaitAsync(cancellationToken);
             }
@@ -213,7 +221,7 @@ public partial class OperationStateService
                 await _admissionGate.WaitAsync(cancellationToken);
                 try
                 {
-                    if (!_speedTrackerRunning)
+                    if (!_speedTrackerRunning && _logReaders == 0)
                     {
                         return request;
                     }
@@ -239,6 +247,15 @@ public partial class OperationStateService
         await _admissionGate.WaitAsync(CancellationToken.None);
         try
         {
+            if (held.Kind == LogFileLockKind.Read)
+            {
+                if (_logReaders > 0)
+                {
+                    _logReaders--;
+                }
+                SignalWorkChanged();
+                return;
+            }
             if (_reopenHolder == held)
             {
                 _reopenHolder = null;

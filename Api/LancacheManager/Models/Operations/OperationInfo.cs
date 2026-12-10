@@ -36,7 +36,7 @@ public class OperationInfo
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public OperationRequestKey RequestKey { get; set; } = OperationRequestKey.Plain;
-    public OperationStatus Status { get; set; } = OperationStatus.Pending;
+    public OperationStatus Status { get; set; } = OperationStatus.Running;
     public string Message { get; set; } = "";
     public double PercentComplete { get; set; }
     public DateTime StartedAt { get; set; } = DateTime.UtcNow;
@@ -60,6 +60,13 @@ public class OperationInfo
     /// <summary>True for a waiting run that a download writing to the cache is holding back, so the browser says it waits for downloads even when it cannot name the client.</summary>
     public bool WaitingForDownload { get; set; }
 
+    /// <summary>True when the run is waiting for the log file lock with no tracked operation holding it.</summary>
+    public bool WaitingForLogLock { get; set; }
+
+    /// <summary>When a finished cache file count's stored result expires (UTC); null for every other run.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DateTime? ResultExpiresAt { get; set; }
+
     /// <summary>True for a skipped run that a download writing to the cache turned away, so its schedule holds it until downloads stop.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool SkippedForDownload { get; set; }
@@ -75,6 +82,10 @@ public class OperationInfo
     /// <summary>The auth session that started the run, when only that session's browser draws it.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public Guid? OwnerSessionId { get; init; }
+
+    /// <summary>True when only callers allowed to see the main admin's sessions may receive this run's pushes.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool MainAdminOnly { get; init; }
 
     /// <summary>True when the worker publishes its terminal after required reconciliation.</summary>
     [System.Text.Json.Serialization.JsonIgnore]

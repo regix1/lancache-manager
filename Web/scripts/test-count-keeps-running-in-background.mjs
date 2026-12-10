@@ -176,17 +176,26 @@ test('a failed background POST keeps the dialog open with the failure inside it 
   }
 });
 
-test('a queued count hides Count in background while waiting and offers it once promoted to running', async () => {
-  // While still waiting in the queue, the server answers no stageKey and the button stays hidden.
+test('a queued count offers Count in background while waiting, closes without canceling, and joined counts stay without the button', async () => {
+  // While still waiting in the queue with no stageKey, Count in background is shown and closes without stop.
+  const waitingBackgrounds = [];
+  const waitingCancels = [];
   const waitingApi = {
     startNamedGameCacheFileCount: () =>
-      Promise.resolve({ operationId: 'count-wait-1', status: 'waiting' }),
+      Promise.resolve({ operationId: 'count-wait-1', status: 'queued' }),
     getCacheFileCountStatus: (operationId) =>
       Promise.resolve({
         operationId,
         isProcessing: true
       }),
-    stopCacheFileCount: () => Promise.resolve()
+    keepCacheFileCountInBackground: (operationId) => {
+      waitingBackgrounds.push(operationId);
+      return Promise.resolve();
+    },
+    stopCacheFileCount: (operationId) => {
+      waitingCancels.push(operationId);
+      return Promise.resolve();
+    }
   };
 
   const waitingHarness = createDialogHarness(waitingApi);
@@ -195,12 +204,20 @@ test('a queued count hides Count in background while waiting and offers it once 
     await turn();
     await turn();
 
-    assert.equal(waitingHarness.state.backgroundableId.value, null);
-    assert.equal(waitingHarness.modalProps().onBackground, undefined);
+    assert.equal(waitingHarness.state.backgroundableId.value, 'count-wait-1');
+    assert.equal(typeof waitingHarness.modalProps().onBackground, 'function');
     const [secondary] = waitingHarness.renderFooterButtons();
-    assert.match(secondary, /\binvisible\b/);
-    assert.match(secondary, /aria-hidden="true"/);
-    assert.match(secondary, /tabindex="-1"/);
+    assert.doesNotMatch(secondary, /\binvisible\b/);
+    assert.doesNotMatch(secondary, /aria-hidden="true"/);
+    assert.doesNotMatch(secondary, /tabindex="-1"/);
+
+    await waitingHarness.clickBackground();
+    cleanupWaiting();
+    await turn();
+
+    assert.deepEqual(waitingBackgrounds, ['count-wait-1']);
+    assert.equal(waitingHarness.state.game.value, null);
+    assert.deepEqual(waitingCancels, []);
   } finally {
     cleanupWaiting();
   }
@@ -210,7 +227,7 @@ test('a queued count hides Count in background while waiting and offers it once 
   const cancels = [];
   const promotedApi = {
     startNamedGameCacheFileCount: () =>
-      Promise.resolve({ operationId: 'count-wait-1', status: 'waiting' }),
+      Promise.resolve({ operationId: 'count-wait-1', status: 'queued' }),
     getCacheFileCountStatus: (operationId) =>
       Promise.resolve({
         operationId,
@@ -604,6 +621,7 @@ test('cache-file count API methods pass AbortSignal.timeout to fetch', async () 
       ${methodText('startCacheFileCount')}
       ${methodText('getCacheFileCountStatus')}
       ${methodText('keepCacheFileCountInBackground')}
+      ${methodText('stopCacheFileCount')}
     }
   `,
     ts.ModuleKind.CommonJS
@@ -634,9 +652,10 @@ test('cache-file count API methods pass AbortSignal.timeout to fetch', async () 
   await CountApi.startCacheFileCount('/api/cache/count/unmapped', 'startUnmappedCacheFileCount');
   await CountApi.getCacheFileCountStatus('op-1');
   await CountApi.keepCacheFileCountInBackground('op-1');
+  await CountApi.stopCacheFileCount('op-1');
 
-  assert.deepEqual(timeouts, [15000, 10000, 5000]);
-  assert.equal(calls.length, 3);
+  assert.deepEqual(timeouts, [15000, 10000, 5000, 5000]);
+  assert.equal(calls.length, 4);
   for (const call of calls) {
     assert.ok(call.options.signal instanceof AbortSignal);
   }

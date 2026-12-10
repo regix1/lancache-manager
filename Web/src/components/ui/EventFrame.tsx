@@ -11,6 +11,8 @@ interface EventFrameEvent {
 
 interface EventFrameProps {
   children: React.ReactNode;
+  /** False draws no frame: the children sit in place as if unwrapped, and stay mounted when an event starts or ends. */
+  active: boolean;
   color: string;
   label: string;
   /** All active events - used to show tooltip with full list when multiple events are active */
@@ -22,7 +24,7 @@ interface EventFrameProps {
  * and live tag (the tag's word says live, so the bar carries no dot). Bar and border are normal flow, so the frame tracks content
  * height and the label stays aligned at every viewport width.
  */
-const EventFrame: React.FC<EventFrameProps> = ({ children, color, label, allEvents }) => {
+const EventFrame: React.FC<EventFrameProps> = ({ children, active, color, label, allEvents }) => {
   const { t } = useTranslation();
   const hasMultipleEvents = allEvents.length > 1;
 
@@ -36,35 +38,39 @@ const EventFrame: React.FC<EventFrameProps> = ({ children, color, label, allEven
   );
 
   return (
-    <div className="event-frame-wrapper" style={wrapperStyle}>
-      {hasMultipleEvents ? (
-        <Tooltip
-          position="bottom"
-          offset={8}
-          className="event-frame-bar-trigger"
-          content={
-            <div className="event-frame-tooltip">
-              <div className="event-frame-tooltip-title">{t('eventFrame.activeEvents')}</div>
-              <div className="event-frame-tooltip-list">
-                {allEvents.map((event) => (
-                  <div key={event.id} className="event-frame-tooltip-item">
-                    <span
-                      className="event-frame-tooltip-dot"
-                      style={{ backgroundColor: getEventColorVar(event.colorIndex) }}
-                    />
-                    <span className="event-frame-tooltip-name">{event.name}</span>
-                  </div>
-                ))}
+    <div
+      className={active ? 'event-frame-wrapper' : 'contents'}
+      style={active ? wrapperStyle : undefined}
+    >
+      {active &&
+        (hasMultipleEvents ? (
+          <Tooltip
+            position="bottom"
+            offset={8}
+            className="event-frame-bar-trigger"
+            content={
+              <div className="event-frame-tooltip">
+                <div className="event-frame-tooltip-title">{t('eventFrame.activeEvents')}</div>
+                <div className="event-frame-tooltip-list">
+                  {allEvents.map((event) => (
+                    <div key={event.id} className="event-frame-tooltip-item">
+                      <span
+                        className="event-frame-tooltip-dot"
+                        style={{ backgroundColor: getEventColorVar(event.colorIndex) }}
+                      />
+                      <span className="event-frame-tooltip-name">{event.name}</span>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
-          }
-        >
-          {bar}
-        </Tooltip>
-      ) : (
-        bar
-      )}
-      <div className="event-frame-content">{children}</div>
+            }
+          >
+            {bar}
+          </Tooltip>
+        ) : (
+          bar
+        ))}
+      <div className={active ? 'event-frame-content' : 'contents'}>{children}</div>
     </div>
   );
 };

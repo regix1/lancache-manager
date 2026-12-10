@@ -245,6 +245,15 @@ test('every access option renders the same lines whether or not it is selected',
   assert.ok(label.includes('name="account-mode"'), 'radios do not share one group');
 });
 
+test('each sign-in row shows the plain choice before the one that adds the API key', () => {
+  const groups = accessSource.match(/const MODE_GROUPS[^=]*=\s*\[([\s\S]*?)\n\];/);
+  assert.ok(groups, 'the access option groups are missing');
+  const cards = [...groups[1].matchAll(/modes: \[([^\]]*)\]/g)].flatMap((row) =>
+    [...row[1].matchAll(/'(\w+)'/g)].map((mode) => mode[1])
+  );
+  assert.deepEqual(cards, ['password', 'apiKeyPassword', 'oidc', 'apiKeyOidc', 'unauthenticated']);
+});
+
 test('every sign-in service card renders the same lines whether or not it is selected', () => {
   const label = cardProps(accessSource, 'candidate');
   assert.ok(

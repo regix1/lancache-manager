@@ -193,7 +193,7 @@
   }
 
   .cmd-tile:hover:not(:disabled) {
-    background: var(--theme-bg-surface-hover);
+    background: var(--theme-bg-tertiary);
     border-color: var(--theme-border);
   }
 

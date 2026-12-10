@@ -47,7 +47,7 @@ public sealed class GameImagesControllerCacheContractTests
         var queue = new RecordingOperationWaitlist(new OperationStartResponse
         {
             OperationId = Guid.NewGuid(),
-            Status = OperationStartStatus.Waiting
+            Status = OperationStartStatus.Queued
         });
 
         var fetchServices = new BlockingServiceProvider(passStarted, releasePass);
@@ -89,7 +89,7 @@ public sealed class GameImagesControllerCacheContractTests
         var queue = new RecordingOperationWaitlist(new OperationStartResponse
         {
             OperationId = waitingId,
-            Status = OperationStartStatus.Waiting
+            Status = OperationStartStatus.Queued
         });
 
         var conflict = new OperationConflictResponse
@@ -142,7 +142,7 @@ public sealed class GameImagesControllerCacheContractTests
         var queue = new RecordingOperationWaitlist(new OperationStartResponse
         {
             OperationId = waitingId,
-            Status = OperationStartStatus.Waiting
+            Status = OperationStartStatus.Queued
         });
         var controller = CreateController(
             new BlockingServiceProvider(passStarted, releasePass), tracker, conflict: null, queue);

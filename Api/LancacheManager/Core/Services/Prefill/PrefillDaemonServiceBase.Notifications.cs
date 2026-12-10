@@ -89,10 +89,11 @@ public abstract partial class PrefillDaemonServiceBase
     }
 
     /// <summary>
-    /// Applies a daemon status. A status read passes <paramref name="signOutCount"/>, the session's
-    /// <see cref="DaemonSession.SignOutCount"/> taken before the read; a pushed status passes null.
+    /// Applies a daemon status. A status read passes <paramref name="signOutCount"/> and
+    /// <paramref name="signInCount"/>, the session's <see cref="DaemonSession.SignOutCount"/> and
+    /// <see cref="DaemonSession.SignInCount"/> taken before the read; a pushed status passes null.
     /// </summary>
-    private async Task ApplyStatusAsync(DaemonSession session, DaemonStatus status, int? signOutCount)
+    private async Task ApplyStatusAsync(DaemonSession session, DaemonStatus status, int? signOutCount, int? signInCount = null)
     {
         try
         {
@@ -116,6 +117,11 @@ public abstract partial class PrefillDaemonServiceBase
                 }
                 // A signed-in answer read before a sign-out was applied is older than that sign-out.
                 if (signOutCount is { } readFrom && status.Status == "logged-in" && session.SignOutCount != readFrom)
+                {
+                    return;
+                }
+                // A non-logged-in answer read before a sign-in was applied is older than that sign-in.
+                if (signInCount is { } signInReadFrom && status.Status != "logged-in" && session.SignInCount != signInReadFrom)
                 {
                     return;
                 }
@@ -332,8 +338,8 @@ public abstract partial class PrefillDaemonServiceBase
                         try { await CancelPrefillRunAsync(session.Id, run.PrefillRunId, true, reason: "auth-lost"); }
                         catch (Exception ex)
                         {
+                            MarkSessionRecovering(session);
                             MarkRunRecovering(session, run);
-                            session.Recovering = true;
                             _logger.LogWarning(ex, "Authentication loss awaits reconciliation for prefill {RunId}", run.PrefillRunId);
                         }
                     }));
@@ -388,6 +394,28 @@ public abstract partial class PrefillDaemonServiceBase
     }
 
     /// <summary>
+    /// Clears reconnect state when a known non-concurrent daemon connection comes back and authenticates.
+    /// </summary>
+    private async Task OnConnectedAsync(DaemonSession session, IDaemonClient daemonClient)
+    {
+        bool clearStalled;
+        lock (session.PrefillLock)
+        {
+            if (!IsSessionLive(session) || !ReferenceEquals(session.Client, daemonClient)) return;
+            if (session.Capabilities is not { SupportsConcurrentPrefill: false } || IsReconnecting(session)) return;
+            ClearReconnectClock(session);
+            foreach (var run in session.Runs.Values)
+            {
+                if (run.TerminalCompletedFlag == 0)
+                    run.Recovering = false;
+            }
+            clearStalled = session.Stalled;
+        }
+        if (clearStalled)
+            await SendRecoveryUpdateAsync(session, CacheStatusClock.GetUtcNow().UtcDateTime);
+    }
+
+    /// <summary>
     /// Handles the daemon's socket or TCP connection dropping.
     /// </summary>
     private async Task OnDisconnectedAsync(DaemonSession session, IDaemonClient daemonClient)
@@ -397,9 +425,11 @@ public abstract partial class PrefillDaemonServiceBase
             lock (session.PrefillLock)
             {
                 if (!IsSessionLive(session) || !ReferenceEquals(session.Client, daemonClient)) return;
-                session.Recovering = true;
+                MarkSessionRecovering(session);
                 foreach (var run in session.Runs.Values.Where(run => run.TerminalCompletedFlag == 0))
                     MarkRunRecovering(session, run);
+                if (session.Capabilities is { SupportsConcurrentPrefill: false })
+                    RefreshStalled(session, CacheStatusClock.GetUtcNow().UtcDateTime);
             }
             await NotifyHubAsync(session, EventSessionUpdated, DaemonSessionDto.FromSession(session));
             FireAndForgetAsync(() => RefreshRunsAsync(session.Id), nameof(RefreshRunsAsync));
@@ -408,17 +438,17 @@ public abstract partial class PrefillDaemonServiceBase
         lock (session.PrefillLock)
         {
             if (!IsSessionLive(session) || !ReferenceEquals(session.Client, daemonClient)
-                || session.Status is DaemonSessionStatus.Error or DaemonSessionStatus.Terminated
+                || session.Status is DaemonSessionStatus.Failed or DaemonSessionStatus.Canceled
                 || session.CancellationTokenSource.IsCancellationRequested)
                 return;
-            session.Status = DaemonSessionStatus.Error;
+            session.Status = DaemonSessionStatus.Failed;
         }
         _logger.LogWarning("Socket disconnected for session {SessionId}", session.Id);
         try
         {
             var failure = new DaemonCommandException();
             // A sign-in waiting at a prompt has no daemon left to answer it, and neither expiry sweep looks
-            // at an Error session, so the disconnect ends it here as a failure.
+            // at a Failed session, so the disconnect ends it here as a failure.
             if (session.LoginOperationId is not null)
             {
                 session.LastLoginFailureMessage = failure.Message;
@@ -556,8 +586,8 @@ public abstract partial class PrefillDaemonServiceBase
         if (!IsSessionLive(session) || session.AuthState != authState)
             return;
 
-        var payload = new { sessionId = session.Id, authState = authState.ToString(), loginAttempt };
-        await BroadcastToSubscribersAsync(session, EventAuthStateChanged, payload);
+        var authStateEvent = new { sessionId = session.Id, authState = authState.ToString(), loginAttempt };
+        await BroadcastToSubscribersAsync(session, EventAuthStateChanged, authStateEvent);
 
         // Liveness fence: the subscriber fan-out above can outlast a teardown that won the bounded drain;
         // stop before mirroring later auth/session updates to the account holders for a session no longer live.
@@ -566,9 +596,9 @@ public abstract partial class PrefillDaemonServiceBase
             return;
         }
 
-        // Mirror to the account holders so management UIs (persistent container list, prefill sessions)
+        // Mirror to the allowed account holders so management UIs (persistent container list, prefill sessions)
         // update via SignalR instead of polling when a daemon self-authenticates or logs in.
-        await _notifications.NotifyAdminAsync(EventAuthStateChanged, payload);
+        await NotifySessionAdminsAsync(session, EventAuthStateChanged, authStateEvent);
 
         // Re-check after the hub push before the session-update broadcast: teardown may have won during it.
         if (!IsSessionLive(session) || session.AuthState != authState)
@@ -618,12 +648,12 @@ public abstract partial class PrefillDaemonServiceBase
                 return;
         }
 
-        // Mirror to the account holders (matches NotifyAuthStateChangeAsync's AuthStateChanged mirror
+        // Mirror to the allowed account holders (matches NotifyAuthStateChangeAsync's AuthStateChanged mirror
         // above) so the persistent-container config modal - which never calls SubscribeToSessionAsync,
         // unlike the mapping-flow live login - receives the challenge the instant the daemon emits it
-        // instead of waiting on the REST challenge poll. Only account holders get this copy: a challenge
+        // instead of waiting on the REST challenge poll. Only allowed account holders get this copy: a challenge
         // carries sign-in codes, so no other browser may receive it.
-        await _notifications.NotifyAdminAsync(EventCredentialChallenge, new { sessionId = session.Id, challenge });
+        await NotifySessionAdminsAsync(session, EventCredentialChallenge, new { sessionId = session.Id, challenge });
     }
 
     private async Task NotifyStatusChangeAsync(DaemonSession session, DaemonStatus status)
@@ -632,15 +662,12 @@ public abstract partial class PrefillDaemonServiceBase
             new { sessionId = session.Id, status });
     }
 
-    private async Task BroadcastHistoryUpdatedAsync(string sessionId)
+    private async Task BroadcastHistoryUpdatedAsync(string sessionId, bool ownedByMainAdmin)
     {
         var historyEvent = new { sessionId };
-        // Narrowed from NotifyAllDownloadsAndServiceHubAsync → NotifyAllAsync (downloads hub only).
-        // Only the admin Prefill Sessions page (which subscribes via the default downloads hub)
-        // consumes this event. The session-owner clients connected to the service-specific daemon
-        // hub (/hubs/steam-daemon, /hubs/epic-prefill-daemon) have no handler registered for it
-        // and were logging `No client method with the name 'prefillhistoryupdated' found` on every fire.
-        await _notifications.NotifyAllAsync(EventPrefillHistoryUpdated, historyEvent);
+        // Narrowed to the visibility-scoped admin group on the downloads hub: only management pages
+        // allowed to see this session consume this event.
+        await _notifications.NotifyAdminAsync(EventPrefillHistoryUpdated, historyEvent, ownedByMainAdmin);
     }
 
     /// <summary>
@@ -701,13 +728,14 @@ public abstract partial class PrefillDaemonServiceBase
                     "completed" => PrefillState.Completed,
                     "canceled" => PrefillState.Canceled,
                     "failed" => PrefillState.Failed,
-                    _ => PrefillState.Downloading
+                    _ => PrefillState.Running
                 }
             };
             // The time the cancel was recorded is not stored, so a restored cancel gets a full stall timeout from the restart.
+            var restoredNowUtc = CacheStatusClock.GetUtcNow().UtcDateTime;
             if (restored.CancelRequested && restored.TerminalCompletedFlag == 0)
-                restored.CancelDeadlineUtc = DateTime.UtcNow + GetRunStallTimeout(restored);
-            if (restored.Recovering) restored.ReconnectDeadlineUtc = DateTime.UtcNow + GetRunStallTimeout(restored);
+                restored.CancelDeadlineUtc = restoredNowUtc + GetRunStallTimeout(restored);
+            if (restored.Recovering) restored.ReconnectDeadlineUtc = restoredNowUtc + GetRunStallTimeout(restored);
             session.Runs.TryAdd(row.Id, restored);
             if (restored.PrefillAddresses.Count == 0) restoredWithoutAddress.Add(restored);
             if (!restored.IsActive)
@@ -757,8 +785,13 @@ public abstract partial class PrefillDaemonServiceBase
         var check = checkDeadline is null ? null : new RecoveryCheck(checkToken.Token);
         try
         {
-            var signInCount = session.SignInCount;
-            var signOutCount = session.SignOutCount;
+            int signInCount;
+            int signOutCount;
+            lock (session.PrefillLock)
+            {
+                signInCount = session.SignInCount;
+                signOutCount = session.SignOutCount;
+            }
             DaemonStatus? status;
             try
             {
@@ -787,29 +820,28 @@ public abstract partial class PrefillDaemonServiceBase
                 if (requested) session.RecoveryRequested = true;
                 // The capabilities a skipped pass did not apply may name the old daemon, so no run is sent until
                 // a read answers.
-                if (!session.Runs.IsEmpty || requested) session.Recovering = true;
+                if (!session.Runs.IsEmpty || requested) MarkSessionRecovering(session);
                 // A daemon that gives no status gives no reading for any of its runs, as after a dropped socket.
                 foreach (var run in session.Runs.Values.Where(run => run.TerminalCompletedFlag == 0))
                 {
                     MarkRunRecovering(session, run);
                     if (checkDeadline is not null) Interlocked.Increment(ref run.FailedRecoveryChecks);
                 }
-                session.NextRecoveryAtUtc = DateTime.UtcNow + _recoveryCheckInterval;
-                await SendRecoveryUpdateAsync(session);
+                var statusNullNowUtc = CacheStatusClock.GetUtcNow().UtcDateTime;
+                session.NextRecoveryAtUtc = statusNullNowUtc + _recoveryCheckInterval;
+                await SendRecoveryUpdateAsync(session, statusNullNowUtc);
                 return;
             }
             // A drop pushed while the socket to the daemon was down reaches the app only through a read.
             // Only an always-on Steam session acts on it; applying it to other sessions would send them a
-            // status message every sweep. A running automatic sign-in applies its own outcome when it ends,
-            // and a signed-out answer read before a sign-in finished is older than that sign-in.
+            // status message every sweep. A running automatic sign-in applies its own outcome when it ends.
             if (session.IsPersistent
                 && Platform == PrefillPlatform.Steam
                 && (session.LoginOperationId is null || status.Status == "logged-in")
-                && !session.SigningInAutomatically
-                && (status.Status == "logged-in" || session.SignInCount == signInCount))
+                && !session.SigningInAutomatically)
             {
                 // It saves the sign-in state, and its own daemon calls do not use the check's token.
-                await DatabaseStepAsync(check, () => ApplyStatusAsync(session, status, signOutCount));
+                await DatabaseStepAsync(check, () => ApplyStatusAsync(session, status, signOutCount, signInCount));
             }
             await RecoverRunsAsync(session, status, cancellationToken, check);
         }
@@ -823,22 +855,24 @@ public abstract partial class PrefillDaemonServiceBase
         catch (RunStoreException ex)
         {
             if (requested) session.RecoveryRequested = true;
-            session.NextRecoveryAtUtc = DateTime.UtcNow + _recoveryCheckInterval;
+            var storeFailNowUtc = CacheStatusClock.GetUtcNow().UtcDateTime;
+            session.NextRecoveryAtUtc = storeFailNowUtc + _recoveryCheckInterval;
             _logger.LogWarning(ex.InnerException, "Could not reconcile prefill runs for session {SessionId}", sessionId);
-            await SendRecoveryUpdateAsync(session);
+            await SendRecoveryUpdateAsync(session, storeFailNowUtc);
         }
         catch (Exception ex)
         {
             if (requested) session.RecoveryRequested = true;
-            session.Recovering = true;
+            MarkSessionRecovering(session);
             foreach (var run in session.Runs.Values.Where(run => run.TerminalCompletedFlag == 0))
             {
                 MarkRunRecovering(session, run);
                 if (checkDeadline is not null) Interlocked.Increment(ref run.FailedRecoveryChecks);
             }
-            session.NextRecoveryAtUtc = DateTime.UtcNow + _recoveryCheckInterval;
+            var reconcileFailNowUtc = CacheStatusClock.GetUtcNow().UtcDateTime;
+            session.NextRecoveryAtUtc = reconcileFailNowUtc + _recoveryCheckInterval;
             _logger.LogWarning(ex, "Could not reconcile prefill runs for session {SessionId}", sessionId);
-            await SendRecoveryUpdateAsync(session);
+            await SendRecoveryUpdateAsync(session, reconcileFailNowUtc);
         }
     }
 
@@ -906,11 +940,17 @@ public abstract partial class PrefillDaemonServiceBase
                     if (session.Client is not DaemonClientBase { IsConnected: false })
                         session.Recovering = session.Runs.Values.Any(run => run.IsActive);
                 }
+                var nonConcurrentNowUtc = CacheStatusClock.GetUtcNow().UtcDateTime;
+                if (RefreshStalled(session, nonConcurrentNowUtc))
+                    await SendRecoveryUpdateAsync(session, nonConcurrentNowUtc);
                 if (!session.Recovering) session.Runs.Clear();
                 return;
             }
             lock (session.PrefillLock)
-                session.Recovering = session.Recovering || session.Capabilities?.DaemonInstanceId != status.DaemonInstanceId;
+            {
+                if (session.Recovering || session.Capabilities?.DaemonInstanceId != status.DaemonInstanceId)
+                    MarkSessionRecovering(session);
+            }
             foreach (var expired in session.Runs.Values.Where(run => !run.IsActive)
                 .OrderByDescending(run => run.CompletedAtUtc).Select((run, index) => (run, index))
                 .Where(entry => entry.index >= 256 || entry.run.CompletedAtUtc < DateTime.UtcNow.AddHours(-24)))
@@ -963,9 +1003,10 @@ public abstract partial class PrefillDaemonServiceBase
                     // in between updates only the row, and a refused save lists no run without a row: a listed run
                     // counts as known, so only an unlisted one is adopted and saved again by the next pass. No row
                     // records whether the run was on Auto, so its cap stays null and no pass changes it.
-                    PrefillAddresses = session.PrefillAddresses
+                    PrefillAddresses = session.PrefillAddresses,
+                    LastProgressTicksUtc = CacheStatusClock.GetUtcNow().UtcTicks
                 };
-                adopted.ReconnectDeadlineUtc = DateTime.UtcNow + GetRunStallTimeout(adopted);
+                adopted.ReconnectDeadlineUtc = CacheStatusClock.GetUtcNow().UtcDateTime + GetRunStallTimeout(adopted);
                 try { await DatabaseStepAsync(check, () => _sessionService.CreateRunAsync(adopted, "recovered", cancellationToken)); }
                 catch (Exception ex) when (ex is not OperationCanceledException) { throw new RunStoreException(ex); }
                 session.Runs.TryAdd(id, adopted);
@@ -1005,7 +1046,7 @@ public abstract partial class PrefillDaemonServiceBase
                     if (run.CancelRequested && run.TerminalCompletedFlag == 0)
                     {
                         // A daemon that could not be reached never had the cancel, so its stall timeout starts with this send.
-                        if (wasRecovering) run.CancelDeadlineUtc = DateTime.UtcNow + GetRunStallTimeout(run);
+                        if (wasRecovering) run.CancelDeadlineUtc = CacheStatusClock.GetUtcNow().UtcDateTime + GetRunStallTimeout(run);
                         await session.Client.CancelPrefillAsync(run.PrefillRunId, run.DaemonInstanceId,
                             DaemonCallToken(check, cancellationToken));
                     }
@@ -1022,8 +1063,9 @@ public abstract partial class PrefillDaemonServiceBase
                 if (session.Client is not DaemonClientBase { IsConnected: false })
                     session.Recovering = HasReconnectingRun(session);
             }
-            session.NextRecoveryAtUtc = DateTime.UtcNow + _recoveryCheckInterval;
-            await SendRecoveryUpdateAsync(session);
+            var recoveryDoneNowUtc = CacheStatusClock.GetUtcNow().UtcDateTime;
+            session.NextRecoveryAtUtc = recoveryDoneNowUtc + _recoveryCheckInterval;
+            await SendRecoveryUpdateAsync(session, recoveryDoneNowUtc);
         }
         finally
         {
@@ -1042,8 +1084,9 @@ public abstract partial class PrefillDaemonServiceBase
     /// sending its own update still differs from that, and a recovering flag written and cleared again
     /// without one leaves no record, so pages that read it meanwhile get this update.
     /// </summary>
-    private async Task SendRecoveryUpdateAsync(DaemonSession session)
+    private async Task SendRecoveryUpdateAsync(DaemonSession session, DateTime nowUtc)
     {
+        RefreshStalled(session, nowUtc);
         var update = DaemonSessionDto.FromSession(session);
         if (JsonSerializer.Serialize(update) != session.LastRecoveryUpdate)
             await NotifyHubAsync(session, EventSessionUpdated, update);
@@ -1147,6 +1190,9 @@ public abstract partial class PrefillDaemonServiceBase
                 catch (Exception ex) when (ex is not OperationCanceledException) { throw new RunStoreException(ex); }
                 if (!stored.Applied) return;
                 ApplyRunSnapshot(run, snapshot, items);
+                bool reconnecting;
+                lock (session.PrefillLock) reconnecting = IsReconnecting(session);
+                if (!reconnecting) RefreshStalled(session, CacheStatusClock.GetUtcNow().UtcDateTime);
                 await PublishRunAsync(session, run, stored.Items, false, check);
                 // Each stored snapshot is a speed reading of every run on the link; a judged window that moves the Auto
                 // total re-splits the shares. Only a tuned run's readings judge a window, and the tuner samples while a
@@ -1233,6 +1279,9 @@ public abstract partial class PrefillDaemonServiceBase
             _ => PrefillState.Failed
         };
         Volatile.Write(ref run.LastProgressTicksUtc, 0);
+        bool reconnecting;
+        lock (session.PrefillLock) reconnecting = IsReconnecting(session);
+        if (!reconnecting) RefreshStalled(session, CacheStatusClock.GetUtcNow().UtcDateTime);
         try { await PublishRunAsync(session, run, stored.Items, true, check); }
         finally
         {
@@ -1270,7 +1319,7 @@ public abstract partial class PrefillDaemonServiceBase
         if (snapshot.BytesTransferred > run.LastProgressBytes)
         {
             run.LastProgressBytes = snapshot.BytesTransferred;
-            Volatile.Write(ref run.LastProgressTicksUtc, DateTime.UtcNow.Ticks);
+            Volatile.Write(ref run.LastProgressTicksUtc, CacheStatusClock.GetUtcNow().UtcTicks);
         }
         var failure = snapshot.State == "failed" ? new DaemonCommandException(snapshot.Reason, loginStageKey: SignInLostStageKey) : null;
         run.ErrorMessage = failure?.Message;
@@ -1314,7 +1363,7 @@ public abstract partial class PrefillDaemonServiceBase
             ErrorCode = failure?.ErrorCode,
             RequiresLogin = failure?.RequiresLogin
         };
-        if (run.TerminalCompletedFlag == 0) run.PrefillState = PrefillState.Downloading;
+        if (run.TerminalCompletedFlag == 0) run.PrefillState = PrefillState.Running;
     }
 
     private async Task PublishRunAsync(DaemonSession session, DaemonRun run, List<DaemonRunItem> changed, bool terminal,
@@ -1322,12 +1371,13 @@ public abstract partial class PrefillDaemonServiceBase
     {
         foreach (var item in changed)
         {
-            if (item.Result == "success")
+            if (item.Result == "completed")
             {
                 try
                 {
                     var recorded = await DatabaseStepAsync(check, () => RecordCacheAsync(item.AppId, item.Name,
-                        item.TotalBytes ?? 0, session.AccountUsername, item.CacheRevision, item.Depots));
+                        item.TotalBytes ?? 0, session.AccountUsername, item.CacheRevision, item.Depots,
+                        run.Snapshot.StartedAt.UtcDateTime));
                     if (recorded) await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
                 }
                 catch (Exception ex)
@@ -1336,7 +1386,7 @@ public abstract partial class PrefillDaemonServiceBase
                 }
             }
         }
-        if (terminal && run.Items.Values.Any(item => item.Result == "success"))
+        if (terminal && run.Items.Values.Any(item => item.Result == "completed"))
             FireAndForgetAsync(OnRunDownloadedAsync, nameof(OnRunDownloadedAsync));
         var progressEvent = new { sessionId = session.Id, progress = run.LastProgress };
         var live = IsSessionLive(session);
@@ -1366,10 +1416,11 @@ public abstract partial class PrefillDaemonServiceBase
             await BroadcastToSubscribersAsync(session, EventPrefillProgress, progressEvent);
         }
         // The admin Prefill Sessions list re-reads this session's games only when a save changed one of them. The
-        // history and account-holder sends go to every page, so they also reach a run that ends after its session
+        var ownedByMainAdmin = await IsOwnedByMainAdminAsync(session);
+        // history and account-holder sends go to every allowed page, so they also reach a run that ends after its session
         // left the live list.
         if (terminal || changed.Count > 0)
-            await BroadcastHistoryUpdatedAsync(session.Id);
+            await BroadcastHistoryUpdatedAsync(session.Id, ownedByMainAdmin);
         if (terminal)
         {
             var terminalEvent = new
@@ -1386,7 +1437,7 @@ public abstract partial class PrefillDaemonServiceBase
             // The run is already saved, so a notice that outlasts its bound is logged and does not fail the run.
             try
             {
-                await _notifications.NotifyAdminAsync(EventPrefillStateChanged, terminalEvent).WaitAsync(TimeSpan.FromSeconds(5), CacheStatusClock);
+                await _notifications.NotifyAdminAsync(EventPrefillStateChanged, terminalEvent, ownedByMainAdmin).WaitAsync(TimeSpan.FromSeconds(5), CacheStatusClock);
             }
             catch (TimeoutException ex)
             {
@@ -1418,10 +1469,12 @@ public abstract partial class PrefillDaemonServiceBase
         long totalBytes,
         string? cachedBy,
         string? cacheRevision,
-        IReadOnlyList<DepotManifestProgressInfo>? depots)
+        IReadOnlyList<DepotManifestProgressInfo>? depots,
+        DateTime runStartedAtUtc)
     {
         if (Platform != PrefillPlatform.Steam)
-            return _cacheService.RecordCachedAppAsync(Platform, appId, appName, totalBytes, cachedBy, cacheRevision);
+            return _cacheService.RecordCachedAppAsync(Platform, appId, appName, totalBytes, cachedBy, cacheRevision,
+                runStartedAtUtc);
         return long.TryParse(appId, out var numericAppId)
             ? _cacheService.RecordSteamCacheAsync(numericAppId, appName, totalBytes, cachedBy, depots)
             : Task.FromResult(false);

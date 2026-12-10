@@ -62,13 +62,16 @@ async fn a_canceled_service_removal_counts_its_last_tick_out_of_the_files_it_wal
             "Url" TEXT,
             "BytesServed" BIGINT,
             "DownloadId" BIGINT,
-            "Datasource" TEXT
+            "Datasource" TEXT,
+            "HttpRange" TEXT
         )"#,
     )
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query(r#"INSERT INTO "LogEntries" VALUES (1, $1, $2, 5, 1, 'default')"#)
+    sqlx::query(
+        r#"INSERT INTO "LogEntries" ("Id", "Service", "Url", "BytesServed", "DownloadId", "Datasource") VALUES (1, $1, $2, 5, 1, 'default')"#,
+    )
         .bind(SERVICE)
         .bind(URL)
         .execute(&pool)

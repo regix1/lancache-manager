@@ -51,6 +51,7 @@ const SignInPane: React.FC = () => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [wipeOpened, setWipeOpened] = useState(false);
   const [wiping, setWiping] = useState(false);
+  const [wipeKeptKey, setWipeKeptKey] = useState<string | null>(null);
 
   if (!isMainAdmin && authenticationEnabled) {
     return null;
@@ -80,13 +81,17 @@ const SignInPane: React.FC = () => {
   };
 
   const wipeAccounts = async () => {
+    let stageKey: string | null | undefined;
     try {
       setWiping(true);
       const response = await fetch(
         `${API_BASE}/accounts/wipe`,
         ApiService.getJsonFetchOptions({}, { method: 'POST' })
       );
-      await ApiService.handleResponse<{ message: string }>(response);
+      ({ stageKey } = await ApiService.handleResponse<{
+        message: string;
+        stageKey?: string | null;
+      }>(response));
     } catch (err: unknown) {
       notifyError(t('user.accounts.errors.wipe'), err, {
         logLabel: 'Failed to wipe accounts'
@@ -95,8 +100,16 @@ const SignInPane: React.FC = () => {
       return;
     }
 
-    // The delete already ended every session, this one included, so the page reloads signed out
-    // with no sign-out request for the server to refuse.
+    // Sessions the server could not end stay signed in, so the dialog says so and the page reloads
+    // once the person closes it, instead of reloading the notice away.
+    if (stageKey) {
+      setWipeKeptKey(stageKey);
+      setWiping(false);
+      return;
+    }
+
+    // The delete ended every session, this one included, so the page reloads signed out with no
+    // sign-out request for the server to refuse.
     window.location.reload();
   };
 
@@ -158,14 +171,23 @@ const SignInPane: React.FC = () => {
       </ConfirmationModal>
       <ConfirmationModal
         opened={wipeOpened}
-        onClose={() => setWipeOpened(false)}
+        onClose={() => {
+          if (wipeKeptKey !== null) window.location.reload();
+          else setWipeOpened(false);
+        }}
         onConfirm={wipeAccounts}
         loading={wiping}
+        confirmDisabled={wipeKeptKey !== null}
         title={t('user.accounts.confirm.wipeTitle')}
         confirmLabel={t('user.accounts.actions.wipe')}
         confirmColor="red"
       >
         <p className="text-sm text-themed-secondary">{t('user.accounts.confirm.wipeBody')}</p>
+        {wipeKeptKey !== null && (
+          <Alert color="error" icon={null}>
+            {t(wipeKeptKey)}
+          </Alert>
+        )}
       </ConfirmationModal>
       <PaneHeader
         title={t('user.panes.list.signIn')}

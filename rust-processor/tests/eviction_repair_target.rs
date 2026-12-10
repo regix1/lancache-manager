@@ -41,7 +41,7 @@ async fn create_schema(admin: &PgPool, options: &PgConnectOptions, schema: &str)
         .expect("connect to test schema");
     for statement in [
         r#"CREATE TABLE "Downloads" ("Id" BIGINT PRIMARY KEY, "IsEvicted" BOOLEAN NOT NULL, "CacheHitBytes" BIGINT NOT NULL, "CacheMissBytes" BIGINT NOT NULL, "Datasource" TEXT, "Service" TEXT, "GameName" TEXT, "SteamAppId" BIGINT, "DepotId" BIGINT, "EpicAppId" TEXT, "BattleNetAppId" TEXT, "RiotAppId" TEXT, "XboxAppId" TEXT, "IsActive" BOOLEAN NOT NULL, "EvictedAtUtc" TIMESTAMPTZ NULL)"#,
-        r#"CREATE TABLE "LogEntries" ("DownloadId" BIGINT NOT NULL, "Service" TEXT, "Url" TEXT, "Datasource" TEXT, "BytesServed" BIGINT)"#,
+        r#"CREATE TABLE "LogEntries" ("DownloadId" BIGINT NOT NULL, "Service" TEXT, "Url" TEXT, "Datasource" TEXT, "BytesServed" BIGINT, "HttpRange" TEXT)"#,
         r#"CREATE TABLE "EvictionScanCheckpoints" ("OperationId" UUID PRIMARY KEY, "Processed" INTEGER NOT NULL, "Evicted" INTEGER NOT NULL, "UnEvicted" INTEGER NOT NULL, "StartedAtUtc" TIMESTAMPTZ NOT NULL, "FinalizedAtUtc" TIMESTAMPTZ NULL)"#,
     ] {
         sqlx::query(statement).execute(&pool).await.unwrap();

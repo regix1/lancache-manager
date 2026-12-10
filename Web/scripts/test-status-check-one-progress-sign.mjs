@@ -55,7 +55,10 @@ const { default: ContentPathSummary } = await import(
         'export const useFormattedDateTime = () => "Nov 11, 2026, 6:34 PM";'
       ),
       './contentPathHelpers': await compileToUrl(
-        '../src/components/features/management/status-check/contentPathHelpers.ts'
+        '../src/components/features/management/status-check/contentPathHelpers.ts',
+        {
+          '@utils/statusVariant': await compileToUrl('../src/utils/statusVariant.ts')
+        }
       )
     },
     { jsx: typescript.JsxEmit.React }

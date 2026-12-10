@@ -188,10 +188,11 @@ public sealed class MainAdminSessionProtectionTests
 
     /// <summary>
     /// The test above settles which rows come back and nothing about the SQL behind them.
-    /// <c>ToQueryString()</c> compiles it through Npgsql without a connection:
-    /// <see cref="PrefillSession.CreatedByAccountId"/> has to be compared in the SQL, and rows with
-    /// no account have to be named explicitly, because PostgreSQL answers <c>NULL != id</c> with
-    /// unknown and would drop every guest and API-key row.
+    /// <c>ToQueryString()</c> compiles a copy of the visibility filter through Npgsql without a
+    /// connection: <see cref="PrefillSession.CreatedByAccountId"/> has to be compared in the SQL, and
+    /// rows with no account have to be named explicitly, because PostgreSQL answers <c>NULL != id</c>
+    /// with unknown and would drop every guest and API-key row. The test builds its own copy of the
+    /// filter and never runs the production query, so a change to the production query does not reach it.
     /// </summary>
     [Fact]
     public void ThePrefillVisibilityFilterTranslatesToSql()
@@ -213,6 +214,11 @@ public sealed class MainAdminSessionProtectionTests
         Assert.Contains($"'{hiddenAccountId}'", sql, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A copy of the session account lookup's shape compiles through Npgsql without a connection to
+    /// one projected membership query. The test builds its own copy of the shape and never runs the
+    /// production lookup, so a change to the production query does not reach it.
+    /// </summary>
     [Fact]
     public void TheSessionAccountLookupTranslatesToOneProjectedMembershipQuery()
     {

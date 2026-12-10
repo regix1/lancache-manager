@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import ts from 'typescript';
+import { closedUnionMembers } from './source-contracts.mjs';
 import { collectNodes, parseSource, transpile } from './transpile-module.mjs';
 
 /**
@@ -34,18 +35,7 @@ const { resolveInitialStep, normalizeServerStep } = (() => {
 })();
 
 /** Every step the wizard can be on, read from the InitStep union so a new step is covered. */
-const wizardSteps = (() => {
-  const alias = collectNodes(
-    hookFile,
-    (node) => ts.isTypeAliasDeclaration(node) && node.name.text === 'InitStep'
-  );
-  assert.equal(alias.length, 1, 'InitStep is not declared once');
-  assert.ok(ts.isUnionTypeNode(alias[0].type), 'InitStep is not a union');
-  return alias[0].type.types.map((member) => {
-    assert.ok(ts.isLiteralTypeNode(member) && ts.isStringLiteral(member.literal));
-    return member.literal.text;
-  });
-})();
+const wizardSteps = closedUnionMembers(hookFile, 'InitStep');
 
 // The account step is never resumed from the stored value: it is chosen from the account state,
 // and a stored 'admin-account' would otherwise reopen the wizard on an installation that has one.

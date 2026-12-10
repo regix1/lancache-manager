@@ -2,6 +2,7 @@
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { StructuralScanMode } from './types/corruptionScan';
+import type { OperationStatus } from './types/operations';
 import type { PersistentPrefillServiceId } from './components/features/prefill/persistentPrefillTypes';
 
 export interface CacheInfo {
@@ -69,7 +70,7 @@ export interface CacheSizeUnavailableInfo {
  */
 export interface CacheSizeScanStartInfo {
   operationId: string;
-  status: 'waiting' | 'started' | 'alreadyRunning';
+  status: OperationStartResponse['status'];
 }
 
 /**
@@ -80,7 +81,7 @@ export interface CacheSizeScanStartInfo {
 export interface OperationStartResponse {
   operationId: string;
   followUpWaiting?: boolean | null;
-  status: 'waiting' | 'started' | 'alreadyRunning' | 'skipped';
+  status: 'queued' | 'started' | 'alreadyRunning' | 'skipped';
   /** Set only with `status: 'skipped'`: why the run was refused before it started. */
   skippedReason?: string;
 }
@@ -337,7 +338,7 @@ export interface ClearCacheResponse {
   operationId: string;
   /** Set when this request started the clear. */
   message?: string;
-  /** Wait-queue model: `waiting` when the request is parked behind a conflicting op (purple card
+  /** Wait-queue model: `queued` when the request is parked behind a conflicting op (purple card
    * owns the UI), `alreadyRunning` when it joined the identical op; the response carries its id. */
   status?: string;
 }
@@ -348,6 +349,7 @@ interface MessageResponse {
 
 export interface LogFileDeleteResponse extends MessageResponse {
   reopenError?: string | null;
+  warningStageKey?: string | null;
 }
 
 export type NginxReopenHint =
@@ -364,7 +366,11 @@ export interface DatasourceInfo {
   cachePath: string;
   logsPath: string;
   cacheWritable: boolean;
+  /** The cache folder refuses writes because its disk or quota has no space left. */
+  cacheDiskFull: boolean;
   logsWritable: boolean;
+  /** The logs folder refuses writes because its disk or quota has no space left. */
+  logsDiskFull: boolean;
   enabled: boolean;
   /** Configured selection. Absent only on responses from older servers. */
   schemeOverride?: DatasourceSchemeOverride;
@@ -429,6 +435,8 @@ export interface DatasourceServiceCounts {
   datasource: string;
   logsPath: string;
   logsWritable: boolean;
+  /** The logs folder refuses writes because its disk or quota has no space left. */
+  logsDiskFull: boolean;
   enabled: boolean;
   /** True when this datasource's log counts could not be read; `serviceCounts` is then empty. */
   countFailed: boolean;
@@ -1016,10 +1024,12 @@ export function getIntegrationReasonKey(reason: string | null | undefined): stri
   return integrationReasonKeys[reason];
 }
 
+type LoginEndingStatus = Extract<OperationStatus, 'completed' | 'failed' | 'canceled'>;
+
 /** How one sign-in ended, read by its attempt id after its ending event was missed. */
 export interface IntegrationLoginEnding {
   attemptId: string;
-  status: 'completed' | 'failed' | 'canceled';
+  status: LoginEndingStatus;
   stageKey: string;
   context?: Record<string, string | number | boolean>;
 }
@@ -1027,7 +1037,7 @@ export interface IntegrationLoginEnding {
 /** How a prefill session's last sign-in ended, kept by its attempt number for a browser that missed the ending. */
 export interface PrefillLoginEnding {
   loginAttempt: number;
-  status: 'completed' | 'failed' | 'canceled';
+  status: LoginEndingStatus;
   stageKey: string;
 }
 

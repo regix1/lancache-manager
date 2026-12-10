@@ -243,6 +243,7 @@ public sealed class EndpointAuthorizationContractTests
         "CacheController.RemoveCorruptedChunks",
         "CacheController.RemoveAllCorruptedChunks",
         "CacheController.GetRemoveAllRun",
+        "CacheController.GetNoLogServices",
         "CacheController.ClearServiceCache",
         "CacheController.StartServiceCacheFileCount",
         "CacheController.StartGameCacheFileCount",
@@ -328,11 +329,14 @@ public sealed class EndpointAuthorizationContractTests
         "ThemeController.SetDefaultGuestTheme",
         "UserPreferencesController.GetForSession",
         "UserPreferencesController.SaveForSession",
+        "UserPreferencesController.UpdateForSession",
         "SystemController.UpdateSetupStatus",
         "SystemController.IsRsyncAvailable",
         "SystemController.SetCacheDeleteMode",
         "SystemController.GetCacheSliceSize",
         "SystemController.SetCacheSliceSize",
+        "SystemController.GetCacheRemovalMode",
+        "SystemController.SetCacheRemovalMode",
         "SystemController.SetRefreshRate",
         "SystemController.SetDefaultGuestRefreshRate",
         "SystemController.SetGuestRefreshRateLock",
@@ -1553,10 +1557,23 @@ internal sealed class EndpointAuthorizationHost : IDisposable
     private readonly IReadOnlyList<PathState> _repositoryData;
     private readonly IReadOnlyDictionary<string, string?> _environment;
     private readonly string _temporaryRoot;
+    private readonly bool _keepTemporaryRoot;
     private WebApplicationFactory<SetupController>? _application;
     private bool _disposed;
 
-    public EndpointAuthorizationHost(bool authenticationEnabled = true)
+    /// <param name="authenticationEnabled">Whether the booted app asks for sign-in.</param>
+    /// <param name="databaseConnection">A database the booted app reaches, as an install whose database answers; with
+    /// none the app boots setup-only, with no database.</param>
+    /// <param name="temporaryRoot">The folder the app runs in, so a second host starts on the data folder an earlier one
+    /// left; with none the host makes its own.</param>
+    /// <param name="keepTemporaryRoot">Leaves that folder in place on disposal, for a later host to start on.</param>
+    /// <param name="testServices">Registrations that replace the app's own.</param>
+    public EndpointAuthorizationHost(
+        bool authenticationEnabled = true,
+        string? databaseConnection = null,
+        string? temporaryRoot = null,
+        bool keepTemporaryRoot = false,
+        Action<IServiceCollection>? testServices = null)
     {
         _originalCurrentDirectory = Directory.GetCurrentDirectory();
         var repositoryRoot = FindRepositoryRoot();
@@ -1567,7 +1584,8 @@ internal sealed class EndpointAuthorizationHost : IDisposable
             name => name,
             Environment.GetEnvironmentVariable,
             StringComparer.Ordinal);
-        _temporaryRoot = Path.Combine(Path.GetTempPath(), $"lm-endpoint-authorization-{Guid.NewGuid():N}");
+        _temporaryRoot = temporaryRoot ?? Path.Combine(Path.GetTempPath(), $"lm-endpoint-authorization-{Guid.NewGuid():N}");
+        _keepTemporaryRoot = keepTemporaryRoot;
 
         try
         {
@@ -1575,12 +1593,13 @@ internal sealed class EndpointAuthorizationHost : IDisposable
             Directory.CreateDirectory(Path.Combine(_temporaryRoot, "Api"));
             Directory.CreateDirectory(Path.Combine(_temporaryRoot, "Web"));
 
+            var database = databaseConnection is null ? null : new Npgsql.NpgsqlConnectionStringBuilder(databaseConnection);
             Environment.SetEnvironmentVariable("POSTGRES_MODE", "external");
-            Environment.SetEnvironmentVariable("POSTGRES_HOST", null);
-            Environment.SetEnvironmentVariable("POSTGRES_PASSWORD", null);
-            Environment.SetEnvironmentVariable("POSTGRES_USER", null);
-            Environment.SetEnvironmentVariable("POSTGRES_PORT", null);
-            Environment.SetEnvironmentVariable("POSTGRES_DB", DatabaseName);
+            Environment.SetEnvironmentVariable("POSTGRES_HOST", database?.Host);
+            Environment.SetEnvironmentVariable("POSTGRES_PASSWORD", database?.Password);
+            Environment.SetEnvironmentVariable("POSTGRES_USER", database?.Username);
+            Environment.SetEnvironmentVariable("POSTGRES_PORT", database?.Port.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Environment.SetEnvironmentVariable("POSTGRES_DB", database?.Database ?? DatabaseName);
             Environment.SetEnvironmentVariable("LANCACHE_MANAGER_VERSION", "endpoint-authorization-test");
             Environment.SetEnvironmentVariable("Security__EnableAuthentication", authenticationEnabled.ToString());
             Directory.SetCurrentDirectory(_temporaryRoot);
@@ -1596,9 +1615,14 @@ internal sealed class EndpointAuthorizationHost : IDisposable
                         services.AddSingleton<
                             LancacheManager.Infrastructure.Services.NginxLogRotationService,
                             NoCommandNginxLogRotationService>();
+                        testServices?.Invoke(services);
                     }));
 
-            EnsureDatabase(_application);
+            // An app that reaches its database migrates it on startup.
+            if (database is null)
+            {
+                EnsureDatabase(_application);
+            }
             _application.Services.GetRequiredService<LancacheManager.Infrastructure.Services.StateService>()
                 .UpdateState(state =>
                 {
@@ -1806,7 +1830,7 @@ internal sealed class EndpointAuthorizationHost : IDisposable
                 Environment.SetEnvironmentVariable(name, value);
             }
 
-            if (Directory.Exists(_temporaryRoot))
+            if (!_keepTemporaryRoot && Directory.Exists(_temporaryRoot))
             {
                 DeleteTemporaryRoot();
             }
@@ -1879,11 +1903,12 @@ internal sealed class EndpointAuthorizationHost : IDisposable
 
     internal static string FindRepositoryRoot()
     {
-        foreach (var startingDirectory in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
+        foreach (var startingDirectory in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
         {
             for (var directory = new DirectoryInfo(startingDirectory); directory != null; directory = directory.Parent)
             {
-                if (Directory.Exists(Path.Combine(directory.FullName, "Api"))
+                if (File.Exists(Path.Combine(directory.FullName, "lancache-manager.sln"))
+                    && Directory.Exists(Path.Combine(directory.FullName, "Api"))
                     && Directory.Exists(Path.Combine(directory.FullName, "Web")))
                 {
                     return directory.FullName;

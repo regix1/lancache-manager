@@ -308,7 +308,7 @@ public sealed class ScheduledPrefillConfigControllerTests
         var stale = test.State.GetScheduledPrefillConfig();
         var schedule = stale.GetSchedulesInRunOrder().First(schedule => schedule.ServiceId == PrefillPlatform.Riot);
         await test.Controller.SetConfigAsync(WithRemoved(test.State.GetScheduledPrefillConfig(), schedule.ScheduleId));
-        Assert.Null(test.Runtime.TriggerServiceRun(PrefillPlatform.Riot, schedule.ScheduleId));
+        Assert.Throws<NotFoundException>(() => test.Runtime.TriggerServiceRun(PrefillPlatform.Riot, schedule.ScheduleId));
         var registrations = 0;
         test.Tracker.BeforeRegister = () => registrations++;
         var method = typeof(ScheduledPrefillService).GetMethod("RunDueServicesAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -328,7 +328,7 @@ public sealed class ScheduledPrefillConfigControllerTests
         await Assert.ThrowsAsync<ConflictException>(() => test.Controller.SetConfigAsync(WithRemoved(test.State.GetScheduledPrefillConfig(), id)));
         Assert.Equal(0, test.Broadcast.Calls);
         await test.Controller.SetSettingsAsync(new() { Mode = PersistenceMode.FullPersistence });
-        fixture.Client.Set(run, "completed", 100, "success");
+        fixture.Client.Set(run, "completed", 100, "completed");
         await fixture.RefreshAsync();
         fixture.Session.Recovering = true;
         await Assert.ThrowsAsync<ConflictException>(() => test.Controller.SetConfigAsync(WithRemoved(test.State.GetScheduledPrefillConfig(), id)));
@@ -398,7 +398,7 @@ public sealed class ScheduledPrefillConfigControllerTests
         return config;
     }
 
-    private sealed class Harness : IDisposable
+    internal sealed class Harness : IDisposable
     {
         public ScheduledPrefillServiceTests.TempStateServiceContext Context { get; } = new();
         public ScheduledPrefillServiceTests.TestStateService State => Context.StateService;
@@ -434,7 +434,7 @@ public sealed class ScheduledPrefillConfigControllerTests
         }
     }
 
-    private class BroadcastProxy : DispatchProxy
+    internal class BroadcastProxy : DispatchProxy
     {
         public int Calls;
         public bool Fail { get; set; }

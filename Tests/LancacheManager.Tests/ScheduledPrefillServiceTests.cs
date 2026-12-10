@@ -1351,6 +1351,7 @@ public class ScheduledPrefillServiceTests
     {
         public List<OperationInfo> Active { get; } = [];
         public Action? BeforeRegister { get; set; }
+        public Action? BeforeActiveRead { get; set; }
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
@@ -1358,6 +1359,7 @@ public class ScheduledPrefillServiceTests
                 BeforeRegister?.Invoke();
             if (targetMethod?.Name == nameof(IUnifiedOperationTracker.GetActiveOperations))
             {
+                BeforeActiveRead?.Invoke();
                 return Active.AsEnumerable();
             }
 

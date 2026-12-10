@@ -103,18 +103,11 @@ function fetchAvailableIds(cacheBuster: number): Promise<void> {
   if (!forced && available.size > 0 && Date.now() - loadedAt < STALE_AFTER_MS) {
     return Promise.resolve();
   }
+  const previousCacheBuster = lastCacheBuster;
   lastCacheBuster = cacheBuster;
   const issuedFor = cacheBuster;
   fetchPromise = ApiService.getAvailableGameImages()
-    .then((versions: Record<string, Record<string, number>>) => new AvailableGameImages(versions))
-    .catch((err: unknown) => {
-      // Module-scope helper (no hook context available) - background image-availability check,
-      // only affects whether game icons show a fallback. Log for debugging and degrade to "no
-      // images available" rather than crash the consuming component.
-      console.error('Failed to load available game images, falling back to empty set:', err);
-      return new AvailableGameImages({});
-    })
-    .then((images: AvailableGameImages) => {
+    .then((versions: Record<string, Record<string, number>>) => {
       // Two bumps can land inside one round trip, because a depot mapping triggers a fetch pass
       // that can arrive alongside the scheduled one. If this response is no longer the newest one
       // asked for, it is already out of date: publishing it would put the older set back and stamp
@@ -122,9 +115,20 @@ function fetchAvailableIds(cacheBuster: number): Promise<void> {
       if (lastCacheBuster !== issuedFor) {
         return;
       }
-      available = images;
+      available = new AvailableGameImages(versions);
       loadedAt = Date.now();
       fetchPromise = null;
+    })
+    .catch((err: unknown) => {
+      // Module-scope helper (no hook context available) - background image-availability check,
+      // only affects whether game icons show a fallback. Log for debugging and keep whatever set
+      // was last loaded rather than wiping mounted banners or crashing the consuming component.
+      console.error('Failed to load available game images, keeping last loaded set:', err);
+      if (lastCacheBuster === issuedFor) {
+        // Nothing was loaded at this cache buster, so the next mount at it must read again.
+        lastCacheBuster = previousCacheBuster;
+        fetchPromise = null;
+      }
     });
   return fetchPromise;
 }

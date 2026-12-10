@@ -19,7 +19,6 @@ const signInDialog = (overrides = {}) => {
   const shown = slot(null);
   const refused = slot(false);
   const bindings = {
-    resetStatus: { isResetting: false },
     authenticateInProgressRef: { current: false },
     requiresApiKey,
     usesOidc,

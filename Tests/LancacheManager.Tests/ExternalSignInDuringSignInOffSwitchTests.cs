@@ -164,7 +164,7 @@ public sealed class ExternalSignInDuringSignInOffSwitchTests
     }
 
     /// <summary>The app's request services, with the switch's notifications replaced by the held one.</summary>
-    private sealed class HeldNotificationsServices(IServiceProvider app, ISignalRNotificationService notifications)
+    internal sealed class HeldNotificationsServices(IServiceProvider app, ISignalRNotificationService notifications)
         : IServiceProvider
     {
         public object? GetService(Type serviceType)

@@ -22,7 +22,7 @@ public sealed class OperationMessageKeyTests
         Assert.Equal("signalr.generic.starting", tracker.GetOperation(registered)!.Message);
 
         var waitingRun = tracker.RegisterOperation(OperationType.GameDetection, "Game Detection", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
         Assert.True(tracker.BeginWaitingOperation(waitingRun, state: null, onTerminalCleanup: null, onTerminalEmit: null));
         Assert.Equal("signalr.generic.starting", tracker.GetOperation(waitingRun)!.Message);
 

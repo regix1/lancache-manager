@@ -178,7 +178,8 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
     /// page's per-row Run button. It cannot go through the loop: the loop awaits one tick at a time, so
     /// a tick holding a multi-hour download would make this wait for that download to finish, which is
     /// the opposite of what the button says. Returns the operation id when a run was started, or
-    /// null when the named record does not exist or its platform is already running.
+    /// null when the named record is already running. Throws <see cref="NotFoundException"/> when
+    /// the named record does not exist.
     /// Throws when <paramref name="serviceId"/> is not a configured platform, matching
     /// <see cref="ScheduledPrefillConfigDto.GetEffectivePersistenceMode"/>'s treatment of the same
     /// bad input.
@@ -210,7 +211,11 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 config = _stateService.GetScheduledPrefillConfig();
                 serviceConfig = config.GetSchedulesInRunOrder().FirstOrDefault(schedule =>
                     schedule.ServiceId == serviceId && schedule.ScheduleId == scheduleId);
-                if (serviceConfig is null || !TryClaimRun(serviceConfig, out claimId))
+                if (serviceConfig is null)
+                {
+                    throw new NotFoundException("Scheduled prefill schedule");
+                }
+                if (!TryClaimRun(serviceConfig, out claimId))
                 {
                     scope.Dispose();
                     return null;
@@ -1356,11 +1361,13 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 }
                 if (!run.CancelRequested)
                 {
+                    // The runtime limit is measured from the run's saved start time.
                     var now = DateTime.UtcNow;
                     var expired = now >= deadline;
+                    var stallNow = daemon.CacheStatusClock.GetUtcNow().UtcDateTime;
                     var stalled = !run.Recovering && !session.Recovering
-                        && now - new DateTime(Interlocked.Read(ref run.LastProgressTicksUtc), DateTimeKind.Utc)
-                            >= config.StallTimeout;
+                        && run.SilentFor(stallNow) is { } silentFor
+                        && silentFor >= config.StallTimeout;
                     if (serviceRun.Token.IsCancellationRequested || expired)
                     {
                         // A cancel the person sent is theirs even when the limit passed before this pass saw it.
@@ -1375,11 +1382,11 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                             && !session.Runs.ContainsKey(run.PrefillRunId)) { }
                     }
                     else if (stalled)
-                        await daemon.FailStalledSessionAsync(session, run.PrefillRunId, now,
+                        await daemon.FailStalledSessionAsync(session, run.PrefillRunId, stallNow,
                             config.StallTimeout, scheduleId: serviceRun.ServiceConfig.ScheduleId);
                 }
                 var stage = run.CancelRequested ? "canceling" : run.Recovering || session.Recovering ? "recovering"
-                    : run.Snapshot.State is "started" or "preparing" ? "preparing" : "running";
+                    : run.Snapshot.State is "running" or "preparing" ? "preparing" : "running";
                 var previous = serviceRun.State.Snapshot;
                 var resumed = previous.Stage == "recovering" && stage is not ("recovering" or "canceling");
                 if (resumed) await relay.ReplayLatestAsync(resume: true);
@@ -1477,7 +1484,7 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
         => run.Snapshot is { State: "failed", FailedApps: > 0 } snapshot
             && snapshot.CompletedApps + snapshot.CachedApps > 0
             && run.Items.Count > 0
-            && run.Items.Values.All(item => item.Result is "success" or "already_cached" or "failed"
+            && run.Items.Values.All(item => item.Result is "completed" or "already_cached" or "failed"
                 || item.Reason == "skippedOverlap"
                 // A game the daemon skipped on its own (no depots for the chosen OS or language) ended; a
                 // game a stopped run never reached is skipped with the run's reason or "notAttempted".

@@ -2,10 +2,26 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
-import { compileToUrl, findSoleNode, parseSource, transpile } from './transpile-module.mjs';
+import {
+  appTranslator,
+  compileToUrl,
+  declaredValue,
+  findSoleNode,
+  parseSource,
+  transpile
+} from './transpile-module.mjs';
+
+const { VARIANT_BY_STATUS } = await import(await compileToUrl('../src/utils/statusVariant.ts'));
+const statusBadgeKey = declaredValue(
+  'src/components/features/management/sections/PrefillSessionsSection.tsx',
+  'STATUS_BADGE_KEY'
+);
 
 const prefillTypes = await import(
   await compileToUrl('../src/components/features/prefill/hooks/prefillTypes.ts')
+);
+const pushOrder = await import(
+  await compileToUrl('../src/components/features/prefill/hooks/sessionPushOrder.ts')
 );
 
 const source = parseSource(
@@ -23,6 +39,11 @@ const sessionComponent = findSoleNode(
   'session card',
   (node) => ts.isVariableDeclaration(node) && node.name.getText(source) === 'SessionCard'
 );
+const historyBadgeComponent = findSoleNode(
+  source,
+  'history status badge',
+  (node) => ts.isVariableDeclaration(node) && node.name.getText(source) === 'HistoryStatusBadge'
+);
 const compiled = transpile(
   `const PersistentContainerCard = ${component.initializer.getText(source)};`,
   ts.ModuleKind.CommonJS,
@@ -31,8 +52,14 @@ const compiled = transpile(
 const sessionCompiled = transpile(
   `const SessionCard = ${sessionComponent.initializer.getText(source)};`,
   ts.ModuleKind.CommonJS,
+  { jsx: ts.JsxEmit.React, jsxFactory: 'h', jsxFragmentFactory: 'Fragment' }
+);
+const historyBadgeCompiled = transpile(
+  `const HistoryStatusBadge = ${historyBadgeComponent.initializer.getText(source)};`,
+  ts.ModuleKind.CommonJS,
   { jsx: ts.JsxEmit.React, jsxFactory: 'h' }
 );
+const dot = Symbol('dot');
 const runs = Symbol('runs');
 const badge = Symbol('badge');
 const timestamp = Symbol('timestamp');
@@ -41,7 +68,7 @@ const walk = (node, type) => [
   ...(node?.type === type ? [node] : []),
   ...(node?.children ?? []).flatMap((child) => walk(child, type))
 ];
-const render = (props) =>
+const render = (props, { t } = {}) =>
   new Function(
     'currentPrefillRun',
     'useTranslation',
@@ -53,6 +80,7 @@ const render = (props) =>
     'rowToggleHandlers',
     'formatBytes',
     'scheduleIntervalLabel',
+    'VARIANT_BY_STATUS',
     'StatusDot',
     'Badge',
     'Button',
@@ -65,7 +93,7 @@ const render = (props) =>
     `${compiled}\nreturn PersistentContainerCard;`
   )(
     prefillTypes.currentPrefillRun,
-    () => ({ t: (key) => key }),
+    () => ({ t: t ?? ((key) => key) }),
     () => ({ isActive: () => false }),
     () => [true, () => undefined],
     (service) => service,
@@ -74,7 +102,8 @@ const render = (props) =>
     () => ({}),
     String,
     () => 'paused',
-    Symbol('dot'),
+    VARIANT_BY_STATUS,
+    dot,
     badge,
     Symbol('button'),
     Symbol('chevron'),
@@ -89,8 +118,32 @@ const render = (props) =>
     })
   )(props);
 
-const renderSession = (session) =>
-  new Function(
+const renderSession = (
+  session,
+  { isLive = true, t, history = [], isHistoryExpanded = false } = {}
+) => {
+  const translate =
+    t ?? ((key, values = {}) => (values.service ? `${key}:${values.service}` : key));
+  const createElement = (type, attributes, ...children) => {
+    const flatChildren = children.flat().filter(Boolean);
+    if (typeof type === 'function') {
+      return type({ ...(attributes ?? {}), children: flatChildren });
+    }
+    return {
+      type,
+      props: attributes ?? {},
+      children: flatChildren
+    };
+  };
+  const HistoryStatusBadge = new Function(
+    'useTranslation',
+    'VARIANT_BY_STATUS',
+    'Badge',
+    'h',
+    `${historyBadgeCompiled}\nreturn HistoryStatusBadge;`
+  )(() => ({ t: translate }), VARIANT_BY_STATUS, badge, createElement);
+
+  return new Function(
     'currentPrefillRun',
     'useTranslation',
     'useState',
@@ -101,6 +154,7 @@ const renderSession = (session) =>
     'usePaginatedList',
     'getStatusBadgeLabelKey',
     'rowToggleHandlers',
+    'VARIANT_BY_STATUS',
     'StatusDot',
     'Badge',
     'Button',
@@ -121,13 +175,12 @@ const renderSession = (session) =>
     'StopCircle',
     'Ban',
     'XCircle',
+    'Fragment',
     'h',
     `${sessionCompiled}\nreturn SessionCard;`
   )(
     prefillTypes.currentPrefillRun,
-    () => ({
-      t: (key, values = {}) => (values.service ? `${key}:${values.service}` : key)
-    }),
+    () => ({ t: translate }),
     () => [false, () => undefined],
     () => ({ isActive: () => false }),
     (platform) => {
@@ -138,9 +191,10 @@ const renderSession = (session) =>
     (service) =>
       ({ xbox: 'Xbox', riot: 'Riot Games', battlenet: 'Battle.net' })[service] ?? service,
     ({ items }) => ({ paginatedItems: items, totalPages: 1 }),
-    () => 'active',
+    (status) => statusBadgeKey[status.toLowerCase()] ?? null,
     () => ({}),
-    Symbol('dot'),
+    VARIANT_BY_STATUS,
+    dot,
     badge,
     Symbol('button'),
     Symbol('chevron'),
@@ -149,7 +203,7 @@ const renderSession = (session) =>
     timestamp,
     Symbol('spinner'),
     Symbol('pagination'),
-    Symbol('history-status'),
+    HistoryStatusBadge,
     String,
     String,
     String,
@@ -160,22 +214,20 @@ const renderSession = (session) =>
     Symbol('stop'),
     Symbol('ban'),
     Symbol('error'),
-    (type, attributes, ...children) => ({
-      type,
-      props: attributes ?? {},
-      children: children.flat().filter(Boolean)
-    })
+    Symbol('fragment'),
+    createElement
   )({
     session,
-    isLive: true,
+    isLive,
     isAdmin: false,
-    historyData: [],
-    isHistoryExpanded: false,
+    historyData: history,
+    isHistoryExpanded,
     isLoadingHistory: false,
     onToggleHistory: () => undefined,
     historyPage: 1,
     onHistoryPageChange: () => undefined
   });
+};
 
 test('session titles preserve account identity and anonymous service labels', () => {
   const cases = [
@@ -334,7 +386,7 @@ test('a container whose sign-in state could not be read is not labeled as logged
     return walk(titleLine, badge)[0].children;
   };
   const base = 'management.prefillSessions.persistentSessions.status';
-  assert.deepEqual(loginBadgeLabel({ authUnknown: true }), ['common.unknown']);
+  assert.deepEqual(loginBadgeLabel({ authUnknown: true }), ['status.words.unknown']);
   assert.deepEqual(loginBadgeLabel({ authUnknown: false }), [`${base}.notLoggedIn`]);
   assert.deepEqual(loginBadgeLabel({ authUnknown: true, isAuthenticated: true }), [
     `${base}.authenticated`
@@ -459,6 +511,7 @@ const historySection = () => {
     platformFilter: 'all',
     sessionsRequestRef: { current: 0 },
     sessionPushesRef: { current: new Map() },
+    ...pushOrder,
     newestHistoryReadRef,
     pendingHistoryRef: { current: new Set() },
     failingHistoryRef: { current: new Set() },
@@ -577,4 +630,288 @@ test('reads still open when the section closes store nothing and report nothing'
   await settle();
   assert.equal(section.errors.length, 0);
   assert.deepEqual(section.stored.current, {});
+});
+
+test('ended session rows show a status badge with the map level and no dot; never both together', () => {
+  const historyRow = (status, isLive = false) => ({
+    id: 1,
+    sessionId: `hist-${status}`,
+    containerName: `prefill-${status}`,
+    platform: 'Steam',
+    username: 'steamuser',
+    status,
+    isAuthenticated: isLive,
+    isLive,
+    createdAtUtc: '2026-12-08T10:00:00Z',
+    endedAtUtc: isLive ? undefined : '2026-12-08T10:30:00Z',
+    expiresAtUtc: '2026-12-08T14:00:00Z'
+  });
+
+  const isStatusBadge = (node) => {
+    const label = String(node.children[0]);
+    return (
+      label.startsWith('management.prefillSessions.statusBadges.') ||
+      label.startsWith('status.words.')
+    );
+  };
+
+  const endedCases = [
+    { status: 'Failed', key: 'status.words.failed', level: 'error' },
+    { status: 'Canceled', key: 'status.words.canceled', level: 'neutral' },
+    {
+      status: 'Orphaned',
+      key: 'management.prefillSessions.statusBadges.orphaned',
+      level: 'neutral'
+    },
+    { status: 'Cleaned', key: 'management.prefillSessions.statusBadges.cleaned', level: 'neutral' }
+  ];
+
+  for (const { status, key, level } of endedCases) {
+    const tree = renderSession(historyRow(status, false), { isLive: false });
+    const dots = walk(tree, dot);
+    const statusBadges = walk(tree, badge).filter(isStatusBadge);
+    assert.equal(dots.length, 0, `${status} row must not draw a dot`);
+    assert.equal(statusBadges.length, 1, `${status} row must draw one status badge`);
+    assert.equal(statusBadges[0].props.variant, level);
+    assert.equal(statusBadges[0].children[0], key);
+  }
+
+  // A live sessions/active row in Failed still shows the red Failed badge and no dot.
+  const activeFailedTree = renderSession(
+    {
+      id: 'daemon-err',
+      containerName: 'prefill-daemon-err',
+      platform: 'Steam',
+      username: 'steamuser',
+      status: 'Failed',
+      authState: 'Authenticated',
+      createdAt: '2026-12-08T10:00:00Z',
+      activeRunCount: 0,
+      runs: []
+    },
+    { isLive: true }
+  );
+  assert.equal(walk(activeFailedTree, dot).length, 0);
+  const activeFailedBadges = walk(activeFailedTree, badge).filter(isStatusBadge);
+  assert.equal(activeFailedBadges.length, 1);
+  assert.equal(activeFailedBadges[0].props.variant, 'error');
+  assert.equal(activeFailedBadges[0].children[0], 'status.words.failed');
+
+  // A history row with isLive: true in Failed still checks status before liveness.
+  const liveHistoryFailedTree = renderSession(historyRow('Failed', true), { isLive: true });
+  assert.equal(walk(liveHistoryFailedTree, dot).length, 0);
+  const liveHistoryFailedBadges = walk(liveHistoryFailedTree, badge).filter(isStatusBadge);
+  assert.equal(liveHistoryFailedBadges.length, 1);
+  assert.equal(liveHistoryFailedBadges[0].props.variant, 'error');
+  assert.equal(liveHistoryFailedBadges[0].children[0], 'status.words.failed');
+
+  // A history row with isLive: false in Active draws the neutral dot and no status badge.
+  const nonLiveActiveTree = renderSession(historyRow('Active', false), { isLive: false });
+  const nonLiveActiveDots = walk(nonLiveActiveTree, dot);
+  const nonLiveActiveStatusBadges = walk(nonLiveActiveTree, badge).filter(isStatusBadge);
+  assert.equal(nonLiveActiveDots.length, 1);
+  assert.equal(nonLiveActiveDots[0].props.tone, 'neutral');
+  assert.equal(nonLiveActiveDots[0].props.state, undefined);
+  assert.equal(nonLiveActiveStatusBadges.length, 0);
+
+  // A live Active row draws a green presence dot (or blue info dot while prefilling) and no status badge.
+  const liveActiveTree = renderSession(
+    {
+      id: 'daemon-live',
+      platform: 'Steam',
+      username: 'steamuser',
+      status: 'Active',
+      authState: 'Authenticated',
+      createdAt: '2026-12-08T10:00:00Z',
+      activeRunCount: 0,
+      runs: []
+    },
+    { isLive: true }
+  );
+  assert.equal(walk(liveActiveTree, dot).length, 1);
+  assert.equal(walk(liveActiveTree, dot)[0].props.state, 'active');
+  assert.equal(walk(liveActiveTree, badge).filter(isStatusBadge).length, 0);
+
+  const prefillingTree = renderSession(
+    {
+      id: 'daemon-prefilling',
+      platform: 'Steam',
+      username: 'steamuser',
+      status: 'Active',
+      authState: 'Authenticated',
+      createdAt: '2026-12-08T10:00:00Z',
+      activeRunCount: 1,
+      runs: []
+    },
+    { isLive: true }
+  );
+  assert.equal(walk(prefillingTree, dot).length, 1);
+  assert.equal(walk(prefillingTree, dot)[0].props.tone, 'info');
+  assert.equal(walk(prefillingTree, badge).filter(isStatusBadge).length, 0);
+});
+
+test('ended and active session rows render shared status words in English and Chinese', () => {
+  const historyRow = (status, isLive = false) => ({
+    id: 1,
+    sessionId: `hist-${status}`,
+    containerName: `prefill-${status}`,
+    platform: 'Steam',
+    username: 'steamuser',
+    status,
+    isAuthenticated: isLive,
+    isLive,
+    createdAtUtc: '2026-12-08T10:00:00Z',
+    endedAtUtc: isLive ? undefined : '2026-12-08T10:30:00Z',
+    expiresAtUtc: '2026-12-08T14:00:00Z'
+  });
+
+  const expectedByLang = {
+    en: {
+      Failed: 'Failed',
+      Canceled: 'Canceled',
+      Orphaned: 'Orphaned',
+      Cleaned: 'Cleaned',
+      Active: 'Active'
+    },
+    zh: {
+      Failed: '失败',
+      Canceled: '已取消',
+      Orphaned: '孤儿',
+      Cleaned: '已清理',
+      Active: '活跃'
+    }
+  };
+
+  for (const lang of ['en', 'zh']) {
+    const t = appTranslator.getFixedT(lang);
+    for (const status of ['Failed', 'Canceled', 'Orphaned', 'Cleaned']) {
+      const tree = renderSession(historyRow(status, false), { isLive: false, t });
+      const badges = walk(tree, badge).map((node) => node.children[0]);
+      assert.equal(
+        badges.at(-1),
+        expectedByLang[lang][status],
+        `${lang}: ${status} history row status badge`
+      );
+    }
+
+    const activeFailedTree = renderSession(
+      {
+        id: 'daemon-err',
+        containerName: 'prefill-daemon-err',
+        platform: 'Steam',
+        username: 'steamuser',
+        status: 'Failed',
+        authState: 'Authenticated',
+        createdAt: '2026-12-08T10:00:00Z',
+        activeRunCount: 0,
+        runs: []
+      },
+      { isLive: true, t }
+    );
+    assert.equal(
+      walk(activeFailedTree, badge).at(-1).children[0],
+      expectedByLang[lang].Failed,
+      `${lang}: live Failed row reads Failed`
+    );
+
+    const liveActiveTree = renderSession(
+      {
+        id: 'daemon-live',
+        platform: 'Steam',
+        username: 'steamuser',
+        status: 'Active',
+        authState: 'Authenticated',
+        createdAt: '2026-12-08T10:00:00Z',
+        activeRunCount: 0,
+        runs: []
+      },
+      { isLive: true, t }
+    );
+    assert.equal(
+      walk(liveActiveTree, dot)[0].props.label,
+      expectedByLang[lang].Active,
+      `${lang}: live Active dot label`
+    );
+
+    const runningPersistent = render(
+      {
+        container: { service: 'Steam', sessionId: 'session', isRunning: true },
+        schedules: []
+      },
+      { t }
+    );
+    assert.equal(
+      walk(runningPersistent, dot)[0].props.label,
+      t('status.words.running'),
+      `${lang}: running persistent container label`
+    );
+    const stoppedPersistent = render(
+      {
+        container: { service: 'Steam', sessionId: 'session', isRunning: false },
+        schedules: []
+      },
+      { t }
+    );
+    assert.equal(
+      walk(stoppedPersistent, dot)[0].props.label,
+      t('status.words.canceled'),
+      `${lang}: stopped persistent container label`
+    );
+  }
+});
+
+test('expanded history row renders Running in English and Chinese and treats completed Running rows as Completed', () => {
+  const expectedByLang = {
+    en: { running: 'Running', completed: 'Completed' },
+    zh: { running: '运行中', completed: '已完成' }
+  };
+
+  for (const lang of ['en', 'zh']) {
+    const t = appTranslator.getFixedT(lang);
+    const runningTree = renderSession(
+      {
+        id: 'daemon-history',
+        platform: 'Steam',
+        username: 'steamuser',
+        status: 'Active',
+        authState: 'Authenticated',
+        createdAt: '2026-12-08T10:00:00Z',
+        activeRunCount: 1,
+        runs: []
+      },
+      {
+        isLive: true,
+        t,
+        isHistoryExpanded: true,
+        history: [
+          {
+            id: 1,
+            appId: '730',
+            appName: 'Counter-Strike 2',
+            status: 'Running',
+            bytesDownloaded: 512,
+            totalBytes: 1024,
+            startedAtUtc: '2026-12-08T10:05:00Z'
+          },
+          {
+            id: 2,
+            appId: '440',
+            appName: 'Team Fortress 2',
+            status: 'Running',
+            bytesDownloaded: 1024,
+            totalBytes: 1024,
+            startedAtUtc: '2026-12-08T10:00:00Z',
+            completedAtUtc: '2026-12-08T10:04:00Z'
+          }
+        ]
+      }
+    );
+    const historyRegion = walk(runningTree, region)[0];
+    const historyBadges = walk(historyRegion, badge);
+    assert.equal(historyBadges.length, 2, `${lang}: expected two history badges`);
+    assert.equal(historyBadges[0].props.variant, 'info');
+    assert.equal(historyBadges[0].children[0], expectedByLang[lang].running);
+    assert.equal(historyBadges[1].props.variant, 'success');
+    assert.equal(historyBadges[1].children[0], expectedByLang[lang].completed);
+  }
 });

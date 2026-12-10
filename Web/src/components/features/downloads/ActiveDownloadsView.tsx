@@ -73,7 +73,7 @@ const ActiveDownloadsView: React.FC = () => {
         {/* During an outage the snapshot is a local copy whose rows aged out, so the view says
             updates stopped rather than that live activity is not tracked. */}
         {speedSnapshot && connectionLost ? (
-          <Alert color="yellow" title={t('downloads.activity.unavailableTitle')}>
+          <Alert color="warning" title={t('downloads.activity.unavailableTitle')}>
             {t('downloads.activity.unavailableDescription')}
           </Alert>
         ) : (
@@ -156,7 +156,7 @@ const ActiveDownloadsView: React.FC = () => {
       <p className="text-sm text-themed-muted">{t('downloads.activity.inferenceHelp')}</p>
 
       {!speedSnapshot.isAvailable && (
-        <Alert color="yellow" title={t('downloads.activity.unavailableTitle')}>
+        <Alert color="warning" title={t('downloads.activity.unavailableTitle')}>
           {t('downloads.activity.unavailableDescription')}
         </Alert>
       )}

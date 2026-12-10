@@ -165,6 +165,8 @@ public static class SignalREvents
     public const string DefaultGuestThemeChanged = "DefaultGuestThemeChanged";
     // Carries no payload: the receiver re-reads GET /api/system/cache-slice-size.
     public const string CacheSliceSizeChanged = "CacheSliceSizeChanged";
+    // Carries no payload: the receiver re-reads GET /api/system/cache-removal-mode.
+    public const string CacheRemovalModeChanged = "CacheRemovalModeChanged";
 
     // Auth / Guest Mode
     public const string GuestModeLockChanged = "GuestModeLockChanged";

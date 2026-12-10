@@ -32,7 +32,7 @@ export interface PrefillSessionDto {
   /**
    * Lifecycle status of the underlying daemon container (NOT the persisted PrefillSession
    * from the admin API - that one uses `PrefillSessionStatus` with different values).
-   * Wire values: `'Active' | 'Terminated' | 'Error'` per backend `DaemonSessionStatus`.
+   * Wire values: `'Active' | 'Canceled' | 'Failed'` per backend `DaemonSessionStatus`.
    */
   status: DaemonSessionStatus;
   createdAt: string;

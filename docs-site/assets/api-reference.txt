@@ -1,6 +1,6 @@
 # LANCache Manager API Reference
 
-Every HTTP endpoint LANCache Manager serves: 337 operations across 6 groups, generated from the OpenAPI document of `LancacheManager | v1` version `1.0.0`.
+Every HTTP endpoint LANCache Manager serves: 342 operations across 6 groups, generated from the OpenAPI document of `LancacheManager | v1` version `1.0.0`.
 
 This is a flattened summary meant to be read by a person or pasted into a chat with an AI assistant. It is not the OpenAPI document itself. A running instance serves the interactive reference at `/scalar` and the full machine-readable document at `/openapi/v1.json`, both of which take an admin session or the API key.
 
@@ -15,12 +15,12 @@ This is a flattened summary meant to be read by a person or pasted into a chat w
 
 ## Groups
 
-- **Access** (72 endpoints) - Sign in, sessions, API keys, and per-user settings.
-- **Cache and Games** (69 endpoints) - Cached content, game and depot identification, and game artwork.
-- **Clients** (12 endpoints) - Cache clients, their groups, and their hostname mappings.
-- **Downloads and Reporting** (46 endpoints) - Download history, dashboard figures, statistics, speeds, events, and logs.
-- **Prefill** (89 endpoints) - Platform prefill daemons, their schedules, and their administration.
-- **System** (49 endpoints) - Service health, metrics, database maintenance, migrations, and background operations.
+- **Access** (74 endpoints) - Sign in, sessions, API keys, and per-user settings.
+- **Cache and Games** (72 endpoints) - Cached content, game and depot identification, and game artwork.
+- **Clients** (11 endpoints) - Cache clients, their groups, and their hostname mappings.
+- **Downloads and Reporting** (44 endpoints) - Download history, dashboard figures, statistics, speeds, events, and logs.
+- **Prefill** (90 endpoints) - Platform prefill daemons, their schedules, and their administration.
+- **System** (51 endpoints) - Service health, metrics, database maintenance, migrations, and background operations.
 
 ## Access
 
@@ -117,6 +117,16 @@ Returns the Xbox guest-prefill defaults.
 
 Response 200 (`EpicGuestPrefillConfigResponse`): `enabledByDefault?: boolean`, `durationHours?: integer`, `maxThreadCount?: integer?`
 
+### GET /api/auth/login/apple/complete
+
+Access: public
+
+Completes an Apple sign-in. Apple's callback is a cross-site form post that carries no session
+cookie, so its handler keeps the verified identity in the Apple cookie and redirects here; this
+top-level GET carries the session cookie the browser holds now, and the sign-in ends that session.
+
+Response 200: no body
+
 ### GET /api/auth/login/challenge
 
 Access: public
@@ -137,7 +147,7 @@ Access: public
 
 Returns session and setup status for the current request.
 
-Response 200 (`AuthStatusResponse`): `isAuthenticated?: boolean`, `authenticationEnabled?: boolean`, `accountMode?: AccountMode`, `authenticationSetupRequired?: boolean`, `signInModeFromEnvironment?: boolean`, `oidcDisplayName?: string?`, `oidcPending?: boolean`, `ownerOidcEnabled?: boolean`, `ownerPasswordEnabled?: boolean`, `loginServices?: LoginServiceResponse[]`, `ownerLoginServices?: string[]`, `loginSetupPending?: boolean`, `pendingLoginKind?: object`, `sessionType?: object`, `sessionId?: string?`, `expiresAt?: string?`, `accountId?: string?`, `isMainAdmin?: boolean`, `hasData?: boolean`, `hasBeenInitialized?: boolean`, `hasDataLoaded?: boolean`, `guestAccessEnabled?: boolean`, `guestDurationHours?: integer`, `prefillEnabled?: boolean`, `steamPrefillEnabled?: boolean`, `steamPrefillExpiresAt?: string?`, `epicPrefillEnabled?: boolean`, `epicPrefillExpiresAt?: string?`, `battlenetPrefillEnabled?: boolean`, `battlenetPrefillExpiresAt?: string?`, `riotPrefillEnabled?: boolean`, `riotPrefillExpiresAt?: string?`, `xboxPrefillEnabled?: boolean`, `xboxPrefillExpiresAt?: string?`
+Response 200 (`AuthStatusResponse`): `isAuthenticated?: boolean`, `authenticationEnabled?: boolean`, `accountMode?: AccountMode`, `authenticationSetupRequired?: boolean`, `signInModeFromEnvironment?: boolean`, `oidcDisplayName?: string?`, `oidcPending?: boolean`, `ownerOidcEnabled?: boolean`, `ownerPasswordEnabled?: boolean`, `loginServices?: LoginServiceResponse[]`, `incompleteLoginServices?: LoginServiceResponse[]`, `ownerLoginServices?: string[]`, `loginSetupPending?: boolean`, `pendingLoginKind?: object`, `sessionType?: object`, `sessionId?: string?`, `expiresAt?: string?`, `accountId?: string?`, `isMainAdmin?: boolean`, `hasData?: boolean`, `hasBeenInitialized?: boolean`, `hasDataLoaded?: boolean`, `guestAccessEnabled?: boolean`, `guestDurationHours?: integer`, `prefillEnabled?: boolean`, `steamPrefillEnabled?: boolean`, `steamPrefillExpiresAt?: string?`, `epicPrefillEnabled?: boolean`, `epicPrefillExpiresAt?: string?`, `battlenetPrefillEnabled?: boolean`, `battlenetPrefillExpiresAt?: string?`, `riotPrefillEnabled?: boolean`, `riotPrefillExpiresAt?: string?`, `xboxPrefillEnabled?: boolean`, `xboxPrefillExpiresAt?: string?`
 
 ### GET /api/sessions
 
@@ -404,7 +414,7 @@ Response 200 (`MessageResponse`): `success?: boolean`, `message?: string`
 
 Access: public
 
-Body (`AccessSetupRequest`): `mode: AccountMode`, `apiKey?: string`, `recovery?: boolean`, `acknowledgeUnauthenticated?: boolean`, `login?: object`, `oidc?: object`
+Body (`AccessSetupRequest`): `mode: AccountMode`, `apiKey?: string`, `recovery?: boolean`, `acknowledgeUnauthenticated?: boolean`, `confirmedAccountCount?: integer?`, `login?: object`, `oidc?: object`
 Response 200 (`AccessSetupResponse`): `success?: boolean`, `requiresOidcTest?: boolean`, `requiresLoginTest?: boolean`, `pendingLoginId?: string?`, `callbackUrls?: string[]`
 
 ### POST /api/sessions/bulk/reset-to-defaults
@@ -547,7 +557,7 @@ Response 200 (`MessageResponse`): `success?: boolean`, `message?: string`
 Access: requires a signed-in session
 
 Replaces a session's preferences by ID. A session belonging to the owner answers as one
-that does not exist.
+that does not exist, and a user-role account is refused any session its account does not hold.
 
 Parameters: `sessionId` (path): string
 Body (`UserPreferencesDto`): `selectedTheme?: string?`, `sharpCorners?: boolean`, `disableFocusOutlines?: boolean`, `disableTooltips?: boolean`, `picsAlwaysVisible?: boolean`, `disableStickyNotifications?: boolean`, `useLocalTimezone?: boolean`, `useUtcTimezone?: boolean`, `use24HourFormat?: boolean`, `showDatasourceLabels?: boolean`, `refreshRate?: string?`, `refreshRateLocked?: boolean?`, `allowedTimeFormats?: array?`, `steamMaxThreadCount?: integer?`, `epicMaxThreadCount?: integer?`, `xboxMaxThreadCount?: integer?`, `battleNetMaxThreadCount?: integer?`, `riotMaxThreadCount?: integer?`
@@ -567,7 +577,8 @@ Response 200 (`StateUpdateResponse`): `success?: boolean`
 
 Access: requires a signed-in session
 
-Revokes a session. A session belonging to the owner answers as one that does not exist.
+Revokes a session. A session belonging to the owner answers as one that does not exist, and a
+user-role account is refused any session its account does not hold.
 
 Parameters: `id` (path): string
 Response 200 (`MessageResponse`): `success?: boolean`, `message?: string`
@@ -578,7 +589,7 @@ Access: requires a signed-in session
 
 Updates a single preference by key for the caller's own session.
 
-Parameters: `key` (path): string
+Parameters: `key` (path): string, `saveId`? (query): string
 Body (`JsonElement`): (no fields)
 Response 200 (`MessageResponse`): `success?: boolean`, `message?: string`
 
@@ -589,6 +600,18 @@ Access: requires a signed-in session
 Writes the three clock preference columns in one go.
 
 Body (`ClockPreferences`): `useUtcTimezone?: boolean`, `useLocalTimezone?: boolean`, `use24HourFormat?: boolean`
+Response 200 (`MessageResponse`): `success?: boolean`, `message?: string`
+
+### PATCH /api/user-preferences/session/{sessionId}/{key}
+
+Access: requires a signed-in session
+
+Updates a single preference by key for a session by ID. A session belonging to the owner
+answers as one that does not exist, and a user-role account is refused any session its account
+does not hold or any admin-only key.
+
+Parameters: `sessionId` (path): string, `key` (path): string
+Body (`JsonElement`): (no fields)
 Response 200 (`MessageResponse`): `success?: boolean`, `message?: string`
 
 ### DELETE /api/accounts/{id}
@@ -613,7 +636,7 @@ Response 200: no body
 Access: requires a signed-in session
 
 Permanently deletes a session's row and history. A session belonging to the owner answers
-as one that does not exist.
+as one that does not exist, and a user-role account is refused any session its account does not hold.
 
 Parameters: `id` (path): string
 Response 200 (`MessageResponse`): `success?: boolean`, `message?: string`
@@ -713,7 +736,7 @@ Access: requires a signed-in session
 Returns the status of one cache-file count, whatever it is counting.
 
 Parameters: `operationId` (path): string
-Response 200 (`CacheFileCountStatusResponse`): `isProcessing?: boolean`, `operationId?: string?`, `percentComplete?: number`, `stageKey?: string?`, `context?: object?`, `cacheFilesFound?: integer?`, `bytesFound?: integer?`, `unmappedServices?: array?`
+Response 200 (`CacheFileCountStatusResponse`): `isProcessing?: boolean`, `operationId?: string?`, `percentComplete?: number`, `stageKey?: string?`, `context?: object?`, `cacheFilesFound?: integer?`, `bytesFound?: integer?`, `unmappedServices?: array?`, `expiresAt?: string?`, `removalPath?: object`
 
 ### GET /api/cache/operations
 
@@ -739,6 +762,16 @@ Returns detailed corruption info for a specific service.
 
 Parameters: `service` (path): string, `scanId`? (query): string
 Response 200 (inline object): (no fields)
+
+### GET /api/cache/services/no-log
+
+Access: requires a signed-in session
+
+Returns the subset of names whose removal path under the current
+cache-removal mode is ServiceRemovalPath.NoLog.
+
+Parameters: `names`? (query): string[]
+Response 200 (`NoLogServicesResponse`): `services?: string[]`
 
 ### GET /api/cache/size
 
@@ -846,7 +879,8 @@ Response 200: no body
 
 Access: requires a signed-in session
 
-Returns the app IDs that have cached game images, each with the version its bytes were stored at.
+Returns the ids that have cached game images, grouped by service, each with the version its
+bytes were stored at.
 
 Response 200 (`AvailableGameImagesResponse`): `images?: object`
 
@@ -954,6 +988,22 @@ Starts a background corruption detection scan.
 Parameters: `threshold`? (query): integer, `lookbackDays`? (query): integer, `detectionMethod`? (query): string, `scanMode`? (query): string
 Response 202 (`OperationStartResponse`): `followUpWaiting?: boolean?`, `operationId?: string`, `status?: OperationStartStatus`, `skippedReason?: string?`
 
+### POST /api/cache/count/{operationId}/background
+
+Access: requires a signed-in session
+
+Moves a running cache-file count to the background so the dialog can close without stopping it.
+
+Parameters: `operationId` (path): string
+
+### POST /api/cache/count/{operationId}/stop
+
+Access: requires a signed-in session
+
+Cancels a cache-file count when its dialog closes, unless the count was moved to the background.
+
+Parameters: `operationId` (path): string
+
 ### POST /api/cache/count/game/{appId}
 
 Access: requires a signed-in session
@@ -969,7 +1019,7 @@ Access: requires a signed-in session
 
 Starts a background count of the cache files a removal of this Epic game would delete.
 
-Parameters: `gameName` (path): string, `epicAppId` (query): string
+Parameters: `gameName` (path): string, `epicAppId`? (query): string
 Response 202 (`OperationStartResponse`): `followUpWaiting?: boolean?`, `operationId?: string`, `status?: OperationStartStatus`, `skippedReason?: string?`
 
 ### POST /api/cache/count/game/named/{service}/{gameName}
@@ -978,7 +1028,7 @@ Access: requires a signed-in session
 
 Starts a background count of the cache files a removal of this named game would delete.
 
-Parameters: `service` (path): string, `gameName` (path): string
+Parameters: `service` (path): string, `gameName` (path): string, `gameKey`? (query): string
 Response 202 (`OperationStartResponse`): `followUpWaiting?: boolean?`, `operationId?: string`, `status?: OperationStartStatus`, `skippedReason?: string?`
 
 ### POST /api/cache/count/service/{name}
@@ -1153,7 +1203,7 @@ Access: requires a signed-in session
 
 Removes evicted data for a single named (Blizzard/Riot) game.
 
-Parameters: `service` (path): string, `gameName` (path): string
+Parameters: `service` (path): string, `gameName` (path): string, `gameKey`? (query): string
 Response 202 (`OperationStartResponse`): `followUpWaiting?: boolean?`, `operationId?: string`, `status?: OperationStartStatus`, `skippedReason?: string?`
 
 ### DELETE /api/cache/services/{name}
@@ -1162,7 +1212,7 @@ Access: requires a signed-in session
 
 Removes every cached file for one service across all datasources.
 
-Parameters: `name` (path): string, `scope`? (query): string
+Parameters: `name` (path): string, `scope`? (query): string, `maxFiles`? (query): integer, `maxBytes`? (query): integer
 Response 202 (`OperationStartResponse`): `followUpWaiting?: boolean?`, `operationId?: string`, `status?: OperationStartStatus`, `skippedReason?: string?`
 
 ### DELETE /api/cache/services/{service}/corruption
@@ -1232,7 +1282,7 @@ Access: requires a signed-in session
 
 Removes an Epic game from the cache by its Epic app id.
 
-Parameters: `gameName` (path): string, `scope`? (query): string, `epicAppId` (query): string
+Parameters: `gameName` (path): string, `scope`? (query): string, `epicAppId`? (query): string
 Response 202 (`GameRemovalStartResponse`): `message?: string`, `operationId?: string`, `appId?: string`, `gameName?: string`, `status?: OperationStatus`
 
 ### DELETE /api/games/named/{service}/{gameName}
@@ -1241,7 +1291,7 @@ Access: requires a signed-in session
 
 Removes a named game (Blizzard, Riot, Xbox) from the cache.
 
-Parameters: `service` (path): string, `gameName` (path): string, `scope`? (query): string
+Parameters: `service` (path): string, `gameName` (path): string, `scope`? (query): string, `gameKey`? (query): string
 Response 202 (`GameRemovalStartResponse`): `message?: string`, `operationId?: string`, `appId?: string`, `gameName?: string`, `status?: OperationStatus`
 
 ### DELETE /api/xbox/game-mappings/auth
@@ -1260,7 +1310,8 @@ Cache clients, their groups, and their hostname mappings.
 
 Access: requires a signed-in session
 
-Get all entities
+Lists every client group. An account holder always gets it; a guest gets it only while the
+guest nickname switch is on, because the list is what labels clients with nicknames.
 
 Response 200: no body
 
@@ -1424,7 +1475,7 @@ Access: requires a signed-in session
 Get a single event by ID
 
 Parameters: `id` (path): integer
-Response 200 (`Event`): `id?: integer`, `name?: string`, `description?: string?`, `startTimeUtc?: string`, `endTimeUtc?: string`, `colorIndex?: integer`, `createdAtUtc?: string`, `updatedAtUtc?: string?`, `eventDownloads?: EventDownload[]`
+Response 200 (`Event`): `id?: integer`, `name?: string`, `description?: string?`, `startTimeUtc?: string`, `endTimeUtc?: string`, `colorIndex?: integer`, `createdAtUtc?: string`, `updatedAtUtc?: string?`
 
 ### GET /api/events/{id}/downloads
 
@@ -1432,7 +1483,7 @@ Access: requires a signed-in session
 
 Get downloads for an event
 
-Parameters: `id` (path): integer, `taggedOnly`? (query): boolean
+Parameters: `id` (path): integer
 Response 200 (inline object): (no fields)
 
 ### GET /api/events/active
@@ -1581,7 +1632,7 @@ Access: requires a signed-in session
 
 Gets the current stats exclusion settings.
 
-Response 200 (`StatsExclusionsResponse`): `ips?: string[]`, `rules?: ClientExclusionRule[]`
+Response 200 (`StatsExclusionsResponse`): `ips?: string[]`, `rules?: ClientExclusionRule[]`, `unmeasuredPrefillPlatforms?: PrefillPlatform[]`, `lastRunBeforeAddressesUtc?: string?`, `version?: string`
 
 ### GET /api/stats/services
 
@@ -1619,15 +1670,6 @@ Access: requires a signed-in session
 Create a new event
 
 Body (`CreateEventRequest`): `name?: string`, `description?: string?`, `startTime?: integer`, `endTime?: integer`, `colorIndex?: integer?`
-
-### POST /api/events/{eventId}/downloads/{downloadId}
-
-Access: requires a signed-in session
-
-Manually tag a download to an event
-
-Parameters: `eventId` (path): integer, `downloadId` (path): integer
-Response 200 (`MessageOnlyResponse`): `message?: string`
 
 ### POST /api/logs/process
 
@@ -1680,7 +1722,7 @@ Update an existing event
 
 Parameters: `id` (path): integer
 Body (`UpdateEventRequest`): `name?: string`, `description?: string?`, `startTime?: integer`, `endTime?: integer`, `colorIndex?: integer?`
-Response 200 (`Event`): `id?: integer`, `name?: string`, `description?: string?`, `startTimeUtc?: string`, `endTimeUtc?: string`, `colorIndex?: integer`, `createdAtUtc?: string`, `updatedAtUtc?: string?`, `eventDownloads?: EventDownload[]`
+Response 200 (`Event`): `id?: integer`, `name?: string`, `description?: string?`, `startTimeUtc?: string`, `endTimeUtc?: string`, `colorIndex?: integer`, `createdAtUtc?: string`, `updatedAtUtc?: string?`
 
 ### PUT /api/stats/eviction
 
@@ -1697,8 +1739,8 @@ Access: requires a signed-in session
 
 Replaces the stats exclusion rules.
 
-Body (`UpdateStatsExclusionsRequest`): `ips?: string[]`, `rules?: array?`
-Response 200 (`StatsExclusionsResponse`): `ips?: string[]`, `rules?: ClientExclusionRule[]`
+Body (`UpdateStatsExclusionsRequest`): `ips?: string[]`, `rules?: array?`, `version?: string?`
+Response 200 (`StatsExclusionsResponse`): `ips?: string[]`, `rules?: ClientExclusionRule[]`, `unmeasuredPrefillPlatforms?: PrefillPlatform[]`, `lastRunBeforeAddressesUtc?: string?`, `version?: string`
 
 ### PATCH /api/logs/position
 
@@ -1719,14 +1761,6 @@ Parameters: `datasourceName` (path): string
 Body (inline object): (no fields)
 Response 200 (`LogPositionResponse`): `message?: string`, `position?: integer`
 
-### DELETE /api/events/{eventId}/downloads/{downloadId}
-
-Access: requires a signed-in session
-
-Remove a download tag from an event
-
-Parameters: `eventId` (path): integer, `downloadId` (path): integer
-
 ### DELETE /api/events/{id}
 
 Access: requires a signed-in session
@@ -1742,7 +1776,7 @@ Access: requires a signed-in session
 Deletes a datasource's current log files.
 
 Parameters: `datasourceName` (path): string
-Response 200 (`LogFileDeleteResponse`): `reopenError?: string?`, `success?: boolean`, `message?: string`
+Response 200 (`LogFileDeleteResponse`): `reopenError?: string?`, `warningStageKey?: string?`, `success?: boolean`, `message?: string`
 
 ### DELETE /api/logs/datasources/{datasourceName}/services/{service}
 
@@ -1891,7 +1925,7 @@ Access: requires a signed-in session
 Reads the current credential challenge or login state, without waiting.
 
 Parameters: `service`? (query): PrefillPlatform, `sessionId`? (query): string, `loginAttempt`? (query): integer
-Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
 
 ### GET /api/system/prefill/persistent/games
 
@@ -2252,6 +2286,15 @@ Provides an encrypted credential in response to a login challenge.
 Body (`PersistentProvideCredentialRequest`): `service: PrefillPlatform`, `sessionId?: string?`, `challenge?: object`, `credential?: string?`
 Response 200 (`MessageOnlyResponse`): `message?: string`
 
+### POST /api/system/prefill/persistent/end-reconnecting-run
+
+Access: requires a signed-in session
+
+Ends a reconnecting prefill run on the RUNNING persistent session.
+
+Body (`PersistentServiceRequest`): `service: PrefillPlatform`, `sessionId?: string?`, `runId?: string?`
+Response 200: no body
+
 ### POST /api/system/prefill/persistent/login
 
 Access: requires a signed-in session
@@ -2259,7 +2302,7 @@ Access: requires a signed-in session
 Starts or resumes the interactive login flow for the running persistent session.
 
 Body (`PersistentLoginRequest`): `service: PrefillPlatform`, `sessionId?: string?`, `reuseIntegration?: boolean`, `loginId?: string?`
-Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
 
 ### POST /api/system/prefill/persistent/logout
 
@@ -2286,7 +2329,7 @@ Access: requires a signed-in session
 Starts a persistent admin-owned session for the given platform.
 
 Body (`StartPersistentSessionRequest`): `service: PrefillPlatform`
-Response 200 (`DaemonSessionDto`): `runs?: DaemonRunStatus[]`, `daemonInstanceId?: string?`, `features?: string[]`, `maxConcurrentRuns?: integer?`, `activeRunCount?: integer`, `recovering?: boolean`, `id?: string`, `userId?: string`, `containerName?: string`, `status?: string`, `errorMessage?: string?`, `authState?: string`, `loginEnding?: object`, `loginAttempt?: integer`, `createdAt?: string`, `expiresAt?: string`, `isTemporary?: boolean`, `isPersistent?: boolean`, `needsRelogin?: boolean`, `ipAddress?: string?`, `operatingSystem?: string?`, `browser?: string?`, `lastSeenAt?: string`, `accountUsername?: string?`, `platform?: string`, `username?: string?`, `networkDiagnostics?: object`
+Response 200 (`DaemonSessionDto`): `runs?: DaemonRunStatus[]`, `daemonInstanceId?: string?`, `features?: string[]`, `maxConcurrentRuns?: integer?`, `activeRunCount?: integer`, `recovering?: boolean`, `id?: string`, `userId?: string`, `containerName?: string`, `status?: string`, `errorMessage?: string?`, `authState?: string`, `loginEnding?: object`, `loginAttempt?: integer`, `loginWaitKey?: string?`, `createdAt?: string`, `expiresAt?: string`, `isTemporary?: boolean`, `isPersistent?: boolean`, `needsRelogin?: boolean`, `health?: DaemonSessionHealth`, `ipAddress?: string?`, `operatingSystem?: string?`, `browser?: string?`, `lastSeenAt?: string`, `accountUsername?: string?`, `platform?: string`, `username?: string?`, `networkDiagnostics?: object`
 
 ### POST /api/system/prefill/persistent/stop
 
@@ -2637,6 +2680,14 @@ Gets the cache-domains list backing the test-a-domain dropdown.
 
 Response 200 (`GetDomainsResponse`): `services?: CacheDomainService[]`
 
+### GET /api/system/cache-removal-mode
+
+Access: requires a signed-in session
+
+Gets the cache removal mode. Defaults to Thorough on a fresh install.
+
+Response 200 (`CacheRemovalModeResponse`): `mode?: CacheRemovalMode`
+
 ### GET /api/system/cache-slice-size
 
 Access: requires a signed-in session
@@ -2659,7 +2710,7 @@ Access: requires a signed-in session
 
 Gets the default preferences a new guest session starts with, before any per-session override.
 
-Response 200 (`DefaultGuestPreferencesResponse`): `useLocalTimezone?: boolean`, `useUtcTimezone?: boolean`, `use24HourFormat?: boolean`, `sharpCorners?: boolean`, `disableTooltips?: boolean`, `showDatasourceLabels?: boolean`, `allowedTimeFormats?: string[]`
+Response 200 (`DefaultGuestPreferencesResponse`): `useLocalTimezone?: boolean`, `useUtcTimezone?: boolean`, `use24HourFormat?: boolean`, `sharpCorners?: boolean`, `disableTooltips?: boolean`, `showDatasourceLabels?: boolean`, `showClientNicknames?: boolean`, `allowedTimeFormats?: string[]`
 
 ### GET /api/system/default-guest-refresh-rate
 
@@ -2684,7 +2735,7 @@ Access: requires a signed-in session
 Gets the default prefill panel settings.
 
 Parameters: `service`? (query): string
-Response 200 (`PrefillDefaultsResponse`): `operatingSystems?: string[]`, `maxConcurrency?: string`, `maxThreadLimit?: integer?`, `autoMaxConcurrency?: integer`
+Response 200 (`PrefillDefaultsResponse`): `operatingSystems?: string[]`, `maxConcurrency?: string`, `maxThreadLimit?: integer?`, `autoMaxConcurrency?: integer`, `mode?: string`
 
 ### GET /api/system/refresh-rate
 
@@ -2756,7 +2807,7 @@ Access: requires a signed-in session
 Imports historical download rows from another LANCache Manager database.
 
 Body (`DataMigrationImportRequest`): `connectionString?: string`, `batchSize?: integer?`, `overwriteExisting?: boolean`
-Response 200 (`MigrationImportResponse`): `message?: string`, `stageKey?: string?`, `totalRecords?: integer`, `imported?: integer`, `skipped?: integer`, `errors?: integer`
+Response 200 (`MigrationImportResponse`): `message?: string`, `stageKey: string`, `totalRecords?: integer`, `imported?: integer`, `skipped?: integer`, `errors?: integer`
 
 ### POST /api/migration/validate-connection
 
@@ -2765,7 +2816,7 @@ Access: requires a signed-in session
 Validates a connection string against a source LANCache Manager database.
 
 Body (`MigrationConnectionRequest`): `connectionString?: string`
-Response 200 (`ConnectionValidationResponse`): `valid?: boolean`, `message?: string`, `stageKey?: string?`, `recordCount?: integer?`
+Response 200 (`ConnectionValidationResponse`): `valid?: boolean`, `message?: string`, `stageKey: string`, `recordCount?: integer?`
 
 ### POST /api/operations/{id}/cancel
 
@@ -2854,6 +2905,14 @@ Sets the cache clearing delete mode.
 Body (`SetCacheDeleteModeRequest`): `deleteMode?: CacheDeleteMode`
 Response 200 (`CacheDeleteModeResponse`): `message?: string`, `deleteMode?: CacheDeleteMode`
 
+### PATCH /api/system/cache-removal-mode
+
+Access: requires a signed-in session
+
+Sets the cache removal mode.
+
+Body (`CacheRemovalModeRequest`): `mode?: CacheRemovalMode`
+
 ### PATCH /api/system/cache-slice-size
 
 Access: requires a signed-in session
@@ -2897,7 +2956,7 @@ Access: requires a signed-in session
 
 Sets the default refresh rate for guest users.
 
-Body (`SetRefreshRateRequest`): `refreshRate?: string`
+Body (`SetRefreshRateRequest`): `refreshRate?: string`, `saveId?: string?`
 Response 200 (`RefreshRateResponse`): `message?: string?`, `refreshRate?: string`
 
 ### PATCH /api/system/guest-refresh-rate-lock
@@ -2915,8 +2974,8 @@ Access: requires a signed-in session
 
 Updates the default prefill panel settings.
 
-Body (`SetPrefillDefaultsRequest`): `operatingSystems?: array?`, `maxConcurrency?: string?`
-Response 200 (`PrefillDefaultsResponse`): `operatingSystems?: string[]`, `maxConcurrency?: string`, `maxThreadLimit?: integer?`, `autoMaxConcurrency?: integer`
+Body (`SetPrefillDefaultsRequest`): `operatingSystems?: array?`, `maxConcurrency?: string?`, `mode?: string?`
+Response 200 (`PrefillDefaultsResponse`): `operatingSystems?: string[]`, `maxConcurrency?: string`, `maxThreadLimit?: integer?`, `autoMaxConcurrency?: integer`, `mode?: string`
 
 ### PATCH /api/system/refresh-rate
 
@@ -2924,7 +2983,7 @@ Access: requires a signed-in session
 
 Sets the refresh rate.
 
-Body (`SetRefreshRateRequest`): `refreshRate?: string`
+Body (`SetRefreshRateRequest`): `refreshRate?: string`, `saveId?: string?`
 Response 200 (`RefreshRateResponse`): `message?: string?`, `refreshRate?: string`
 
 ### PATCH /api/system/setup

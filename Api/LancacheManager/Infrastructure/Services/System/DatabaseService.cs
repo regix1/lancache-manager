@@ -5,11 +5,15 @@ using LancacheManager.Infrastructure.Data;
 using LancacheManager.Hubs;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using System.Collections.Concurrent;
+using System.Data.Common;
 using LancacheManager.Core.Services.EpicMapping;
 using LancacheManager.Core.Services.SteamKit2;
 using LancacheManager.Core.Services.Xbox;
+using LancacheManager.Security;
 using System.Data;
 
 
@@ -28,7 +32,6 @@ public class DatabaseService
     private readonly IServiceScopeFactory _scopes;
     private readonly CacheManagementService _cacheManagementService;
     private readonly StateService _stateRepository;
-    private readonly DatasourceService _datasourceService;
     private readonly IUnifiedOperationTracker _operationTracker;
     private const string CachedCorruptionDetectionsTable = "CachedCorruptionDetections";
     private const string CachedCorruptionScansTable = "CachedCorruptionScans";
@@ -129,7 +132,7 @@ public class DatabaseService
         _scopes = serviceProvider.GetRequiredService<IServiceScopeFactory>();
         _cacheManagementService = cacheManagementService;
         _stateRepository = stateRepository;
-        _datasourceService = datasourceService;
+        _ = datasourceService;
         _operationTracker = operationTracker;
     }
 
@@ -230,7 +233,7 @@ public class DatabaseService
             Volatile.Write(ref _currentResetProgress, new ResetProgressInfo(
                 operationId,
                 IsProcessing: true,
-                Status: OperationStatus.Pending,
+                Status: OperationStatus.Running,
                 Message: $"Starting reset of {tableNames.Count} table(s)...",
                 Snapshot: startingSnapshot,
                 TablesCleared: 0,
@@ -398,7 +401,7 @@ public class DatabaseService
                     catch (Exception ex)
                     {
                         _logger.LogWarning(ex, "Error getting consistent counts, rolling back transaction");
-                        await transaction.RollbackAsync();
+                        await TryRollbackAsync(transaction);
                         throw;
                     }
                 }
@@ -512,13 +515,11 @@ public class DatabaseService
             {
                 // The connection is configured with EnableRetryOnFailure, so a transient failure
                 // re-runs this whole lambda. Both accumulators live outside it and would otherwise
-                // carry the abandoned attempt's values into the next one: a doubled row total, and a
-                // progress bar that resumes from where the failed attempt stopped instead of restarting.
-                // The same holds for the files it could not delete: one the abandoned attempt could not
-                // delete may be gone after the retry, and for the runs the rolled-back attempt deleted.
+                // carry the abandoned attempt's values into the next one: a doubled row total, a
+                // progress bar that resumes from where the failed attempt stopped instead of restarting,
+                // and the runs the rolled-back attempt deleted.
                 deletedRows = 0;
                 currentProgress = 0;
-                notReset.Clear();
                 deletedRunIds.Clear();
 
                 using var deleteTransaction = await context.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
@@ -641,20 +642,6 @@ public class DatabaseService
                             _logger.LogInformation($"Cleared {logEntriesDeleted:N0} log entries");
                             deletedRows += logEntriesDeleted;
 
-                            // Reset log positions for all datasources so the log processor knows to start from beginning.
-                            // Per-stem checkpoints must clear too: they win over the zero scalar
-                            // via the positions file, and a stale map would skip all history
-                            // against the now-empty table.
-                            _logger.LogInformation("Resetting log positions for all datasources");
-                            foreach (var ds in _datasourceService.GetDatasources())
-                            {
-                                _stateRepository.SetLogSourcePositions(ds.Name, new Dictionary<string, long>());
-                                _stateRepository.SetLogPosition(ds.Name, 0);
-                                _stateRepository.SetLogTotalLines(ds.Name, 0);
-                            }
-                            // Also reset legacy position
-                            _stateRepository.SetLogPosition(0);
-
                             await ReportProgressAsync(operationId, true,
                                 Math.Min(currentProgress + progressPerTable, 85.0), OperationStatus.Running,
                                 "signalr.dbReset.clearedLogEntries",
@@ -692,23 +679,6 @@ public class DatabaseService
                                     .SetProperty(d => d.GameImageUrl, (string?)null)
                                     .SetProperty(d => d.SteamAppId, (uint?)null), cancellationToken);
                             _logger.LogInformation("Cleared game information from Steam downloads");
-
-                            // CRITICAL: Also delete the PICS JSON file to prevent re-import on next scan
-                            // Without this, the JSON file would be imported back into the database
-                            var picsJsonPath = Path.Combine(_pathResolver.GetPicsDirectory(), "pics_depot_mappings.json");
-                            if (File.Exists(picsJsonPath))
-                            {
-                                try
-                                {
-                                    File.Delete(picsJsonPath);
-                                    _logger.LogInformation("Deleted PICS JSON file: {Path}", picsJsonPath);
-                                }
-                                catch (Exception ex)
-                                {
-                                    notReset.Add(Path.GetFileName(picsJsonPath));
-                                    _logger.LogWarning(ex, "Failed to delete PICS JSON file: {Path}", picsJsonPath);
-                                }
-                            }
 
                             await ReportProgressAsync(operationId, true,
                                 Math.Min(currentProgress + progressPerTable, 85.0), OperationStatus.Running,
@@ -751,13 +721,14 @@ public class DatabaseService
                             // This ends every session before any other table is cleared; the windows are told after the commit.
                             // The platform logouts already ran before the transaction.
                             _logger.LogInformation($"[PRIORITY] Clearing UserSessions table to invalidate all active sessions");
-                            foreach (var cleared in await context.UserSessions
-                                .Select(session => new { session.Id, session.SessionType })
-                                .ToListAsync(cancellationToken))
+                            // One statement deletes the rows and names them, so the windows are told about exactly the
+                            // sessions it ended, a sign-in that landed just before it included.
+                            var deletedSessions = await SessionService.DeleteAllSessionRowsAsync(context, cancellationToken);
+                            foreach (var cleared in deletedSessions)
                             {
                                 clearedSessions.TryAdd(cleared.Id, cleared.SessionType);
                             }
-                            var userSessionsCount = await context.UserSessions.ExecuteDeleteAsync(cancellationToken);
+                            var userSessionsCount = deletedSessions.Count;
                             _logger.LogInformation($"Cleared {userSessionsCount:N0} user sessions");
                             deletedRows += userSessionsCount;
 
@@ -848,7 +819,7 @@ public class DatabaseService
                                 .Where(run => deletedRunIds.Contains(run.Id))
                                 .ExecuteDeleteAsync(cancellationToken);
                             var runlessEntriesCount = await context.PrefillHistoryEntries
-                                .Where(entry => entry.RunId == null && entry.Status != PrefillHistoryEntryStatus.InProgress)
+                                .Where(entry => entry.RunId == null && entry.Status != PrefillHistoryEntryStatus.Running)
                                 .ExecuteDeleteAsync(cancellationToken);
                             _logger.LogInformation($"Cleared {prefillSessionsCount:N0} prefill sessions, {finishedRunsCount:N0} finished runs and {runlessEntriesCount:N0} run-less history entries (and associated history via cascade)");
                             deletedRows += prefillSessionsCount + finishedRunsCount + runlessEntriesCount;
@@ -1125,7 +1096,58 @@ public class DatabaseService
                     }
                 }
 
-                // Clean up files if LogEntries or Downloads were cleared
+                _logger.LogInformation($"Selective database reset completed successfully. Cleared {tablesToClear.Count} table(s)");
+
+                // Final cancellation check before committing - don't commit if user canceled. The commit
+                // itself takes no token: a cancel while its answer is out cannot tell whether the server
+                // committed, and a committed delete has to be reported as done.
+                cancellationToken.ThrowIfCancellationRequested();
+                await deleteTransaction.CommitAsync(CancellationToken.None);
+
+            }
+            catch
+            {
+                // Rollback transaction on any error during deletion
+                _logger.LogWarning("Error during deletion operations, rolling back transaction");
+                await TryRollbackAsync(deleteTransaction);
+                throw;
+            }
+            finally
+            {
+                GameCacheDetectionDataService.DetectionRowWriteLock.Release();
+            }
+            }); // end deleteStrategy.ExecuteAsync
+
+            if (tablesToClear.Contains("UserSessions"))
+            {
+                deletedSessionIds = clearedSessions.Keys;
+            }
+
+            var logPositionsNotReset = false;
+            var prefillMarkingNotReset = false;
+
+            try
+            {
+                // Delete files only after the delete transaction commits so a canceled or rolled-back
+                // reset never removes files whose rows stay in the database.
+                if (tablesToClear.Contains("SteamDepotMappings"))
+                {
+                    var picsJsonPath = Path.Combine(_pathResolver.GetPicsDirectory(), "pics_depot_mappings.json");
+                    if (File.Exists(picsJsonPath))
+                    {
+                        try
+                        {
+                            File.Delete(picsJsonPath);
+                            _logger.LogInformation("Deleted PICS JSON file: {Path}", picsJsonPath);
+                        }
+                        catch (Exception ex)
+                        {
+                            notReset.Add(Path.GetFileName(picsJsonPath));
+                            _logger.LogWarning(ex, "Failed to delete PICS JSON file: {Path}", picsJsonPath);
+                        }
+                    }
+                }
+
                 if (tablesToClear.Contains("LogEntries") || tablesToClear.Contains("Downloads"))
                 {
                     await ReportProgressAsync(
@@ -1161,41 +1183,29 @@ public class DatabaseService
                     }
                 }
 
-                _logger.LogInformation($"Selective database reset completed successfully. Cleared {tablesToClear.Count} table(s)");
-
-                // Final cancellation check before committing - don't commit if user canceled. The commit
-                // itself takes no token: a cancel while its answer is out cannot tell whether the server
-                // committed, and a committed delete has to be reported as done.
-                cancellationToken.ThrowIfCancellationRequested();
-                await deleteTransaction.CommitAsync(CancellationToken.None);
-
-            }
-            catch
-            {
-                // Rollback transaction on any error during deletion
-                _logger.LogWarning("Error during deletion operations, rolling back transaction");
-                await deleteTransaction.RollbackAsync();
-                throw;
-            }
-            finally
-            {
-                GameCacheDetectionDataService.DetectionRowWriteLock.Release();
-            }
-            }); // end deleteStrategy.ExecuteAsync
-
-            if (tablesToClear.Contains("UserSessions"))
-            {
-                deletedSessionIds = clearedSessions.Keys;
-            }
-
-            try
-            {
                 if (tablesToClear.Contains("LogEntries"))
                 {
-                    _stateRepository.ClearLogProcessingPositions();
+                    try
+                    {
+                        _stateRepository.ClearLogProcessingPositions();
+                    }
+                    catch (ServiceUnavailableException ex)
+                    {
+                        logPositionsNotReset = true;
+                        _logger.LogWarning(ex, "Database reset committed, but saved log processing positions could not be reset");
+                    }
+
                     // The import starts again from the first line and brings back rows of runs that
                     // ended long ago, so the next marking pass reads the whole window.
-                    scope.ServiceProvider.GetRequiredService<PrefillSessionService>().ResetMarkingPass(_stateRepository);
+                    try
+                    {
+                        scope.ServiceProvider.GetRequiredService<PrefillSessionService>().ResetMarkingPass(_stateRepository);
+                    }
+                    catch (ServiceUnavailableException ex)
+                    {
+                        prefillMarkingNotReset = true;
+                        _logger.LogWarning(ex, "Database reset committed, but prefill marking cursors could not be reset");
+                    }
                 }
             }
             finally
@@ -1343,6 +1353,20 @@ public class DatabaseService
                 _operationTracker.SetWarning(operationId, new RunWarning(
                     "common.notifications.warnings.resetLeftovers",
                     new Dictionary<string, object?> { ["items"] = string.Join(", ", notReset) }));
+            }
+
+            if (logPositionsNotReset)
+            {
+                _operationTracker.SetWarning(operationId, new RunWarning(
+                    "common.notifications.warnings.logPositionsNotReset",
+                    new Dictionary<string, object?>()));
+            }
+
+            if (prefillMarkingNotReset)
+            {
+                _operationTracker.SetWarning(operationId, new RunWarning(
+                    "common.notifications.warnings.prefillMarkingNotReset",
+                    new Dictionary<string, object?>()));
             }
 
             _operationTracker.CompleteOperation(operationId, success: true);
@@ -1597,6 +1621,24 @@ public class DatabaseService
             .Select(tableName => tableName!)
             .Distinct(StringComparer.Ordinal)
             .ToList();
+    }
+
+    /// <summary>
+    /// Rolls a transaction back after one of its steps failed, without hiding why it failed. A commit the server
+    /// refused has already ended the transaction, and a dropped connection cannot roll back either; then the
+    /// rollback's own error is dropped so the caller rethrows the step's error, which the log, the run's card and
+    /// a retrying execution strategy all need.
+    /// </summary>
+    internal static async Task TryRollbackAsync(IDbContextTransaction transaction)
+    {
+        try
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+        }
+        catch (Exception rollbackError) when (rollbackError is InvalidOperationException or DbException)
+        {
+            // The server already ended the transaction with the error the caller rethrows.
+        }
     }
 
     /// <summary>

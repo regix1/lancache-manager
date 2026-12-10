@@ -112,7 +112,8 @@ public class ApiKeysController : ControllerBase
     /// rotate the credential that protects database recovery.
     ///
     /// It also ends every signed-in session, the caller's own included, because each of them was
-    /// opened against the key that has just stopped being valid. The new key travels in the response
+    /// opened against the key that has just stopped being valid; when that fails, the answer says the
+    /// sessions were kept. The new key travels in the response
     /// so the caller can read it on the way out.
     ///
     /// With authentication on, the account that owns the installation is the only one that may ask
@@ -180,18 +181,20 @@ public class ApiKeysController : ControllerBase
         var (oldKey, newKey) = _apiKeyService.RegenerateApiKey();
         _apiKeyService.DisplayApiKey(revealKey: true);
 
+        var loginsKept = false;
         // Stop process work before taking the three admission gates in their fixed order.
+        // A process that could not sign out may still hold its login, so the answer names the logins as kept.
         try { await _steamKit2Service.ClearAllSteamAuthAsync(); }
-        catch (Exception ex) { _logger.LogWarning(ex, "Steam process logout failed during API key rotation"); }
+        catch (Exception ex) { loginsKept = true; _logger.LogWarning(ex, "Steam process logout failed during API key rotation"); }
         try { await _epicMappingService.LogoutAsync(); }
-        catch (Exception ex) { _logger.LogWarning(ex, "Epic process logout failed during API key rotation"); }
+        catch (Exception ex) { loginsKept = true; _logger.LogWarning(ex, "Epic process logout failed during API key rotation"); }
         try { await _xboxCatalogMappingService.LogoutAsync(); }
-        catch (Exception ex) { _logger.LogWarning(ex, "Xbox process logout failed during API key rotation"); }
+        catch (Exception ex) { loginsKept = true; _logger.LogWarning(ex, "Xbox process logout failed during API key rotation"); }
 
         ApiKeyRegenerateResponse response;
         UserSession? session;
         int endedSessions;
-        var loginsKept = false;
+        var sessionsKept = false;
         // The three release leases hold the login gates until every session opened against the old key
         // is gone. They end before the saved-login clear below, which waits on the same gates.
         await using (var steamRelease = await _steamAuthStorage.BeginIntegrationReleaseAsync())
@@ -235,18 +238,31 @@ public class ApiKeysController : ControllerBase
             // Guests included: every one of these sessions was opened against the key that has just
             // stopped being valid. Only the session rows go, so every account can sign in again with the
             // new key.
-            endedSessions = await _sessionService.ClearAllSessionsAsync(HttpContext.RequestServices);
+            try { endedSessions = await _sessionService.ClearAllSessionsAsync(HttpContext.RequestServices); }
+            catch (Exception ex)
+            {
+                sessionsKept = true;
+                endedSessions = 0;
+                _logger.LogError(ex, "Signed-in sessions were not all ended during API key rotation");
+            }
+
+            // Kept when the clear failed, so the next start clears what this rotation could not.
+            if (!sessionsKept)
+            {
+                try { _apiKeyService.MarkOldSessionsCleared(newKey); }
+                catch (Exception ex) { _logger.LogWarning(ex, "The record of sessions to clear was not removed after API key rotation"); }
+            }
         }
 
-        // The sessions are already gone, so these rows take nothing live with them. Only the branch
-        // above that identified the caller as the owning account does this: on the other branch the
+        // The sessions are ended (or reported kept above), so these rows take nothing the key still
+        // guards. Only the branch above that identified the caller as the owning account does this: on the other branch the
         // caller has presented nothing but the key and is nobody in particular, and deleting other
         // people's accounts is a wider power than rotating a credential.
         var removedAccounts = 0;
         if (authenticationEnabled)
         {
-            // The key has already changed and every session has ended, so a failure here must not
-            // keep the new key from the caller. The answer tells the caller the accounts were kept;
+            // The key has already changed and the sessions were ended or reported kept, so a failure here
+            // must not keep the new key from the caller. The answer tells the caller the accounts were kept;
             // they can be deleted on the Users page or removed by the next rotation.
             try
             {
@@ -293,6 +309,15 @@ public class ApiKeysController : ControllerBase
                     response.Message = "API key regenerated, but the other user accounts could not be removed and can still sign in. Delete them on the Users page, or regenerate the key again.";
                 }
             }
+        }
+
+        // The modal shows one notice, and regenerating again also repeats the login and account steps, so
+        // sessions that stay signed in with the old key's access are the notice that wins.
+        if (sessionsKept)
+        {
+            response.StageKey = "management.auth.rotatedModal.sessionsKept";
+            response.Message = "API key regenerated, but the signed-in sessions could not all be ended, so people who signed in before the change can stay signed in. Regenerate the key again.";
+            response.Warning = "Not every signed-in session was ended.";
         }
 
         _logger.LogWarning(

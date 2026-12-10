@@ -742,7 +742,7 @@ public sealed class OperationRepairTests : IDisposable
             "Corruption Detection",
             async () => await detection.StartDetectionAsync(),
             CancellationToken.None, new CorruptionDetectionRequestKey(null, null, null));
-        Assert.Equal(OperationStartStatus.Waiting, waitingRun.Status);
+        Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
 
         // The blocker ends, so promotion passes the conflict check and takes the waiter; its start
         // is held at the scan's own start lock.
@@ -757,7 +757,7 @@ public sealed class OperationRepairTests : IDisposable
         Assert.True(await harness.Owner.RetryRepairAsync(fullRepair.Id));
         startLock.Release();
         await Task.Delay(TimeSpan.FromMilliseconds(500));
-        Assert.Equal(OperationStatus.Waiting, harness.Repairs.Tracker.GetOperation(waitingRun.OperationId)!.Status);
+        Assert.Equal(OperationStatus.Queued, harness.Repairs.Tracker.GetOperation(waitingRun.OperationId)!.Status);
         Assert.Empty(harness.Repairs.Tracker.GetActiveOperations(OperationType.CorruptionDetection));
 
         harness.ScanRelease.TrySetResult();
@@ -2280,7 +2280,7 @@ public sealed class OperationRepairTests : IDisposable
             OperationType.EvictionScan,
             "Eviction scan",
             new CancellationTokenSource(),
-            initialStatus: OperationStatus.Waiting);
+            initialStatus: OperationStatus.Queued);
 
         Assert.True(tracker.BeginWaitingOperation(
             operationId,
@@ -4343,6 +4343,8 @@ public sealed class OperationRepairTests : IDisposable
     internal sealed class FailingStateService : StateService
     {
         public bool FailNextRepairWrite { get; set; }
+        /// <summary>Refuses every state.json write while set, as a full disk or a read-only data folder does.</summary>
+        public bool FailStateWrites { get; set; }
         public int FailRepairStarts { get; set; }
         public List<int> RepairWriteSizes { get; } = [];
         /// <summary>Runs with each repair file's contents before it is written.</summary>
@@ -4376,6 +4378,12 @@ public sealed class OperationRepairTests : IDisposable
             OnRepairWrite?.Invoke(contents);
             base.WriteOperationRepairs(contents);
             RepairWriteSizes.Add(contents.Length);
+        }
+
+        protected override void WriteState(string contents)
+        {
+            if (FailStateWrites) throw new IOException("Injected state write failure.");
+            base.WriteState(contents);
         }
     }
 
@@ -4767,7 +4775,9 @@ public sealed class OperationRepairTests : IDisposable
                          ("_pathResolver", paths),
                          ("_notifications", Notifications),
                          ("_logger", NullLogger<CacheManagementService>.Instance),
-                         ("_cachedScanFilePath", CachedScanFile)
+                         ("_cachedScanFilePath", CachedScanFile),
+                         // A repair that finished every step drops the target's detection row through it.
+                         ("_gameCacheDetectionService", _detection)
                      })
             {
                 typeof(CacheManagementService)

@@ -4,8 +4,9 @@ using LancacheManager.Core.Services;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// During an eviction scan's detection step the "GB scanned" a person watches only grows: when detection moves on to
-/// the next datasource, its first walk tick shows at least the GB the previous datasource's last tick showed. Each
+/// During an eviction scan's detection step the "GB scanned" a person watches is the running sum across datasources:
+/// when detection moves on to the next datasource, each walk tick shows the GB of the datasources walked before it plus
+/// its own walk so far, so it never drops. Each
 /// datasource's walk writes its own running count, as GB rounded to a tenth and as exact bytes, and the host adds the
 /// datasources walked before it from their reports.
 /// </summary>
@@ -42,13 +43,13 @@ public sealed class GigabytesScannedAcrossDatasourcesTests
             earlierBytes += (long)(walk[^1] * BytesPerGigabyte);
         }
 
-        var drops = shown.Zip(shown.Skip(1), (before, after) => (before, after))
-            .Where(pair => pair.after < pair.before)
-            .ToList();
+        // Each tick shows the datasources walked before it plus its own walk so far, rounded to a tenth: 0.04 and 0.08,
+        // then 0.08 + 0.03 and 0.08 + 0.06, then 0.14 + 0.0, 0.14 + 0.25 and 0.14 + 0.5.
+        var expected = new[] { 0.0, 0.1, 0.1, 0.1, 0.1, 0.4, 0.6 };
         Assert.True(
-            drops.Count == 0,
-            $"the GB scanned dropped from {string.Join(", ", drops.Select(pair => $"{pair.before} to {pair.after}"))}; "
-            + $"shown in order: {string.Join(", ", shown.Select(value => value.ToString(CultureInfo.InvariantCulture)))}");
+            shown.Count == expected.Length && shown.Zip(expected).All(pair => Math.Abs(pair.First - pair.Second) < 0.001),
+            "the GB scanned is not the running sum across datasources; shown in order: "
+            + string.Join(", ", shown.Select(value => value.ToString(CultureInfo.InvariantCulture))));
     }
 
     /// <summary>

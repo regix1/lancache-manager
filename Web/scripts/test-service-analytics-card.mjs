@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore } from './component-hooks.mjs';
-import { elementsIn, withStubs } from './component-tree.mjs';
+import { elementsIn, ofType, withStubs } from './component-tree.mjs';
 import { compileToUrl, make } from './transpile-module.mjs';
 
 /**
@@ -54,6 +54,7 @@ const mountCard = (timeRange) => {
     ...store.hooks,
     useTranslation: () => ({ t: (key) => key }),
     useTimeFilter: () => ({ timeRange }),
+    useHeldHeight: () => ({ anchorRef: { current: null }, holdHeight: () => undefined }),
     useStats: () => ({
       failedSections: {},
       batchFailed: false,
@@ -88,7 +89,6 @@ const TABS = ['service', 'hit-ratio', 'bandwidth', 'misses', 'games'];
 const hasClass = (element, name) =>
   typeof element.props?.className === 'string' && element.props.className.split(' ').includes(name);
 const withClass = (tree, name) => elementsIn(tree).filter((element) => hasClass(element, name));
-const ofType = (tree, name) => elementsIn(tree).filter((element) => element.type?.name === name);
 
 for (const tab of TABS) {
   test(`in the live range the ${tab} view draws no dot and keeps its range chip in the footer`, () => {

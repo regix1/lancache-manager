@@ -6,15 +6,19 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import * as jsxRuntime from 'react/jsx-runtime';
 import ts from 'typescript';
 import {
+  appTranslator,
   bindLifted,
-  compileToUrl,
-  compileTree,
   findSoleNode,
   liftHookCallback,
-  moduleUrl,
-  parseSource,
-  transpile
+  parseSource
 } from './transpile-module.mjs';
+import {
+  historyQuery as query,
+  notificationConstants,
+  platformConstants,
+  renderHistory,
+  titleKeys
+} from './status-word-mounts.mjs';
 
 const componentPath = 'src/components/features/management/schedules/ScheduleHistory.tsx';
 const historyWireText = String.raw`{"items":[{"id":4,"operationId":"44444444-4444-4444-4444-444444444444","serviceKey":"scheduledPrefill","status":"canceled","trigger":"manual","actorKind":"account","accountId":"55555555-5555-5555-5555-555555555555","username":"history-owner","startedAt":"2026-09-27T13:03:00Z","completedAt":"2026-09-27T13:03:09Z","detail":"Canceled after the active download stopped.","scheduleId":"66666666-6666-6666-6666-666666666666","scheduleName":"Nightly","platform":"Steam","workerStarted":true},{"id":3,"operationId":"33333333-3333-3333-3333-333333333333","serviceKey":"databaseBackup","status":"failed","actorKind":"unknown","startedAt":"2026-09-27T13:02:00Z","completedAt":"2026-09-27T13:02:08Z","detail":"The database did not answer before the backup deadline.","workerStarted":true},{"id":2,"operationId":"22222222-2222-2222-2222-222222222222","serviceKey":"cacheSizeScan","status":"skipped","trigger":"startup","actorKind":"server","startedAt":"2026-09-27T13:01:00Z","completedAt":"2026-09-27T13:01:01Z","workerStarted":false},{"id":1,"operationId":"11111111-1111-1111-1111-111111111111","serviceKey":"logRotation","status":"completed","trigger":"scheduled","actorKind":"server","startedAt":"2026-09-27T13:00:00Z","completedAt":"2026-09-27T13:00:05Z","workerStarted":true}],"page":1,"pageSize":100,"totalCount":4,"totalPages":1}`;
@@ -31,54 +35,6 @@ const changePageSource = liftHookCallback(
   'changeQuery({ ...pageRef.current, page: nextPage })'
 );
 
-const [displayNames, rowToggles, platformConstants, notificationConstants] = await Promise.all(
-  [
-    '../src/utils/serviceDisplayName.ts',
-    '../src/utils/rowToggle.ts',
-    '../src/components/features/management/schedules/scheduled-prefill/constants.ts',
-    '../src/contexts/notifications/constants.ts'
-  ].map(
-    async (path) =>
-      import(
-        await compileToUrl(path, {
-          '@components/features/prefill/hooks/prefillConstants': await compileToUrl(
-            '../src/components/features/prefill/hooks/prefillConstants.ts'
-          )
-        })
-      )
-  )
-);
-
-const titleKeys = await import(
-  await compileToUrl('../src/contexts/notifications/notificationTitleKeys.ts', {
-    './constants': await compileToUrl('../src/contexts/notifications/constants.ts')
-  })
-);
-
-const { formatWarningCounts } = await import(
-  await compileTree('../src/utils/formatters.ts', {
-    '@/i18n': moduleUrl('export default { t: (key) => key };')
-  })
-);
-
-const localeValues = {
-  en: JSON.parse(readFileSync(new URL('../src/i18n/locales/en.json', import.meta.url), 'utf8')),
-  zh: JSON.parse(readFileSync(new URL('../src/i18n/locales/zh.json', import.meta.url), 'utf8'))
-};
-
-const readTranslation = (language, key) =>
-  key.split('.').reduce((value, part) => value?.[part], localeValues[language]);
-
-const { translateStageKeyMessage } = await import(
-  await compileToUrl('../src/utils/stageKeyMessage.ts', {
-    '@/i18n': moduleUrl(
-      `const locale = ${JSON.stringify(localeValues.en)};
-       const read = (key) => key.split('.').reduce((value, part) => value?.[part], locale);
-       export default { t: (key) => read(key) ?? key, exists: (key) => typeof read(key) === 'string' };`
-    )
-  })
-);
-
 const defer = () => {
   let resolve;
   let reject;
@@ -90,15 +46,6 @@ const defer = () => {
 };
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
-
-const query = (overrides = {}) => ({
-  page: 1,
-  pageSize: 20,
-  search: '',
-  serviceKey: '',
-  status: '',
-  ...overrides
-});
 
 const page = (number, operationId, overrides = {}) => ({
   items: [{ id: number, operationId }],
@@ -225,154 +172,6 @@ const callHistoryApi = async (requestedQuery) => {
   });
   await getScheduleHistory(requestedQuery, new AbortController().signal);
   return calls;
-};
-
-const makeComponent = (capture, language = 'en') => {
-  const sourceFile = parseSource(componentPath, ts.ScriptKind.TSX);
-  let source = readFileSync(new URL(`../${componentPath}`, import.meta.url), 'utf8');
-  const imports = sourceFile.statements
-    .filter((statement) => ts.isImportDeclaration(statement))
-    .sort((left, right) => right.getStart(sourceFile) - left.getStart(sourceFile));
-  for (const declaration of imports) {
-    source = source.slice(0, declaration.getStart(sourceFile)) + source.slice(declaration.getEnd());
-  }
-  const compiled = transpile(source, ts.ModuleKind.CommonJS, { jsx: ts.JsxEmit.ReactJSX });
-  const values = [];
-  const refs = [];
-  let stateIndex = 0;
-  let refIndex = 0;
-  const useState = (initial) => {
-    const index = stateIndex++;
-    if (!(index in values)) values[index] = typeof initial === 'function' ? initial() : initial;
-    const setValue = (value) => {
-      values[index] = typeof value === 'function' ? value(values[index]) : value;
-    };
-    return [values[index], setValue];
-  };
-  const useRef = (initial) => {
-    const index = refIndex++;
-    if (!(index in refs)) refs[index] = { current: initial };
-    return refs[index];
-  };
-  const t = (key, options) => {
-    const value = readTranslation(language, key);
-    if (typeof value !== 'string') return key;
-    return value.replace(/\{\{(\w+)\}\}/g, (match, name) => options?.[name] ?? match);
-  };
-  const stub = (tag, name) => (props) => {
-    capture[name]?.push(props);
-    return jsxRuntime.jsx(tag, { children: props.children });
-  };
-  const bindings = {
-    useCallback: (callback) => callback,
-    useEffect: () => undefined,
-    useRef,
-    useState,
-    useTranslation: () => ({
-      t,
-      i18n: { exists: (key) => typeof readTranslation(language, key) === 'string' }
-    }),
-    AccordionSection: (props) => {
-      capture.accordions.push(props);
-      return jsxRuntime.jsx('section', { children: props.children });
-    },
-    Badge: stub('span', 'badges'),
-    CollapsibleRegion: (props) =>
-      props.open
-        ? jsxRuntime.jsx('div', { className: props.contentClassName, children: props.children })
-        : null,
-    ErrorBlock: stub('div', 'errors'),
-    EnhancedDropdown: stub('button', 'dropdowns'),
-    EmptyState: (props) => {
-      capture.emptyStates.push(props);
-      return jsxRuntime.jsx('p', { children: props.title });
-    },
-    LoadingState: stub('div', 'loaders'),
-    Pagination: (props) => {
-      capture.pagers.push(props);
-      return jsxRuntime.jsx('nav', { children: props.currentPage });
-    },
-    SearchInput: (props) => {
-      capture.searches.push(props);
-      return jsxRuntime.jsx('input', { value: props.value, readOnly: true });
-    },
-    FormattedTimestamp: ({ timestamp }) => jsxRuntime.jsx('time', { children: timestamp }),
-    useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
-    SCHEDULED_NOTIFICATION_TYPE_TO_SERVICE_KEY:
-      notificationConstants.SCHEDULED_NOTIFICATION_TYPE_TO_SERVICE_KEY,
-    scheduleTitleKey: titleKeys.scheduleTitleKey,
-    useReconnectRefetch: () => undefined,
-    ApiService: { getScheduleHistory: () => new Promise(() => undefined) },
-    getErrorMessage: (error) => error.message,
-    isAbortError: (error) => error?.name === 'AbortError',
-    formatCount: (value) => value.toString(),
-    formatWarningCounts,
-    translateStageKeyMessage,
-    rowToggleHandlers: (toggle) => {
-      const handlers = rowToggles.rowToggleHandlers(toggle);
-      capture.rows.push(handlers);
-      return handlers;
-    },
-    formatServiceLabel: displayNames.formatServiceLabel,
-    VARIANT_BY_STATUS: {
-      completed: 'success',
-      failed: 'danger',
-      canceled: 'neutral',
-      skipped: 'neutral'
-    },
-    SCHEDULED_PREFILL_PLATFORM_TO_SERVICE_KEY:
-      platformConstants.SCHEDULED_PREFILL_PLATFORM_TO_SERVICE_KEY,
-    SCHEDULE_HISTORY_PAGE_SIZE: 20
-  };
-  const module = { exports: {} };
-  const names = Object.keys(bindings);
-  new Function('module', 'exports', 'require', ...names, compiled)(
-    module,
-    module.exports,
-    (name) => {
-      if (name === 'react/jsx-runtime') return jsxRuntime;
-      throw new Error(`Unexpected runtime import: ${name}`);
-    },
-    ...names.map((name) => bindings[name])
-  );
-  return {
-    values,
-    refs,
-    render() {
-      stateIndex = 0;
-      refIndex = 0;
-      for (const items of Object.values(capture)) items.length = 0;
-      return renderToStaticMarkup(jsxRuntime.jsx(module.exports.ScheduleHistory, {}));
-    }
-  };
-};
-
-const renderHistory = (
-  response,
-  requestedQuery = query(),
-  expanded = new Set(),
-  language = 'en'
-) => {
-  const capture = {
-    accordions: [],
-    badges: [],
-    dropdowns: [],
-    emptyStates: [],
-    errors: [],
-    loaders: [],
-    pagers: [],
-    rows: [],
-    searches: []
-  };
-  const component = makeComponent(capture, language);
-  component.render();
-  component.values[0] = true;
-  component.values[1] = response;
-  component.values[2] = requestedQuery;
-  component.values[3] = true;
-  component.values[5] = expanded;
-  component.values[6] = requestedQuery;
-  return { capture, component, html: component.render() };
 };
 
 test('history API sends every nonblank query field and omits blank optional fields', async () => {
@@ -840,9 +639,10 @@ test('all fourteen scheduled services share meaningful localized dropdown and ro
         notificationConstants.SCHEDULED_NOTIFICATION_TYPE_TO_SERVICE_KEY
       ).find(([, scheduledServiceKey]) => scheduledServiceKey === serviceKey);
       const titleKey = titleKeys.NOTIFICATION_TITLE_KEYS[scheduledNotification[0]];
-      const displayName = readTranslation(language, displayNameKey);
-      const expected =
-        typeof displayName === 'string' ? displayName : readTranslation(language, titleKey);
+      const t = appTranslator.getFixedT(language);
+      const expected = appTranslator.exists(displayNameKey, { lng: language })
+        ? t(displayNameKey)
+        : t(titleKey);
       assert.equal(options.get(serviceKey), expected);
       assert.notEqual(options.get(serviceKey), serviceKey);
       assert.match(html, new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));

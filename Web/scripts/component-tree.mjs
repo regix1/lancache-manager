@@ -71,6 +71,16 @@ export const inert = (name) => {
 /** Draws its children in a plain `div`, for a frame or box whose own markup a test does not read. */
 export const passThrough = ({ children }) => React.createElement('div', null, children);
 
+/** The shipped `ModalScrollLayout`, its scrollbar drawn by `passThrough`: the content, then the row. */
+export const ModalScrollLayout = make(
+  'src/components/ui/ModalScrollLayout.tsx',
+  'ModalScrollLayout',
+  {
+    React,
+    CustomScrollbar: passThrough
+  }
+);
+
 /**
  * Every name `file` imports draws nothing unless `bindings` gives it. `standIn(name)` gives what an
  * imported name the bindings leave out reads instead, when a test needs another stand-in.
@@ -102,6 +112,10 @@ export const elementsIn = (node, field = undefined) => {
   return found;
 };
 
+/** Every drawn element whose component is named `name` (a stand-in from `inert` keeps its name). */
+export const ofType = (tree, name) =>
+  elementsIn(tree).filter((element) => element.type?.name === name);
+
 /** The texts of every string child in a drawn tree. */
 export const textsIn = (tree) =>
   elementsIn(tree).flatMap((element) =>
@@ -109,7 +123,7 @@ export const textsIn = (tree) =>
   );
 
 /** The colors the shared `Alert` draws a failure in (`Alert.tsx`). */
-export const ERROR_COLORS = ['error', 'red'];
+export const ERROR_COLORS = ['error'];
 
 /** The shared `Alert` boxes of a drawn tree that are drawn in an error color. */
 export const errorAlertsIn = (tree) =>

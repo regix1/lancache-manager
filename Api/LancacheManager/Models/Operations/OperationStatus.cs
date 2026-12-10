@@ -5,13 +5,12 @@ namespace LancacheManager.Models;
 
 /// <summary>
 /// Standardized operation status values for SignalR events and operation tracking.
-/// Serialized as camelCase strings on the wire (e.g. "pending", "running", "canceling")
-/// to preserve the legacy JSON contract with the frontend and persisted state files.
+/// Serialized as camelCase strings on the wire (e.g. "queued", "running", "canceling")
+/// to preserve the JSON contract with the frontend and persisted state files.
 /// </summary>
 [JsonConverter(typeof(OperationStatusJsonConverter))]
 public enum OperationStatus
 {
-    Pending,
     Running,
     Canceling,
     Completed,
@@ -20,10 +19,10 @@ public enum OperationStatus
 
     /// <summary>
     /// Registered with the tracker but parked in the operation wait-queue behind a
-    /// conflicting operation (see <c>OperationWaitlistService</c>). Waiting ops are excluded
+    /// conflicting operation (see <c>OperationWaitlistService</c>). Queued ops are excluded
     /// from <c>GetActiveOperations</c> so they never block other operations themselves.
     /// </summary>
-    Waiting,
+    Queued,
 
     /// <summary>
     /// The run started, found there was nothing for it to do, and stopped. Terminal exactly like
@@ -37,14 +36,26 @@ public enum OperationStatus
 
 /// <summary>
 /// Serializes <see cref="OperationStatus"/> as lowercase/camelCase strings
-/// ("pending", "running", "canceling", "completed", "failed", "canceled")
-/// and accepts any casing on deserialization to match the pre-existing wire contract.
+/// ("queued", "running", "canceling", "completed", "failed", "canceled", "skipped")
+/// and accepts any casing on deserialization, reading legacy persisted values
+/// ("waiting" as <see cref="OperationStatus.Queued"/> and "pending" as <see cref="OperationStatus.Running"/>)
+/// so state files saved by an older version continue to load.
 /// </summary>
-internal sealed class OperationStatusJsonConverter : JsonStringEnumConverter<OperationStatus>
+internal sealed class OperationStatusJsonConverter : JsonConverter<OperationStatus>
 {
-    public OperationStatusJsonConverter()
-        : base(JsonNamingPolicy.CamelCase, allowIntegerValues: false)
+    public override OperationStatus Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
+        if (reader.TokenType == JsonTokenType.String)
+        {
+            return OperationStatusExtensions.ParseWireValue(reader.GetString());
+        }
+
+        throw new JsonException($"Unexpected token {reader.TokenType} when parsing {nameof(OperationStatus)}.");
+    }
+
+    public override void Write(Utf8JsonWriter writer, OperationStatus value, JsonSerializerOptions options)
+    {
+        writer.WriteStringValue(value.ToWireString());
     }
 }
 
@@ -55,20 +66,48 @@ internal sealed class OperationStatusJsonConverter : JsonStringEnumConverter<Ope
 public static class OperationStatusExtensions
 {
     /// <summary>
-    /// Returns the canonical camelCase wire value ("pending", "running", "canceling", ...).
+    /// Returns the canonical camelCase wire value ("queued", "running", "canceling", ...).
     /// </summary>
     public static string ToWireString(this OperationStatus status) => status switch
     {
-        OperationStatus.Pending => "pending",
         OperationStatus.Running => "running",
         OperationStatus.Canceling => "canceling",
         OperationStatus.Completed => "completed",
         OperationStatus.Failed => "failed",
         OperationStatus.Canceled => "canceled",
-        OperationStatus.Waiting => "waiting",
+        OperationStatus.Queued => "queued",
         OperationStatus.Skipped => "skipped",
         _ => status.ToString().ToLowerInvariant()
     };
+
+    /// <summary>
+    /// Parses a wire or persisted status string in any casing into an <see cref="OperationStatus"/>,
+    /// reading legacy persisted spellings ("waiting" as <see cref="OperationStatus.Queued"/> and
+    /// "pending" as <see cref="OperationStatus.Running"/>) and throwing <see cref="JsonException"/>
+    /// on unknown values.
+    /// </summary>
+    public static OperationStatus ParseWireValue(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            throw new JsonException($"Unexpected empty value when parsing {nameof(OperationStatus)}.");
+        }
+
+        return value.ToLowerInvariant() switch
+        {
+            "running" => OperationStatus.Running,
+            "canceling" => OperationStatus.Canceling,
+            "completed" => OperationStatus.Completed,
+            "failed" => OperationStatus.Failed,
+            "canceled" => OperationStatus.Canceled,
+            "queued" => OperationStatus.Queued,
+            "skipped" => OperationStatus.Skipped,
+            // Persisted state files saved by an older version may hold "waiting" or "pending".
+            "waiting" => OperationStatus.Queued,
+            "pending" => OperationStatus.Running,
+            _ => throw new JsonException($"Unknown {nameof(OperationStatus)} value '{value}'.")
+        };
+    }
 
     /// <summary>
     /// True when the status is one of the four terminal states

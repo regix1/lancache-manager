@@ -87,20 +87,36 @@ public class UserSessionActivityReconciler : BackgroundService
         IActivityRegistry activityRegistry,
         CancellationToken stoppingToken)
     {
+        // Read before the sessions: a sign-in, sign-out or delete reported after this point is newer than what the
+        // query below returns, and the replace leaves the set to it.
+        var scopeVersion = activityRegistry.GetScopeVersion(ActivityDomains.UserSession, ActivityAspects.Present);
         var now = DateTime.UtcNow;
         using var context = dbContextFactory.CreateDbContext();
-        var activeIds = await context.UserSessions
+        var mainAdminAccountId = await context.UserAccounts
+            .AsNoTracking()
+            .Where(a => a.IsMainAdmin)
+            .Select(a => (Guid?)a.Id)
+            .FirstOrDefaultAsync(stoppingToken);
+        var activeSessions = await context.UserSessions
             .AsNoTracking()
             .Where(s => !s.IsRevoked && s.ExpiresAtUtc > now)
-            .Select(s => s.Id)
+            .Select(s => new { s.Id, s.AccountId })
             .ToListAsync(stoppingToken);
 
         var active = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var id in activeIds)
+        HashSet<string>? mainAdminOnlyKeys = null;
+        foreach (var session in activeSessions)
         {
-            active[id.ToString()] = 1;
+            var key = session.Id.ToString();
+            active[key] = 1;
+            if (mainAdminAccountId.HasValue && session.AccountId == mainAdminAccountId.Value)
+            {
+                mainAdminOnlyKeys ??= new HashSet<string>(StringComparer.Ordinal);
+                mainAdminOnlyKeys.Add(key);
+            }
         }
 
-        await activityRegistry.ReplaceAsync(ActivityDomains.UserSession, ActivityAspects.Present, active);
+        await activityRegistry.ReplaceAsync(
+            ActivityDomains.UserSession, ActivityAspects.Present, active, mainAdminOnlyKeys, ifUnchangedSince: scopeVersion);
     }
 }

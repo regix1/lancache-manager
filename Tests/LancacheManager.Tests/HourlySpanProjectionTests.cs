@@ -8,7 +8,8 @@ namespace LancacheManager.Tests;
 /// Guards the projection the dashboard's hourly section and the Prometheus hourly gauges both
 /// read. Spreading a download's bytes over the hours it was active needs each row's own window,
 /// which no GROUP BY carries, so the query has to come back as rows and has to translate to SQL
-/// rather than pulling every column and slicing in memory.
+/// rather than pulling every column and slicing in memory. The test builds its own copy of the
+/// projection and never runs the production readers, so a change to their queries does not reach it.
 /// </summary>
 public class HourlySpanProjectionTests
 {

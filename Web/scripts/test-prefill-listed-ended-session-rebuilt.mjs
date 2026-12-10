@@ -16,7 +16,7 @@ import {
  * of going on as if it were still active.
  */
 
-for (const status of ['Error', 'Terminated']) {
+for (const status of ['Failed', 'Canceled']) {
   test(`a held session the rebuilt connection lists as ${status} is shown as ${status}`, async () => {
     const server = hubServer({ listed: [sessionNamed('held-session', 'Active')] });
     const page = await mountPage(server);

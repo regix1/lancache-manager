@@ -18,7 +18,6 @@ const measureAnalyticsRow = ({ recentCard, chartCard, bodySelector }) => {
   const chartRect = chart.getBoundingClientRect();
   const bodyRect = body.getBoundingClientRect();
   const footerRect = footer.getBoundingClientRect();
-  const bodyStyle = globalThis.getComputedStyle(body);
   const chartStyle = globalThis.getComputedStyle(chart);
   const chartContentBottom =
     chartRect.bottom -
@@ -31,13 +30,19 @@ const measureAnalyticsRow = ({ recentCard, chartCard, bodySelector }) => {
     .filter((rect) => rect.height > 0 && rect.top >= rowRect.bottom - 1)
     .map((rect) => rect.top);
 
+  const recent = document.querySelector(recentCard);
+  const recentRect = recent.getBoundingClientRect();
+  const recentFooter = recent?.querySelector('.dash-range-footer');
+  const recentFooterRect = recentFooter.getBoundingClientRect();
+
   return {
     rowHeight: rowRect.height,
+    chartHeight: chartRect.height,
+    recentHeight: recentRect.height,
     bodyBottom: bodyRect.bottom,
-    bodyMarginBottom: parseFloat(bodyStyle.marginBottom) || 0,
-    chartRowGap: parseFloat(chartStyle.rowGap) || 0,
     footerTop: footerRect.top,
     footerBottom: footerRect.bottom,
+    recentFooterBottom: recentFooterRect.bottom,
     chartContentBottom,
     recentRows: document.querySelectorAll(`${recentCard} .rdl-row`).length,
     nextBelowTop: Math.min(...belowTops)
@@ -92,11 +97,17 @@ test(
             ['Recent', recent],
             ['Active', active]
           ]) {
-            const expectedGap = Math.max(state.bodyMarginBottom, state.chartRowGap);
-            const gapAboveFooter = state.footerTop - state.bodyBottom;
             assert.ok(
-              gapAboveFooter <= expectedGap + TOLERANCE_PX,
-              `${width}px (${tabName}): Service Analytics has a ${(gapAboveFooter - expectedGap).toFixed(1)}px blank band above its footer (gap ${gapAboveFooter.toFixed(1)}px vs expected ${expectedGap.toFixed(1)}px)`
+              Math.abs(state.chartHeight - state.recentHeight) <= TOLERANCE_PX,
+              `${width}px (${tabName}): card frames differ (${state.chartHeight.toFixed(1)}px vs ${state.recentHeight.toFixed(1)}px)`
+            );
+            assert.ok(
+              Math.abs(state.footerBottom - state.recentFooterBottom) <= TOLERANCE_PX,
+              `${width}px (${tabName}): card footers misaligned (${state.footerBottom.toFixed(1)}px vs ${state.recentFooterBottom.toFixed(1)}px)`
+            );
+            assert.ok(
+              state.bodyBottom <= state.footerTop + TOLERANCE_PX,
+              `${width}px (${tabName}): Service Analytics body overlaps its footer`
             );
             const gapUnderFooter = state.chartContentBottom - state.footerBottom;
             assert.ok(

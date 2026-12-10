@@ -410,37 +410,85 @@ public class PrefillCacheService
     }
 
     /// <summary>
-    /// Records one app as cached now, creating or updating its row.
+    /// Records one app as cached now, creating or updating its row. The revision of the run that started later stays
+    /// stored, whichever run ends or saves first.
     /// Returns true when the row is new or its cache revision changed; false when nothing changed
-    /// or another writer saved the row first.
+    /// or a run that started later already saved the row.
     /// </summary>
     public async Task<bool> RecordCachedAppAsync(
         PrefillPlatform platform, string appId, string? appName, long totalBytes, string? cachedBy,
-        string? cacheRevision = null)
+        string? cacheRevision = null, DateTime? runStartedAtUtc = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(appId);
         await using var context = await _contextFactory.CreateDbContextAsync();
         var existing = await context.PrefillCachedApps
             .FirstOrDefaultAsync(a => a.Platform == platform && a.AppId == appId);
-        var app = existing ?? new PrefillCachedApp { Platform = platform, AppId = appId };
         // A blank revision names no revision, so the record stores none.
         var revision = string.IsNullOrWhiteSpace(cacheRevision) ? null : cacheRevision;
-        var changed = existing == null || !StringComparer.Ordinal.Equals(existing.CacheRevision, revision);
-        app.CachedAtUtc = DateTime.UtcNow;
-        app.TotalBytes = totalBytes;
-        app.CacheRevision = revision;
-        if (!string.IsNullOrWhiteSpace(appName)) app.AppName = appName;
-        if (!string.IsNullOrWhiteSpace(cachedBy)) app.CachedBy = cachedBy;
-        if (existing == null) context.PrefillCachedApps.Add(app);
-        try
+        var name = string.IsNullOrWhiteSpace(appName) ? null : appName;
+        var by = string.IsNullOrWhiteSpace(cachedBy) ? null : cachedBy;
+        var cachedAtUtc = DateTime.UtcNow;
+        if (existing == null)
         {
-            await context.SaveChangesAsync();
+            context.PrefillCachedApps.Add(new PrefillCachedApp
+            {
+                Platform = platform,
+                AppId = appId,
+                AppName = name,
+                CachedBy = by,
+                CachedAtUtc = cachedAtUtc,
+                TotalBytes = totalBytes,
+                CacheRevision = revision,
+                RunStartedAtUtc = runStartedAtUtc
+            });
+            try
+            {
+                await context.SaveChangesAsync();
+                return true;
+            }
+            catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+            {
+                // Another run saved the row between the read and this insert; its start decides below.
+                _logger.LogDebug(ex, "App {AppId} for {Platform} was recorded by another writer", appId, platform);
+                context.ChangeTracker.Clear();
+                existing = await context.PrefillCachedApps
+                    .FirstAsync(a => a.Platform == platform && a.AppId == appId);
+            }
         }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+
+        if (runStartedAtUtc < existing.RunStartedAtUtc) return false;
+        var changed = !StringComparer.Ordinal.Equals(existing.CacheRevision, revision);
+        if (context.Database.IsRelational())
         {
-            _logger.LogDebug(ex, "App {AppId} for {Platform} was recorded by another writer", appId, platform);
-            return false;
+            // The row is locked and its revision read in the statement that replaces it, so a run that saved since the
+            // read above is waited for and its revision is the one compared. The start is checked again inside the
+            // update, so a later-started run that saved since the read keeps its row.
+            var replaced = await context.Database.SqlQuery<string?>($"""
+                WITH previous AS (
+                    SELECT "Id", "CacheRevision" FROM "PrefillCachedApps" WHERE "Id" = {existing.Id} FOR UPDATE)
+                UPDATE "PrefillCachedApps" AS app SET
+                    "CachedAtUtc" = {cachedAtUtc},
+                    "TotalBytes" = {totalBytes},
+                    "CacheRevision" = {revision},
+                    "RunStartedAtUtc" = {runStartedAtUtc}::timestamptz,
+                    "AppName" = COALESCE({name}, app."AppName"),
+                    "CachedBy" = COALESCE({by}, app."CachedBy")
+                FROM previous
+                WHERE app."Id" = previous."Id"
+                    AND ({runStartedAtUtc}::timestamptz IS NULL OR app."RunStartedAtUtc" IS NULL
+                        OR app."RunStartedAtUtc" <= {runStartedAtUtc}::timestamptz)
+                RETURNING previous."CacheRevision" AS "Value"
+                """).ToListAsync();
+            return replaced.Count > 0 && !StringComparer.Ordinal.Equals(replaced[0], revision);
         }
+
+        existing.CachedAtUtc = cachedAtUtc;
+        existing.TotalBytes = totalBytes;
+        existing.CacheRevision = revision;
+        existing.RunStartedAtUtc = runStartedAtUtc;
+        if (name != null) existing.AppName = name;
+        if (by != null) existing.CachedBy = by;
+        await context.SaveChangesAsync();
         return changed;
     }
 

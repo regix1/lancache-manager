@@ -49,7 +49,8 @@ const { NetworkStatusSection } = await import(
       '../../ui/Alert': stub('Alert'),
       '../../ui/Button': stub('Button'),
       '../../ui/CollapsibleRegion': stub('CollapsibleRegion'),
-      '../../ui/HelpPopover': stub('HelpPopover')
+      '../../ui/HelpPopover': stub('HelpPopover'),
+      '@utils/statusVariant': await compileToUrl('../src/utils/statusVariant.ts')
     },
     { jsx: typescript.JsxEmit.React }
   )
@@ -143,7 +144,7 @@ test('a finished sweep where every domain resolves privately passes', () => {
         dnsRow('steam.cache.lancache.net', true, true)
       ]
     }),
-    { subtitle: 'prefill.network.allChecksPassed', box: 'running' }
+    { subtitle: 'prefill.network.allChecksPassed', box: 'success' }
   );
 });
 

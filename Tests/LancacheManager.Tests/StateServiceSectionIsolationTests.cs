@@ -164,6 +164,7 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
     [InlineData("ServiceNotificationDisplayMode", "ServiceNotificationDisplayMode")]
     [InlineData("ScheduledPrefillServiceLastRunUtc", "ScheduledPrefillServiceLastRunUtc")]
     [InlineData("ScheduledPrefillServiceLastActualRunUtc", "ScheduledPrefillServiceLastActualRunUtc")]
+    [InlineData("PersistentPrefillVolumes", "PersistentPrefillVolumes")]
     [InlineData("LogProcessing", "LogProcessing")]
     [InlineData("DepotProcessing", "DepotProcessing")]
     [InlineData("ExcludedClientRules", "ExcludedClientRules,ExcludedClientIps")]
@@ -514,6 +515,7 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
         SeparatePrefillTraffic = true,
         PrefillMarkingCursorsUtc = new() { ["alpha"] = new DateTime(2030, 4, 5, 6, 7, 8, DateTimeKind.Utc) },
         CacheSliceSizeBytes = 8 * 1024 * 1024,
+        CacheRemovalMode = CacheRemovalMode.Fast,
         CrawlIntervalHours = 7.5,
         TopGameCount = 123,
         CrawlIncrementalMode = false,
@@ -553,6 +555,8 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
         // The only stored mode besides the "full" default: the load reads any other value as "full".
         DefaultPrefillMode = "incremental",
         CacheGeneration = "0123456789abcdef0123456789abcdef",
+        PrefillInstallId = "a1b2c3d4e5f6",
+        PersistentPrefillVolumes = new() { ["Steam"] = "lancache-prefill-persistent-steam-a1b2c3d4e5f6" },
         DefaultGuestMaxThreadCount = 6,
         EpicGuestPrefillEnabledByDefault = true,
         EpicGuestPrefillDurationHours = 1,
@@ -707,6 +711,9 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
             case "ScheduledPrefillServiceLastRunUtc":
             case "ScheduledPrefillServiceLastActualRunUtc":
                 root[sectionKey]!.AsObject()["__corrupt__"] = "not-a-valid-value";
+                break;
+            case "PersistentPrefillVolumes":
+                root[sectionKey]!.AsObject()["__corrupt__"] = 123;
                 break;
             // Durable-cursor compounds: a member of the wrong type fails the deserialize (then member salvage runs).
             case "LogProcessing":

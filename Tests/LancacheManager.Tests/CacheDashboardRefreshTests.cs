@@ -363,6 +363,31 @@ public sealed class CacheDashboardRefreshTests
                 : throw new NotSupportedException(method.Name));
     }
 
+    // The same hub, where onSend also sees whom the event is addressed to: the IHubClients member that picked the
+    // receivers ("get_All", "Group", "Clients"...) and the group, connection or user names it was given.
+    internal static IHubContext<DownloadHub> HubSending(Func<(string Member, IReadOnlyList<string> Names), string, object?, Task> onSend)
+    {
+        var clients = DashboardBatchCacheContractTests.CreateProxy<IHubClients>((target, targetArgs) =>
+        {
+            var names = (targetArgs ?? [])
+                .SelectMany(arg => arg switch
+                {
+                    string name => new[] { name },
+                    IEnumerable<string> many => many,
+                    _ => Enumerable.Empty<string>()
+                })
+                .ToList();
+            return DashboardBatchCacheContractTests.CreateProxy<IClientProxy>((method, args) =>
+                method.Name == nameof(IClientProxy.SendCoreAsync)
+                    ? onSend((target.Name, names), (string)args![0]!, ((object?[])args[1]!).FirstOrDefault())
+                    : throw new NotSupportedException(method.Name));
+        });
+        return DashboardBatchCacheContractTests.CreateProxy<IHubContext<DownloadHub>>((method, _) =>
+            method.Name == "get_Clients"
+                ? clients
+                : throw new NotSupportedException(method.Name));
+    }
+
     // Caches a batch under the 24h key and asks for it once. Returns why a case proves nothing when the request
     // misses that entry: a miss starts a build, whose first database context waits until the test releases it, so
     // the request is raced against that start instead of awaited.

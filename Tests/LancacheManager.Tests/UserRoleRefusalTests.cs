@@ -55,6 +55,8 @@ public sealed class UserRoleRefusalTests
                 () => member.PatchAsync($"/api/sessions/{otherSession}/revoke", null)),
             ("DELETE /api/sessions/{other}",
                 () => member.DeleteAsync($"/api/sessions/{otherSession}")),
+            ("PATCH /api/user-preferences/session/{other}/{key}",
+                () => member.PatchAsJsonAsync($"/api/user-preferences/session/{otherSession}/sharpCorners", true)),
             ("POST /api/sessions/bulk/reset-to-defaults",
                 () => member.PostAsync("/api/sessions/bulk/reset-to-defaults", null)),
             ("DELETE /api/sessions/bulk/clear-guests",
@@ -158,6 +160,7 @@ public sealed class UserRoleRefusalTests
         "SessionsController.RevokeAsync",
         "SessionsController.DeleteAsync",
         "UserPreferencesController.SaveForSessionAsync",
+        "UserPreferencesController.UpdateForSessionAsync",
         "AuthController.ToggleGuestPrefillAsync"
     ];
 

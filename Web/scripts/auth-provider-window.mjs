@@ -58,6 +58,33 @@ export const signedInAnswer = (sessionId, authenticationEnabled) => ({
   incompleteLoginServices: []
 });
 
+export const SERVICES = ['steam', 'epic', 'battlenet', 'riot', 'xbox'];
+export const SESSION = 'guest-session';
+
+/**
+ * The status answer for the guest when only `service` may prefill, until `expiresAt`.
+ *
+ * @param {string} service The granted service.
+ * @param {string | null} expiresAt The grant's end, or null once it has passed (the server then
+ *   answers the service as not granted, `AuthController.cs` status read).
+ * @returns {Record<string, unknown>} The answer `authService.checkAuth` resolves.
+ */
+export const guestAnswer = (service, expiresAt) => {
+  const granted = expiresAt !== null;
+  const answer = {
+    ...signedInAnswer(SESSION, true),
+    sessionType: 'guest',
+    accountId: null,
+    prefillEnabled: granted,
+    prefillExpiresAt: expiresAt
+  };
+  for (const each of SERVICES) {
+    answer[`${each}PrefillEnabled`] = each === service && granted;
+    answer[`${each}PrefillExpiresAt`] = each === service ? expiresAt : null;
+  }
+  return answer;
+};
+
 const consoleError = console.error;
 const consoleWarn = console.warn;
 let unmountStore = null;
@@ -169,6 +196,8 @@ export const mountAuthWindow = async (firstAnswer, signOutStatus) => {
     authService,
     isAccountHolder: (sessionType) => sessionType === 'admin' || sessionType === 'user',
     useSignalR: () => signalR,
+    // The shipped hook on this store, so an end time the provider follows fires as it does in the app.
+    useActiveExpiry: make('src/hooks/useActiveExpiry.ts', 'useActiveExpiry', hooks),
     AuthContext: { Provider: stub('AuthContext') },
     APP_EVENTS: { AUTH_STATE_CHANGED, AUTH_SESSION_UPDATED, SHOW_TOAST },
     // One window, so nothing hears its session notices, which are recorded instead; Node's own

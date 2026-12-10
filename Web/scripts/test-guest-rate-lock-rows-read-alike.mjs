@@ -4,7 +4,7 @@ import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, inert } from './component-tree.mjs';
-import { compileToUrl, compileTree, moduleUrl } from './transpile-module.mjs';
+import { compileToUrl, compileTree, make, moduleUrl } from './transpile-module.mjs';
 import { USERS, sessionRow } from './users-page.mjs';
 
 /**
@@ -140,6 +140,7 @@ const rateSwitchRows = async (locale, pick) => {
     useErrorHandler: () => ({ notifyError: () => undefined }),
     useReconnectRefetch: () => undefined,
     useHeldValue: (value) => value,
+    useActiveExpiry: make('src/hooks/useActiveExpiry.ts', 'useActiveExpiry', hooks),
     useCopyFeedback: () => [false, () => undefined],
     useFormattedDateTime: (value) => String(value ?? ''),
     useReaderClock: () => ({}),

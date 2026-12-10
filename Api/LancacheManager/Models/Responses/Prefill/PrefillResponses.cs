@@ -46,7 +46,7 @@ public class TerminatedSessionsResponse
 
 /// <summary>
 /// 404 body for "no running persistent session" lookups (<see cref="Controllers.PersistentPrefillController"/>).
-/// Distinguishes a session that exists but flipped to <see cref="DaemonSessionStatus.Error"/>
+/// Distinguishes a session that exists but flipped to <see cref="DaemonSessionStatus.Failed"/>
 /// (e.g. the daemon's socket dropped) from no session ever having been started, so the frontend
 /// can show "press Start to restart" vs a generic "not running" message.
 /// </summary>
@@ -116,7 +116,7 @@ public class PersistentLoginConflictResponse
     /// <summary>
     /// Current server-side state of the service's persistent session, for display: "active" when a
     /// different persistent session is now running for the service, "errored" when the current one is
-    /// in the Error status, or "notStarted" when none is running.
+    /// in the Failed status, or "notStarted" when none is running.
     /// </summary>
     public string State { get; set; } = string.Empty;
 }
@@ -208,8 +208,8 @@ public class PrefillSessionDto
             Platform = liveSession?.Platform ?? entity.Platform.ToString(),
             Username = liveSession != null ? (liveSession.Username ?? liveSession.AccountUsername) : entity.AccountUsername,
             Status = liveSession is null ? entity.Status.ToString()
-                : (liveSession.IsStopping && liveSession.Status == DaemonSessionStatus.Error
-                    ? DaemonSessionStatus.Terminated : liveSession.Status).ToString(),
+                : (liveSession.IsStopping && liveSession.Status == DaemonSessionStatus.Failed
+                    ? DaemonSessionStatus.Canceled : liveSession.Status).ToString(),
             IsAuthenticated = liveSession?.AuthState == DaemonAuthState.Authenticated || entity.IsAuthenticated,
             IsPrefilling = liveSession is not null && liveSession.Runs.Values.Any(run => run.IsActive),
             CreatedAtUtc = entity.CreatedAtUtc,

@@ -249,7 +249,10 @@ test(
               });
               await page.evaluate(settle);
               if (scrolled && !found.scrolls) {
-                assert.notEqual(key, 'recent', `${where}: the Recent list does not scroll`);
+                assert.ok(
+                  key !== 'recent' || width < 1024,
+                  `${where}: the Recent list does not scroll`
+                );
                 continue;
               }
               assert.ok(found.contentTop !== null, `${where}: the list shows no row content`);

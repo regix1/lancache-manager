@@ -16,8 +16,8 @@ public sealed class PrefillRetriedRunSaveTests
         await fixture.RefreshAsync();
         var run = Assert.IsType<DaemonRun>(fixture.Daemon.GetRun(fixture.Session.Id, started.RunId!.Value));
         var now = DateTimeOffset.UtcNow;
-        var first = new DaemonRunItem { AppId = "10", State = "completed", Result = "success", TotalBytes = 100, Sequence = 2 };
-        var second = new DaemonRunItem { AppId = "20", State = "completed", Result = "success", TotalBytes = 100, Sequence = 3 };
+        var first = new DaemonRunItem { AppId = "10", State = "completed", Result = "completed", TotalBytes = 100, Sequence = 2 };
+        var second = new DaemonRunItem { AppId = "20", State = "completed", Result = "completed", TotalBytes = 100, Sequence = 3 };
         var progress = run.Snapshot with { State = "downloading", Sequence = 2, UpdatedAt = now };
         var end = run.Snapshot with { State = "completed", Sequence = 3, UpdatedAt = now.AddSeconds(1) };
         Assert.True((await fixture.History.SaveRunAsync(run, progress, [first], false, CancellationToken.None)).Applied);

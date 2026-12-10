@@ -167,22 +167,7 @@ public sealed class CorruptionScanInvalidationTests
         await using var database = await TestDatabase.CreateAsync();
         await SeedScanAsync(database.Options, candidateCount: 1);
 
-        await using (var setup = new AppDbContext(database.Options))
-        {
-            await setup.Database.ExecuteSqlRawAsync(
-                """
-                CREATE FUNCTION "PreventCorruptionScanDelete"() RETURNS trigger AS $$
-                BEGIN
-                    RAISE EXCEPTION 'blocked scan-header deletion';
-                END;
-                $$ LANGUAGE plpgsql;
-
-                CREATE TRIGGER "PreventCorruptionScanDelete"
-                BEFORE DELETE ON "CachedCorruptionScans"
-                FOR EACH ROW
-                EXECUTE FUNCTION "PreventCorruptionScanDelete"();
-                """);
-        }
+        await TestDatabase.RefuseDeletesAsync(database.Factory, "CachedCorruptionScans");
 
         await using (var context = new AppDbContext(database.Options))
         {

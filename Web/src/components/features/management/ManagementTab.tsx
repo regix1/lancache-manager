@@ -9,6 +9,8 @@ import { AccordionGroupProvider } from '@components/ui/AccordionGroupProvider';
 import { useTimeoutCallback } from '@/hooks/useTimeoutCallback';
 import { useErrorHandler, useNotifySuccess } from '@/hooks/useErrorHandler';
 import { storage } from '@utils/storage';
+import { APP_EVENTS } from '@utils/constants';
+import { clearRemoveJump, readRemoveJump } from '@utils/removeJump';
 import { clearScanJump, readScanJump } from '@utils/scanJump';
 
 // Import navigation and sections
@@ -42,9 +44,13 @@ const ManagementTab: React.FC = () => {
   const [scanJump, setScanJump] = useState(readScanJump);
   const scheduleScanJumpClear = useTimeoutCallback(3000);
 
+  const canOpenStorage = authMode === 'authenticated' && sessionType !== 'user';
+
   // Active section state - persisted to localStorage
   const [activeSection, setActiveSection] = useState<ManagementSection>(() => {
-    if (scanJump) return 'storage';
+    if ((scanJump || readRemoveJump()) && canOpenStorage) {
+      return 'storage';
+    }
     const saved = storage.getItem('management-active-section');
     // Migrate old 'authentication' value to 'settings'
     if (saved === 'authentication') return 'settings';
@@ -76,12 +82,24 @@ const ManagementTab: React.FC = () => {
 
   // The jump has been acted on by the time this runs, so the target is spent. The local copy
   // outlives it by the length of the glow, then goes too, so stepping away to another section and
-  // back does not replay it.
+  // back does not replay it. Accounts that cannot open Storage drop the jump immediately.
   useEffect(() => {
     if (!scanJump) return;
     clearScanJump();
+    if (!canOpenStorage) {
+      setScanJump(null);
+      return;
+    }
     scheduleScanJumpClear(() => setScanJump(null));
-  }, [scanJump, scheduleScanJumpClear]);
+  }, [scanJump, canOpenStorage, scheduleScanJumpClear]);
+
+  // StorageSection never mounts when unauthenticated, in guest mode, or for user-role accounts,
+  // so clear any queued remove jump rather than leaving it pending until a later session.
+  useEffect(() => {
+    if ((authMode !== 'authenticated' || sessionType === 'user') && readRemoveJump()) {
+      clearRemoveJump();
+    }
+  }, [authMode, sessionType]);
 
   // The tab's least height: what keeps the page's scroll where it is. A shorter section would
   // otherwise cut the page short, and the browser would pull the scroll, the header and the nav up
@@ -124,6 +142,22 @@ const ManagementTab: React.FC = () => {
     },
     [handleScroll, holdTabHeight]
   );
+
+  // ManagementTab stays mounted while Management is open, so a finished count card's Remove jump
+  // switches to Storage through handleSectionChange (holding tab height). When the current account
+  // cannot mount StorageSection, clear the queued target rather than leaving it pending.
+  useEffect(() => {
+    const handleOpenRemove = () => {
+      if (authMode !== 'authenticated' || sessionType === 'user') {
+        clearRemoveJump();
+        return;
+      }
+      handleSectionChange('storage');
+    };
+    globalThis.addEventListener(APP_EVENTS.OPEN_REMOVE_FOR_TARGET, handleOpenRemove);
+    return () =>
+      globalThis.removeEventListener(APP_EVENTS.OPEN_REMOVE_FOR_TARGET, handleOpenRemove);
+  }, [authMode, sessionType, handleSectionChange]);
 
   // Handle navigation to Steam API section with highlight
   const handleNavigateToSteamApi = useCallback(() => {

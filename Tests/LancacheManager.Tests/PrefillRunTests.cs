@@ -81,7 +81,7 @@ public sealed class PrefillRunTests
     }
 
     [Theory]
-    [InlineData("success", 100, true)]
+    [InlineData("completed", 100, true)]
     [InlineData("already_cached", 0, false)]
     [InlineData("canceled", 25, false)]
     [InlineData("failed", 25, false)]
@@ -106,7 +106,7 @@ public sealed class PrefillRunTests
     }
 
     [Theory]
-    [InlineData("success", 1)]
+    [InlineData("completed", 1)]
     [InlineData("failed", 0)]
     public async Task OnlyANewCacheRecordBroadcastsACacheChangeAsync(string result, int broadcasts)
     {
@@ -210,7 +210,7 @@ public sealed class PrefillRunTests
         await using var fixture = await RunFixture.CreateAsync();
         var first = await fixture.StartAsync("10");
         var second = await fixture.StartAsync("20");
-        fixture.Client.Set(first, "completed", 100, "success");
+        fixture.Client.Set(first, "completed", 100, "completed");
         await Task.WhenAll(fixture.RefreshAsync(), fixture.RefreshAsync());
         await fixture.RefreshAsync();
         Assert.Equal("completed", (await first.Completion.Task).Snapshot.State);
@@ -241,7 +241,7 @@ public sealed class PrefillRunTests
         await EndRunAsync("10", "already_cached");
         await EndRunAsync("20", "skipped");
         Assert.Equal(0, daemon.RunDownloadedCalls);
-        await EndRunAsync("30", "success");
+        await EndRunAsync("30", "completed");
         Assert.Equal(1, daemon.RunDownloadedCalls);
     }
 
@@ -255,7 +255,7 @@ public sealed class PrefillRunTests
         {
             var before = fixture.Recorder.Invocations.Count;
             var run = await fixture.StartAsync(appId);
-            fixture.Client.Set(run, "completed", 100, "success");
+            fixture.Client.Set(run, "completed", 100, "completed");
             await fixture.RefreshAsync();
             await run.Completion.Task;
             var calls = fixture.Recorder.Invocations.GetRange(before, fixture.Recorder.Invocations.Count - before)
@@ -357,7 +357,7 @@ public sealed class PrefillRunTests
         await using var fixture = await RunFixture.CreateAsync();
         var run = await fixture.StartAsync("10");
         List<(string Method, object?[] Args)> Updates() => fixture.Recorder.Invocations.Where(call =>
-            call.Method == nameof(ISignalRNotificationService.NotifyAllAsync)
+            call.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
             && call.Args.Length > 1 && call.Args[0] as string == SignalREvents.PrefillHistoryUpdated).ToList();
         var before = Updates().Count;
 
@@ -371,7 +371,7 @@ public sealed class PrefillRunTests
         await fixture.RefreshAsync();
         Assert.Equal(before + 1, Updates().Count);
 
-        fixture.Client.Set(run, "completed", 100, "success");
+        fixture.Client.Set(run, "completed", 100, "completed");
         await fixture.RefreshAsync();
         Assert.Equal(before + 2, Updates().Count);
     }
@@ -922,7 +922,7 @@ public sealed class PrefillRunTests
         var logout = fixture.Daemon.LogoutPersistentSessionAsync(fixture.Session.Id);
         Assert.True(SpinWait.SpinUntil(() => client.Canceled.Count > 0, Bound));
 
-        client.Set(run, "completed", 100, "success");
+        client.Set(run, "completed", 100, "completed");
         var page = client.Pages[run.PrefillRunId];
         client.Pages[run.PrefillRunId] = page with
         {
@@ -1718,7 +1718,7 @@ public sealed class PrefillRunTests
         await SettleRebalanceAsync();
         Assert.Equal(AutoRequestTuner.StartingTotal / 2, remaining.CurrentMaxConcurrency);
 
-        fixture.Client.Set(ending, "completed", 100, "success");
+        fixture.Client.Set(ending, "completed", 100, "completed");
         await fixture.RefreshAsync();
         await SettleRebalanceAsync();
 
@@ -1767,7 +1767,7 @@ public sealed class PrefillRunTests
         var guest = Assert.IsType<DaemonRun>(fixture.Daemon.GetRun(fixture.Session.Id, response.RunId!.Value));
         var other = await StartRunAsync(fixture.Daemon, fixture.Session, "20");
         await SettleRebalanceAsync();
-        fixture.Client.Set(other, "completed", 100, "success");
+        fixture.Client.Set(other, "completed", 100, "completed");
         await fixture.RefreshAsync();
         await SettleRebalanceAsync();
 
@@ -1793,7 +1793,7 @@ public sealed class PrefillRunTests
         Assert.Equal(half, bridgeRun.Options.MaxConcurrency);
         Assert.Contains((hostRun.PrefillRunId, half), hostClient.ConcurrencyChanges);
 
-        bridgeClient.Set(bridgeRun, "completed", 100, "success");
+        bridgeClient.Set(bridgeRun, "completed", 100, "completed");
         await RefreshAsync(fixture.Daemon, bridge);
         await SettleRebalanceAsync();
 
@@ -1974,7 +1974,7 @@ public sealed class PrefillRunTests
         Assert.Equal(new HashSet<(Guid, int)> { (first.PrefillRunId, 17), (second.PrefillRunId, 17) }, changes[1..].ToHashSet());
         Assert.Equal(34, fixture.Daemon.AutoTuner.Total);
 
-        fixture.Client.Set(second, "completed", 100, "success");
+        fixture.Client.Set(second, "completed", 100, "completed");
         await RaiseProgressAsync(fixture, second, fixture.Client.Pages[second.PrefillRunId].Operation.Sequence);
         await SettleRebalanceAsync();
 
@@ -2053,7 +2053,7 @@ public sealed class PrefillRunTests
         Assert.Equal(new[] { 34, 34, 30, 26, 22, 18, 14, 10, 6, 4, 4, 4 }, totals);
         Assert.True(SpinWait.SpinUntil(() => auto.CurrentMaxConcurrency == 4, Bound));
 
-        fixture.Client.Set(picked, "completed", pickedBytes, "success");
+        fixture.Client.Set(picked, "completed", pickedBytes, "completed");
         await RaiseProgressAsync(fixture, picked, fixture.Client.Pages[picked.PrefillRunId].Operation.Sequence);
         await SettleRebalanceAsync();
         await ReportAsync(fixture, auto, autoBytes);
@@ -2109,7 +2109,7 @@ public sealed class PrefillRunTests
         Assert.Equal(new[] { 34, 38, 42, 42, 38, 34, 34, 38 }, totals);
 
         // The only tuned run left is the recovering one: a picked run beside it never moves the total.
-        fixture.Client.Set(auto, "completed", bytes, "success");
+        fixture.Client.Set(auto, "completed", bytes, "completed");
         await RaiseProgressAsync(fixture, auto, fixture.Client.Pages[auto.PrefillRunId].Operation.Sequence);
         await SettleRebalanceAsync();
         Assert.False(auto.IsActive);
@@ -2386,7 +2386,7 @@ public sealed class PrefillRunTests
         await clock.WaitForActiveTimersAsync(timers + 1);
         Assert.Equal(timers + 1, clock.ActiveTimerCount);
         // The minute sweep leaves a container whose check runs to that check.
-        await fixture.Daemon.ProcessSessionExpiryAsync(DateTime.UtcNow + TimeSpan.FromMinutes(5));
+        await fixture.Daemon.ProcessSessionExpiryAsync(clock.GetUtcNow().UtcDateTime + TimeSpan.FromMinutes(5));
         Assert.Equal(1, Volatile.Read(ref reads));
         Assert.Equal(0, a.FailedRecoveryChecks);
         Assert.Equal(0, b.FailedRecoveryChecks);
@@ -2421,7 +2421,7 @@ public sealed class PrefillRunTests
         UseStallTimeout(fixture.Daemon, 120);
         var run = await fixture.StartAsync("10");
         fixture.Client.StatusRead = () => Task.FromResult<DaemonStatus?>(null);
-        var start = DateTime.UtcNow;
+        var start = clock.GetUtcNow().UtcDateTime;
 
         // The Start's pass put the next sweep read 10 s out; that read marks the run and starts its check, and
         // the later sweeps leave the reads to the check.
@@ -2504,7 +2504,7 @@ public sealed class PrefillRunTests
             Assert.Equal(2, Volatile.Read(ref reads));
         }
         Assert.True(run.IsActive);
-        await fixture.Daemon.ProcessSessionExpiryAsync(DateTime.UtcNow + TimeSpan.FromMinutes(1));
+        await fixture.Daemon.ProcessSessionExpiryAsync(clock.GetUtcNow().UtcDateTime + TimeSpan.FromMinutes(1));
         Assert.Equal(3, Volatile.Read(ref reads));
     }
 
@@ -2965,7 +2965,7 @@ public sealed class PrefillRunTests
         Assert.Equal(AutoRequestTuner.StartingTotal / 2, admin.Options.MaxConcurrency);
         Assert.Equal(AutoRequestTuner.StartingTotal, fixture.Daemon.AutoTuner.Total);
 
-        fixture.Client.Set(guest, "completed", 100, "success");
+        fixture.Client.Set(guest, "completed", 100, "completed");
         await RaiseProgressAsync(fixture, guest, fixture.Client.Pages[guest.PrefillRunId].Operation.Sequence);
         await SettleRebalanceAsync();
 
@@ -3183,7 +3183,7 @@ public sealed class PrefillRunTests
         session.Capabilities = client.Advertised();
     }
 
-    private static async Task<DaemonRun> StartRunAsync(PrefillDaemonServiceBase daemon, DaemonSession session, string appId,
+    internal static async Task<DaemonRun> StartRunAsync(PrefillDaemonServiceBase daemon, DaemonSession session, string appId,
         int? maxConcurrency = null)
     {
         var response = await daemon.PrefillAsync(session.Id, appIds: [appId], maxConcurrency: maxConcurrency,
@@ -3191,7 +3191,7 @@ public sealed class PrefillRunTests
         return Assert.IsType<DaemonRun>(daemon.GetRun(session.Id, response.RunId!.Value));
     }
 
-    private static async Task RefreshAsync(PrefillDaemonServiceBase daemon, DaemonSession session)
+    internal static async Task RefreshAsync(PrefillDaemonServiceBase daemon, DaemonSession session)
     {
         await session.RecoveryWork.WaitAsync();
         session.RecoveryWork.Release();
@@ -3567,7 +3567,7 @@ internal class RunClient : NullReturningProxy
         return status;
     }
 
-    public void Set(DaemonRun run, string state, long bytes, string itemResult)
+    public void Set(DaemonRun run, string state, long bytes, string itemResult, string? cacheRevision = null)
     {
         var current = Pages[run.PrefillRunId];
         var sequence = current.Operation.Sequence + 1;
@@ -3578,7 +3578,8 @@ internal class RunClient : NullReturningProxy
             Result = itemResult,
             BytesTransferred = bytes,
             TotalBytes = 100,
-            Sequence = sequence
+            Sequence = sequence,
+            CacheRevision = cacheRevision
         };
         Pages[run.PrefillRunId] = current with
         {
@@ -3589,7 +3590,7 @@ internal class RunClient : NullReturningProxy
                 UpdatedAt = DateTimeOffset.UtcNow,
                 CurrentItem = item,
                 BytesTransferred = bytes,
-                CompletedApps = itemResult == "success" ? 1 : 0,
+                CompletedApps = itemResult == "completed" ? 1 : 0,
                 FailedApps = itemResult == "failed" ? 1 : 0,
                 CanceledApps = itemResult == "canceled" ? 1 : 0
             },

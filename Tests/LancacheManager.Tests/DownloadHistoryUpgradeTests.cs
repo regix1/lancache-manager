@@ -1206,7 +1206,7 @@ public class DownloadHistoryUpgradeTests
                     return Task.FromResult<Guid?>(id);
                 },
                 CancellationToken.None, OperationRequestKey.Plain);
-            Assert.Equal(OperationStartStatus.Waiting, waitingRemoval.Status);
+            Assert.Equal(OperationStartStatus.Queued, waitingRemoval.Status);
 
             // The batch released the lock, so the import catches up before the next batch.
             release.TrySetResult();
@@ -2353,7 +2353,7 @@ public class DownloadHistoryUpgradeTests
         });
     }
 
-    private static async Task WaitForWaitingLockAsync(
+    internal static async Task WaitForWaitingLockAsync(
         string connectionString,
         string relation,
         int? processId = null)

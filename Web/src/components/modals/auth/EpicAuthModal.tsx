@@ -1,7 +1,7 @@
 import { noAutofill } from '@utils/autofill';
 import React from 'react';
 import { Modal } from '@components/ui/Modal';
-import { CustomScrollbar } from '@components/ui/CustomScrollbar';
+import { ModalScrollLayout } from '@components/ui/ModalScrollLayout';
 import { Button } from '@components/ui/Button';
 import { EpicIcon } from '@components/ui/EpicIcon';
 import FormField from '@components/ui/FormField';
@@ -140,202 +140,197 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
       }
       size="md"
     >
-      <div className="modal-body-layout">
-        <CustomScrollbar
-          maxHeight="none"
-          className="modal-body-scroll"
-          contentClassName="space-y-4 sm:space-y-6"
-          railPlacement="outer"
-          radius="none"
-        >
-          {state.recovering && (
-            <p className="text-sm text-themed-secondary">{t('errors.integration.recovery')}</p>
-          )}
-          {!accepted && state.canAuthenticate === false && (
-            <p className="text-sm text-themed-secondary">
-              {state.accessUnavailable
-                ? t('errors.integration.statusUnavailable')
-                : t(getIntegrationReasonKey(state.ownershipReason))}
-            </p>
-          )}
-          <LoginSteps
-            steps={[t('modals.epicAuth.steps.link'), t('modals.epicAuth.steps.code')]}
-            pastFirstStep={needsAuthorizationCode}
-          />
+      <ModalScrollLayout
+        contentClassName="space-y-4 sm:space-y-6"
+        actions={
+          <div className="confirmation-modal__actions">
+            {accepted ? (
+              <>
+                <Button variant="default" onClick={onClose} className="min-h-[44px] sm:min-h-10">
+                  {mapping?.phase === 'done' ||
+                  mapping?.phase === 'failed' ||
+                  mapping?.phase === 'canceled'
+                    ? t('common.close')
+                    : t('modals.epicAuth.actions.continueInBackground')}
+                </Button>
+                {(mapping?.phase === 'failed' || mapping?.phase === 'canceled') && (
+                  <Button
+                    variant="filled"
+                    color="primary"
+                    onClick={actions.retryLogin}
+                    className="min-h-[44px] sm:min-h-10"
+                  >
+                    {t('common.retry')}
+                  </Button>
+                )}
+              </>
+            ) : (
+              <Button
+                variant="default"
+                onClick={isKeepPending ? handleExplicitCancel : handleCloseModal}
+                className="min-h-[44px] sm:min-h-10"
+              >
+                {t('common.cancel')}
+              </Button>
+            )}
+            {accepted ? null : needsAuthorizationCode ? (
+              <Button
+                variant="filled"
+                color="primary"
+                onClick={handleSubmit}
+                disabled={state.canAuthenticate === false || !authorizationCode.trim()}
+                aria-disabled={loading || isSubmitting}
+                className="min-h-[44px] sm:min-h-10"
+              >
+                {t('modals.epicAuth.actions.submitCode')}
+              </Button>
+            ) : onRetry ? (
+              <Button
+                variant="filled"
+                color="primary"
+                onClick={onRetry}
+                loading={loading}
+                className="min-h-[44px] sm:min-h-10"
+              >
+                {t('common.retry')}
+              </Button>
+            ) : (
+              <Button
+                variant="filled"
+                color="primary"
+                onClick={handleSubmit}
+                disabled={state.canAuthenticate === false}
+                aria-disabled={loading || isSubmitting}
+                className="min-h-[44px] sm:min-h-10"
+              >
+                {t('modals.epicAuth.actions.continue')}
+              </Button>
+            )}
+          </div>
+        }
+      >
+        {state.recovering && (
+          <p className="text-sm text-themed-secondary">{t('errors.integration.recovery')}</p>
+        )}
+        {!accepted && state.canAuthenticate === false && (
+          <p className="text-sm text-themed-secondary">
+            {state.accessUnavailable
+              ? t('errors.integration.statusUnavailable')
+              : t(getIntegrationReasonKey(state.ownershipReason))}
+          </p>
+        )}
+        <LoginSteps
+          steps={[t('modals.epicAuth.steps.link'), t('modals.epicAuth.steps.code')]}
+          pastFirstStep={needsAuthorizationCode}
+        />
 
-          {accepted && mapping && (
-            <div className="space-y-3" role="status" aria-live="polite">
-              <p className="text-sm text-themed-primary">{describeEpicMappingRun(mapping, t)}</p>
-              {(mapping.phase === 'none' || mapping.phase === 'running') && (
-                <ProgressBar
-                  value={mapping.percent}
-                  height="md"
-                  label={describeEpicMappingRun(mapping, t)}
-                />
-              )}
+        {accepted && mapping && (
+          <div className="space-y-3" role="status" aria-live="polite">
+            <p className="text-sm text-themed-primary">{describeEpicMappingRun(mapping, t)}</p>
+            {(mapping.phase === 'none' || mapping.phase === 'running') && (
+              <ProgressBar
+                value={mapping.percent}
+                height="md"
+                label={describeEpicMappingRun(mapping, t)}
+              />
+            )}
+          </div>
+        )}
+
+        <div className="login-states">
+          {/* Rendered in every state, so the live region is already in the page when the login
+            moves on and its label changes. The error rides under it: it is the same title and
+            reason the notification bar gets, drawn where the person is actually looking,
+            because the modal sits over the bar and a rejected code used to change nothing on
+            screen at all. */}
+          {!accepted && (
+            <LoginAttemptStatus
+              label={
+                isConnecting
+                  ? t('modals.epicAuth.connectingSubtitle')
+                  : needsAuthorizationCode && (loading || isSubmitting)
+                    ? t('modals.epicAuth.authenticatingMessage')
+                    : needsAuthorizationCode
+                      ? t('common.waitingForCode')
+                      : onRetry
+                        ? t('common.pressRetry')
+                        : ''
+              }
+              busy={loading || isSubmitting}
+              deadline={loginDeadline}
+              error={error}
+              errorTitle={t('common.errors.signInFailed', {
+                platform: t('prefill.persistent.services.epic')
+              })}
+            />
+          )}
+
+          {/* Sign-in prompt, and the connect that follows it: the same box either way, so pressing
+            Continue changes the line in the strip and moves the panel no pixels. A failed attempt
+            swaps it for the error, so the prompt keeps about the same height. */}
+          {!accepted && !needsAuthorizationCode && !onRetry && (
+            <div>
+              <h3 className="text-base font-semibold text-themed-primary">
+                {t('modals.epicAuth.signInTitle')}
+              </h3>
+              <p className="mt-1 text-sm text-themed-muted">
+                {t('modals.epicAuth.signInDescription')}
+              </p>
             </div>
           )}
 
-          <div className="login-states">
-            {/* Rendered in every state, so the live region is already in the page when the login
-              moves on and its label changes. The error rides under it: it is the same title and
-              reason the notification bar gets, drawn where the person is actually looking,
-              because the modal sits over the bar and a rejected code used to change nothing on
-              screen at all. */}
-            {!accepted && (
-              <LoginAttemptStatus
-                label={
-                  isConnecting
-                    ? t('modals.epicAuth.connectingSubtitle')
-                    : needsAuthorizationCode && (loading || isSubmitting)
-                      ? t('modals.epicAuth.authenticatingMessage')
-                      : needsAuthorizationCode
-                        ? t('common.waitingForCode')
-                        : onRetry
-                          ? t('common.pressRetry')
-                          : ''
-                }
-                busy={loading || isSubmitting}
-                deadline={loginDeadline}
-                error={error}
-                errorTitle={t('common.errors.signInFailed', {
-                  platform: t('prefill.persistent.services.epic')
-                })}
-              />
-            )}
-
-            {/* Sign-in prompt, and the connect that follows it: the same box either way, so pressing
-              Continue changes the line in the strip and moves the panel no pixels. A failed attempt
-              swaps it for the error, so the prompt keeps about the same height. */}
-            {!accepted && !needsAuthorizationCode && !onRetry && (
-              <div>
-                <h3 className="text-base font-semibold text-themed-primary">
-                  {t('modals.epicAuth.signInTitle')}
-                </h3>
-                <p className="mt-1 text-sm text-themed-muted">
-                  {t('modals.epicAuth.signInDescription')}
-                </p>
-              </div>
-            )}
-
-            {/* Authorization Code Input - shown after user gets the URL */}
-            {!accepted && needsAuthorizationCode && (
-              <>
-                <h3 className="text-base font-semibold text-themed-primary">
-                  {t('modals.epicAuth.enterCodeTitle')}
-                </h3>
-                <div className="login-task">
-                  <ol className="list-decimal pl-5 text-sm text-themed-secondary">
-                    <li>{t('modals.epicAuth.instructions.open')}</li>
-                    <li>{t('modals.epicAuth.instructions.copy')}</li>
-                    <li>{t('modals.epicAuth.instructions.paste')}</li>
-                  </ol>
-
-                  {authorizationUrl && (
-                    <Button
-                      variant="default"
-                      onClick={handleOpenAuthUrl}
-                      disabled={state.canAuthenticate === false || loading || isSubmitting}
-                      className="w-full sm:w-56 min-h-[44px] sm:min-h-10"
-                    >
-                      {t('modals.epicAuth.openEpicLogin')}
-                    </Button>
-                  )}
-
-                  {/* Code Input */}
-                  <div>
-                    <FormField label={t('modals.epicAuth.authorizationCodeLabel')}>
-                      {(field) => (
-                        <input
-                          {...noAutofill}
-                          {...field}
-                          type="password"
-                          value={authorizationCode}
-                          onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-                            setAuthorizationCode(e.target.value)
-                          }
-                          onKeyPress={(e: React.KeyboardEvent<HTMLInputElement>) =>
-                            e.key === 'Enter' && handleSubmit()
-                          }
-                          placeholder={t('modals.epicAuth.authorizationCodePlaceholder')}
-                          className="w-full px-3 py-2.5 themed-input font-mono text-sm"
-                          disabled={state.canAuthenticate === false}
-                          autoFocus
-                        />
-                      )}
-                    </FormField>
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
-        </CustomScrollbar>
-
-        <div className="confirmation-modal__actions">
-          {accepted ? (
+          {/* Authorization Code Input - shown after user gets the URL */}
+          {!accepted && needsAuthorizationCode && (
             <>
-              <Button variant="default" onClick={onClose} className="min-h-[44px] sm:min-h-10">
-                {mapping?.phase === 'done' ||
-                mapping?.phase === 'failed' ||
-                mapping?.phase === 'canceled'
-                  ? t('common.close')
-                  : t('modals.epicAuth.actions.continueInBackground')}
-              </Button>
-              {(mapping?.phase === 'failed' || mapping?.phase === 'canceled') && (
-                <Button
-                  variant="filled"
-                  color="primary"
-                  onClick={actions.retryLogin}
-                  className="min-h-[44px] sm:min-h-10"
-                >
-                  {t('common.retry')}
-                </Button>
-              )}
+              <h3 className="text-base font-semibold text-themed-primary">
+                {t('modals.epicAuth.enterCodeTitle')}
+              </h3>
+              <div className="login-task">
+                <ol className="list-decimal pl-5 text-sm text-themed-secondary">
+                  <li>{t('modals.epicAuth.instructions.open')}</li>
+                  <li>{t('modals.epicAuth.instructions.copy')}</li>
+                  <li>{t('modals.epicAuth.instructions.paste')}</li>
+                </ol>
+
+                {authorizationUrl && (
+                  <Button
+                    variant="default"
+                    onClick={handleOpenAuthUrl}
+                    disabled={state.canAuthenticate === false || loading || isSubmitting}
+                    className="w-full sm:w-56 min-h-[44px] sm:min-h-10"
+                  >
+                    {t('modals.epicAuth.openEpicLogin')}
+                  </Button>
+                )}
+
+                {/* Code Input */}
+                <div>
+                  <FormField label={t('modals.epicAuth.authorizationCodeLabel')}>
+                    {(field) => (
+                      <input
+                        {...noAutofill}
+                        {...field}
+                        type="password"
+                        value={authorizationCode}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                          setAuthorizationCode(e.target.value)
+                        }
+                        onKeyPress={(e: React.KeyboardEvent<HTMLInputElement>) =>
+                          e.key === 'Enter' && handleSubmit()
+                        }
+                        placeholder={t('modals.epicAuth.authorizationCodePlaceholder')}
+                        className="w-full px-3 py-2.5 themed-input font-mono text-sm"
+                        disabled={state.canAuthenticate === false}
+                        autoFocus
+                      />
+                    )}
+                  </FormField>
+                </div>
+              </div>
             </>
-          ) : (
-            <Button
-              variant="default"
-              onClick={isKeepPending ? handleExplicitCancel : handleCloseModal}
-              className="min-h-[44px] sm:min-h-10"
-            >
-              {t('common.cancel')}
-            </Button>
-          )}
-          {accepted ? null : needsAuthorizationCode ? (
-            <Button
-              variant="filled"
-              color="primary"
-              onClick={handleSubmit}
-              disabled={state.canAuthenticate === false || !authorizationCode.trim()}
-              aria-disabled={loading || isSubmitting}
-              className="min-h-[44px] sm:min-h-10"
-            >
-              {t('modals.epicAuth.actions.submitCode')}
-            </Button>
-          ) : onRetry ? (
-            <Button
-              variant="filled"
-              color="primary"
-              onClick={onRetry}
-              loading={loading}
-              className="min-h-[44px] sm:min-h-10"
-            >
-              {t('common.retry')}
-            </Button>
-          ) : (
-            <Button
-              variant="filled"
-              color="primary"
-              onClick={handleSubmit}
-              disabled={state.canAuthenticate === false}
-              aria-disabled={loading || isSubmitting}
-              className="min-h-[44px] sm:min-h-10"
-            >
-              {t('modals.epicAuth.actions.continue')}
-            </Button>
           )}
         </div>
-      </div>
+      </ModalScrollLayout>
     </Modal>
   );
 };

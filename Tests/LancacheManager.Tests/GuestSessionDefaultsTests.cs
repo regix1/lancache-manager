@@ -33,7 +33,7 @@ public sealed class GuestSessionDefaultsTests : IDisposable
     }
 
     // G-1: the admin sets the defaults, THEN a guest logs in. The new session carries the admin's values,
-    // and all six travel rather than only the clock ones.
+    // and all five travel rather than only the clock ones.
     [Fact]
     public async Task GuestLoggingInAfterTheDefaultsChanged_GetsThem()
     {
@@ -146,7 +146,8 @@ public sealed class GuestSessionDefaultsTests : IDisposable
         var stored = preferences.GetPreferences(created!.Value.Session.Id);
         Assert.NotNull(stored);
 
-        if (stored!.UseUtcTimezone)
+        Assert.Equal(useUtc, stored!.UseUtcTimezone);
+        if (stored.UseUtcTimezone)
         {
             Assert.False(stored.UseLocalTimezone);
             Assert.True(stored.Use24HourFormat);
