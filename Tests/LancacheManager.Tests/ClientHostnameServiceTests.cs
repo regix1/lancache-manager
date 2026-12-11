@@ -814,6 +814,31 @@ public sealed class ClientHostnameServiceTests
         Assert.Equal(new[] { "172.16.2.98", "172.16.1.222" }, resolvers.Select(resolver => resolver.Address));
     }
 
+    [Fact]
+    public async Task GetLookupClientsAsync_ContinuesWithoutDockerResolversWhenDetectionTimesOutAsync()
+    {
+        CancellationToken observedToken = default;
+        TaskCompletionSource<IReadOnlyList<string>> neverCompletes = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TestLancacheServerLocator locator = new(
+            detectLanResolverIps: cancellationToken =>
+            {
+                observedToken = cancellationToken;
+                return neverCompletes.Task;
+            });
+        ClientHostnameService service = CreateService(
+            enabled: true,
+            (_, _) => Task.FromResult<string?>(null),
+            nameservers: () => new[] { "172.16.2.98" },
+            locator: locator);
+
+        IReadOnlyList<HostnameResolver> resolvers = await service
+            .GetLookupClientsAsync(null, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(observedToken.IsCancellationRequested);
+        Assert.Equal(new[] { "172.16.2.98" }, resolvers.Select(resolver => resolver.Address));
+    }
+
     [Theory]
     [InlineData(SessionType.Guest, false, false)]
     [InlineData(SessionType.Guest, true, true)]

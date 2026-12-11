@@ -47,6 +47,12 @@ public sealed class ClientHostnameService : IClientHostnameService
     /// <summary>How long a detected resolver is reused before detection runs again.</summary>
     private static readonly TimeSpan _resolverTtl = TimeSpan.FromMinutes(10);
 
+    /// <summary>
+    /// Wall-clock bound on Docker and host-internal resolver detection, so a hung Docker daemon or
+    /// stalled DNS lookup cannot hold the resolver lock indefinitely before a lookup batch starts.
+    /// </summary>
+    private static readonly TimeSpan _resolverDetectionTimeout = TimeSpan.FromSeconds(5);
+
     private const int MaxConcurrency = 8;
     private const int MaxLookupsPerRequest = 256;
     internal const int MaxHostnameResolvers = 8;
@@ -627,8 +633,25 @@ public sealed class ClientHostnameService : IClientHostnameService
             IReadOnlyList<string> dockerHost = Array.Empty<string>();
             if (_locator != null && _stateService.GetClientHostnameDockerLookup())
             {
-                dockerResolvers = await _locator.DetectLanResolverIpsAsync(cancellationToken);
-                dockerHost = await _locator.DetectHostDockerInternalIpsAsync(cancellationToken);
+                using var detectionTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                detectionTimeout.CancelAfter(_resolverDetectionTimeout);
+                try
+                {
+                    dockerResolvers = await _locator.DetectLanResolverIpsAsync(detectionTimeout.Token)
+                        .WaitAsync(detectionTimeout.Token);
+                    dockerHost = await _locator.DetectHostDockerInternalIpsAsync(detectionTimeout.Token)
+                        .WaitAsync(detectionTimeout.Token);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Drop any partial Docker result so the chain still builds from host configuration
+                    // and subnet routers without blocking behind a slow Docker daemon or DNS lookup.
+                    dockerResolvers = Array.Empty<string>();
+                    dockerHost = Array.Empty<string>();
+                    _logger.LogDebug(
+                        "Docker resolver detection did not finish within {TimeoutSeconds} seconds; continuing without Docker-detected resolvers",
+                        _resolverDetectionTimeout.TotalSeconds);
+                }
             }
 
             IReadOnlyList<string> subnetRouters = _stateService.GetClientHostnameRouterLookup()

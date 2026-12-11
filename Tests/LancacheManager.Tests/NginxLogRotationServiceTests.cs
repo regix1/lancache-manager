@@ -45,8 +45,11 @@ public sealed class NginxLogRotationServiceTests
             ProbeHostWriters = false
         };
         service.ProcessResults.Enqueue(new ProcessCommandResult { ExitCode = 0, Output = "alpha\nbeta\n" });
-        service.ProcessResults.Enqueue(new ProcessCommandResult { ExitCode = 0, Output = $"{logs}|/logs\n" });
-        service.ProcessResults.Enqueue(new ProcessCommandResult { ExitCode = 0, Output = "C:\\unrelated|/logs\n" });
+        service.ProcessResults.Enqueue(new ProcessCommandResult
+        {
+            ExitCode = 0,
+            Output = $"CONTAINER: /alpha\n{logs}|/logs\nCONTAINER: /beta\nC:\\unrelated|/logs\n"
+        });
         service.ProcessResults.Enqueue(new ProcessCommandResult { ExitCode = 0, Output = "1|10\n" });
         service.ProcessResults.Enqueue(new ProcessCommandResult { ExitCode = 0 });
         service.ProcessResults.Enqueue(new ProcessCommandResult { ExitCode = 0, Output = "2|20\n" });
@@ -97,7 +100,7 @@ public sealed class NginxLogRotationServiceTests
             ProbeHostWriters = false
         };
         service.ProcessResults.Enqueue(new ProcessCommandResult { ExitCode = 0, Output = "alpha\n" });
-        service.ProcessResults.Enqueue(new ProcessCommandResult { ExitCode = 0, Output = $"{logs}|/logs\n" });
+        service.ProcessResults.Enqueue(new ProcessCommandResult { ExitCode = 0, Output = $"CONTAINER: /alpha\n{logs}|/logs\n" });
         service.ProcessResults.Enqueue(new ProcessCommandResult { ExitCode = 0, Output = "1|10\n" });
         service.ProcessResults.Enqueue(new ProcessCommandResult { ExitCode = 0 });
         var source = new ResolvedDatasource
@@ -118,6 +121,105 @@ public sealed class NginxLogRotationServiceTests
         Assert.Equal(NginxReopenHint.UseLinuxManager, result.Hint);
         Assert.Equal("line", await File.ReadAllTextAsync(target));
         Directory.Delete(root, recursive: true);
+    }
+
+    [Fact]
+    public async Task GetNginxReopenAvailabilityAsync_SlowWriterResolution_ReturnsImmediatelyAndCachesSingleFlightAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ds-advisory-cache-" + Guid.NewGuid().ToString("N"));
+        string logs = Path.Combine(root, "logs");
+        Directory.CreateDirectory(logs);
+        string target = Path.Combine(logs, "access.log");
+        await File.WriteAllTextAsync(target, "line");
+        IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["NginxLogRotation:ContainerName"] = "alpha"
+        }).Build();
+        TaskCompletionSource<bool> writerResolutionStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<ProcessCommandResult> writerResolutionGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int writerResolutionCalls = 0;
+        TestNginxLogRotationService service = new(
+            NullLogger<NginxLogRotationService>.Instance,
+            configuration,
+            new ProcessManager(NullLogger<ProcessManager>.Instance),
+            new TestPathResolver(NullLogger.Instance) { DockerSocketAvailable = true, Root = root },
+            TimeProvider.System)
+        {
+            ReplaceDockerLogs = false,
+            ProbeHostWriters = false,
+            OnCommandAsync = (CommandInvocation command, CancellationToken _) => command.Label switch
+            {
+                "docker nginx writer list" => StartSlowWriterListAsync(),
+                "docker nginx mount inspection" => Task.FromResult(new ProcessCommandResult { ExitCode = 0, Output = $"CONTAINER: /alpha\n{logs}|/logs\n" }),
+                "docker nginx writer identity" => Task.FromResult(new ProcessCommandResult { ExitCode = 0, Output = "1|10\n" }),
+                "docker nginx writer ownership" => Task.FromResult(new ProcessCommandResult { ExitCode = 0 }),
+                _ => throw new InvalidOperationException($"Unexpected command: {command.Label}")
+            }
+        };
+
+        Task<ProcessCommandResult> StartSlowWriterListAsync()
+        {
+            Interlocked.Increment(ref writerResolutionCalls);
+            writerResolutionStarted.TrySetResult(true);
+            return writerResolutionGate.Task;
+        }
+
+        ResolvedDatasource source = CreateDatasource("alpha", root, logs, target);
+
+        try
+        {
+            NginxReopenAvailability first = await service
+                .GetNginxReopenAvailabilityAsync(source)
+                .WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.False(writerResolutionGate.Task.IsCompleted);
+            Assert.True(writerResolutionStarted.Task.IsCompletedSuccessfully);
+            Assert.False(first.Available);
+            Assert.Equal(NginxReopenRequirement.Unknown, first.Requirement);
+            Assert.NotEqual(NginxReopenHint.UseLinuxManager, first.Hint);
+
+            NginxReopenAvailability second = await service
+                .GetNginxReopenAvailabilityAsync(source)
+                .WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.False(second.Available);
+            Assert.Equal(NginxReopenRequirement.Unknown, second.Requirement);
+            Assert.Equal(1, Volatile.Read(ref writerResolutionCalls));
+
+            writerResolutionGate.TrySetResult(new ProcessCommandResult { ExitCode = 0, Output = "alpha\n" });
+
+            NginxReopenAvailability? resolved = null;
+            DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                NginxReopenAvailability next = await service.GetNginxReopenAvailabilityAsync(source);
+                if (next.Hint == NginxReopenHint.UseLinuxManager)
+                {
+                    resolved = next;
+                    break;
+                }
+
+                await Task.Delay(10);
+            }
+
+            Assert.NotNull(resolved);
+            Assert.False(resolved.Available);
+            Assert.Equal(NginxReopenRequirement.Required, resolved.Requirement);
+            Assert.False(resolved.CheckOnAction);
+            Assert.Equal(NginxReopenHint.UseLinuxManager, resolved.Hint);
+
+            NginxReopenAvailability cached = await service.GetNginxReopenAvailabilityAsync(source);
+            Assert.Equal(resolved, cached);
+            Assert.Equal(1, Volatile.Read(ref writerResolutionCalls));
+        }
+        finally
+        {
+            writerResolutionGate.TrySetResult(new ProcessCommandResult { ExitCode = 1 });
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
     }
 
     [Fact]
@@ -423,7 +525,7 @@ public sealed class NginxLogRotationServiceTests
             "docker nginx mount inspection" => new ProcessCommandResult
             {
                 ExitCode = 0,
-                Output = $"{logs}|/logs\n"
+                Output = $"CONTAINER: /observer\n{logs}|/logs\nCONTAINER: /lancache-manager-writer\n{logs}|/logs\n"
             },
             "docker nginx writer identity" when command.Arguments.Contains("observer", StringComparison.Ordinal) =>
                 new ProcessCommandResult { ExitCode = 0, Output = "71|foreign\n" },
@@ -490,10 +592,13 @@ public sealed class NginxLogRotationServiceTests
                 Output = "manager-observer\nruntime-manager\nwriter\n"
             },
             "host mount namespace" => new ProcessCommandResult { ExitCode = 0, Output = "mnt:[101]\n" },
-            "docker nginx mount inspection" when command.Arguments.Contains("runtime-manager", StringComparison.Ordinal) =>
-                new ProcessCommandResult { ExitCode = 0, Output = $"/fixture/logs|{logs}\n" },
-            "docker nginx mount inspection" =>
-                new ProcessCommandResult { ExitCode = 0, Output = "/fixture/logs|/data/logs\n" },
+            "docker nginx mount inspection" => new ProcessCommandResult
+            {
+                ExitCode = 0,
+                Output = "CONTAINER: /manager-observer\n/fixture/logs|/data/logs\n" +
+                    $"CONTAINER: /runtime-manager\n/fixture/logs|{logs}\n" +
+                    "CONTAINER: /writer\n/fixture/logs|/data/logs\n"
+            },
             "docker manager mount namespace" when command.ArgumentList.Contains("runtime-manager") =>
                 new ProcessCommandResult { ExitCode = 0, Output = "mnt:[101]\n" },
             "docker nginx file identity" => new ProcessCommandResult
@@ -568,10 +673,12 @@ public sealed class NginxLogRotationServiceTests
                 Output = "runtime-manager\nwriter\n"
             },
             "host mount namespace" => new ProcessCommandResult { ExitCode = 0, Output = "mnt:[102]\n" },
-            "docker nginx mount inspection" when command.Arguments.Contains("runtime-manager", StringComparison.Ordinal) =>
-                new ProcessCommandResult { ExitCode = 0, Output = $"/fixture/logs|{logs}\n" },
-            "docker nginx mount inspection" =>
-                new ProcessCommandResult { ExitCode = 0, Output = "/fixture/logs|/data/logs\n" },
+            "docker nginx mount inspection" => new ProcessCommandResult
+            {
+                ExitCode = 0,
+                Output = $"CONTAINER: /runtime-manager\n/fixture/logs|{logs}\n" +
+                    "CONTAINER: /writer\n/fixture/logs|/data/logs\n"
+            },
             "docker manager mount namespace" =>
                 new ProcessCommandResult { ExitCode = 0, Output = "mnt:[102]\n" },
             "docker nginx file identity" => new ProcessCommandResult
@@ -636,17 +743,12 @@ public sealed class NginxLogRotationServiceTests
                 Output = "runtime-manager\nwriter\n"
             },
             "host mount namespace" => new ProcessCommandResult { ExitCode = 0, Output = "mnt:[103]\n" },
-            "docker nginx mount inspection" when command.Arguments.Contains("runtime-manager", StringComparison.Ordinal) =>
-                new ProcessCommandResult
-                {
-                    ExitCode = 0,
-                    Output = $"/host/alpha|{alpha}\n/host/alpha-service|{serviceLogs}\n" +
-                        $"/var/lib/docker/volumes/beta/_data|{beta}\n"
-                },
             "docker nginx mount inspection" => new ProcessCommandResult
             {
                 ExitCode = 0,
-                Output = "/host/alpha|/data/alpha\n/host/alpha-service|/data/service\n" +
+                Output = $"CONTAINER: /runtime-manager\n/host/alpha|{alpha}\n/host/alpha-service|{serviceLogs}\n" +
+                    $"/var/lib/docker/volumes/beta/_data|{beta}\n" +
+                    "CONTAINER: /writer\n/host/alpha|/data/alpha\n/host/alpha-service|/data/service\n" +
                     "/var/lib/docker/volumes/beta/_data|/data/beta\n"
             },
             "docker manager mount namespace" =>
@@ -739,20 +841,14 @@ public sealed class NginxLogRotationServiceTests
                 Output = mode == "namespace" ? "manager-a\nmanager-b\nwriter\n" : "manager-a\nwriter\n"
             },
             "host mount namespace" => new ProcessCommandResult { ExitCode = 0, Output = "mnt:[201]\n" },
-            "docker nginx mount inspection" when command.Arguments.Contains("manager-a", StringComparison.Ordinal) =>
-                new ProcessCommandResult
-                {
-                    ExitCode = 0,
-                    Output = mode is "partial" or "namespace"
-                        ? $"/host/alpha|{alpha}\n"
-                        : $"/host/alpha|{alpha}\n/host/beta|{beta}\n"
-                },
-            "docker nginx mount inspection" when command.Arguments.Contains("manager-b", StringComparison.Ordinal) =>
-                new ProcessCommandResult { ExitCode = 0, Output = $"/host/beta|{beta}\n" },
             "docker nginx mount inspection" => new ProcessCommandResult
             {
                 ExitCode = 0,
-                Output = "/host/alpha|/data/alpha\n/host/beta|/data/beta\n"
+                Output = (mode is "partial" or "namespace"
+                    ? $"CONTAINER: /manager-a\n/host/alpha|{alpha}\n"
+                    : $"CONTAINER: /manager-a\n/host/alpha|{alpha}\n/host/beta|{beta}\n") +
+                    (mode == "namespace" ? $"CONTAINER: /manager-b\n/host/beta|{beta}\n" : string.Empty) +
+                    "CONTAINER: /writer\n/host/alpha|/data/alpha\n/host/beta|/data/beta\n"
             },
             "docker manager mount namespace" when command.ArgumentList.Contains("manager-b") =>
                 new ProcessCommandResult { ExitCode = 17, Error = "beta namespace denied" },
@@ -965,16 +1061,13 @@ public sealed class NginxLogRotationServiceTests
                 Output = "runtime-manager\nwriter-a\nwriter-b\n"
             },
             "host mount namespace" => new ProcessCommandResult { ExitCode = 0, Output = "mnt:[202]\n" },
-            "docker nginx mount inspection" when command.Arguments.Contains("runtime-manager", StringComparison.Ordinal) =>
-                new ProcessCommandResult
-                {
-                    ExitCode = 0,
-                    Output = $"/host/alpha|{alpha}\n/host/beta|{beta}\n"
-                },
-            "docker nginx mount inspection" when command.Arguments.Contains("writer-a", StringComparison.Ordinal) =>
-                new ProcessCommandResult { ExitCode = 0, Output = "/host/alpha|/data/alpha\n" },
-            "docker nginx mount inspection" =>
-                new ProcessCommandResult { ExitCode = 0, Output = "/host/beta|/data/beta\n" },
+            "docker nginx mount inspection" => new ProcessCommandResult
+            {
+                ExitCode = 0,
+                Output = $"CONTAINER: /runtime-manager\n/host/alpha|{alpha}\n/host/beta|{beta}\n" +
+                    "CONTAINER: /writer-a\n/host/alpha|/data/alpha\n" +
+                    "CONTAINER: /writer-b\n/host/beta|/data/beta\n"
+            },
             "docker manager mount namespace" =>
                 new ProcessCommandResult { ExitCode = 0, Output = "mnt:[202]\n" },
             "docker nginx writer identity" when command.Arguments.Contains("runtime-manager", StringComparison.Ordinal) =>
@@ -1057,10 +1150,12 @@ public sealed class NginxLogRotationServiceTests
             "docker nginx writer list" =>
                 new ProcessCommandResult { ExitCode = 0, Output = "runtime-manager\nwriter\n" },
             "host mount namespace" => new ProcessCommandResult { ExitCode = 0, Output = "mnt:[203]\n" },
-            "docker nginx mount inspection" when command.Arguments.Contains("runtime-manager", StringComparison.Ordinal) =>
-                new ProcessCommandResult { ExitCode = 0, Output = $"/host/alpha|{alpha}\n" },
-            "docker nginx mount inspection" =>
-                new ProcessCommandResult { ExitCode = 0, Output = "/host/alpha|/data/alpha\n" },
+            "docker nginx mount inspection" => new ProcessCommandResult
+            {
+                ExitCode = 0,
+                Output = $"CONTAINER: /runtime-manager\n/host/alpha|{alpha}\n" +
+                    "CONTAINER: /writer\n/host/alpha|/data/alpha\n"
+            },
             "docker manager mount namespace" =>
                 new ProcessCommandResult { ExitCode = 0, Output = "mnt:[203]\n" },
             "docker nginx writer identity" =>
@@ -1136,7 +1231,7 @@ public sealed class NginxLogRotationServiceTests
             "docker nginx writer list" => new ProcessCommandResult { ExitCode = 0, Output = "runtime-manager\n" },
             "host mount namespace" => new ProcessCommandResult { ExitCode = 0, Output = "mnt:[104]\n" },
             "docker nginx mount inspection" =>
-                new ProcessCommandResult { ExitCode = 0, Output = $"/fixture/logs|{logs}\n" },
+                new ProcessCommandResult { ExitCode = 0, Output = $"CONTAINER: /runtime-manager\n/fixture/logs|{logs}\n" },
             "docker manager mount namespace" =>
                 new ProcessCommandResult { ExitCode = exitCode, Output = namespaceValue, Error = errorText },
             "docker nginx file identity" => new ProcessCommandResult { ExitCode = 0, Output = "0|0\n" },
@@ -1192,10 +1287,12 @@ public sealed class NginxLogRotationServiceTests
                 Output = "runtime-manager\nwriter\n"
             },
             "host mount namespace" => new ProcessCommandResult { ExitCode = 0, Output = "mnt:[105]\n" },
-            "docker nginx mount inspection" when command.Arguments.Contains("runtime-manager", StringComparison.Ordinal) =>
-                new ProcessCommandResult { ExitCode = 0, Output = $"/fixture/logs|{logs}\n" },
-            "docker nginx mount inspection" =>
-                new ProcessCommandResult { ExitCode = 0, Output = "/fixture/logs|/data/logs\n" },
+            "docker nginx mount inspection" => new ProcessCommandResult
+            {
+                ExitCode = 0,
+                Output = $"CONTAINER: /runtime-manager\n/fixture/logs|{logs}\n" +
+                    "CONTAINER: /writer\n/fixture/logs|/data/logs\n"
+            },
             "docker manager mount namespace" =>
                 new ProcessCommandResult { ExitCode = 0, Output = "mnt:[105]\n" },
             "docker nginx file identity" when command.ArgumentList.Contains("runtime-manager") =>
@@ -1253,12 +1350,11 @@ public sealed class NginxLogRotationServiceTests
                 Output = "runtime-manager\nwriter\n"
             },
             "host mount namespace" => new ProcessCommandResult { ExitCode = 0, Output = "mnt:[106]\n" },
-            "docker nginx mount inspection" when command.Arguments.Contains("runtime-manager", StringComparison.Ordinal) =>
-                new ProcessCommandResult { ExitCode = 0, Output = $"/host/right|{logs}\n" },
             "docker nginx mount inspection" => new ProcessCommandResult
             {
                 ExitCode = 0,
-                Output = $"/host/foreign|{logs}\n/host/right-old|/data/logs-old\n"
+                Output = $"CONTAINER: /runtime-manager\n/host/right|{logs}\n" +
+                    $"CONTAINER: /writer\n/host/foreign|{logs}\n/host/right-old|/data/logs-old\n"
             },
             "docker manager mount namespace" when command.ArgumentList.Contains("runtime-manager") =>
                 new ProcessCommandResult { ExitCode = 0, Output = "mnt:[106]\n" },
@@ -1405,7 +1501,7 @@ public sealed class NginxLogRotationServiceTests
             "docker nginx mount inspection" => new ProcessCommandResult
             {
                 ExitCode = 0,
-                Output = $"{logs}|/logs\n"
+                Output = $"CONTAINER: /writer\n{logs}|/logs\n"
             },
             "docker nginx writer identity" => new ProcessCommandResult
             {
@@ -1463,7 +1559,7 @@ public sealed class NginxLogRotationServiceTests
             "docker nginx mount inspection" => new ProcessCommandResult
             {
                 ExitCode = 0,
-                Output = $"{logs}|/logs\n"
+                Output = $"CONTAINER: /observer\n{logs}|/logs\n"
             },
             "docker nginx writer identity" => new ProcessCommandResult { ExitCode = 0, Output = "71|foreign\n" },
             "docker nginx writer ownership" => new ProcessCommandResult { ExitCode = 4 },
@@ -1479,6 +1575,239 @@ public sealed class NginxLogRotationServiceTests
         Assert.True(!Directory.Exists(operations) ||
             !Directory.EnumerateFiles(operations, "nginx_log_*").Any());
         Directory.Delete(root, recursive: true);
+    }
+
+    [Fact]
+    public async Task PrepareReopenCheckAsync_ThreeRunningContainers_IssuesSingleInspectCommandAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "nginx-single-inspect-" + Guid.NewGuid().ToString("N"));
+        string logs = Path.Combine(root, "logs");
+        Directory.CreateDirectory(logs);
+        string target = Path.Combine(logs, "access.log");
+        await File.WriteAllTextAsync(target, "line");
+        List<CommandInvocation> recorded = new();
+        TestNginxLogRotationService service = new(
+            NullLogger<NginxLogRotationService>.Instance,
+            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["NginxLogRotation:ContainerName"] = "auto"
+            }).Build(),
+            new ProcessManager(NullLogger<ProcessManager>.Instance),
+            new TestPathResolver(NullLogger.Instance) { DockerSocketAvailable = true, Root = root },
+            TimeProvider.System)
+        {
+            ProbeHostWriters = false,
+            ReplaceDockerLogs = true,
+            OnCommandAsync = (CommandInvocation command, CancellationToken _) =>
+            {
+                recorded.Add(command);
+                return Task.FromResult(command.Label switch
+                {
+                    "docker nginx writer list" => new ProcessCommandResult
+                    {
+                        ExitCode = 0,
+                        Output = "alpha\nbeta\ngamma\n"
+                    },
+                    "docker nginx mount inspection" => new ProcessCommandResult
+                    {
+                        ExitCode = 0,
+                        Output = $"CONTAINER: /alpha\n{Path.Combine(root, "alpha-other")}|/other/alpha\n" +
+                            $"CONTAINER: /beta\n{logs}|/logs\n" +
+                            $"CONTAINER: /gamma\n{Path.Combine(root, "gamma-other")}|/other/gamma\n"
+                    },
+                    "docker nginx writer identity" => new ProcessCommandResult { ExitCode = 0, Output = "72|owned\n" },
+                    "docker nginx writer ownership" => new ProcessCommandResult { ExitCode = 0 },
+                    _ => throw new InvalidOperationException($"Unexpected command: {command.Label} {command.Arguments}")
+                });
+            }
+        };
+        ResolvedDatasource source = CreateDatasource("default", root, logs, target);
+
+        try
+        {
+            await using (NginxReopenCheck check = await service.PrepareReopenCheckAsync(
+                new[] { source },
+                new[] { target },
+                expectsPublication: false))
+            {
+                Assert.Equal("beta", Assert.Single(check.Writers).Name);
+            }
+
+            CommandInvocation inspect = Assert.Single(recorded, command => command.Label == "docker nginx mount inspection");
+            Assert.Equal("inspect", inspect.ArgumentList[0]);
+            Assert.Contains("alpha", inspect.ArgumentList);
+            Assert.Contains("beta", inspect.ArgumentList);
+            Assert.Contains("gamma", inspect.ArgumentList);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task PrepareReopenCheckAsync_ContainerMountsNotCoveringLogPath_SkipsExecAndChecksMatchingContainerAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "nginx-skip-unrelated-exec-" + Guid.NewGuid().ToString("N"));
+        string logs = Path.Combine(root, "logs");
+        string unrelatedPath = Path.Combine(root, "unrelated");
+        Directory.CreateDirectory(logs);
+        string target = Path.Combine(logs, "access.log");
+        await File.WriteAllTextAsync(target, "line");
+        List<CommandInvocation> recorded = new();
+        TestNginxLogRotationService service = new(
+            NullLogger<NginxLogRotationService>.Instance,
+            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["NginxLogRotation:ContainerName"] = "auto"
+            }).Build(),
+            new ProcessManager(NullLogger<ProcessManager>.Instance),
+            new TestPathResolver(NullLogger.Instance) { DockerSocketAvailable = true, Root = root },
+            TimeProvider.System)
+        {
+            ProbeHostWriters = false,
+            ReplaceDockerLogs = true,
+            OnCommandAsync = (CommandInvocation command, CancellationToken _) =>
+            {
+                recorded.Add(command);
+                return Task.FromResult(command.Label switch
+                {
+                    "docker nginx writer list" => new ProcessCommandResult
+                    {
+                        ExitCode = 0,
+                        Output = "unrelated\nnomounts\nwriter\n"
+                    },
+                    "docker nginx mount inspection" => new ProcessCommandResult
+                    {
+                        ExitCode = 0,
+                        Output = $"CONTAINER: /unrelated\n{unrelatedPath}|/other\n" +
+                            "CONTAINER: /nomounts\n" +
+                            $"CONTAINER: /writer\n{logs}|/logs\n"
+                    },
+                    "docker nginx writer identity" when command.Arguments.StartsWith("exec writer ", StringComparison.Ordinal) =>
+                        new ProcessCommandResult { ExitCode = 0, Output = "88|owned\n" },
+                    "docker nginx writer ownership" when command.Arguments.StartsWith("exec writer ", StringComparison.Ordinal) =>
+                        new ProcessCommandResult { ExitCode = 0 },
+                    _ => throw new InvalidOperationException($"Unexpected command: {command.Label} {command.Arguments}")
+                });
+            }
+        };
+        ResolvedDatasource source = CreateDatasource("default", root, logs, target);
+
+        try
+        {
+            await using (NginxReopenCheck check = await service.PrepareReopenCheckAsync(
+                new[] { source },
+                new[] { target },
+                expectsPublication: false))
+            {
+                Assert.Equal("writer", Assert.Single(check.Writers).Name);
+            }
+
+            Assert.DoesNotContain(recorded, command =>
+                (command.Arguments.StartsWith("exec ", StringComparison.Ordinal) ||
+                 command.ArgumentList.FirstOrDefault() == "exec") &&
+                (command.Arguments.Contains("unrelated", StringComparison.Ordinal) ||
+                 command.ArgumentList.Contains("unrelated") ||
+                 command.Arguments.Contains("nomounts", StringComparison.Ordinal) ||
+                 command.ArgumentList.Contains("nomounts")));
+            Assert.Contains(recorded, command =>
+                command.Label == "docker nginx writer identity" &&
+                command.Arguments.StartsWith("exec writer ", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task PrepareReopenCheckAsync_PartialInspectNonZeroExit_ResolvesPresentContainersAndReportsMissingOneAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "nginx-partial-inspect-" + Guid.NewGuid().ToString("N"));
+        string logs = Path.Combine(root, "logs");
+        string uncoveredLogs = Path.Combine(root, "uncovered");
+        Directory.CreateDirectory(logs);
+        Directory.CreateDirectory(uncoveredLogs);
+        string target = Path.Combine(logs, "access.log");
+        string uncoveredTarget = Path.Combine(uncoveredLogs, "access.log");
+        await File.WriteAllTextAsync(target, "line");
+        await File.WriteAllTextAsync(uncoveredTarget, "line");
+        TestNginxLogRotationService service = new(
+            NullLogger<NginxLogRotationService>.Instance,
+            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["NginxLogRotation:ContainerName"] = "auto"
+            }).Build(),
+            new ProcessManager(NullLogger<ProcessManager>.Instance),
+            new TestPathResolver(NullLogger.Instance) { DockerSocketAvailable = true, Root = root },
+            TimeProvider.System)
+        {
+            ProbeHostWriters = false,
+            ReplaceDockerLogs = true,
+            OnCommandAsync = (CommandInvocation command, CancellationToken _) => Task.FromResult(command.Label switch
+            {
+                "docker nginx writer list" => new ProcessCommandResult
+                {
+                    ExitCode = 0,
+                    Output = "alpha\nbeta\ngamma\n"
+                },
+                "docker nginx mount inspection" => new ProcessCommandResult
+                {
+                    ExitCode = 1,
+                    Output = $"CONTAINER: /alpha\n{logs}|/logs\n" +
+                        $"CONTAINER: /beta\n{logs}|/logs\n",
+                    Error = "Error: No such object: gamma"
+                },
+                "docker nginx writer identity" when command.Arguments.StartsWith("exec alpha ", StringComparison.Ordinal) =>
+                    new ProcessCommandResult { ExitCode = 0, Output = "71|alpha-owned\n" },
+                "docker nginx writer ownership" when command.Arguments.StartsWith("exec alpha ", StringComparison.Ordinal) =>
+                    new ProcessCommandResult { ExitCode = 0 },
+                "docker nginx writer identity" when command.Arguments.StartsWith("exec beta ", StringComparison.Ordinal) =>
+                    new ProcessCommandResult { ExitCode = 0, Output = "72|beta-owned\n" },
+                "docker nginx writer ownership" when command.Arguments.StartsWith("exec beta ", StringComparison.Ordinal) =>
+                    new ProcessCommandResult { ExitCode = 0 },
+                _ => throw new InvalidOperationException($"Unexpected command: {command.Label} {command.Arguments}")
+            })
+        };
+        ResolvedDatasource coveredSource = CreateDatasource("covered", root, logs, target);
+        ResolvedDatasource uncoveredSource = CreateDatasource("uncovered", root, uncoveredLogs, uncoveredTarget);
+
+        try
+        {
+            await using (NginxReopenCheck check = await service.PrepareReopenCheckAsync(
+                new[] { coveredSource },
+                new[] { target },
+                expectsPublication: false))
+            {
+                Assert.Equal(
+                    new[] { "alpha", "beta" },
+                    check.Writers.Select(writer => writer.Name).ToArray());
+            }
+
+            InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                service.PrepareReopenCheckAsync(
+                    new[] { uncoveredSource },
+                    new[] { uncoveredTarget },
+                    expectsPublication: false));
+
+            Assert.Contains("docker nginx mount inspection for 'gamma' failed with exit code 1", error.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("'alpha'", error.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("'beta'", error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
     }
 
     [Fact]
@@ -1957,7 +2286,13 @@ public sealed class NginxLogRotationServiceTests
                 ExitCode = 0,
                 Output = anotherWriterAnswers ? "cache-a\ncache-b\n" : "cache-a\n"
             },
-            "docker nginx mount inspection" => new ProcessCommandResult { ExitCode = 0, Output = $"{logs}|{destination}\n" },
+            "docker nginx mount inspection" => new ProcessCommandResult
+            {
+                ExitCode = 0,
+                Output = anotherWriterAnswers
+                    ? $"CONTAINER: /cache-a\n{logs}|{destination}\nCONTAINER: /cache-b\n{logs}|{destination}\n"
+                    : $"CONTAINER: /cache-a\n{logs}|{destination}\n"
+            },
             // Docker lists a container's mounts without asking the container, so it answers while a stuck one hangs.
             "docker nginx mount list" => new ProcessCommandResult { ExitCode = 0, Output = $"cache-a|{logs}\ncache-b|{logs}\n" },
             "docker nginx writer identity" when command.Arguments.Contains("cache-b", StringComparison.Ordinal) =>
@@ -2004,27 +2339,29 @@ public sealed class NginxLogRotationServiceTests
             ProbeHostWriters = false,
             ReplaceDockerLogs = true,
             Hangs = command => command.Label == "docker nginx mount inspection" &&
-                command.Arguments.EndsWith(" db", StringComparison.Ordinal)
+                command.ArgumentList.Contains("db")
         };
         service.OnCommand = command => command.Label switch
         {
-            "docker nginx writer list" => new ProcessCommandResult { ExitCode = 0, Output = "cache-b\ndb\n" },
-            "docker nginx mount inspection" => new ProcessCommandResult { ExitCode = 0, Output = $"{logs}|/logs\n" },
+            "docker nginx writer list" => new ProcessCommandResult { ExitCode = 0, Output = "db\n" },
             // db mounts a bind folder outside the logs and a named volume that no answered container mounts.
             "docker nginx mount list" => new ProcessCommandResult
             {
                 ExitCode = 0,
-                Output = $"cache-b|{logs}\ndb|{Path.Combine(root, "pgdata")},pgvolume\n"
+                Output = $"db|{Path.Combine(root, "pgdata")},pgvolume\n"
             },
-            "docker nginx writer identity" => new ProcessCommandResult { ExitCode = 0, Output = "72|owned\n" },
-            "docker nginx writer ownership" => new ProcessCommandResult { ExitCode = 0 },
             _ => throw new InvalidOperationException($"Unexpected command: {command.Label} {command.Arguments}")
         };
         var source = CreateDatasource("default", root, logs, target);
 
         // It waits the real 30 seconds for the container that does not answer.
-        await service.PrepareReopenCheckAsync(new[] { source }, new[] { target }, expectsPublication: true)
-            .WaitAsync(TimeSpan.FromSeconds(45));
+        await using (NginxReopenCheck check = await service.PrepareReopenCheckAsync(
+            new[] { source },
+            new[] { target },
+            expectsPublication: true).WaitAsync(TimeSpan.FromSeconds(45)))
+        {
+            Assert.NotNull(check);
+        }
 
         Assert.Single(service.Commands, command => command.Label == "docker nginx mount list");
         Directory.Delete(root, recursive: true);
@@ -2051,12 +2388,16 @@ public sealed class NginxLogRotationServiceTests
             ProbeHostWriters = false,
             ReplaceDockerLogs = true,
             Hangs = command => command.Label == "docker nginx mount inspection" &&
-                command.Arguments.EndsWith(" cache-a", StringComparison.Ordinal)
+                command.ArgumentList.Contains("cache-a")
         };
         service.OnCommand = command => command.Label switch
         {
             "docker nginx writer list" => new ProcessCommandResult { ExitCode = 0, Output = "cache-a\ncache-b\n" },
-            "docker nginx mount inspection" => new ProcessCommandResult { ExitCode = 0, Output = $"{logs}|/logs\n" },
+            "docker nginx mount inspection" => new ProcessCommandResult
+            {
+                ExitCode = 0,
+                Output = $"CONTAINER: /cache-a\n{logs}|/logs\nCONTAINER: /cache-b\n{logs}|/logs\n"
+            },
             // Docker joins every name of a container another container links to, so cache-a is listed as "cache-a,other/cache".
             "docker nginx mount list" => new ProcessCommandResult
             {
@@ -2101,13 +2442,17 @@ public sealed class NginxLogRotationServiceTests
             ManagerInContainer = true,
             ReplaceDockerLogs = true,
             Hangs = command => command.Label == "docker nginx mount inspection" &&
-                command.Arguments.EndsWith(" manager", StringComparison.Ordinal)
+                command.ArgumentList.Contains("manager")
         };
         service.OnCommand = command => command.Label switch
         {
             "docker nginx writer list" => new ProcessCommandResult { ExitCode = 0, Output = "manager\ncache-b\n" },
             // The manager's own container is the one that does not answer, so the host path of the logs stays unknown.
-            "docker nginx mount inspection" => new ProcessCommandResult { ExitCode = 0, Output = "/mnt/lancache/logs|/data/logs\n" },
+            "docker nginx mount inspection" => new ProcessCommandResult
+            {
+                ExitCode = 0,
+                Output = "CONTAINER: /manager\n/mnt/lancache/logs|/data/logs\nCONTAINER: /cache-b\n/mnt/lancache/logs|/data/logs\n"
+            },
             "docker nginx mount list" => new ProcessCommandResult
             {
                 ExitCode = 0,
@@ -2673,6 +3018,7 @@ public sealed class NginxLogRotationServiceTests
         public Queue<ProcessCommandResult> ProcessResults { get; } = new();
         public List<CommandInvocation> Commands { get; } = [];
         public Func<CommandInvocation, ProcessCommandResult>? OnCommand { get; set; }
+        public Func<CommandInvocation, CancellationToken, Task<ProcessCommandResult>>? OnCommandAsync { get; set; }
         public bool ProbeHostWriters { get; set; } = true;
         public bool ReplaceDockerLogs { get; set; } = true;
         public bool ManagerInContainer { get; set; }
@@ -2705,6 +3051,10 @@ public sealed class NginxLogRotationServiceTests
             {
                 // A docker client blocked on a stuck daemon returns only when it is killed on a cancel.
                 return new TaskCompletionSource<ProcessCommandResult>().Task.WaitAsync(cancellationToken);
+            }
+            if (OnCommandAsync is not null)
+            {
+                return OnCommandAsync(command, cancellationToken);
             }
             return Task.FromResult(OnCommand?.Invoke(command) ?? ProcessResults.Dequeue());
         }

@@ -887,11 +887,10 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
             var writer = arguments.Contains(" beta", StringComparison.Ordinal) ? "beta" : "alpha";
             if (label == "docker nginx mount inspection")
             {
-                var root = writer == "beta" ? _betaLogs : _alphaLogs;
                 return Task.FromResult(new ProcessCommandResult
                 {
                     ExitCode = 0,
-                    Output = $"{root}|/logs\n"
+                    Output = $"CONTAINER: /alpha\n{_alphaLogs}|/logs\nCONTAINER: /beta\n{_betaLogs}|/logs\n"
                 });
             }
             if (label == "docker nginx writer identity")

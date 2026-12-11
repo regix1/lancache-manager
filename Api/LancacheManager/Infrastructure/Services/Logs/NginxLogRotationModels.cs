@@ -288,3 +288,7 @@ internal sealed record AvailabilityDetection(bool Available, NginxReopenHint? De
 internal sealed record AvailabilityCacheEntry(
     AvailabilityDetection Detection,
     DateTimeOffset CheckedAt);
+
+internal sealed record DatasourceAvailabilityCacheEntry(
+    NginxReopenAvailability Availability,
+    DateTimeOffset CheckedAt);

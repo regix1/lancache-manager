@@ -19,12 +19,17 @@ internal sealed class TestLancacheServerLocator : ILancacheServerLocator
     /// <summary>What both Locate overloads answer; a test passes one to model a configured address that did not resolve.</summary>
     private readonly LancacheServerLocation _location;
 
+    /// <summary>Optional override for <see cref="DetectLanResolverIpsAsync"/> so a test can model a hung Docker lookup.</summary>
+    private readonly Func<CancellationToken, Task<IReadOnlyList<string>>>? _detectLanResolverIps;
+
     public TestLancacheServerLocator(IReadOnlyList<string>? lanResolverIps = null, Action? onDetect = null,
-        LancacheServerLocation? location = null)
+        LancacheServerLocation? location = null,
+        Func<CancellationToken, Task<IReadOnlyList<string>>>? detectLanResolverIps = null)
     {
         _lanResolverIps = lanResolverIps ?? Array.Empty<string>();
         _onDetect = onDetect;
         _location = location ?? new LancacheServerLocation();
+        _detectLanResolverIps = detectLanResolverIps;
     }
 
     public Task<LancacheServerLocation> LocateAsync(CancellationToken cancellationToken)
@@ -42,7 +47,9 @@ internal sealed class TestLancacheServerLocator : ILancacheServerLocator
     public Task<IReadOnlyList<string>> DetectLanResolverIpsAsync(CancellationToken cancellationToken)
     {
         _onDetect?.Invoke();
-        return Task.FromResult(_lanResolverIps);
+        return _detectLanResolverIps != null
+            ? _detectLanResolverIps(cancellationToken)
+            : Task.FromResult(_lanResolverIps);
     }
 
     public Task<IReadOnlyList<string>> DetectHostDockerInternalIpsAsync(CancellationToken cancellationToken)

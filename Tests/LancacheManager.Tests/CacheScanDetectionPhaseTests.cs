@@ -4538,7 +4538,7 @@ public sealed class CacheScanDetectionPhaseTests
                     result = new ProcessCommandResult { ExitCode = 0, Output = "writer\n" };
                     break;
                 case "docker nginx mount inspection":
-                    result = new ProcessCommandResult { ExitCode = 0, Output = $"{_logs}|/logs\n" };
+                    result = new ProcessCommandResult { ExitCode = 0, Output = $"CONTAINER: /writer\n{_logs}|/logs\n" };
                     break;
                 case "docker nginx writer identity":
                     result = new ProcessCommandResult { ExitCode = 0, Output = "4242|saved\n" };
