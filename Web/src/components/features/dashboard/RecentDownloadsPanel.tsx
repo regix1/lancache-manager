@@ -246,7 +246,7 @@ const LiveDownloadItem: React.FC<{
   // placeholder labels this app supplies for unidentified traffic have a key to render.
   const displayName = preview.displayNameKey
     ? t(preview.displayNameKey, { depotId: preview.depotId })
-    : preview.displayName;
+    : formatDownloadTitle(preview.displayName, preview.service);
   return (
     <DownloadRow
       service={preview.service}

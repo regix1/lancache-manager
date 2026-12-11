@@ -491,6 +491,71 @@ test('dashboard title expressions execute the shared decision for active, recent
   assert.equal(groupedDisplay.name, 'Wsus');
 });
 
+test('dashboard live preview rows format raw service keys to match active rows and keep real titles', () => {
+  const recentSource = parseSource(
+    'src/components/features/dashboard/RecentDownloadsPanel.tsx',
+    typescript.ScriptKind.TSX
+  );
+  const activeTitle = (game) =>
+    runInitializer(
+      recentSource,
+      'displayName',
+      {
+        game,
+        getLiveGameDisplayName: liveNames.getLiveGameDisplayName,
+        formatServiceLabel: serviceNames.formatServiceLabel,
+        formatDownloadTitle: serviceNames.formatDownloadTitle,
+        t: translate
+      },
+      'getLiveGameDisplayName'
+    );
+  const livePreviewTitle = (preview) =>
+    runInitializer(
+      recentSource,
+      'displayName',
+      {
+        preview,
+        formatDownloadTitle: serviceNames.formatDownloadTitle,
+        t: translate
+      },
+      'preview.displayNameKey'
+    );
+
+  const wsusActiveTitle = activeTitle({
+    gameName: 'Windows Update',
+    gameNameResolved: false,
+    service: 'wsus',
+    depotId: 0
+  });
+  const wsusLiveTitle = livePreviewTitle({
+    displayName: 'wsus',
+    displayNameKey: null,
+    service: 'wsus',
+    depotId: 0
+  });
+  assert.equal(wsusLiveTitle, 'Wsus');
+  assert.equal(wsusLiveTitle, wsusActiveTitle);
+
+  assert.equal(
+    livePreviewTitle({
+      displayName: 'Forza Horizon 5',
+      displayNameKey: null,
+      service: 'xboxlive',
+      depotId: 0
+    }),
+    'Forza Horizon 5'
+  );
+  assert.equal(
+    livePreviewTitle({
+      displayName: 'Depot 731',
+      displayNameKey: 'downloads.active.depotLabel',
+      service: 'steam',
+      depotId: 731
+    }),
+    'Depot 731'
+  );
+});
+
 test('Retro rendered, alt, and measurement expressions produce the same title', () => {
   const rowSource = parseSource(
     'src/components/features/downloads/RetroRow.tsx',
