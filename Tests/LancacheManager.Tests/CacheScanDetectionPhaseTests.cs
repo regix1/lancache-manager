@@ -3760,7 +3760,9 @@ public sealed class CacheScanDetectionPhaseTests
         {
             if (outcomeSaveFails)
             {
-                ((OperationRepairTests.FailingStateService)ctx.State).FailRepairStarts = 1;
+                var state = (OperationRepairTests.FailingStateService)ctx.State;
+                state.FailRepairStartsOf = OperationType.EvictionScan;
+                state.FailRepairStarts = 1;
             }
         });
 

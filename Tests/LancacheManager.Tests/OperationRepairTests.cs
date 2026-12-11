@@ -4346,6 +4346,8 @@ public sealed class OperationRepairTests : IDisposable
         /// <summary>Refuses every state.json write while set, as a full disk or a read-only data folder does.</summary>
         public bool FailStateWrites { get; set; }
         public int FailRepairStarts { get; set; }
+        /// <summary>Limits FailRepairStarts to one job type, so another job's record cannot use up the failure.</summary>
+        public OperationType? FailRepairStartsOf { get; set; }
         public List<int> RepairWriteSizes { get; } = [];
         /// <summary>Runs with each repair file's contents before it is written.</summary>
         public Action<string>? OnRepairWrite { get; set; }
@@ -4369,7 +4371,8 @@ public sealed class OperationRepairTests : IDisposable
             if (FailRepairStarts > 0)
             {
                 var repairs = JsonSerializer.Deserialize<List<OperationRepair>>(contents) ?? [];
-                if (repairs.Any(repair => repair.Phase == OperationRepairPhase.Repairing))
+                if (repairs.Any(repair => repair.Phase == OperationRepairPhase.Repairing
+                    && (FailRepairStartsOf is null || repair.Type == FailRepairStartsOf)))
                 {
                     FailRepairStarts--;
                     throw new IOException("Injected repair-start write failure.");
