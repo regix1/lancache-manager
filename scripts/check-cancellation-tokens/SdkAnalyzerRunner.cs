@@ -31,6 +31,13 @@ internal static class SdkAnalyzerRunner
 
             if (reference is AnalyzerFileReference fileReference)
             {
+                // Only the .NET analyzers carry CA1068/CA2016. Newer SDKs ship code-style and Razor
+                // analyzers built against a later Roslyn than this tool references, so they cannot load here.
+                if (!fileReference.FullPath.EndsWith("NetAnalyzers.dll", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 fileReference.AnalyzerLoadFailed += (_, eventArgs) =>
                 {
                     lock (failures)
