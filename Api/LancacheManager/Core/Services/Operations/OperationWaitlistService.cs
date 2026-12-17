@@ -267,7 +267,8 @@ public sealed class OperationWaitlistService : IOperationWaitlist
             var cts = new CancellationTokenSource();
             Guid waitingId = default;
             var blocker = ResolveBlocker(conflict);
-            // The waiting row carries the scan settings its key names, so the card names the scan it waits to run.
+            // The waiting row carries the scan settings and the datasource its key names, so the card names the work it
+            // waits to run.
             var scanKey = requestKey as CorruptionDetectionRequestKey;
             waitingId = _tracker.RegisterOperation(
                 type,
@@ -280,16 +281,18 @@ public sealed class OperationWaitlistService : IOperationWaitlist
                 },
                 initialStatus: OperationStatus.Queued,
                 metadata: new Dictionary<string, object?> { ["waiting"] = true },
-                blockedByName: blocker?.Name,
+                blockedBy: blocker,
                 notice: notice,
                 target: target,
-                blockedByType: blocker?.Type,
-                blockedByTarget: blocker?.Target,
                 scanMode: scanKey?.Mode,
                 scanThreshold: scanKey?.Threshold,
                 scanLookbackDays: scanKey?.LookbackDays,
                 blockedByFullRepair: blocker?.Metadata is CacheClearingRepair { FullRepair: true },
-                detectionScanType: (requestKey as GameDetectionRequestKey)?.ScanType);
+                detectionScanType: (requestKey as GameDetectionRequestKey)?.ScanType,
+                datasource: (requestKey as LogRemovalRequestKey)?.Datasource,
+                // The scope asked for, never the one parked on: a request with no target (a Remove all) parks on one
+                // of its services and names none.
+                requestedScope: target is null ? null : scope);
             RecordRequestKey(waitingId, requestKey);
 
             // A waiting op has no worker, so the queue is its worker: when the universal
@@ -436,8 +439,7 @@ public sealed class OperationWaitlistService : IOperationWaitlist
         }
         waiter.LastBlockerId = conflict.ActiveOperationId;
         var blocker = ResolveBlocker(conflict);
-        _tracker.SetBlockedByName(waiter.WaitingId, blocker?.Name, blocker?.Type, blocker?.Target,
-            blocker?.Metadata is CacheClearingRepair { FullRepair: true });
+        _tracker.SetBlockedByName(waiter.WaitingId, blocker, blocker?.Metadata is CacheClearingRepair { FullRepair: true });
     }
 
     private bool RemoveWaiter(Guid waitingId)
@@ -519,6 +521,7 @@ public sealed class OperationWaitlistService : IOperationWaitlist
             OperationType.DatabaseReset => typeof(DatabaseResetRequestKey),
             OperationType.UnmappedFileRemoval => typeof(UnmappedFileRemovalRequestKey),
             OperationType.CorruptionRemoval => typeof(CorruptionRemovalRequestKey),
+            OperationType.LogRemoval => typeof(LogRemovalRequestKey),
             OperationType.CorruptionDetection => typeof(CorruptionDetectionRequestKey),
             OperationType.GameDetection => typeof(GameDetectionRequestKey),
             OperationType.GameImageFetch => typeof(GameImageFetchRequestKey),

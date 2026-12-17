@@ -893,12 +893,11 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
                     const subtleVar = themeColorVar(colorToken, 'subtle');
                     const mutedVar = themeColorVar(colorToken, 'muted');
                     const emphasisVar = themeColorVar(colorToken, 'emphasis');
-                    const intenseVar = themeColorVar(colorToken, 'intense');
                     const isEnded = hasEventEnded(event);
                     const rowColors = {
                       '--popover-event-fill': isEnded ? subtleVar : mutedVar,
                       '--popover-event-edge': isEnded ? emphasisVar : colorVar,
-                      '--popover-event-text': isEnded ? intenseVar : colorVar,
+                      '--popover-event-text': colorVar,
                       '--popover-event-dot': colorVar
                     } as React.CSSProperties;
                     return (
@@ -922,11 +921,7 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
                         >
                           <span className="calendar-day-popover-dot" />
                           <span className="truncate">
-                            {isEnded && (
-                              <span className="calendar-day-popover-ended">
-                                {t('events.ended')}{' '}
-                              </span>
-                            )}
+                            {isEnded && `${t('events.ended')} `}
                             {event.name}
                           </span>
                         </button>

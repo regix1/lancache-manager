@@ -209,7 +209,7 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
             role={ariaLabel ? 'group' : undefined}
             aria-label={ariaLabel}
             data-closing={closing ? '' : undefined}
-            className={`am-dropdown absolute ${width} ${className} bg-themed-secondary themed-border-radius-sm shadow-xl overflow-hidden border border-themed-primary z-[85] ${
+            className={`am-dropdown absolute ${width} ${className} light-card-shadow themed-border-radius-sm shadow-xl overflow-hidden border z-[85] ${
               closing
                 ? 'animate-[dropdownSlideOut_0.14s_ease-in_forwards]'
                 : 'animate-[dropdownSlide_0.15s_ease-out]'
@@ -272,7 +272,7 @@ export const ActionMenuItem: React.FC<ActionMenuItemProps> = ({
       onClick={onClick}
       disabled={disabled}
       aria-pressed={selected}
-      className={`w-full px-3 py-2 text-left text-sm whitespace-nowrap ${selected ? 'ed-option-selected text-[var(--theme-selected-text)]' : 'hover:bg-themed-hover'} flex items-center gap-2 transition-colors duration-150 disabled:opacity-50 disabled:cursor-not-allowed`}
+      className={`w-full px-3 py-2 text-left text-sm whitespace-nowrap ${selected ? 'ed-option-selected text-[var(--theme-selected-text)]' : ''} flex items-center gap-2 transition-colors duration-150 disabled:opacity-50 disabled:cursor-not-allowed`}
     >
       {icon}
       {children}

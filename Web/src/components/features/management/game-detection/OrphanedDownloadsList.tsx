@@ -4,6 +4,7 @@ import { FileQuestion } from 'lucide-react';
 import { LoadingState, EmptyState } from '@components/ui/ManagerCard';
 import { Checkbox } from '@components/ui/Checkbox';
 import { formatBytes, formatRelativeTime } from '@utils/formatters';
+import { formatDownloadTitle, formatServiceLabel } from '@utils/serviceDisplayName';
 import type { OrphanedDownloadGroup } from '../../../../types';
 import type { SelectionAdapter } from '@hooks/useSelectionSet';
 
@@ -72,10 +73,12 @@ const OrphanedDownloadsList: React.FC<OrphanedDownloadsListProps> = ({
               />
             )}
             <div className="flex-1 min-w-0">
-              <div className="font-medium text-themed-primary truncate">{group.gameName}</div>
+              <div className="font-medium text-themed-primary truncate">
+                {formatDownloadTitle(group.gameName, group.service)}
+              </div>
               <div className="text-sm text-themed-secondary">
                 {t('management.gameDetection.orphanedDownloadsMeta', {
-                  service: group.service,
+                  service: formatServiceLabel(group.service),
                   count: group.downloadCount,
                   lastSeen: formatRelativeTime(group.lastSeenUtc)
                 })}

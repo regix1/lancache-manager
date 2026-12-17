@@ -2,6 +2,8 @@ import type { TFunction } from 'i18next';
 import type { SessionType } from '@services/auth.service';
 import { APP_EVENTS } from '@utils/constants';
 
+export type SessionStatus = 'active' | 'away' | 'inactive';
+
 export interface Session {
   id: string;
   sessionType?: SessionType;

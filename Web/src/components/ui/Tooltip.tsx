@@ -57,10 +57,10 @@ const hasClippedText = (root: HTMLElement | null): boolean => {
 };
 
 // The open panels of EnhancedDropdown (TimeFilter's menu shares its class), MultiSelectDropdown,
-// ActionMenu, the GitHub projects list and the calendar settings popover. Each is portalled
-// straight into document.body.
+// ActionMenu, the GitHub projects list and the calendar settings popover, each portalled straight
+// into document.body, and the Dashboard's hidden-cards menu, which opens inside its own toolbar.
 const MENU_PANEL_SELECTOR =
-  '.ed-dropdown, .msd-dropdown, .am-dropdown, .github-dropdown-container, .calendar-settings-popover';
+  '.ed-dropdown, .msd-dropdown, .am-dropdown, .github-dropdown-container, .calendar-settings-popover, .dash-hidden-dropdown';
 
 // The tooltip layer paints above every menu panel, so while a menu is open a box from a control
 // outside it, the menu's own trigger included, would land on its options. A panel marked
@@ -201,7 +201,9 @@ export const Tooltip: React.FC<TooltipProps> = ({
       attributes: true,
       attributeFilter: ['class']
     });
-    overlayObserver.observe(document.body, { childList: true });
+    // The whole subtree: a menu that opens in place (the hidden-cards menu) mounts a frame after
+    // the tap that showed this box, deep inside the page rather than as a child of the body.
+    overlayObserver.observe(document.body, { childList: true, subtree: true });
 
     // Listen for scroll events on window and any scrollable parents
     window.addEventListener('scroll', handleScroll, { passive: true, capture: true });

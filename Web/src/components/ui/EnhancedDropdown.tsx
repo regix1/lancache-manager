@@ -82,7 +82,8 @@ function isSameSubmenuPosition(a: SubmenuGeometry, b: SubmenuGeometry): boolean 
 
 /**
  * Places the submenu beside its option row, flipping left when the right edge is
- * tight. Returned in document coordinates, like the menu itself.
+ * tight. On a phone neither side has room, so it is then pulled back inside the
+ * viewport over the menu. Returned in document coordinates, like the menu itself.
  */
 function computeSubmenuGeometry(triggerRect: DOMRect): SubmenuGeometry {
   const spaceOnRight = window.innerWidth - triggerRect.right;
@@ -93,7 +94,8 @@ function computeSubmenuGeometry(triggerRect: DOMRect): SubmenuGeometry {
 
   return {
     top: triggerRect.top + window.scrollY,
-    left: left + window.scrollX,
+    left:
+      clampToViewport(left, SUBMENU_WIDTH_PX, window.innerWidth, MENU_GUTTER_PX) + window.scrollX,
     openLeft
   };
 }
@@ -671,7 +673,7 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
           <div
             ref={dropdownRef}
             data-closing={closing ? '' : undefined}
-            className={`ed-dropdown ed-dropdown--menu absolute themed-border-radius-sm border border-themed-primary overflow-hidden bg-themed-secondary max-w-[calc(100vw-32px)] z-[250] ${dropdownWidth?.trim().startsWith('w-') ? dropdownWidth : ''}`}
+            className={`ed-dropdown ed-dropdown--menu absolute themed-border-radius-sm border overflow-hidden light-card-shadow max-w-[calc(100vw-32px)] z-[250] ${dropdownWidth?.trim().startsWith('w-') ? dropdownWidth : ''}`}
             style={{
               top: dropdownPosition.top,
               left: dropdownPosition.left,
@@ -691,13 +693,13 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
             }}
           >
             {dropdownTitle && (
-              <div className="px-3 py-2 text-sm font-medium bg-themed-secondary text-themed-secondary">
+              <div className="px-3 py-2 text-sm font-medium light-card-shadow text-themed-secondary">
                 {dropdownTitle}
               </div>
             )}
 
             {searchable && (
-              <div className="px-2 py-2 bg-themed-secondary">
+              <div className="px-2 py-2 light-card-shadow">
                 {/* The box that holds focus is the one that owns the list: the arrow keys move a
                     highlight through rows the caret never enters, so the row Enter would take is
                     named here by id rather than by focus. */}
@@ -825,7 +827,7 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
                         createPortal(
                           <div
                             ref={submenuRef}
-                            className="ed-dropdown absolute w-64 themed-border-radius-sm border border-themed-primary overflow-hidden z-[251] bg-themed-secondary animate-[dropdownSlideDown_0.15s_cubic-bezier(0.16,1,0.3,1)]"
+                            className="ed-dropdown absolute w-64 themed-border-radius-sm border overflow-hidden z-[251] light-card-shadow animate-[dropdownSlideDown_0.15s_cubic-bezier(0.16,1,0.3,1)]"
                             style={{
                               top: submenuPosition.top,
                               left: submenuPosition.left
@@ -855,7 +857,7 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
                                       }
                                       className={`ed-submenu-option w-full flex items-center gap-2.5 px-3 py-2.5 text-sm ${
                                         isSubSelected
-                                          ? 'ed-submenu-selected bg-[var(--theme-primary)] text-themed-button'
+                                          ? 'ed-submenu-selected ed-option-selected text-[var(--theme-selected-text)]'
                                           : 'bg-transparent text-themed-primary'
                                       }`}
                                     >
@@ -878,12 +880,11 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
                                             <span
                                               className="px-1.5 py-0.5 text-[10px] rounded-full font-medium"
                                               style={{
-                                                backgroundColor: isSubSelected
-                                                  ? 'rgba(255,255,255,0.2)'
-                                                  : themeColorVar('--theme-success', 'muted'),
-                                                color: isSubSelected
-                                                  ? 'var(--theme-button-text)'
-                                                  : themeColorVar('--theme-success')
+                                                backgroundColor: themeColorVar(
+                                                  '--theme-success',
+                                                  'muted'
+                                                ),
+                                                color: themeColorVar('--theme-success')
                                               }}
                                             >
                                               {subItem.badge}
@@ -892,7 +893,7 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
                                         </div>
                                         {subItem.description && (
                                           <div
-                                            className={`text-xs truncate ${isSubSelected ? 'text-white/70' : 'text-themed-muted'}`}
+                                            className={`text-xs truncate ${isSubSelected ? 'text-[var(--theme-selected-text)]' : 'text-themed-muted'}`}
                                           >
                                             {subItem.description}
                                           </div>
@@ -901,7 +902,7 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
                                       {isSubSelected && (
                                         <Check
                                           size={14}
-                                          className="flex-shrink-0 text-themed-button"
+                                          className="flex-shrink-0 text-[var(--theme-selected-text)]"
                                         />
                                       )}
                                     </button>
@@ -924,6 +925,7 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
                           <button
                             type="button"
                             ref={isActive ? activeRowRef : undefined}
+                            data-active={isActive ? '' : undefined}
                             id={optionId(option.value)}
                             role="option"
                             aria-selected={isSelected}
@@ -932,7 +934,7 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
                             aria-posinset={optionPositions.get(option.value)}
                             onClick={() => !option.disabled && handleSelect(option.value)}
                             disabled={option.disabled}
-                            className={`ed-option w-full ${compactMode ? 'px-2 py-1 text-xs' : 'px-3 py-2.5 text-sm'} text-left ${option.disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'} ${isSelected ? 'ed-option-selected' : isActive ? 'bg-themed-tertiary' : ''}`}
+                            className={`ed-option w-full ${compactMode ? 'px-2 py-1 text-xs' : 'px-3 py-2.5 text-sm'} text-left ${option.disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'} ${isSelected ? 'ed-option-selected' : ''}`}
                           >
                             <div className={`flex items-start ${compactMode ? 'gap-2' : 'gap-3'}`}>
                               {!cleanStyle && option.icon && (

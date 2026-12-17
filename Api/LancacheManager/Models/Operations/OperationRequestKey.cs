@@ -48,6 +48,9 @@ public sealed record UnmappedFileRemovalRequestKey(UnmappedFilesLimits Limits, s
 /// <summary>A corruption removal: each detection method keeps its own current scan.</summary>
 public sealed record CorruptionRemovalRequestKey(CorruptionDetectionMethod Method) : OperationRequestKey;
 
+/// <summary>A log removal: the same service's logs in another datasource are other work.</summary>
+public sealed record LogRemovalRequestKey(string Datasource) : OperationRequestKey;
+
 /// <summary>A corruption scan: the mode, miss threshold and lookback the scan service compares
 /// (CorruptionDetectionService.StartDetectionAsync). The mode is null for a repeated-miss scan; the threshold
 /// and lookback are null for a structural one.</summary>

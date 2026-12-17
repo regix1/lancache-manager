@@ -27,7 +27,7 @@ import { CustomScrollbar } from '@components/ui/CustomScrollbar';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
 import { EmptyState } from '@components/ui/ManagerCard';
 import StatusDot from '@components/common/StatusDot';
-import { VARIANT_BY_STATUS } from '@utils/statusVariant';
+import { PRESENCE_LEVEL, VARIANT_BY_STATUS } from '@utils/statusVariant';
 import ListRowSkeleton from '@components/common/ListRowSkeleton';
 import PaneSkeleton from '@components/common/PaneSkeleton';
 import GuestConfiguration from './GuestConfiguration';
@@ -475,7 +475,9 @@ const UserTab: React.FC = () => {
     return (
       <ListRow
         key={session.id}
-        lead={<StatusDot state={status} label={t(`activeSessions.status.${status}`)} />}
+        lead={
+          <StatusDot tone={PRESENCE_LEVEL[status]} label={t(`activeSessions.status.${status}`)} />
+        }
         title={sessionName(session, t)}
         aside={session.isCurrentSession ? t('activeSessions.currentSessionShort') : undefined}
         line={sessionLine(
@@ -524,16 +526,12 @@ const UserTab: React.FC = () => {
 
   const accountRow = (account: UserAccount): React.ReactNode => {
     const live = activeSessionsOf(account.id);
-    const status = live.length > 0 ? getSessionStatus(live[0]) : null;
+    const status = live.length > 0 ? getSessionStatus(live[0]) : 'inactive';
     return (
       <ListRow
         key={account.id}
         lead={
-          status === null ? (
-            <StatusDot tone="neutral" label={t('activeSessions.status.inactive')} />
-          ) : (
-            <StatusDot state={status} label={t(`activeSessions.status.${status}`)} />
-          )
+          <StatusDot tone={PRESENCE_LEVEL[status]} label={t(`activeSessions.status.${status}`)} />
         }
         title={account.username}
         aside={account.id === accountId ? t('activeSessions.currentSessionShort') : undefined}

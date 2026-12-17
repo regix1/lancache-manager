@@ -146,15 +146,15 @@ const text = (nodes) =>
       typeof node === 'string' ? [node] : node?.type === 'Tooltip' ? [node.props.content] : []
     )
     .join(' ');
-test('a container whose first status is still loading reads Running while account reads Checking and guesses no stopped status', () => {
+test('a container whose first status is still loading reads Checking like its account and guesses no stopped status', () => {
   const nodes = card({ container: undefined, listLoaded: false });
   const checking = en.management.schedules.services.scheduledPrefill.config.serviceStatus.checking;
   const running = en.status.words.running;
 
   assert.equal(nodes.filter((node) => node.type === 'StatusDot').length, 0);
   assert.equal(nodes.filter((node) => node.type === 'LoadingSpinner').length, 0);
-  assert.equal(nodes.filter((node) => node === checking).length, 1);
-  assert.equal(nodes.filter((node) => node === running).length, 1);
+  assert.equal(nodes.filter((node) => node === checking).length, 2);
+  assert.equal(nodes.filter((node) => node === running).length, 0);
   assert.equal(text(nodes).includes(en.status.words.canceled), false);
   const start = nodes.find(
     (node) =>
@@ -186,28 +186,25 @@ test('container lifecycle states render shared status words in English and Chine
     ]
   ]) {
     const t = (key) => key.split('.').reduce((value, name) => value?.[name], locale) ?? key;
+    // A container and an account the browser has not heard about yet share the one word.
     assert.equal(
-      bindings.getScheduledPrefillStatusFact('checking', undefined, t, 'container').label,
-      expected.running
-    );
-    assert.equal(
-      bindings.getScheduledPrefillStatusFact('checking', undefined, t, 'account').label,
+      bindings.getScheduledPrefillStatusFact('checking', undefined, t).label,
       expected.checking
     );
     assert.equal(
-      bindings.getScheduledPrefillStatusFact('starting', undefined, t, 'container').label,
+      bindings.getScheduledPrefillStatusFact('starting', undefined, t).label,
       expected.running
     );
     assert.equal(
-      bindings.getScheduledPrefillStatusFact('stopping', undefined, t, 'container').label,
+      bindings.getScheduledPrefillStatusFact('stopping', undefined, t).label,
       expected.canceling
     );
     assert.equal(
-      bindings.getScheduledPrefillStatusFact('stopped', undefined, t, 'container').label,
+      bindings.getScheduledPrefillStatusFact('stopped', undefined, t).label,
       expected.canceled
     );
     assert.equal(
-      bindings.getScheduledPrefillStatusFact('running', undefined, t, 'container').label,
+      bindings.getScheduledPrefillStatusFact('running', undefined, t).label,
       expected.running
     );
   }

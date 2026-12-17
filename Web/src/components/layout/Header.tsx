@@ -37,6 +37,7 @@ import {
   snapshotSessionPushes
 } from '@components/features/prefill/hooks/sessionPushOrder';
 import { formatSessionTimeRemaining } from '@utils/timeFormatters';
+import { CONNECTION_LEVEL, type StatusDotLevel } from '@utils/statusVariant';
 
 type UnhealthyDaemonSession = DaemonSessionDto & {
   health: Exclude<DaemonSessionHealth, 'Running'>;
@@ -255,12 +256,11 @@ const Header: React.FC<HeaderProps> = ({ title, subtitle }) => {
   });
   const prefillHealthLines = prefillHealthEntries.map((entry) => entry.line);
 
-  const prefillHealthTone: 'error' | 'warning' | null =
+  // The list is sorted worst first, so the first session's health sets the dot.
+  const prefillHealthTone =
     unhealthyPrefillSessions.length === 0
       ? null
-      : unhealthyPrefillSessions.some((session) => session.health === 'Failed')
-        ? 'error'
-        : 'warning';
+      : CONNECTION_LEVEL[unhealthyPrefillSessions[0].health];
 
   const prefillHealthTooltip =
     prefillHealthEntries.length === 1 ? (
@@ -274,21 +274,28 @@ const Header: React.FC<HeaderProps> = ({ title, subtitle }) => {
     );
 
   const mobileStatusLines: string[] = [];
-  if (showStaleData) mobileStatusLines.push(t('status.staleDataTooltip'));
-  if (connectionStatus === 'disconnected') mobileStatusLines.push(t('status.disconnectedTooltip'));
-  if (connectionStatus === 'reconnecting') mobileStatusLines.push(t('status.reconnectingTooltip'));
+  const mobileTones: StatusDotLevel[] = [];
+  if (showStaleData) {
+    mobileStatusLines.push(t('status.staleDataTooltip'));
+    mobileTones.push(CONNECTION_LEVEL.dataStale);
+  }
+  if (connectionStatus === 'disconnected') {
+    mobileStatusLines.push(t('status.disconnectedTooltip'));
+    mobileTones.push(CONNECTION_LEVEL.disconnected);
+  }
+  if (connectionStatus === 'reconnecting') {
+    mobileStatusLines.push(t('status.reconnectingTooltip'));
+    mobileTones.push(CONNECTION_LEVEL.reconnecting);
+  }
   mobileStatusLines.push(...prefillHealthLines);
-  if (prefillLoadFailed) mobileStatusLines.push(t('status.prefillHealth.unknown'));
+  if (prefillHealthTone) mobileTones.push(prefillHealthTone);
+  if (prefillLoadFailed) {
+    mobileStatusLines.push(t('status.prefillHealth.unknown'));
+    mobileTones.push(CONNECTION_LEVEL.prefillLoadFailed);
+  }
 
-  const mobileWorstTone: 'error' | 'warning' | null =
-    connectionStatus === 'disconnected' || prefillHealthTone === 'error'
-      ? 'error'
-      : connectionStatus === 'reconnecting' ||
-          showStaleData ||
-          prefillHealthTone === 'warning' ||
-          prefillLoadFailed
-        ? 'warning'
-        : null;
+  // The phone draws one dot for every trouble above, so a red one outranks the amber ones.
+  const mobileWorstTone = mobileTones.find((tone) => tone === 'error') ?? mobileTones[0] ?? null;
 
   return (
     <>
@@ -315,21 +322,30 @@ const Header: React.FC<HeaderProps> = ({ title, subtitle }) => {
                   {showStaleData && (
                     <Tooltip content={t('status.staleDataTooltip')}>
                       <span tabIndex={0} className="header-status-dot-trigger">
-                        <StatusDot tone="warning" label={t('status.staleDataTooltip')} />
+                        <StatusDot
+                          tone={CONNECTION_LEVEL.dataStale}
+                          label={t('status.staleDataTooltip')}
+                        />
                       </span>
                     </Tooltip>
                   )}
                   {connectionStatus === 'disconnected' && (
                     <Tooltip content={t('status.disconnectedTooltip')}>
                       <span tabIndex={0} className="header-status-dot-trigger">
-                        <StatusDot tone="error" label={t('status.disconnectedTooltip')} />
+                        <StatusDot
+                          tone={CONNECTION_LEVEL.disconnected}
+                          label={t('status.disconnectedTooltip')}
+                        />
                       </span>
                     </Tooltip>
                   )}
                   {connectionStatus === 'reconnecting' && (
                     <Tooltip content={t('status.reconnectingTooltip')}>
                       <span tabIndex={0} className="header-status-dot-trigger">
-                        <StatusDot tone="warning" label={t('status.reconnectingTooltip')} />
+                        <StatusDot
+                          tone={CONNECTION_LEVEL.reconnecting}
+                          label={t('status.reconnectingTooltip')}
+                        />
                       </span>
                     </Tooltip>
                   )}
@@ -343,7 +359,10 @@ const Header: React.FC<HeaderProps> = ({ title, subtitle }) => {
                   {prefillLoadFailed && (
                     <Tooltip content={t('status.prefillHealth.unknown')}>
                       <span tabIndex={0} className="header-status-dot-trigger">
-                        <StatusDot tone="warning" label={t('status.prefillHealth.unknown')} />
+                        <StatusDot
+                          tone={CONNECTION_LEVEL.prefillLoadFailed}
+                          label={t('status.prefillHealth.unknown')}
+                        />
                       </span>
                     </Tooltip>
                   )}

@@ -45,7 +45,11 @@ test('another device of the same account shows a status dot, its device and "cit
   const start = source.indexOf("t('user.panes.sections.otherDevices')");
   const section = source.slice(start, source.indexOf('</PaneSection>', start));
   assert.ok(start >= 0, 'SessionDetail has no Other devices section');
-  assert.match(section, /lead=\{<StatusDot state=\{status\}/, 'the row does not lead with a dot');
+  assert.match(
+    section,
+    /lead=\{<StatusDot tone=\{PRESENCE_LEVEL\[status\]\}/,
+    'the row does not lead with a dot'
+  );
   assert.match(
     section,
     /title=\{deviceTitle\(other\.userAgent, t\)\}/,

@@ -3,7 +3,10 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { compileToUrl, loadThemeService } from './transpile-module.mjs';
+import ts from 'typescript';
+import { collectNodes, cssFiles, parseSource, tagNameOf } from './source-contracts.mjs';
+import { classesOf } from './class-names.mjs';
+import { compileToUrl, loadThemeService, localFunction } from './transpile-module.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '../..');
@@ -153,19 +156,16 @@ const darkRuleBody = (file, selector) => {
 // Menus, popovers, tooltips and the color picker: dark themes lift them with a lighter fill
 // and a border instead of a shadow.
 const floatingLayers = [
-  [
-    'components/features/management/schedules/ScheduleIntervalPicker.css',
-    '.schedule-interval-popover'
-  ],
+  ['styles/components/dropdowns.css', '.schedule-interval-popover'],
   ['styles/components/dropdowns.css', '.ed-dropdown'],
   ['styles/components/dropdowns.css', '.msd-dropdown'],
   ['styles/components/dropdowns.css', '.github-dropdown'],
   ['styles/components/dropdowns.css', '.am-dropdown'],
   ['styles/components/dropdowns.css', '.dash-hidden-dropdown'],
-  ['styles/components/help-popover.css', '.help-popover'],
+  ['styles/components/dropdowns.css', '.help-popover'],
   ['styles/features/user.css', '.tooltip-edge'],
-  ['styles/features/events.css', '.calendar-settings-popover'],
-  ['styles/features/events.css', '.calendar-day-popover'],
+  ['styles/components/dropdowns.css', '.calendar-settings-popover'],
+  ['styles/components/dropdowns.css', '.calendar-day-popover'],
   ['styles/features/theme-editor-form.css', '.theme-color-popup']
 ];
 
@@ -194,14 +194,124 @@ test('dark themes float menus and popovers on a lighter fill and a border, with 
       if (!body?.includes(declaration)) missing.push(`${file} ${selector}: ${declaration}`);
     }
   }
-  // The header strip takes the menu's fill, so it is not a darker band inside a lighter menu.
-  const header = darkRuleBody('styles/components/dropdowns.css', '.github-dropdown-header');
-  if (!header?.includes('background-color: var(--theme-bg-surface);')) {
-    missing.push(
-      'dropdowns.css .github-dropdown-header: background-color: var(--theme-bg-surface);'
-    );
+  // The header strip paints no fill of its own, so the menu's shows through it and it is never a
+  // darker band inside a lighter menu.
+  const dropdownsCss = readFileSync(join(WEB_SRC, 'styles/components/dropdowns.css'), 'utf8');
+  for (const [selector, body] of cssRules(dropdownsCss)) {
+    if (
+      /\.github-dropdown-header(?![\w-])/.test(selector) &&
+      /\bbackground(?:-color)?\s*:/.test(body)
+    ) {
+      missing.push(`dropdowns.css ${selector.trim()}: paints its own fill`);
+    }
   }
   assert.deepEqual(missing, []);
+});
+
+/** Every innermost `selector { body }` rule of a stylesheet, comments removed. */
+const cssRules = (css) =>
+  [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => [
+    match[1],
+    match[2]
+  ]);
+
+// The shared menus and the feature popovers that take the same colors. Their background, border,
+// option hover, selected and focus colors live in dropdowns.css only, so one change there reaches
+// every menu.
+const sharedMenuClasses = [
+  'ed-dropdown',
+  'am-dropdown',
+  'msd-dropdown',
+  'github-dropdown',
+  'dash-hidden-dropdown',
+  'help-popover',
+  'calendar-settings-popover',
+  'calendar-day-popover',
+  'schedule-interval-popover'
+];
+const sharedMenuClass = new RegExp(`\\.(?:${sharedMenuClasses.join('|')})(?![\\w-])`);
+
+test('menu colors are set in dropdowns.css only', () => {
+  const owner = join(WEB_SRC, 'styles/components/dropdowns.css');
+  const elsewhere = [];
+  for (const file of cssFiles(WEB_SRC)) {
+    if (resolve(file) === resolve(owner)) continue;
+    for (const [selector, body] of cssRules(readFileSync(file, 'utf8'))) {
+      if (
+        sharedMenuClass.test(selector) &&
+        /(?:^|[;\s])(?:background|background-color|border-color|outline-color)\s*:/.test(body)
+      ) {
+        elsewhere.push(`${file.slice(WEB_SRC.length + 1)} ${selector.trim()}`);
+      }
+    }
+  }
+  assert.deepEqual(elsewhere, []);
+});
+
+// A fill or edge color utility, or a hover fill. bg-transparent paints nothing.
+const colorUtility = /^(?:hover:)?bg-(?!transparent$)|^(?:hover:)?border-(?:themed-|\[)/;
+// Option rows by their shared classes; ActionMenu's plain row has none, so it is found by the
+// component that returns it.
+const optionClasses = ['ed-option', 'ed-submenu-option', 'msd-option'];
+const menuComponents = [
+  'components/ui/EnhancedDropdown.tsx',
+  'components/ui/ActionMenu.tsx',
+  'components/ui/MultiSelectDropdown.tsx',
+  'components/common/GitHubProjectsDropdown.tsx',
+  'components/common/TimeFilter.tsx',
+  'components/features/dashboard/Dashboard.tsx',
+  'components/ui/HelpPopover.tsx',
+  'components/features/events/CalendarSettingsPopover.tsx',
+  'components/features/events/EventCalendar.tsx',
+  'components/features/management/schedules/ScheduleIntervalPicker.tsx'
+];
+
+test('no menu root or option row carries a color utility of its own', () => {
+  const found = [];
+  for (const shown of menuComponents) {
+    const sourceFile = parseSource(
+      join(WEB_SRC, shown),
+      readFileSync(join(WEB_SRC, shown), 'utf8')
+    );
+    const elements = collectNodes(
+      sourceFile,
+      (node) => ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)
+    );
+    const rows = new Set(
+      elements.filter((element) => {
+        const classes = classesOf(sourceFile, element);
+        return classes.some(
+          (name) => sharedMenuClasses.includes(name) || optionClasses.includes(name)
+        );
+      })
+    );
+    if (shown.endsWith('ActionMenu.tsx')) {
+      const item = localFunction(sourceFile, 'ActionMenuItem');
+      assert.ok(item, 'ActionMenuItem is not declared');
+      const [element] = collectNodes(
+        item,
+        (node) => ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)
+      );
+      rows.add(element);
+    }
+    // The hidden-cards menu's rows are Buttons inside its root.
+    for (const root of [...rows]) {
+      if (!classesOf(sourceFile, root).includes('dash-hidden-dropdown')) continue;
+      for (const inner of collectNodes(
+        root,
+        (node) => ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)
+      )) {
+        if (tagNameOf(inner) === 'Button') rows.add(inner);
+      }
+    }
+    for (const element of rows) {
+      for (const name of classesOf(sourceFile, element).filter((name) => colorUtility.test(name))) {
+        const { line } = sourceFile.getLineAndCharacterOfPosition(element.getStart(sourceFile));
+        found.push(`${shown}:${line + 1} ${name}`);
+      }
+    }
+  }
+  assert.deepEqual(found, []);
 });
 
 test('dark community themes lighten a hovered neutral button by a visible step', () => {

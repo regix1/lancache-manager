@@ -45,6 +45,7 @@ const TEMPLATES = {
   'common.notifications.titles.logProcessing': '日志处理',
   'common.notifications.titles.cacheClearing': '缓存清理',
   'common.notifications.titles.corruptionRemoval': '可疑缓存文件移除',
+  'common.notifications.titles.serviceRemoval': '服务缓存移除',
   'common.notifications.titles.corruptionDetection': '损坏扫描',
   'management.schedules.services.scheduledPrefill.displayName': '计划预填充',
   'common.notifications.titles.cacheRepair': '缓存修复',
@@ -57,6 +58,7 @@ const TEMPLATES = {
   'common.notifications.runQualifiers.allServices': '所有服务',
   'common.notifications.runQualifiers.full': '全面',
   'common.notifications.runQualifiers.incremental': '增量',
+  'common.notifications.runQualifiers.serviceOnDatasource': '{{service}} @ {{datasource}}',
   'common.notifications.runNameWithTarget': '{{title}}（{{target}}）',
   'common.notifications.canceling': 'Canceling...',
   'common.notifications.repairFailed': 'Repair failed: {{reason}}',
@@ -470,6 +472,22 @@ test('a blocker is named by its operation type and target', () => {
     blockerLine({ blockedByName: 'Game Removal (Portal 2)' }),
     'Waiting for Game Removal (Portal 2) to finish...'
   );
+  // A service removal blocker sends its service key with the service kind, and the line names
+  // the service by its label.
+  assert.equal(
+    blockerLine({
+      operationType: 'corruptionRemoval',
+      name: 'Corruption Removal',
+      target: null,
+      targetKind: null,
+      targetKey: null,
+      blockedByName: 'Service Removal (steam)',
+      blockedByOperationType: 'serviceRemoval',
+      blockedByTarget: 'steam',
+      blockedByTargetKind: 'service'
+    }),
+    '所有服务 is waiting for 服务缓存移除（Steam）'
+  );
 });
 
 test('a run held by a download says it waits for downloads unless a blocker is named', () => {
@@ -521,6 +539,29 @@ test('a waiting line keeps its qualifier from typed fields', () => {
   assert.equal(
     lineOf({ operationType: 'corruptionRemoval', name: 'Corruption Removal' }),
     '所有服务 is waiting for Log Import'
+  );
+  // A "Remove all" corruption removal sends no target and no kind, so it keeps "all services".
+  assert.equal(
+    lineOf({
+      operationType: 'corruptionRemoval',
+      name: 'Corruption Removal',
+      target: null,
+      targetKind: null,
+      targetKey: null
+    }),
+    '所有服务 is waiting for Log Import'
+  );
+  // A log removal names the service by its label and the datasource it works in.
+  assert.equal(
+    lineOf({
+      operationType: 'logRemoval',
+      name: 'Log Removal (steam @ a)',
+      target: 'steam',
+      targetKind: 'service',
+      targetKey: 'steam',
+      datasource: 'a'
+    }),
+    'Steam @ a is waiting for Log Import'
   );
   assert.equal(
     lineOf({

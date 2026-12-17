@@ -93,8 +93,10 @@
   /* A card's settings menu (SettingsMenu): its rows sit inset from the panel edge with rounded
      corners, so the chosen row's tint reads as one picked row rather than a band across the panel,
      and they keep the 44px touch floor on phones like the dropdown options beside them. Other
-     ActionMenus keep the plain rows above. */
+     ActionMenus keep the plain rows above. A wide panel (the Downloads card's 30rem) is capped to
+     the phone's width with or without its choice columns, so it never opens past the edge. */
   .am-dropdown.settings-menu {
+    max-width: calc(100vw - 1rem);
     padding: 0.25rem;
   }
 
@@ -117,6 +119,30 @@
 
   .am-dropdown.settings-menu button[aria-pressed='true'] > svg {
     color: var(--theme-selected-text);
+  }
+
+  /* The on/off row straight under the panel ("Detailed stats") is a switch, not one choice of a
+     list, so while off it rests on the neutral button fill (.btn-field-surface's colors) and reads
+     as a control before the pointer reaches it; on, it keeps the selected tint above. */
+  .am-dropdown.settings-menu > button[aria-pressed='false'] {
+    background-color: var(--theme-input-bg);
+  }
+
+  [data-theme='light'] .am-dropdown.settings-menu > button[aria-pressed='false'] {
+    background-color: var(--theme-bg-surface);
+  }
+
+  .am-dropdown.settings-menu > button[aria-pressed='false']:not(:disabled):hover {
+    background-color: var(--theme-bg-surface-hover);
+  }
+
+  /* Dark themes: that fill sits close to the menu's own, so the off row also draws the field edge
+     (--theme-card-border) as an inset outline, which adds no size; keyboard focus keeps its ring. */
+  [data-theme='dark']
+    .am-dropdown.settings-menu
+    > button[aria-pressed='false']:not(:focus-visible) {
+    outline: 1px solid var(--theme-card-border);
+    outline-offset: -1px;
   }
 
   .am-dropdown.settings-menu .action-menu-group__label {
@@ -146,7 +172,6 @@
      panel's edge. */
   .am-dropdown.settings-menu:has(> .action-menu-columns) {
     --action-menu-thumb-gutter: 1rem;
-    max-width: calc(100vw - 1rem);
     padding: 0.5rem;
   }
 
@@ -424,15 +449,54 @@
 
   /* Dark themes separate a floating layer from what it floats over with a lighter fill and a
      border, never a shadow; light themes keep the shadow. Covers every menu in this file and
-     the dashboard's hidden-cards menu, and the MultiSelect menu's top glint goes with its shadow. */
+     the dashboard's hidden-cards menu, the help popover, the two calendar popovers and the
+     schedule minutes editor; the MultiSelect menu's top glint goes with its shadow. */
   [data-theme='dark'] .ed-dropdown,
   [data-theme='dark'] .msd-dropdown,
   [data-theme='dark'] .github-dropdown,
   [data-theme='dark'] .am-dropdown,
-  [data-theme='dark'] .dash-hidden-dropdown {
+  [data-theme='dark'] .dash-hidden-dropdown,
+  [data-theme='dark'] .help-popover,
+  [data-theme='dark'] .calendar-settings-popover,
+  [data-theme='dark'] .calendar-day-popover,
+  [data-theme='dark'] .schedule-interval-popover {
     background-color: var(--theme-bg-surface);
     border-color: var(--theme-card-border);
     box-shadow: none;
+  }
+
+  /* The same menus' light fill and edge, so every menu takes its colors from these two lists.
+     The light shadow stays with each menu (light-card-shadow, .themed-card on the help popover,
+     or the menu's own rule). */
+  [data-theme='light'] .ed-dropdown,
+  [data-theme='light'] .msd-dropdown,
+  [data-theme='light'] .github-dropdown,
+  [data-theme='light'] .am-dropdown,
+  [data-theme='light'] .dash-hidden-dropdown,
+  [data-theme='light'] .help-popover,
+  [data-theme='light'] .calendar-settings-popover,
+  [data-theme='light'] .calendar-day-popover,
+  [data-theme='light'] .schedule-interval-popover {
+    background-color: var(--theme-bg-secondary);
+    border-color: var(--theme-border-primary);
+  }
+
+  /* The calendar settings popover's header and footer bands share one color, a step off the
+     popover's surface: the secondary fill in dark themes, the tertiary well in light themes. */
+  [data-theme='dark'] .calendar-settings-popover > div:first-child,
+  [data-theme='dark'] .calendar-settings-popover > div:last-child {
+    background-color: var(--theme-bg-secondary);
+  }
+
+  [data-theme='light'] .calendar-settings-popover > div:first-child,
+  [data-theme='light'] .calendar-settings-popover > div:last-child {
+    background-color: var(--theme-bg-tertiary);
+  }
+
+  /* ActionMenu rows hover like dropdown options. Only the hover pseudo-class weighs, so the
+     danger row's own red hover utility still wins and a chosen row keeps .ed-option-selected. */
+  :where(.am-dropdown) button:hover {
+    background-color: var(--theme-bg-tertiary);
   }
 
   .ed-option,
@@ -441,8 +505,16 @@
     transition: background-color 0.15s ease;
   }
 
-  .ed-option:not(:disabled):hover {
+  /* The hidden-cards menu's rows are Buttons with .hover-btn; inside this menu they hover with
+     the shared option hover instead of the button wash. */
+  .ed-option:not(:disabled):hover,
+  .dash-hidden-dropdown .hover-btn:not(:disabled):hover {
     background-color: var(--theme-bg-tertiary) !important;
+  }
+
+  /* The row the arrow keys are on takes the hover fill; a selected row keeps its tint. */
+  .ed-option[data-active] {
+    background-color: var(--theme-bg-tertiary);
   }
 
   /* Selected row = the app-wide selected-state tokens (theme.service). The old
@@ -634,12 +706,6 @@
     justify-content: space-between;
     padding: 0.75rem 1rem;
     border-bottom: 1px solid var(--theme-border-primary);
-    background-color: var(--theme-bg-secondary);
-  }
-
-  /* Takes the menu's dark fill so the header is not a darker band inside a lighter menu. */
-  [data-theme='dark'] .github-dropdown-header {
-    background-color: var(--theme-bg-surface);
   }
 
   .github-dropdown-header-content {
@@ -1053,7 +1119,6 @@
     margin: 0.25rem 0.5rem;
     border: 1px solid var(--theme-border-secondary);
     border-radius: var(--theme-border-radius);
-    background-color: var(--theme-bg-tertiary-strong);
   }
 
   .github-dropdown-section:last-of-type {

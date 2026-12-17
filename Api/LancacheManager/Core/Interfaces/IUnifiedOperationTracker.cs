@@ -28,8 +28,8 @@ public interface IUnifiedOperationTracker
     /// <param name="initialStatus">Initial status for the registered operation. Defaults to
     /// <see cref="OperationStatus.Running"/>; the operation wait-queue registers parked ops as
     /// <see cref="OperationStatus.Queued"/> (excluded from <see cref="GetActiveOperations"/>).</param>
-    /// <param name="blockedByName">Display name of the operation a waiting registration is parked
-    /// behind, carried on its run row; null when unknown.</param>
+    /// <param name="blockedBy">The operation a waiting registration is parked behind; its run row carries the
+    /// blocker's name, type, target and target kind. Null when unknown.</param>
     /// <param name="notice">The run's notice, the only input to how its row is drawn; null draws a
     /// full card.</param>
     /// <param name="liveIngest">True for a live log ingest pass: no row until it ends with a kept
@@ -37,9 +37,6 @@ public interface IUnifiedOperationTracker
     /// <param name="ownerSessionId">The auth session whose browser alone draws this run.</param>
     /// <param name="target">The game, service or other target named in <paramref name="name"/>, sent
     /// on its own so the browser can pair it with the reader's own title; null when the name has none.</param>
-    /// <param name="blockedByType">Operation type of the operation a waiting registration is parked behind,
-    /// so the browser names the blocker in the reader's language; null when unknown.</param>
-    /// <param name="blockedByTarget">The target that blocker works on; null when it has none.</param>
     /// <param name="scanMode">The scan mode of a corruption scan, so the queue can tell scans with different
     /// settings apart; null otherwise.</param>
     /// <param name="scanThreshold">The miss threshold of a corruption scan, so the queue can tell scans with
@@ -52,18 +49,21 @@ public interface IUnifiedOperationTracker
     /// incremental one; null for every other type.</param>
     /// <param name="waitingForDownload">True when a waiting registration is held back by a download writing to
     /// the cache, so the browser names the downloads as what it waits for.</param>
+    /// <param name="datasource">The datasource a log removal request works in; null for every other type.</param>
+    /// <param name="requestedScope">The scope a waiting request names its target by, which its row sends until it
+    /// leaves the queue; null for a request that names no target.</param>
     Guid RegisterOperation(OperationType type, string name, CancellationTokenSource cts,
                            object? metadata = null, Action? onTerminalCleanup = null,
                            Func<OperationTerminalInfo, Task>? onTerminalEmit = null,
                            OperationStatus initialStatus = OperationStatus.Running,
                            Guid? parentOperationId = null, DateTime? startedAt = null,
-                           string? blockedByName = null, RunNotice? notice = null,
+                           OperationInfo? blockedBy = null, RunNotice? notice = null,
                            bool liveIngest = false, Guid? ownerSessionId = null,
                            bool ownerCompletes = false, string? target = null,
-                           OperationType? blockedByType = null, string? blockedByTarget = null,
                            StructuralScanMode? scanMode = null, int? scanThreshold = null,
                            int? scanLookbackDays = null, bool blockedByFullRepair = false,
-                           DetectionScanType? detectionScanType = null, bool waitingForDownload = false);
+                           DetectionScanType? detectionScanType = null, bool waitingForDownload = false,
+                           string? datasource = null, ConflictScope? requestedScope = null);
 
     /// <summary>
     /// Re-registers a previously-persisted operation by its original ID (recovery after restart).
@@ -202,12 +202,12 @@ public interface IUnifiedOperationTracker
     OperationRunsSnapshot GetRuns(bool includeMainAdminOnly = true);
 
     /// <summary>
-    /// Records the name, type, target, full-repair flag and unnamed log-lock wait flag of the operation
-    /// a run is now blocked behind and sends its row. Does nothing for an ended run or when all five are
-    /// unchanged; a null name with no type clears all five.
+    /// Records the name, type, target, target kind, full-repair flag and unnamed log-lock wait flag of the
+    /// operation a run is now blocked behind and sends its row. Does nothing for an ended run or when all six
+    /// are unchanged; a null blocker clears the blocker's four.
     /// </summary>
-    void SetBlockedByName(Guid operationId, string? name, OperationType? type = null, string? target = null,
-        bool fullRepair = false, bool waitingForLogLock = false);
+    void SetBlockedByName(Guid operationId, OperationInfo? blocker, bool fullRepair = false,
+        bool waitingForLogLock = false);
 
     /// <summary>
     /// Sends a live run's row again, for callers that changed a <see cref="RunNotice"/> the row

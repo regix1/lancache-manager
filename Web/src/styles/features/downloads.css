@@ -736,26 +736,16 @@
     color: var(--theme-text-muted);
   }
 
+  /* The shared .status-dot draws the color from its level class; this only places it on the
+     avatar's corner, with a border in place of the base ring. */
   .active-downloads-view .active-indicator {
     position: absolute;
     bottom: -2px;
     right: -2px;
     width: 12px;
     height: 12px;
-    border-radius: 50%;
-    background: var(--theme-success);
     border: 2px solid var(--theme-bg-secondary);
-    animation: active-pulse-dot 1.5s ease-in-out infinite;
-  }
-
-  @keyframes active-pulse-dot {
-    0%,
-    100% {
-      box-shadow: 0 0 0 0 var(--theme-success-strong);
-    }
-    50% {
-      box-shadow: 0 0 0 4px transparent;
-    }
+    box-shadow: none;
   }
 
   .active-downloads-view .download-info {
@@ -1629,8 +1619,7 @@
 
     /* Still the continuous header/live-download motion for reduced-motion users. */
     .downloads-header .speed-indicator.active .speed-ring,
-    .downloads-header .speed-indicator.active .speed-icon,
-    .active-downloads-view .active-indicator {
+    .downloads-header .speed-indicator.active .speed-icon {
       animation: none;
     }
   }

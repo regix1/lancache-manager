@@ -13,6 +13,17 @@ public class OperationInfo
     [System.Text.Json.Serialization.JsonIgnore]
     public string? Target { get; init; }
 
+    /// <summary>The datasource a log removal or a request for one works in; null for every other type.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? Datasource { get; init; }
+
+    /// <summary>
+    /// The scope a waiting request asked for, which names its target while its metadata names none; null once it
+    /// leaves the queue and for a request that names no target. The scope it is parked on may differ.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ConflictScope? RequestedScope { get; set; }
+
     /// <summary>The scan mode of a corruption scan or a request for one; null for a repeated-miss scan and every other type.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public StructuralScanMode? ScanMode { get; init; }
@@ -53,6 +64,11 @@ public class OperationInfo
 
     /// <summary>The target the blocker works on (a game, service or datasource), shown beside its translated name; null when it has none.</summary>
     public string? BlockedByTarget { get; set; }
+
+    /// <summary>The scope kind of <see cref="BlockedByTarget"/> (<c>steam</c>, <c>epic</c>, <c>named</c> or <c>service</c>), so the browser knows
+    /// whether it is a game id or a service key; null when the blocker's scope is bulk.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? BlockedByTargetKind { get; set; }
 
     /// <summary>True when the blocker is a full cache repair, which shares the cache clearing type.</summary>
     public bool BlockedByFullRepair { get; set; }

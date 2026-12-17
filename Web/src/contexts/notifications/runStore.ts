@@ -27,6 +27,7 @@ import {
   translateStageKeyMessage
 } from '@utils/stageKeyMessage';
 import { formatCount, formatWarningCounts } from '@utils/formatters';
+import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { sessionStore } from '@utils/storage';
 import type { RemoveJumpKind } from '@utils/removeJump';
 import type { OperationStatus } from '../../types/operations';
@@ -216,6 +217,8 @@ export function readOperationRun(value: unknown): OperationRun | null {
     isOptionalText(value.scheduleKey) &&
     isOptionalText(value.blockedByOperationType) &&
     isOptionalText(value.blockedByTarget) &&
+    isOptionalText(value.blockedByTargetKind) &&
+    isOptionalText(value.datasource) &&
     isOptionalFlag(value.blockedByFullRepair) &&
     isOptionalFlag(value.waitingForDownload) &&
     isOptionalFlag(value.waitingForLogLock) &&
@@ -331,6 +334,15 @@ const titledName = (titleKey: string, target: string | null | undefined): string
     : i18n.t(titleKey);
 
 /**
+ * A target as the reader sees it: a service key by its label, any other target (a game, a
+ * datasource, an app id) as sent. The caller decides from the typed kind and the run type.
+ */
+const shownTarget = (
+  target: string | null | undefined,
+  isServiceKey: boolean
+): string | null | undefined => (target && isServiceKey ? formatServiceLabel(target) : target);
+
+/**
  * A blocker's name, from the blocker's operation type. A blocker whose type has no card title is
  * shown as sent; a run held by a download with no blocker named says it waits for downloads.
  */
@@ -345,7 +357,14 @@ const blockerName = (run: OperationRun): string | null | undefined => {
     : run.blockedByOperationType
       ? CARDLESS_OPERATION_TITLE_KEYS[run.blockedByOperationType]
       : undefined;
-  if (titleKey) return titledName(titleKey, run.blockedByTarget);
+  if (titleKey)
+    return titledName(
+      titleKey,
+      shownTarget(
+        run.blockedByTarget,
+        run.blockedByTargetKind === 'service' || blockerType === 'unmapped_file_removal'
+      )
+    );
   if (!run.blockedByName && run.waitingForDownload === true)
     return i18n.t('common.notifications.blockerDownloads');
   return run.blockedByName;
@@ -372,7 +391,18 @@ const runWaitingMessage = (run: OperationRun, includeTitle = false): string => {
   // omitting it from the waiting sentence avoids repeating it and keeps card height steady on start.
   const detailShowsTarget =
     !includeTitle && (type === 'cache_file_count' || type === 'unmapped_file_removal');
-  let qualifier: string | null = detailShowsTarget ? null : (run.target ?? null);
+  // A log removal names its service and the datasource it works in; a run asked for one service
+  // sends its key with the service kind.
+  const target =
+    type === 'log_removal' && run.target && run.datasource
+      ? i18n.t('common.notifications.runQualifiers.serviceOnDatasource', {
+          service: formatServiceLabel(run.target),
+          datasource: run.datasource
+        })
+      : run.targetKind === 'service'
+        ? shownTarget(run.targetKey, true)
+        : shownTarget(run.target, type === 'unmapped_file_removal');
+  let qualifier: string | null = detailShowsTarget ? null : (target ?? null);
   const mode =
     run.scanMode === 'full'
       ? i18n.t('common.notifications.runQualifiers.full')

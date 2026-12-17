@@ -76,7 +76,7 @@ const OptionItem = memo<OptionItemProps>(
         onClick={() => !isDisabled && onToggle(option.value)}
         disabled={isDisabled}
         className={`
-        msd-option w-full text-left flex items-start ${compact ? 'gap-2 px-2 py-1' : 'gap-3 px-4 py-3.5'} bg-themed-secondary
+        msd-option w-full text-left flex items-start ${compact ? 'gap-2 px-2 py-1' : 'gap-3 px-4 py-3.5'} light-card-shadow
         ${isSelected ? 'msd-option-selected' : ''}
         ${isDisabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}
       `}
@@ -305,7 +305,7 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
           <div
             ref={dropdownRef}
             data-closing={closing ? '' : undefined}
-            className={`msd-dropdown absolute z-[250] ${dropdownWidth || ''} themed-border-radius-sm overflow-hidden bg-themed-secondary border border-themed-primary motion-reduce:animate-none ${
+            className={`msd-dropdown absolute z-[250] ${dropdownWidth || ''} themed-border-radius-sm overflow-hidden light-card-shadow border motion-reduce:animate-none ${
               closing
                 ? position.openUpward
                   ? 'animate-[dropdownSlideOutUp_0.14s_ease-in_forwards]'
@@ -337,7 +337,7 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
             )}
 
             {searchable && (
-              <div className="px-2 py-2 bg-themed-secondary">
+              <div className="px-2 py-2 light-card-shadow">
                 <input
                   {...noAutofill}
                   ref={searchInputRef}
@@ -357,7 +357,7 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
               radius="none"
             >
               <div
-                className="bg-themed-secondary"
+                className="light-card-shadow"
                 style={{ overscrollBehavior: 'contain' }}
                 onWheel={(event) => event.stopPropagation()}
                 onTouchMove={(event) => event.stopPropagation()}

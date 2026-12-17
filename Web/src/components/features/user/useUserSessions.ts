@@ -1,11 +1,4 @@
-import {
-  type ComponentProps,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState
-} from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import ApiService from '@services/api.service';
 import { useAuth } from '@contexts/useAuth';
 import { useMockMode } from '@contexts/useMockMode';
@@ -22,8 +15,7 @@ import { useManagerLoading } from '@hooks/useManagerLoading';
 import { getErrorMessage } from '@utils/error';
 import { parseUtcDate } from '@utils/timezone';
 import { prefillServiceConfig } from '@components/features/prefill/hooks/prefillServiceConfig';
-import type StatusDot from '@components/common/StatusDot';
-import type { Session } from './types';
+import type { Session, SessionStatus } from './types';
 
 // How old lastSeenAt may be before a session stops reading as "active". This MUST stay comfortably
 // larger than the rate at which the server actually refreshes lastSeenAt, or a session whose user is
@@ -60,8 +52,6 @@ const RELOAD_EVENTS = [
 
 // A failed reset of these tables reads the list again: the rows carry each session's preferences.
 const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['UserPreferences'];
-
-type SessionStatus = NonNullable<ComponentProps<typeof StatusDot>['state']>;
 
 interface SessionsResponse {
   sessions: Session[];

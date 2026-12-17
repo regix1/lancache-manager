@@ -21,7 +21,11 @@ import type { BadgeVariant } from '@components/ui/Badge.types';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { formatTimestamp } from '@utils/dateTimeFormat';
 import { formatBytes } from '@utils/formatters';
-import { formatServiceLabel, getServiceFilterKey } from '@utils/serviceDisplayName';
+import {
+  formatDownloadTitle,
+  formatServiceLabel,
+  getServiceFilterKey
+} from '@utils/serviceDisplayName';
 import { downloadGameKey } from '@utils/gameDetection';
 import { getEventColorVar, themeColorVar, type ColorToken } from '@utils/eventColors';
 import ApiService from '@services/api.service';
@@ -65,7 +69,10 @@ const groupDownloadsByGame = (downloads: Download[], unknownLabel: string) => {
     const key = `${getServiceFilterKey(d.service)}-${storeKey}`;
     if (!grouped[key]) {
       grouped[key] = {
-        name: getGameDisplayName(storeKey === '' ? null : d.gameName, d.service, unknownLabel),
+        name: formatDownloadTitle(
+          getGameDisplayName(storeKey === '' ? null : d.gameName, d.service, unknownLabel),
+          d.service
+        ),
         service: d.service,
         totalBytes: 0,
         count: 0

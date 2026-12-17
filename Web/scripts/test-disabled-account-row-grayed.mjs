@@ -6,7 +6,7 @@ import React from 'react';
 import typescript from 'typescript';
 import { featureTree, inert } from './component-tree.mjs';
 import { cssFiles, repository } from './source-contracts.mjs';
-import { bindLifted, liftConstArrow } from './transpile-module.mjs';
+import { bindLifted, liftConstArrow, make } from './transpile-module.mjs';
 
 /**
  * A disabled account's row in the Users page list reads grayed out: the row the list draws for it
@@ -35,6 +35,7 @@ const drawnRow = (account) => {
       React,
       ListRow,
       StatusDot,
+      PRESENCE_LEVEL: make('src/utils/statusVariant.ts', 'PRESENCE_LEVEL', {}),
       activeSessionsOf: () => [],
       getSessionStatus: () => 'idle',
       t: (key) => key,

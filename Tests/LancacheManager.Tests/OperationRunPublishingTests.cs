@@ -61,10 +61,11 @@ public sealed class OperationRunPublishingTests
     {
         var tracker = CreateTracker();
         var id = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Queued, blockedByName: namedAtRegistration ? "Scheduled Prefill" : null);
+            initialStatus: OperationStatus.Queued,
+            blockedBy: namedAtRegistration ? Blocker(OperationType.ScheduledPrefill, "Scheduled Prefill") : null);
         if (!namedAtRegistration)
         {
-            tracker.SetBlockedByName(id, "Game Removal");
+            tracker.SetBlockedByName(id, Blocker(OperationType.GameRemoval, "Game Removal"));
         }
 
         Assert.True(tracker.BeginWaitingOperation(id, new Dictionary<string, object?>(), null, null));
@@ -79,7 +80,7 @@ public sealed class OperationRunPublishingTests
         var tracker = CreateTracker();
         var running = tracker.RegisterOperation(OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource());
         var waiting = tracker.RegisterOperation(OperationType.GameDetection, "Game Detection", new CancellationTokenSource(),
-            initialStatus: OperationStatus.Queued, blockedByName: "Cache File Scan");
+            initialStatus: OperationStatus.Queued, blockedBy: Blocker(OperationType.CacheSizeScan, "Cache File Scan"));
         var finished = tracker.RegisterOperation(OperationType.LogProcessing, "Log Processing", new CancellationTokenSource());
         tracker.CompleteOperation(finished, success: true);
         var container = tracker.RegisterOperation(OperationType.ScheduledPrefill, "Scheduled Prefill", new CancellationTokenSource(),
@@ -106,8 +107,8 @@ public sealed class OperationRunPublishingTests
         var (tracker, recorder) = CreateRecordingTracker();
         var waiting = tracker.RegisterOperation(OperationType.GameDetection, "Game Detection", new CancellationTokenSource(),
             initialStatus: OperationStatus.Queued);
-        tracker.SetBlockedByName(waiting, "Cache File Scan");
-        tracker.SetBlockedByName(waiting, "Cache File Scan");
+        tracker.SetBlockedByName(waiting, Blocker(OperationType.CacheSizeScan, "Cache File Scan"));
+        tracker.SetBlockedByName(waiting, Blocker(OperationType.CacheSizeScan, "Cache File Scan"));
         tracker.RefreshRun(waiting);
         tracker.BeginWaitingOperation(waiting, new Dictionary<string, object?>(), null, null);
         tracker.UpdateProgress(waiting, 50, "Halfway");
@@ -167,7 +168,7 @@ public sealed class OperationRunPublishingTests
         var names = Task.Run(() =>
         {
             start.SignalAndWait();
-            for (var i = 0; i < 200; i++) tracker.SetBlockedByName(id, $"Blocker {i}");
+            for (var i = 0; i < 200; i++) tracker.SetBlockedByName(id, Blocker(OperationType.GameRemoval, $"Blocker {i}"));
         });
         var refreshes = Task.Run(() =>
         {
@@ -1341,13 +1342,13 @@ public sealed class OperationRunPublishingTests
             "Game Removal: Diablo IV",
             new CancellationTokenSource());
 
-        tracker.SetBlockedByName(id, "Game Removal");
+        tracker.SetBlockedByName(id, Blocker(OperationType.GameRemoval, "Game Removal"));
         Assert.False(Run(tracker, id).WaitingForLogLock);
 
         tracker.SetBlockedByName(id, null, waitingForLogLock: true);
         Assert.True(Run(tracker, id).WaitingForLogLock);
 
-        tracker.SetBlockedByName(id, "Game Removal");
+        tracker.SetBlockedByName(id, Blocker(OperationType.GameRemoval, "Game Removal"));
         Assert.False(Run(tracker, id).WaitingForLogLock);
     }
 
@@ -1437,7 +1438,7 @@ public sealed class OperationRunPublishingTests
         tracker.SetResultExpiry(Guid.NewGuid(), expiresAt);
     }
 
-    private static OperationStateService CreateLogLockService(IUnifiedOperationTracker tracker) => new(
+    internal static OperationStateService CreateLogLockService(IUnifiedOperationTracker tracker) => new(
         NullLogger<OperationStateService>.Instance,
         new ConfigurationBuilder().Build(),
         stateService: null!,
@@ -1453,8 +1454,11 @@ public sealed class OperationRunPublishingTests
         return id;
     }
 
-    private static OperationRun Run(UnifiedOperationTracker tracker, Guid id) =>
+    internal static OperationRun Run(UnifiedOperationTracker tracker, Guid id) =>
         Assert.Single(tracker.GetRuns().Runs, run => run.OperationId == id);
+
+    // An operation a run is held behind, named but never registered.
+    internal static OperationInfo Blocker(OperationType type, string name) => new() { Id = Guid.NewGuid(), Type = type, Name = name };
 
     private static List<OperationRun> SentRows(RecordingNotificationProxy recorder)
     {

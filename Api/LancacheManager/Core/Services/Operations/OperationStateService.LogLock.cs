@@ -171,7 +171,7 @@ public partial class OperationStateService
                         ? _operationTracker.GetOperation(holderOperationId)
                         : null;
                     _operationTracker.SetBlockedByName(
-                        operationId.Value, holderOperation?.Name, holderOperation?.Type, holderOperation?.Target,
+                        operationId.Value, holderOperation,
                         holderOperation?.Metadata is CacheClearingRepair { FullRepair: true },
                         waitingForLogLock: holderOperation is null);
                 }

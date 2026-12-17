@@ -4947,7 +4947,7 @@ test('scheduled prefill status facts render shared status words for containers w
     const t = (key) => key.split('.').reduce((acc, part) => acc?.[part], locale) ?? key;
     assert.equal(
       statusFact('checking', undefined, t, 'container').label,
-      locale.status.words.running,
+      locale.management.schedules.services.scheduledPrefill.config.serviceStatus.checking,
       `${lang}: container checking`
     );
     assert.equal(

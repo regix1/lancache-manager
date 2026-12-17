@@ -1119,10 +1119,8 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
             // Queued is deliberately excluded from GetActiveOperations, so this held run cannot
             // block the conflict check or light the Schedules running dot before it starts.
             initialStatus: OperationStatus.Queued,
-            blockedByName: blocker?.Name,
+            blockedBy: blocker,
             notice: notice,
-            blockedByType: blocker?.Type,
-            blockedByTarget: blocker?.Target,
             // The scan the held run will request, so the card names it and Run All and Run Now see a waiting
             // scan of the schedule's own type.
             detectionScanType: notice.HeldScanType,

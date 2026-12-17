@@ -60,8 +60,10 @@
   width: max-content;
   min-width: 100%;
   padding: 0.5rem;
-  background-color: var(--theme-bg-secondary);
-  border: 1px solid var(--theme-border-primary);
+  /* Fill, edge color and the dark no-shadow come from the shared menu lists in dropdowns.css.
+     The border is set by width and style only: a shorthand here would reset its color. */
+  border-width: 1px;
+  border-style: solid;
   box-shadow: var(--shadow-dropdown);
   animation: dropdownSlideDown 0.15s cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -70,14 +72,6 @@
   .schedule-interval-popover {
     animation: none;
   }
-}
-
-/* Dark themes separate a floating layer from what it floats over with a lighter fill and a
-   border, never a shadow; light themes keep the shadow. */
-[data-theme='dark'] .schedule-interval-popover {
-  background-color: var(--theme-bg-surface);
-  border-color: var(--theme-card-border);
-  box-shadow: none;
 }
 
 .schedule-interval-picker-input {

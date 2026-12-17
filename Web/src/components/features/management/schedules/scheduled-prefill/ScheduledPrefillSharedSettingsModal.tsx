@@ -10,6 +10,7 @@ import { CustomScrollbar } from '@components/ui/CustomScrollbar';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { PERSISTENT_PREFILL_VALIDITY_BOUNDS } from '@components/features/prefill/persistentPrefillConstants';
+import { serviceNames } from '@components/features/management/sections/clientsSave';
 import ApiService from '@services/api.service';
 import { useConnectionLost } from '@hooks/useConnectionLost';
 import { useErrorHandler } from '@hooks/useErrorHandler';
@@ -179,7 +180,10 @@ export function ScheduledPrefillSharedSettingsModal({
               ? t(`${baseKey}.settings.clearLogins.partialFailure`, {
                   failedCount: failed.length,
                   total: results.length,
-                  services: failed.map((result) => result.service).join(', ')
+                  services: serviceNames(
+                    failed.map((result) => result.service),
+                    t
+                  )
                 })
               : t(`${baseKey}.settings.clearLogins.success`)
           })

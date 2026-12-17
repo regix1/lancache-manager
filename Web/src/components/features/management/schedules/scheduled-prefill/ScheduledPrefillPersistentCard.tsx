@@ -88,11 +88,11 @@ export function ScheduledPrefillPersistentCard({
     setRetried(false);
   }
   const shownLoginError = loginError !== null || attemptRunning ? heldLoginError : null;
-  const containerFact = getScheduledPrefillStatusFact(status.container, container, t, 'container');
+  const containerFact = getScheduledPrefillStatusFact(status.container, container, t);
   // While a cancel is still ending the old attempt, Log in waits; the status line says why.
   const accountFact = loginCanceling
     ? { tone: null, busy: true, label: t(`${baseKey}.serviceStatus.cancelingLogin`) }
-    : getScheduledPrefillStatusFact(status.account, container, t, 'account');
+    : getScheduledPrefillStatusFact(status.account, container, t);
   const savedLoginInProgress =
     status.account === 'loggingIn' && isPersistentLoginIntegrationReuse(serviceId);
   const accountLabel = savedLoginInProgress

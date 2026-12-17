@@ -766,7 +766,7 @@ public class LogsController : ControllerBase
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.LogRemoval, ConflictScope.Service(service),
             $"Log Removal ({service} @ {datasourceName})", StartDatasourceLogRemovalAsync,
-            OperationRequestKey.Plain, reportRefusal: false, notice: null, target: $"{service} @ {datasourceName}");
+            new LogRemovalRequestKey(datasourceName), reportRefusal: false, notice: null, target: service);
         if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);

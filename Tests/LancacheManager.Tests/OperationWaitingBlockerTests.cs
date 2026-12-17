@@ -608,6 +608,120 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         Assert.Equal(all.OperationId, repeat.OperationId);
     }
 
+    // The same service's logs in two datasources are two requests: each waits on its own card, names its own
+    // datasource, and runs.
+    [Fact]
+    public async Task ALogRemovalOfOneServiceInTwoDatasources_StaysTwoRequestsAndBothRun()
+    {
+        (UnifiedOperationTracker tracker, OperationWaitlistService queue) = OperationWaitlistRequestKeyTests.CreateQueue();
+        // A detection is a heavy job, so a log removal waits for it.
+        using var detectionCts = new CancellationTokenSource();
+        Guid detection = tracker.RegisterOperation(OperationType.GameDetection, "Game Detection", detectionCts);
+        var started = new List<string>();
+
+        Task<OperationStartResponse> RemoveSteamLogsAsync(string datasource) => queue.EnqueueAsync(
+            OperationType.LogRemoval, ConflictScope.Service("steam"), $"Log Removal (steam @ {datasource})",
+            () =>
+            {
+                lock (started) started.Add(datasource);
+                return Task.FromResult<Guid?>(Guid.NewGuid());
+            },
+            new LogRemovalRequestKey(datasource), target: "steam");
+
+        OperationStartResponse inA = await RemoveSteamLogsAsync("a");
+        OperationStartResponse inB = await RemoveSteamLogsAsync("b");
+
+        Assert.Equal(OperationStartStatus.Queued, inA.Status);
+        Assert.Equal(OperationStartStatus.Queued, inB.Status);
+        Assert.NotEqual(inA.OperationId, inB.OperationId);
+        Assert.Equal("a", OperationRunPublishingTests.Run(tracker, inA.OperationId).Datasource);
+        Assert.Equal("b", OperationRunPublishingTests.Run(tracker, inB.OperationId).Datasource);
+
+        tracker.CompleteOperation(detection, success: true);
+        await WaitForOperationAsync(tracker, inB.OperationId, operation => operation.Status.IsTerminal());
+        lock (started) Assert.Equal(["a", "b"], started);
+    }
+
+    // A waiting run sends the scope it asked for, never the one it is parked on, and a run held behind anything
+    // sends its blocker's kind by the same rule.
+    [Fact]
+    public async Task WaitingRunsSendTheScopeTheyAskedForAndTheirBlockersKind()
+    {
+        (UnifiedOperationTracker tracker, OperationWaitlistService queue) = OperationWaitlistRequestKeyTests.CreateQueue();
+        using var detectionCts = new CancellationTokenSource();
+        Guid detection = tracker.RegisterOperation(OperationType.GameDetection, "Game Detection", detectionCts);
+
+        // A service removal parked behind a bulk job names its service; the bulk blocker has no kind.
+        OperationStartResponse serviceRemoval = await queue.EnqueueAsync(OperationType.ServiceRemoval, ConflictScope.Service("steam"),
+            "Service Removal (steam)", () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain, target: "steam");
+        OperationRun parkedRemoval = OperationRunPublishingTests.Run(tracker, serviceRemoval.OperationId);
+        Assert.Equal("service", parkedRemoval.TargetKind);
+        Assert.Equal("steam", parkedRemoval.TargetKey);
+        Assert.Null(parkedRemoval.BlockedByTargetKind);
+
+        // A corruption removal of that service starts beside the detection, so it parks behind the waiting removal,
+        // whose kind is the one it asked for.
+        OperationStartResponse corruptionRemoval = await queue.EnqueueAsync(OperationType.CorruptionRemoval,
+            ConflictScope.Service("steam"), "Corruption Removal (steam)", () => Task.FromResult<Guid?>(Guid.NewGuid()),
+            new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss), target: "steam");
+        OperationRun behindWaiter = OperationRunPublishingTests.Run(tracker, corruptionRemoval.OperationId);
+        Assert.Equal(OperationType.ServiceRemoval.ToWireString(), behindWaiter.BlockedByOperationType);
+        Assert.Equal("steam", behindWaiter.BlockedByTarget);
+        Assert.Equal("service", behindWaiter.BlockedByTargetKind);
+
+        foreach (OperationInfo waiting in tracker.GetWaitingOperations().ToList())
+            tracker.CancelOperation(waiting.Id);
+        tracker.CompleteOperation(detection, success: true);
+
+        // A job held at the log file lock behind a running service removal names the removal's kind.
+        UnifiedOperationTracker lockTracker = CreateTracker();
+        OperationStateService logs = OperationRunPublishingTests.CreateLogLockService(lockTracker);
+        Guid holder = OperationConflictCheckerTests.RegisterServiceRemoval(lockTracker, "steam");
+        LogFileLock held = await logs.LockLogFilesAsync(holder, OperationType.ServiceRemoval, LogFileLockKind.Rewrite,
+            CancellationToken.None);
+        using var jobCts = new CancellationTokenSource();
+        Guid job = lockTracker.RegisterOperation(OperationType.GameRemoval, "Game Removal", jobCts);
+        Task<LogFileLock> jobLock = logs.LockLogFilesAsync(job, OperationType.GameRemoval, LogFileLockKind.Rewrite,
+            CancellationToken.None);
+        await WaitForOperationAsync(lockTracker, job, operation => operation.BlockedByName is not null);
+        Assert.Equal("service", OperationRunPublishingTests.Run(lockTracker, job).BlockedByTargetKind);
+        await held.DisposeAsync();
+        await (await jobLock.WaitAsync(TimeSpan.FromSeconds(5))).DisposeAsync();
+        Assert.Null(OperationRunPublishingTests.Run(lockTracker, job).BlockedByTargetKind);
+
+        // A Remove all asks for no one service: it parks on its first busy service and sends no kind, and still
+        // none after it parks again on another.
+        (UnifiedOperationTracker allTracker, OperationWaitlistService allQueue) = OperationWaitlistRequestKeyTests.CreateQueue();
+        OperationConflictChecker checker = OperationConflictTestServices.Create(allTracker, NullLogger<OperationConflictChecker>.Instance);
+        Guid steamBlocker = OperationConflictCheckerTests.RegisterServiceRemoval(allTracker, "steam");
+        Guid epicBlocker = OperationConflictCheckerTests.RegisterServiceRemoval(allTracker, "epicgames");
+        OperationStartResponse removeAll = await allQueue.EnqueueAsync(OperationType.CorruptionRemoval,
+            ConflictScope.Service("steam"), "Corruption Removal (all services)",
+            async () =>
+            {
+                ConflictScope epic = ConflictScope.Service("epicgames");
+                throw new OperationBlockedException(
+                    epic, (await checker.CheckAsync(OperationType.CorruptionRemoval, epic, CancellationToken.None))!);
+            },
+            new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss));
+        OperationRun onSteam = OperationRunPublishingTests.Run(allTracker, removeAll.OperationId);
+        Assert.Equal(OperationStartStatus.Queued, removeAll.Status);
+        Assert.Null(onSteam.TargetKind);
+        Assert.Null(onSteam.TargetKey);
+        Assert.Equal("service", onSteam.BlockedByTargetKind);
+
+        allTracker.CompleteOperation(steamBlocker, success: true);
+        await WaitForOperationAsync(allTracker, removeAll.OperationId,
+            operation => operation.BlockedByName == "Service removal: epicgames");
+        OperationRun onEpic = OperationRunPublishingTests.Run(allTracker, removeAll.OperationId);
+        Assert.Equal("queued", onEpic.Status);
+        Assert.Null(onEpic.TargetKind);
+        Assert.Null(onEpic.TargetKey);
+
+        allTracker.CancelOperation(removeAll.OperationId);
+        allTracker.CompleteOperation(epicBlocker, success: true);
+    }
+
     [Fact]
     public async Task CorruptionScansWithDifferentSettings_StayTwoRequests()
     {

@@ -4,20 +4,13 @@
    * ============================================== */
 
   /* Popover container shadow. Stacks with portaled dropdowns (z 250) so a help
-     panel opened from inside Modal stays readable; the modal band starts at 80. */
+     panel opened from inside Modal stays readable; the modal band starts at 80.
+     Fill, edge and the dark no-shadow come from the shared menu lists in dropdowns.css. */
   .help-popover {
     z-index: 250;
     box-shadow:
       0 4px 24px rgba(0, 0, 0, 0.12),
       0 1px 4px rgba(0, 0, 0, 0.08);
-  }
-
-  /* Dark themes separate a floating layer from what it floats over with a lighter fill and a
-     border, never a shadow; light themes keep the shadow. */
-  [data-theme='dark'] .help-popover {
-    background-color: var(--theme-bg-surface);
-    border-color: var(--theme-card-border);
-    box-shadow: none;
   }
 
   /* Section layout - replaces border-t dividers */
@@ -42,6 +35,12 @@
     padding: 0.75rem;
     border-radius: var(--theme-border-radius-lg);
     margin: 0 -0.25rem;
+  }
+
+  /* The light popover is white like the secondary fill, so the box takes the tertiary well
+     there and stays a step off the popover, as it is in dark themes. */
+  [data-theme='light'] .help-section-subtle {
+    background-color: var(--theme-bg-tertiary);
   }
 
   /* Stacks a section's copy, definition list, and notes so a warning at the

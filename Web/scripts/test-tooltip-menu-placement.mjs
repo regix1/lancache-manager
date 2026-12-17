@@ -396,11 +396,47 @@ const fadingPanels = [
     renderedPanel(parseSource(path, ts.ScriptKind.TSX), marker, className, closing)
 }));
 
-test('the trigger of an open projects list or calendar settings panel shows no box over it', () => {
-  for (const className of ['github-dropdown-container', 'calendar-settings-popover']) {
+test('the trigger of an open projects list, calendar settings panel or hidden-cards menu shows no box over it', () => {
+  for (const className of [
+    'github-dropdown-container',
+    'calendar-settings-popover',
+    'dash-hidden-dropdown'
+  ]) {
     const menuCoversTrigger = liftMenuCoversTrigger(pageWith([panel(className)]));
     assert.equal(menuCoversTrigger(outsideTrigger), true, `guard hides tooltip for ${className}`);
   }
+});
+
+test('a menu that opens in place a frame after the tap hides the box the tap showed', () => {
+  const page = pageWith([]);
+  const watchers = [];
+  const calls = [];
+  bindLifted(showEffectSource, {
+    show: true,
+    setShow: (value) => calls.push(value),
+    triggerRef: { current: outsideTrigger },
+    showTimeoutRef: { current: null },
+    document: page,
+    window: { addEventListener: () => undefined, removeEventListener: () => undefined },
+    MutationObserver: class {
+      constructor(callback) {
+        this.callback = callback;
+      }
+      observe = (target, options) => watchers.push({ target, options, callback: this.callback });
+      disconnect = () => undefined;
+    },
+    menuCoversTrigger: liftMenuCoversTrigger(page),
+    setTimeout: () => 0,
+    clearTimeout: () => undefined
+  })();
+  assert.deepEqual(calls, [], 'no menu is open when the box shows');
+  // The hidden-cards menu mounts inside the Dashboard toolbar, not as a child of the body, so
+  // only a watch on the body's whole subtree hears it arrive.
+  page.panels.push(panel('dash-hidden-dropdown'));
+  for (const { target, options, callback } of watchers) {
+    if (target === page.body && options.subtree === true) callback();
+  }
+  assert.deepEqual(calls, [false]);
 });
 
 test('the control Tab reaches from the last menu item keeps its box while the menu fades out', () => {

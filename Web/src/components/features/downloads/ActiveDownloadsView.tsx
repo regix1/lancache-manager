@@ -16,6 +16,8 @@ import { useActivityStatus } from '@contexts/ActivityContext/useActivityStatus';
 import { useConnectionLost } from '@hooks/useConnectionLost';
 import { buildTrafficKey, getLiveGameDisplayName } from './liveDownloadPreviews';
 import { efficiencyTier, HIT_TIER_CLASS } from '@utils/efficiencyTier';
+import { VARIANT_BY_STATUS } from '@utils/statusVariant';
+import { formatDownloadTitle, formatServiceLabel } from '@utils/serviceDisplayName';
 import type { GameSpeedInfo, ClientSpeedInfo } from '../../../types';
 
 const ActiveDownloadsView: React.FC = () => {
@@ -165,9 +167,14 @@ const ActiveDownloadsView: React.FC = () => {
       <div className="downloads-list">
         {viewMode === 'games'
           ? games.map((game: GameSpeedInfo) => {
-              const displayName = getLiveGameDisplayName(
-                game,
-                t('downloads.active.depotLabel', { depotId: game.depotId })
+              const displayName = formatDownloadTitle(
+                getLiveGameDisplayName(
+                  game,
+                  game.depotId
+                    ? t('downloads.active.depotLabel', { depotId: game.depotId })
+                    : formatServiceLabel(game.service)
+                ),
+                game.service
               );
               return (
                 <div
@@ -176,7 +183,11 @@ const ActiveDownloadsView: React.FC = () => {
                 >
                   <div className="download-avatar">
                     <ServiceIcon service={game.service} size={24} />
-                    {gameDownloading(game) && <div className="active-indicator" />}
+                    {gameDownloading(game) && (
+                      <div
+                        className={`status-dot ${VARIANT_BY_STATUS.downloading} active-indicator`}
+                      />
+                    )}
                   </div>
 
                   <div className="download-info">
@@ -225,7 +236,11 @@ const ActiveDownloadsView: React.FC = () => {
               >
                 <div className="download-avatar">
                   <Users className="fallback-icon" size={20} />
-                  {clientDownloading(client) && <div className="active-indicator" />}
+                  {clientDownloading(client) && (
+                    <div
+                      className={`status-dot ${VARIANT_BY_STATUS.downloading} active-indicator`}
+                    />
+                  )}
                 </div>
 
                 <div className="download-info">

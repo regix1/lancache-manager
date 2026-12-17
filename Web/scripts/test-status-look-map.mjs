@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { operationRunRow, server, settle, withBrowser } from './transpile-module.mjs';
+import { compileToUrl, operationRunRow, server, settle, withBrowser } from './transpile-module.mjs';
 import { openTab } from './tab-page.mjs';
 import { iso, schedulesAnswers, themeAnswers } from './live-refetch-harness.mjs';
 import { contrastRatio, flatten, resolveTokens, rgbOf, toHsb } from './contrast.mjs';
@@ -11,6 +11,8 @@ import { domain } from './status-check-page.mjs';
 // and graphite, and a running container or running schedule draws a blue dot (--theme-info-indicator)
 // while green (--theme-success-indicator) means live presence or finished well.
 // Run after `npm run build` with PLAYWRIGHT_PATH set.
+
+const { PRESENCE_LEVEL } = await import(await compileToUrl('../src/utils/statusVariant.ts'));
 
 const THEMES = ['dark-default', 'light-default', 'graphite'];
 const ALL_LEVELS = ['error', 'warning', 'success', 'info', 'neutral', 'waiting', 'repairing'];
@@ -269,7 +271,7 @@ test(
           }
           const resolved = await page.evaluate(resolveTokens, [...tokenSet]);
           const measured = await page.evaluate(
-            ({ allLevels, fiveLevels }) => {
+            ({ allLevels, fiveLevels, presenceLevel }) => {
               const host = globalThis.document.createElement('div');
               globalThis.document.body.appendChild(host);
               try {
@@ -344,7 +346,7 @@ test(
                   : null;
 
                 const presenceDot = globalThis.document.createElement('span');
-                presenceDot.className = 'status-dot active';
+                presenceDot.className = `status-dot ${presenceLevel}`;
                 host.appendChild(presenceDot);
                 const activeDot = globalThis.getComputedStyle(presenceDot).backgroundColor;
 
@@ -362,7 +364,7 @@ test(
                 host.remove();
               }
             },
-            { allLevels: ALL_LEVELS, fiveLevels: FIVE_LEVELS }
+            { allLevels: ALL_LEVELS, fiveLevels: FIVE_LEVELS, presenceLevel: PRESENCE_LEVEL.active }
           );
 
           sameRgb(

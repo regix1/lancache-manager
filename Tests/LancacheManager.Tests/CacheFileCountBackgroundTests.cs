@@ -964,7 +964,7 @@ public sealed class CacheFileCountBackgroundTests
             ConflictScope.Service("steam"),
             "Log Removal (steam)",
             () => Task.FromResult<Guid?>(Guid.NewGuid()),
-            OperationRequestKey.Plain,
+            new LogRemovalRequestKey("default"),
             target: "steam");
 
         foreach (var waiting in new[] { gameRemoval, serviceRemoval, logRemoval })

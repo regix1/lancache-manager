@@ -459,7 +459,8 @@ test('a failed first read closes the row', async () => {
 test('two unnamed games of one service stay two rows, and one game stays one row', () => {
   const groupDownloadsByGame = bindLifted(liftConstArrow(listPath, 'groupDownloadsByGame'), {
     getServiceFilterKey: (service) => service,
-    getGameDisplayName: (gameName, service, unknownLabel) => gameName ?? unknownLabel
+    getGameDisplayName: (gameName, service, unknownLabel) => gameName ?? unknownLabel,
+    formatDownloadTitle: (title) => title
   });
 
   const differentGames = groupDownloadsByGame(

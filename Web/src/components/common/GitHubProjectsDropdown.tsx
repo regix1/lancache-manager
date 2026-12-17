@@ -741,7 +741,7 @@ const GitHubProjectsDropdown: React.FC<GitHubProjectsDropdownProps> = ({ iconOnl
           pointerEvents: closing ? 'none' : undefined
         }}
       >
-        <div className="github-dropdown themed-border-radius-sm border border-themed-primary bg-themed-secondary">
+        <div className="github-dropdown themed-border-radius-sm border light-card-shadow">
           {/* Header */}
           <div className="github-dropdown-header">
             <div className="github-dropdown-header-content">

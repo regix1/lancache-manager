@@ -988,25 +988,26 @@ public sealed class CacheFileCountRouteTests
             OperationStatus initialStatus = OperationStatus.Running,
             Guid? parentOperationId = null,
             DateTime? startedAt = null,
-            string? blockedByName = null,
+            OperationInfo? blockedBy = null,
             RunNotice? notice = null,
             bool liveIngest = false,
             Guid? ownerSessionId = null,
             bool ownerCompletes = false,
             string? target = null,
-            OperationType? blockedByType = null,
-            string? blockedByTarget = null,
             StructuralScanMode? scanMode = null,
             int? scanThreshold = null,
             int? scanLookbackDays = null,
             bool blockedByFullRepair = false,
             DetectionScanType? detectionScanType = null,
-            bool waitingForDownload = false) =>
+            bool waitingForDownload = false,
+            string? datasource = null,
+            ConflictScope? requestedScope = null) =>
             inner.RegisterOperation(
                 type, name, cts, state, onTerminalCleanup, onTerminalEmit, initialStatus,
-                parentOperationId, startedAt, blockedByName, notice, liveIngest, ownerSessionId,
-                ownerCompletes, target, blockedByType, blockedByTarget, scanMode, scanThreshold,
-                scanLookbackDays, blockedByFullRepair, detectionScanType, waitingForDownload);
+                parentOperationId, startedAt, blockedBy, notice, liveIngest, ownerSessionId,
+                ownerCompletes, target, scanMode, scanThreshold,
+                scanLookbackDays, blockedByFullRepair, detectionScanType, waitingForDownload,
+                datasource, requestedScope);
 
         public bool TryRestoreOperation(
             Guid operationId,
@@ -1082,12 +1083,10 @@ public sealed class CacheFileCountRouteTests
 
         public void SetBlockedByName(
             Guid operationId,
-            string? name,
-            OperationType? type = null,
-            string? target = null,
+            OperationInfo? blocker,
             bool fullRepair = false,
             bool waitingForLogLock = false) =>
-            inner.SetBlockedByName(operationId, name, type, target, fullRepair, waitingForLogLock);
+            inner.SetBlockedByName(operationId, blocker, fullRepair, waitingForLogLock);
 
         public void RefreshRun(Guid operationId) => inner.RefreshRun(operationId);
 

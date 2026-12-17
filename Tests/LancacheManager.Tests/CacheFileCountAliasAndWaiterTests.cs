@@ -81,7 +81,7 @@ public sealed class CacheFileCountAliasAndWaiterTests
                 OperationType.LogRemoval,
                 ConflictScope.Service("steam"),
                 "steam",
-                OperationRequestKey.Plain,
+                new LogRemovalRequestKey("default"),
                 new RemovalMetrics { EntityKind = "service", EntityKey = "steam", EntityName = "steam" }),
             new HeldRemoval(
                 OperationType.UnmappedFileRemoval,

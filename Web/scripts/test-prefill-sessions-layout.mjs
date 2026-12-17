@@ -11,7 +11,9 @@ import {
   transpile
 } from './transpile-module.mjs';
 
-const { VARIANT_BY_STATUS } = await import(await compileToUrl('../src/utils/statusVariant.ts'));
+const { PRESENCE_LEVEL, VARIANT_BY_STATUS } = await import(
+  await compileToUrl('../src/utils/statusVariant.ts')
+);
 const statusBadgeKey = declaredValue(
   'src/components/features/management/sections/PrefillSessionsSection.tsx',
   'STATUS_BADGE_KEY'
@@ -155,6 +157,7 @@ const renderSession = (
     'getStatusBadgeLabelKey',
     'rowToggleHandlers',
     'VARIANT_BY_STATUS',
+    'PRESENCE_LEVEL',
     'StatusDot',
     'Badge',
     'Button',
@@ -194,6 +197,7 @@ const renderSession = (
     (status) => statusBadgeKey[status.toLowerCase()] ?? null,
     () => ({}),
     VARIANT_BY_STATUS,
+    PRESENCE_LEVEL,
     dot,
     badge,
     Symbol('button'),
@@ -729,7 +733,7 @@ test('ended session rows show a status badge with the map level and no dot; neve
     { isLive: true }
   );
   assert.equal(walk(liveActiveTree, dot).length, 1);
-  assert.equal(walk(liveActiveTree, dot)[0].props.state, 'active');
+  assert.equal(walk(liveActiveTree, dot)[0].props.tone, 'success');
   assert.equal(walk(liveActiveTree, badge).filter(isStatusBadge).length, 0);
 
   const prefillingTree = renderSession(

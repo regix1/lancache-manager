@@ -88,7 +88,7 @@ public sealed class LogFileLockTests : IDisposable
             OperationType.GameRemoval,
             "Game Removal",
             new CancellationTokenSource(),
-            blockedByName: "Cache Clearing");
+            blockedBy: OperationRunPublishingTests.Blocker(OperationType.CacheClearing, "Cache Clearing"));
         var batchId = tracker.RegisterOperation(
             OperationType.LogProcessing,
             "Log Processing",

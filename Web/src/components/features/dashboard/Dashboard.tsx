@@ -45,6 +45,7 @@ import { APP_EVENTS, STORAGE_KEYS } from '@utils/constants';
 import { requestScanJump, type ScanJumpTarget } from '@utils/scanJump';
 import { type StatCardData } from '../../../types';
 import { storage } from '@utils/storage';
+import { getFocusable } from '@utils/focus';
 import StatCard from '@components/common/StatCard';
 import { Button } from '@components/ui/Button';
 import { CustomScrollbar } from '@components/ui/CustomScrollbar';
@@ -462,6 +463,8 @@ const Dashboard: React.FC = () => {
   }, [cardVisibility]);
 
   useEffect(() => {
+    if (!dropdownOpen) return;
+
     const handleClickOutside = (event: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
         setDropdownOpen(false);
@@ -469,9 +472,25 @@ const Dashboard: React.FC = () => {
       }
     };
 
+    // Escape closes the hidden-cards menu the way a click outside does, caught before anything
+    // under it reacts to the same key, and puts focus back on the button that opened it.
+    const handleEscape = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      setDropdownOpen(false);
+      setSearchQuery('');
+      requestAnimationFrame(() => {
+        if (dropdownRef.current) getFocusable(dropdownRef.current)[0]?.focus();
+      });
+    };
+
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+    document.addEventListener('keydown', handleEscape, true);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape, true);
+    };
+  }, [dropdownOpen]);
 
   // Dashboard stats now come from the context which fetches them from the API with proper time filtering
 
@@ -893,7 +912,10 @@ const Dashboard: React.FC = () => {
 
           {/* Hidden Cards Button - only shows when cards are hidden */}
           {hiddenCardsCount > 0 && (
-            <div className="relative" ref={dropdownRef}>
+            // Below sm the button sits mid-row, too far right for the 18rem menu to open from
+            // it, so the wrapper stops being the menu's anchor there and the menu keeps to the
+            // page's 8px gutter, still directly under the button.
+            <div className="sm:relative" ref={dropdownRef}>
               <Tooltip
                 content={t('dashboard.hiddenCardsTooltip', { count: hiddenCardsCount })}
                 strategy="overlay"
@@ -916,7 +938,7 @@ const Dashboard: React.FC = () => {
               {/* Hidden Cards Dropdown */}
               {dropdownPresent && (
                 <div
-                  className={`dash-hidden-dropdown absolute left-0 sm:left-auto sm:right-0 mt-2 w-72 sm:w-80 themed-border-radius-sm border shadow-xl z-50 themed-card border-themed-primary${dropdownClosing ? ' dash-hidden-dropdown--closing' : ''}`}
+                  className={`dash-hidden-dropdown absolute left-2 sm:left-auto sm:right-0 mt-2 w-72 max-w-[calc(100vw-1rem)] sm:w-80 themed-border-radius-sm border shadow-xl z-50 themed-card${dropdownClosing ? ' dash-hidden-dropdown--closing' : ''}`}
                 >
                   {/* Search - only show if more than 3 hidden cards */}
                   {hiddenCardsCount > 3 && (

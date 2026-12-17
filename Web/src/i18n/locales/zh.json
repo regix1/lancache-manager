@@ -470,7 +470,8 @@
         "allServices": "所有服务",
         "full": "全面",
         "incremental": "增量",
-        "scanLimits": "阈值 {{threshold}}，回溯 {{days}} 天"
+        "scanLimits": "阈值 {{threshold}}，回溯 {{days}} 天",
+        "serviceOnDatasource": "{{service}} @ {{datasource}}"
       },
       "willQueueBehindCurrent": "将在当前操作完成后开始",
       "corruptedChunksRemoved": "缓存损坏清理已完成",

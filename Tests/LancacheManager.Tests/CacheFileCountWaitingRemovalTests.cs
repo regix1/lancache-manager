@@ -65,7 +65,7 @@ public sealed class CacheFileCountWaitingRemovalTests
             OperationType.LogRemoval,
             ConflictScope.Service("steam"),
             "steam",
-            OperationRequestKey.Plain,
+            new LogRemovalRequestKey("default"),
             new RemovalMetrics { EntityKind = "service", EntityKey = "steam", EntityName = "steam" });
         var teamFortress = new RemovalMetrics
         {

@@ -350,6 +350,7 @@ test('event grouping executes the shipped name expression without changing group
   const groupDownloadsByGame = bindLifted(groupSource, {
     getServiceFilterKey: serviceNames.getServiceFilterKey,
     getGameDisplayName: liveNames.getGameDisplayName,
+    formatDownloadTitle: serviceNames.formatDownloadTitle,
     downloadGameKey: gameDetection.downloadGameKey
   });
   const rows = [
@@ -359,8 +360,9 @@ test('event grouping executes the shipped name expression without changing group
   ];
   const groups = groupDownloadsByGame(rows, 'Unknown');
 
+  // A nameless group reads its service's label, as every other download list does.
   assert.deepEqual(groups, [
-    { name: 'wsus', service: 'wsus', totalBytes: 30, count: 2 },
+    { name: 'Wsus', service: 'wsus', totalBytes: 30, count: 2 },
     { name: 'Forza Horizon 5', service: 'xboxlive', totalBytes: 30, count: 1 }
   ]);
 });
@@ -419,20 +421,35 @@ test('dashboard title expressions execute the shared decision for active, recent
     service: 'epic',
     depotId: 0
   };
-  for (const [game, expected] of [
-    [{ gameName: 'Xbox Live', gameNameResolved: false, service: 'microsoft', depotId: 0 }, 'xbox'],
-    [resolvedEpic, 'Epic Games'],
-    [{ ...resolvedEpic, gameNameResolved: false }, 'epic']
+  // The Downloads page Active tab draws the same title as the Dashboard row for each game,
+  // including a nameless steam row with no depot, which reads "Steam" on both.
+  for (const game of [
+    { gameName: 'Xbox Live', gameNameResolved: false, service: 'microsoft', depotId: 0 },
+    resolvedEpic,
+    { ...resolvedEpic, gameNameResolved: false },
+    { gameName: '', gameNameResolved: false, service: 'wsus', depotId: 0 },
+    { gameName: '', gameNameResolved: false, service: 'steam', depotId: 0 }
   ]) {
     assert.equal(
-      runInitializer(activeSource, 'displayName', {
-        game,
-        getLiveGameDisplayName: liveNames.getLiveGameDisplayName,
-        t: translate
-      }),
-      expected
+      runInitializer(
+        activeSource,
+        'displayName',
+        {
+          game,
+          getLiveGameDisplayName: liveNames.getLiveGameDisplayName,
+          formatServiceLabel: serviceNames.formatServiceLabel,
+          formatDownloadTitle: serviceNames.formatDownloadTitle,
+          t: translate
+        },
+        'getLiveGameDisplayName'
+      ),
+      currentTitle(game)
     );
   }
+  assert.equal(
+    currentTitle({ gameName: '', gameNameResolved: false, service: 'steam', depotId: 0 }),
+    'Steam'
+  );
 
   assert.equal(
     currentTitle({

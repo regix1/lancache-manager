@@ -1326,14 +1326,6 @@ const ScheduledPrefillCard = memo(function ScheduledPrefillCard({
           <div className="schedule-card-header">
             <div className="schedule-card-title-group">
               <h3 className="schedule-card-name">
-                <StatusDot
-                  tone={isRunningDot ? VARIANT_BY_STATUS.running : VARIANT_BY_STATUS.stopped}
-                  label={
-                    isRunningDot
-                      ? t('management.schedules.statusRunning')
-                      : t('management.schedules.statusIdle')
-                  }
-                />
                 {t(`management.schedules.services.${service.key}.displayName`)}
                 <HelpPopover position="left" width={320} aria-label={t('common.help')}>
                   <p className="schedule-help-description">
@@ -1366,6 +1358,7 @@ const ScheduledPrefillCard = memo(function ScheduledPrefillCard({
           onRunNow={handleRunNow}
           runNowLoading={isPendingRun}
           runNowDisabled={isRunNowDisabled || isDimmed}
+          isRunning={isRunningDot}
           onRunService={handleRunService}
           isRunServicePending={isRunServicePending}
           /* Permission only. Whether a given row may start is per SERVICE, and each row applies its

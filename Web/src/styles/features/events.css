@@ -6,17 +6,8 @@
 .calendar-settings-popover {
   width: min(280px, calc(100vw - 24px));
   max-height: min(520px, calc(100vh - 24px));
-  background-color: var(--theme-card-bg);
-  border-color: var(--theme-card-border);
+  /* Fill, edge and the dark no-shadow come from the shared menu lists in dropdowns.css. */
   box-shadow: 0 20px 50px -12px rgba(0, 0, 0, 0.5);
-}
-
-/* Dark themes separate a floating layer from what it floats over with a lighter fill and a
-   border, never a shadow; light themes keep the shadow. */
-[data-theme='dark'] .calendar-settings-popover {
-  background-color: var(--theme-bg-surface);
-  border-color: var(--theme-card-border);
-  box-shadow: none;
 }
 
 .calendar-settings-popover--upward {
@@ -40,19 +31,15 @@
  * document coordinates. Everything here is static
  * ============================================== */
 
+/* Fill, edge color and the dark no-shadow come from the shared menu lists in dropdowns.css.
+   The border is set by width and style only: a shorthand here would reset its color. */
 .calendar-day-popover {
-  background-color: var(--theme-card-bg);
-  border: 1px solid var(--theme-card-border);
+  border-width: 1px;
+  border-style: solid;
   border-radius: var(--theme-border-radius-lg);
   box-shadow:
     0 20px 50px -12px rgba(0, 0, 0, 0.5),
     0 8px 20px -8px rgba(0, 0, 0, 0.3);
-}
-
-[data-theme='dark'] .calendar-day-popover {
-  background-color: var(--theme-bg-surface);
-  border-color: var(--theme-card-border);
-  box-shadow: none;
 }
 
 /* ==============================================
@@ -590,8 +577,11 @@
   background-color: var(--popover-event-fill);
 }
 
+/* An ended row keeps its event's tint, edge and dot, dimmed; its text takes the primary text
+   color, since the event color on its own tint stays under 4.5:1. */
 .calendar-day-popover-event--ended {
   opacity: 0.8;
+  color: var(--theme-text-primary);
 }
 
 .calendar-day-popover-dot {
@@ -600,10 +590,6 @@
   height: 8px;
   border-radius: 9999px;
   background-color: var(--popover-event-dot);
-}
-
-.calendar-day-popover-ended {
-  opacity: 0.7;
 }
 
 @media (prefers-reduced-motion: reduce) {

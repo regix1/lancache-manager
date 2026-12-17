@@ -470,7 +470,8 @@
         "allServices": "All services",
         "full": "Full",
         "incremental": "Incremental",
-        "scanLimits": "threshold {{threshold}}, last {{days}} days"
+        "scanLimits": "threshold {{threshold}}, last {{days}} days",
+        "serviceOnDatasource": "{{service}} @ {{datasource}}"
       },
       "willQueueBehindCurrent": "Will start after the current operation finishes",
       "corruptedChunksRemoved": "Corruption cleanup finished",

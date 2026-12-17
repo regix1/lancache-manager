@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import StatusDot from '@components/common/StatusDot';
+import { PRESENCE_LEVEL } from '@utils/statusVariant';
 import { Button } from '@components/ui/Button';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
 import { ClientIpDisplay } from '@components/ui/ClientIpDisplay';
@@ -447,7 +448,7 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
                   return (
                     <ListRow
                       key={other.id}
-                      lead={<StatusDot state={status} label={statusLabel} />}
+                      lead={<StatusDot tone={PRESENCE_LEVEL[status]} label={statusLabel} />}
                       title={deviceTitle(other.userAgent, t)}
                       line={
                         other.city

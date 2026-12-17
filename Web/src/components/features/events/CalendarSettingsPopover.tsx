@@ -120,7 +120,7 @@ const CalendarSettingsPopover: React.FC<CalendarSettingsPopoverProps> = ({
             }}
           >
             {/* Header */}
-            <div className="px-4 py-3 flex items-center justify-between bg-[var(--theme-bg-tertiary)]">
+            <div className="px-4 py-3 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Settings className="w-4 h-4 text-[var(--theme-primary)]" />
                 <span className="text-sm font-semibold text-[var(--theme-text-primary)]">
@@ -327,7 +327,7 @@ const CalendarSettingsPopover: React.FC<CalendarSettingsPopoverProps> = ({
             </div>
 
             {/* Footer hint */}
-            <div className="px-4 py-2.5 text-[11px] bg-[var(--theme-bg-secondary)] text-[var(--theme-text-muted)]">
+            <div className="px-4 py-2.5 text-[11px] text-[var(--theme-text-muted)]">
               {t('events.calendar.settings.autoSave')}
             </div>
           </div>,

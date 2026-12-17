@@ -1,19 +1,13 @@
 import React from 'react';
-import type { StatusLevel } from '@components/ui/Badge.types';
+import type { StatusDotLevel } from '@utils/statusVariant';
 
 interface StatusDotProps {
   /**
-   * Presence state - 'active' = green, 'away' = amber, 'inactive' = muted.
-   * Mutually exclusive with `tone`.
+   * The dot's level, read from a record in `utils/statusVariant.ts` (`VARIANT_BY_STATUS`,
+   * `PRESENCE_LEVEL`, `CONNECTION_LEVEL`...), never picked by the caller: `info` (blue) means in
+   * progress, `success` (green) means finished well or online now.
    */
-  state?: 'active' | 'away' | 'inactive';
-  /**
-   * Seriousness level for a point-in-time status, not live presence - e.g. a container's current
-   * running (`info`, blue) or stopped (`neutral`, gray) state. `info` means in progress (blue),
-   * while `success` (green) means finished well and `state="active"` means live presence.
-   * Mutually exclusive with `state`.
-   */
-  tone?: Exclude<StatusLevel, 'waiting' | 'repairing'>;
+  tone?: StatusDotLevel;
   /** Accessible label describing what the dot represents (e.g. "Running", "Idle"). */
   label: string;
   className?: string;
@@ -21,13 +15,11 @@ interface StatusDotProps {
 
 /**
  * Shared status/presence dot. Reuses the app-wide `.status-dot` base (styles/utilities/patterns.css)
- * so every "running/active" indicator looks identically still. Exactly one of `state`/`tone`
- * is supplied by the caller, typically `state` from useActivityStatus for live presence, or `tone` for
- * a static severity reading - either way, a single set of dot styles drives the whole app.
+ * so every indicator looks identically still, and its level class draws the color.
  */
-const StatusDot: React.FC<StatusDotProps> = ({ state, tone, label, className }) => (
+const StatusDot: React.FC<StatusDotProps> = ({ tone, label, className }) => (
   <span
-    className={`status-dot ${state ?? tone ?? ''}${className ? ` ${className}` : ''}`}
+    className={`status-dot ${tone ?? ''}${className ? ` ${className}` : ''}`}
     role="img"
     aria-label={label}
   />

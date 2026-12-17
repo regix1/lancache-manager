@@ -7,7 +7,9 @@
  *
  * Watches:
  *   - Badge `variant`, SectionHeaderChip `variant`
- *   - StatusDot `tone`
+ *   - StatusDot `tone` and hand-drawn `status-dot` classes: any level written in the component
+ *     (a level string, a conditional or logical with one in a branch, or a name set to one) fails,
+ *     whatever its condition tests
  *   - Alert `color`
  *   - `notification-status--*` classes
  *   - Status Check drawer classes (`status-check-glyph--*`, `status-check-tag--*`,
@@ -198,6 +200,81 @@ const record = (sourceFile, node, detail) => {
   violations.push({ at: location(sourceFile, node), detail });
 };
 
+const isLogicalOperator = (kind) =>
+  kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+  kind === ts.SyntaxKind.BarBarToken ||
+  kind === ts.SyntaxKind.QuestionQuestionToken;
+
+/**
+ * The level a dot's color is written as in the component instead of read from a record: a level
+ * string, or a conditional or logical expression with one in a branch. A level string used as a
+ * record key (`RECORD[flag ? 'running' : 'stopped']`) is not a pick.
+ */
+const pickedLevel = (node) => {
+  const inner = unwrap(node);
+  if (!inner) return null;
+  if (ts.isStringLiteralLike(inner)) return LEVEL_LITERALS.has(inner.text) ? inner.text : null;
+  if (ts.isConditionalExpression(inner)) {
+    return pickedLevel(inner.whenTrue) ?? pickedLevel(inner.whenFalse);
+  }
+  if (ts.isBinaryExpression(inner) && isLogicalOperator(inner.operatorToken.kind)) {
+    return pickedLevel(inner.left) ?? pickedLevel(inner.right);
+  }
+  return null;
+};
+
+/** The nearest `const`/`let` of this name in the functions around it (the component and its callbacks). */
+const declarationOf = (identifier) => {
+  for (let scope = identifier.parent; scope; scope = scope.parent) {
+    if (!ts.isFunctionLike(scope) || !scope.body) continue;
+    const [declaration] = collectNodes(
+      scope.body,
+      (node) =>
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === identifier.text &&
+        node.initializer !== undefined
+    );
+    if (declaration) return declaration;
+  }
+  return null;
+};
+
+/** A picked level written in place, or held in a name whose initializer picks one. */
+const pickedLevelOrNamed = (node) => {
+  const inner = unwrap(node);
+  if (inner && ts.isIdentifier(inner)) {
+    const declaration = declarationOf(inner);
+    return declaration ? pickedLevel(declaration.initializer) : null;
+  }
+  return pickedLevel(node);
+};
+
+const DOT_CLASS_RE = /(?:^|\s)status-dot(?:\s|$)/;
+
+const levelClassIn = (text) =>
+  DOT_CLASS_RE.test(text)
+    ? (text.split(/\s+/).find((name) => LEVEL_LITERALS.has(name)) ?? null)
+    : null;
+
+/** A hand-drawn `status-dot` class whose level class is written in the component. */
+const dotClassPick = (initializer) => {
+  if (ts.isStringLiteral(initializer)) return levelClassIn(initializer.text);
+  const expr = ts.isJsxExpression(initializer) ? unwrap(initializer.expression) : null;
+  if (!expr) return null;
+  if (ts.isStringLiteralLike(expr)) return levelClassIn(expr.text);
+  if (!ts.isTemplateExpression(expr)) return null;
+  const staticText = [expr.head.text, ...expr.templateSpans.map((span) => span.literal.text)].join(
+    ' '
+  );
+  if (!DOT_CLASS_RE.test(staticText)) return null;
+  return (
+    levelClassIn(staticText) ??
+    expr.templateSpans.map((span) => pickedLevelOrNamed(span.expression)).find(Boolean) ??
+    null
+  );
+};
+
 const checkDrawerPropConditional = (sourceFile, propName, expr) => {
   const conditionals = collectNodes(expr, ts.isConditionalExpression);
   if (ts.isConditionalExpression(expr)) conditionals.unshift(expr);
@@ -329,7 +406,20 @@ for (const { file, text } of sourceFiles()) {
     const propName = WATCHED_DRAWER_PROPS.get(tag);
     if (propName) {
       const attr = attributeOf(sourceFile, element, propName);
-      if (attr?.initializer) {
+      // A dot reads its tone from a record whatever the condition around it tests.
+      const dotPick =
+        tag === 'StatusDot' && attr?.initializer
+          ? ts.isJsxExpression(attr.initializer)
+            ? pickedLevelOrNamed(attr.initializer.expression)
+            : pickedLevel(attr.initializer)
+          : null;
+      if (dotPick) {
+        record(
+          sourceFile,
+          attr,
+          `<StatusDot tone> picks "${dotPick}" in the component; read a record in Web/src/utils/statusVariant.ts instead`
+        );
+      } else if (attr?.initializer) {
         if (ts.isStringLiteral(attr.initializer) && LEVEL_LITERALS.has(attr.initializer.text)) {
           checkEnclosingStatusConditional(
             sourceFile,
@@ -355,6 +445,14 @@ for (const { file, text } of sourceFiles()) {
     }
 
     const classAttr = attributeOf(sourceFile, element, 'className');
+    const dotClass = classAttr?.initializer ? dotClassPick(classAttr.initializer) : null;
+    if (dotClass) {
+      record(
+        sourceFile,
+        classAttr,
+        `status-dot className picks "${dotClass}" in the component; read a record in Web/src/utils/statusVariant.ts instead`
+      );
+    }
     if (classAttr?.initializer) {
       const clsMatch = hasWatchedStatusClass(classAttr.initializer);
       if (clsMatch) {

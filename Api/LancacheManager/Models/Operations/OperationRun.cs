@@ -29,6 +29,8 @@ internal sealed class RunVisibilityJsonConverter : JsonStringEnumConverter<RunVi
 /// <param name="BlockedByOperationType">Wire type of the operation the waiting run is parked behind, the same form
 /// as <paramref name="OperationType"/>; null when unknown.</param>
 /// <param name="BlockedByTarget">The target that blocker works on; null when it has none.</param>
+/// <param name="BlockedByTargetKind">The scope kind of <paramref name="BlockedByTarget"/>, the same values as
+/// <paramref name="TargetKind"/>; null when the blocker's scope is bulk.</param>
 /// <param name="PreviousOperationId">The waiting operation this run took over from, set on its first row.</param>
 /// <param name="NextOperationId">The final operation doing this run's work after it handed it on (the end
 /// of the handoff chain), the same meaning as <see cref="OperationStatusResponse.NextOperationId"/>; null
@@ -58,10 +60,12 @@ internal sealed class RunVisibilityJsonConverter : JsonStringEnumConverter<RunVi
 /// then says it waits for downloads unless a blocker is named.</param>
 /// <param name="FailedDatasource">The datasource a failed log processing run stopped on, which its error key's text
 /// names; null for every other run.</param>
+/// <param name="Datasource">The datasource a log removal or a waiting request for one works in; null for every other run.</param>
 /// <param name="DatabaseError">The database error that stopped that datasource; null when there was none.</param>
 /// <param name="FailureReason">A failed run's key and the values its sentence names; null for every other run.</param>
 /// <param name="WaitingForLogLock">True while the run waits for the log file lock with no tracked operation holding it.</param>
-/// <param name="TargetKind">Typed scope kind for the run's target (<c>steam</c>, <c>epic</c>, <c>named</c>, or <c>service</c>); null for bulk runs and runs without a removal scope.</param>
+/// <param name="TargetKind">Typed scope kind for the run's target (<c>steam</c>, <c>epic</c>, <c>named</c>, or <c>service</c>); null for bulk runs and runs without a removal scope.
+/// A waiting run sends the scope it asked for, never the scope it is parked on.</param>
 /// <param name="TargetKey">Typed scope key paired with <paramref name="TargetKind"/>; null when <paramref name="TargetKind"/> is null.</param>
 /// <param name="ResultExpiresAt">UTC time until which a finished cache file count's stored result stays valid; null for every other run.</param>
 /// <param name="FilesDeleted">Cache files deleted by a finished removal run carrying <see cref="RemovalMetrics"/>; null while live or when absent.</param>
@@ -69,13 +73,13 @@ internal sealed class RunVisibilityJsonConverter : JsonStringEnumConverter<RunVi
 public sealed record OperationRun(
     Guid OperationId, string OperationType, string Name, string? Target, string? ScheduleKey, string Status,
     RunVisibility Visibility, double PercentComplete, string Message, string? Error, string? BlockedByName,
-    string? BlockedByOperationType, string? BlockedByTarget,
+    string? BlockedByOperationType, string? BlockedByTarget, string? BlockedByTargetKind,
     Guid? PreviousOperationId, Guid? ParentOperationId, Guid? NextOperationId, IReadOnlyList<RunWarning> Warnings,
     bool Retained, bool Closed, bool Repairing, string? RepairError, bool FullRepair, int ConsecutiveFailures,
     bool LatestRunSucceeded, Guid? ScheduleId,
     PrefillPlatform? ServiceId, bool LiveIngest, bool IntegrationLogin, Guid? OwnerSessionId,
     long? CompletedRevision, DateTime StartedAt, long Revision, string? ScanMode, bool BlockedByFullRepair,
-    int? ScanThreshold, int? ScanLookbackDays, bool WaitingForDownload, string? FailedDatasource, string? DatabaseError,
+    int? ScanThreshold, int? ScanLookbackDays, bool WaitingForDownload, string? FailedDatasource, string? Datasource, string? DatabaseError,
     RunWarning? FailureReason, bool WaitingForLogLock, string? TargetKind, string? TargetKey,
     DateTime? ResultExpiresAt, int? FilesDeleted, long? BytesFreed);
 

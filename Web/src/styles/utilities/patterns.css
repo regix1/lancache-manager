@@ -148,25 +148,13 @@
   box-shadow: 0 0 0 2px var(--theme-bg-secondary);
 }
 
-/* The state colors come from the -indicator tier, not the status color itself. A dot is a solid
-   mark answering to the 3:1 non-text floor, while the status color has to clear 4.5:1 as words -
-   which on a light theme drags it down to a dark speck. The tier resolves to the status color
-   unchanged on the dark themes, so only the light theme moves, and the places that color text with
-   the status color keep their ratios. */
-.status-dot.active {
-  background: var(--theme-success-indicator);
-}
-
-.status-dot.away {
-  background: var(--theme-warning-indicator);
-}
-
-.status-dot.inactive {
-  background: var(--theme-text-muted);
-}
-
-/* Seriousness levels for a point-in-time reading - e.g. a container's current running (info, blue),
-   stopped (neutral, gray), or finished-well (success, green) state, not live presence. */
+/* One class per level from utils/statusVariant.ts: running (info, blue), online or finished well
+   (success, green), stale or away (warning), failed or disconnected (error), idle (neutral, gray).
+   The colors come from the -indicator tier, not the status color itself. A dot is a solid mark
+   answering to the 3:1 non-text floor, while the status color has to clear 4.5:1 as words - which
+   on a light theme drags it down to a dark speck. The tier resolves to the status color unchanged
+   on the dark themes, so only the light theme moves, and the places that color text with the
+   status color keep their ratios. */
 .status-dot.neutral {
   background: var(--theme-text-muted);
 }
@@ -185,13 +173,6 @@
 
 .status-dot.info {
   background: var(--theme-info-indicator);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .status-dot.active,
-  .status-dot.away {
-    animation: none;
-  }
 }
 
 /* Thin track showing the share of a download served from cache; the fill width is that

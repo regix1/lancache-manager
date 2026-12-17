@@ -70,6 +70,7 @@ interface ScheduledPrefillScheduleDetailProps {
   onRunNow: () => void;
   runNowLoading: boolean;
   runNowDisabled: boolean;
+  isRunning: boolean;
 
   onRunService: (serviceId: ScheduledPrefillServiceId, scheduleId: string) => void;
   isRunServicePending: (serviceId: ScheduledPrefillServiceId, scheduleId: string) => boolean;
@@ -110,8 +111,8 @@ function ScheduledPrefillServiceRow({
     ),
     loginError
   });
-  const containerFact = getScheduledPrefillStatusFact(status.container, container, t, 'container');
-  const accountFact = getScheduledPrefillStatusFact(status.account, container, t, 'account');
+  const containerFact = getScheduledPrefillStatusFact(status.container, container, t);
+  const accountFact = getScheduledPrefillStatusFact(status.account, container, t);
   // Start is the only action a row runs; Stop, Log out and Log in errors stay in the dialog.
   const startError =
     status.next === 'start' && containers.errorActions[serviceKey] === 'start'
@@ -473,6 +474,7 @@ export function ScheduledPrefillScheduleDetail({
   onRunNow,
   runNowLoading,
   runNowDisabled,
+  isRunning,
   onRunService,
   isRunServicePending,
   runServiceDisabled
@@ -957,6 +959,12 @@ export function ScheduledPrefillScheduleDetail({
             </p>
           )}
           <div className="scheduled-prefill-card-summary__actions">
+            {/* The reason Run all is off while a run goes on, shown while the schedule still loads
+                and after its read fails too, since neither changes whether a run is going on. On
+                phones the actions are a grid, where it takes its own row above the buttons. */}
+            {isRunning && (
+              <p className="col-span-full">{t('management.schedules.statusRunning')}</p>
+            )}
             <Tooltip
               content={
                 noScheduleEnabled

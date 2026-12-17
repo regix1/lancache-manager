@@ -1808,11 +1808,12 @@ internal static class OperationConflictTestServices
     }
 
     // The request key a test of several operation types asks with: a full detection, a corruption scan with no
-    // settings, the plain key for the scans that have none.
+    // settings, a log removal in the default datasource, the plain key for the scans that have none.
     public static OperationRequestKey RequestKeyFor(OperationType type) => type switch
     {
         OperationType.GameDetection => new GameDetectionRequestKey(DetectionScanType.Full),
         OperationType.CorruptionDetection => new CorruptionDetectionRequestKey(null, null, null),
+        OperationType.LogRemoval => new LogRemovalRequestKey("default"),
         _ => OperationRequestKey.Plain
     };
 

@@ -876,7 +876,7 @@ public sealed partial class OperationTerminalContractTests
     public void TrackerOptionalArgumentsKeepExistingPositionsAndVoidContracts()
     {
         var contract = typeof(IUnifiedOperationTracker);
-        Assert.Equal(new[] { "type", "name", "cts", "metadata", "onTerminalCleanup", "onTerminalEmit", "initialStatus", "parentOperationId", "startedAt", "blockedByName", "notice", "liveIngest", "ownerSessionId", "ownerCompletes", "target", "blockedByType", "blockedByTarget", "scanMode", "scanThreshold", "scanLookbackDays", "blockedByFullRepair", "detectionScanType", "waitingForDownload" },
+        Assert.Equal(new[] { "type", "name", "cts", "metadata", "onTerminalCleanup", "onTerminalEmit", "initialStatus", "parentOperationId", "startedAt", "blockedBy", "notice", "liveIngest", "ownerSessionId", "ownerCompletes", "target", "scanMode", "scanThreshold", "scanLookbackDays", "blockedByFullRepair", "detectionScanType", "waitingForDownload", "datasource", "requestedScope" },
             contract.GetMethod(nameof(IUnifiedOperationTracker.RegisterOperation))!.GetParameters().Select(parameter => parameter.Name));
         Assert.Equal(new[] { "operationId", "type", "name", "cts", "metadata", "onTerminalCleanup", "onTerminalEmit", "parentOperationId", "startedAt", "notice", "ownerCompletes", "liveIngest", "detectionScanType" },
             contract.GetMethod(nameof(IUnifiedOperationTracker.TryRestoreOperation))!.GetParameters().Select(parameter => parameter.Name));

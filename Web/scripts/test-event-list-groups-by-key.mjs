@@ -13,6 +13,7 @@ const groupDownloadsByGame = bindLifted(
   {
     getServiceFilterKey: serviceNames.getServiceFilterKey,
     getGameDisplayName: liveNames.getGameDisplayName,
+    formatDownloadTitle: serviceNames.formatDownloadTitle,
     downloadGameKey: gameDetection.downloadGameKey
   }
 );

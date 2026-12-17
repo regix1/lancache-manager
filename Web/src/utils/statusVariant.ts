@@ -1,5 +1,8 @@
 import type { StatusLevel } from '@components/ui/Badge.types';
 import type { StatusCheckDomainResult, StatusCheckProtocolStatus } from '@services/api.service';
+import type { SignalRContextType } from '@contexts/SignalRContext/types';
+import type { DaemonSessionHealth } from '@/types/operations';
+import type { SessionStatus } from '@components/features/user/types';
 import type {
   CheckState,
   ClientProbeStatus,
@@ -102,6 +105,47 @@ export const CLIENT_PROBE_LEVEL: Record<ClientProbeStatus, StatusLevel> = {
   inconclusive: 'warning',
   unreachable: 'error',
   blocked: 'info'
+};
+
+/** The levels a `StatusDot` draws; a dot has no queued or repairing look. */
+export type StatusDotLevel = Exclude<
+  StatusLevel,
+  typeof VARIANT_BY_STATUS.queued | typeof VARIANT_BY_STATUS.repairing
+>;
+
+/** Live presence of a signed-in session: online now, idle for a while, or gone quiet. */
+export const PRESENCE_LEVEL: Record<SessionStatus, StatusDotLevel> = {
+  active: 'success',
+  away: 'warning',
+  inactive: 'neutral'
+};
+
+/** A prefill ban still in force, or one an admin lifted. */
+export const BAN_LEVEL: Record<'active' | 'lifted', StatusDotLevel> = {
+  active: 'error',
+  lifted: 'neutral'
+};
+
+/**
+ * The Header's trouble dots, keyed by what the Header tests: the socket state, the stale-data flag,
+ * the prefill session list's failed read, and an unhealthy prefill session's health. A connected,
+ * healthy app has no key here and draws no dot. A failed session list read stays amber: the app
+ * cannot tell the sessions' health, which is worth a look, unlike a gray unknown run.
+ */
+export const CONNECTION_LEVEL: Record<
+  | Exclude<SignalRContextType['connectionState'], 'connected' | 'connecting'>
+  | 'dataStale'
+  | 'prefillLoadFailed'
+  | Exclude<DaemonSessionHealth, 'Running'>,
+  StatusDotLevel
+> = {
+  disconnected: 'error',
+  reconnecting: 'warning',
+  dataStale: 'warning',
+  prefillLoadFailed: 'warning',
+  Failed: VARIANT_BY_STATUS.failed,
+  Stalled: VARIANT_BY_STATUS.stalled,
+  NeedsSignIn: VARIANT_BY_STATUS.needssignin
 };
 
 export const RIBBON_SEGMENT_LEVEL: Record<RibbonSegmentStatus, StatusLevel> = {

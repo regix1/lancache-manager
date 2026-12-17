@@ -122,20 +122,13 @@ interface ScheduledPrefillStatusFact {
 export const getScheduledPrefillStatusFact = (
   status: ScheduledPrefillContainerStatus | ScheduledPrefillAccountStatus,
   container: PersistentPrefillContainerDto | undefined,
-  t: TFunction,
-  subject: 'container' | 'account'
+  t: TFunction
 ): ScheduledPrefillStatusFact => {
   const baseKey = 'management.schedules.services.scheduledPrefill.config';
   switch (status) {
     case 'checking':
-      return {
-        tone: null,
-        busy: false,
-        label:
-          subject === 'container'
-            ? t('status.words.running')
-            : t(`${baseKey}.serviceStatus.checking`)
-      };
+      // The browser has not heard yet, so the container and the account share one word.
+      return { tone: null, busy: false, label: t(`${baseKey}.serviceStatus.checking`) };
     case 'unknown':
       return { tone: VARIANT_BY_STATUS.unknown, busy: false, label: t('status.words.unknown') };
     case 'stopped':

@@ -1396,6 +1396,8 @@ export interface OperationRun {
   error?: string | null;
   /** The datasource a failed log processing run stopped on; the values its error key's text names. */
   failedDatasource?: string | null;
+  /** The datasource a log removal or a waiting request for one works in; null for every other run. */
+  datasource?: string | null;
   /** The database error that stopped it, when there was one. */
   databaseError?: string | null;
   /** Display name of the operation this one is parked behind; null when unknown. */
@@ -1404,6 +1406,8 @@ export interface OperationRun {
   blockedByOperationType?: string | null;
   /** The target that blocker works on, shown beside its translated name. */
   blockedByTarget?: string | null;
+  /** The scope kind of blockedByTarget, the same values as targetKind; null when the blocker's scope is bulk. */
+  blockedByTargetKind?: string | null;
   /** The scan mode a structural corruption scan or a game detection runs in; the browser names it beside the waiting line's title. */
   scanMode?: StructuralScanMode | null;
   /** True when this run waits behind a full cache repair, whose operation type is cache clearing. */
@@ -1456,7 +1460,7 @@ export interface OperationRun {
   revision: number;
   /** True while the run waits for the log file lock with no tracked operation holding it. */
   waitingForLogLock?: boolean;
-  /** Typed scope kind for the run's target ('steam', 'epic', 'named', or 'service'); null when none. */
+  /** Typed scope kind for the run's target ('steam', 'epic', 'named', or 'service'); null when none. A waiting run sends the scope it asked for. */
   targetKind?: string | null;
   /** Typed scope key paired with targetKind; null when targetKind is null. */
   targetKey?: string | null;

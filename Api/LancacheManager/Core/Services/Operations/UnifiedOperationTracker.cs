@@ -118,13 +118,13 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
                                   Func<OperationTerminalInfo, Task>? onTerminalEmit = null,
                                   OperationStatus initialStatus = OperationStatus.Running,
                                   Guid? parentOperationId = null, DateTime? startedAt = null,
-                                  string? blockedByName = null, RunNotice? notice = null,
+                                  OperationInfo? blockedBy = null, RunNotice? notice = null,
                                   bool liveIngest = false, Guid? ownerSessionId = null,
                                   bool ownerCompletes = false, string? target = null,
-                                  OperationType? blockedByType = null, string? blockedByTarget = null,
                                   StructuralScanMode? scanMode = null, int? scanThreshold = null,
                                   int? scanLookbackDays = null, bool blockedByFullRepair = false,
-                                  DetectionScanType? detectionScanType = null, bool waitingForDownload = false)
+                                  DetectionScanType? detectionScanType = null, bool waitingForDownload = false,
+                                  string? datasource = null, ConflictScope? requestedScope = null)
     {
         var operationId = Guid.NewGuid();
         var operation = new OperationInfo
@@ -134,6 +134,8 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             Type = type,
             Name = name,
             Target = target,
+            Datasource = datasource,
+            RequestedScope = requestedScope,
             ScanMode = scanMode,
             DetectionScanType = detectionScanType,
             ScanThreshold = scanThreshold,
@@ -150,9 +152,10 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             Metadata = metadata,
             OnTerminalCleanup = onTerminalCleanup,
             OnTerminalEmit = onTerminalEmit,
-            BlockedByName = blockedByName,
-            BlockedByType = blockedByType,
-            BlockedByTarget = blockedByTarget,
+            BlockedByName = blockedBy?.Name,
+            BlockedByType = blockedBy?.Type,
+            BlockedByTarget = blockedBy?.Target,
+            BlockedByTargetKind = TargetKindOf(blockedBy),
             BlockedByFullRepair = blockedByFullRepair,
             WaitingForDownload = waitingForDownload,
             Notice = notice,
@@ -338,9 +341,12 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             operation.BlockedByName = null;
             operation.BlockedByType = null;
             operation.BlockedByTarget = null;
+            operation.BlockedByTargetKind = null;
             operation.BlockedByFullRepair = false;
             operation.WaitingForDownload = false;
             operation.Message = "signalr.generic.starting";
+            // The running state names its own scope from here on.
+            operation.RequestedScope = null;
             operation.Metadata = state;
             operation.OnTerminalCleanup = onTerminalCleanup;
             operation.OnTerminalEmit = onTerminalEmit;
@@ -718,14 +724,19 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         return new OperationRunsSnapshot(runs, revision);
     }
 
-    public void SetBlockedByName(Guid operationId, string? name, OperationType? type = null, string? target = null,
-        bool fullRepair = false, bool waitingForLogLock = false)
+    public void SetBlockedByName(Guid operationId, OperationInfo? blocker, bool fullRepair = false,
+        bool waitingForLogLock = false)
     {
         if (!_operations.TryGetValue(operationId, out var operation)) return;
+        string? name = blocker?.Name;
+        OperationType? type = blocker?.Type;
+        string? target = blocker?.Target;
+        string? targetKind = TargetKindOf(blocker);
         lock (operation)
         {
             if (operation.Status.IsTerminal()
                 || (operation.BlockedByName == name && operation.BlockedByType == type && operation.BlockedByTarget == target
+                    && operation.BlockedByTargetKind == targetKind
                     && operation.BlockedByFullRepair == fullRepair && operation.WaitingForLogLock == waitingForLogLock
                     && !operation.WaitingForDownload))
                 return;
@@ -734,6 +745,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             operation.BlockedByName = name;
             operation.BlockedByType = type;
             operation.BlockedByTarget = target;
+            operation.BlockedByTargetKind = targetKind;
             operation.BlockedByFullRepair = fullRepair;
             operation.WaitingForLogLock = waitingForLogLock;
             Publish(operation);
@@ -1281,7 +1293,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         }
 
         var prefill = operation.Metadata as ScheduledPrefillServiceRunState;
-        var scope = OperationConflictChecker.DeriveScope(operation);
+        ConflictScope scope = ScopeOf(operation);
         var hasTargetScope = scope.Kind != "bulk";
         var removal = terminal ? operation.Metadata as RemovalMetrics : null;
         return new OperationRun(
@@ -1299,6 +1311,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             operation.BlockedByName,
             operation.BlockedByType?.ToWireString(),
             operation.BlockedByTarget,
+            operation.BlockedByTargetKind,
             operation.PreviousOperationId,
             operation.ParentOperationId,
             nextId,
@@ -1332,6 +1345,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             operation.ScanMode is null ? operation.ScanLookbackDays : null,
             operation.WaitingForDownload,
             operation.FailedDatasource,
+            operation.Datasource,
             operation.DatabaseError,
             operation.Status == OperationStatus.Failed ? operation.FailureReason : null,
             operation.WaitingForLogLock,
@@ -1341,6 +1355,15 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             removal?.FilesDeleted,
             removal?.BytesFreed);
     }
+
+    // A waiting run names the scope it asked for: its metadata names none until it runs, and the scope it is
+    // parked on may be another service's (a Remove all parks on one of its services).
+    private static ConflictScope ScopeOf(OperationInfo operation) =>
+        operation.RequestedScope ?? OperationConflictChecker.DeriveScope(operation);
+
+    // The kind of the target a blocker works on, read by the same rule as a run's own kind; null for a bulk scope.
+    private static string? TargetKindOf(OperationInfo? blocker) =>
+        blocker is not null && ScopeOf(blocker) is { Kind: not "bulk" } scope ? scope.Kind : null;
 
     /// <summary>
     /// The two operation types the notification bar never draws a card for, so none of their

@@ -32,7 +32,7 @@ import { useAccordionGroupItem } from '@contexts/AccordionGroupContext';
 import { SectionActionsMenu } from '@components/ui/SectionActionsMenu';
 import { SectionErrorChip, SectionHeaderActions } from '@components/ui/SectionHeaderActions';
 import Badge from '@components/ui/Badge';
-import { VARIANT_BY_STATUS } from '@utils/statusVariant';
+import { BAN_LEVEL, PRESENCE_LEVEL, VARIANT_BY_STATUS } from '@utils/statusVariant';
 import ApiService, {
   type PrefillSessionDto,
   type DaemonSessionDto,
@@ -327,7 +327,7 @@ const SessionCard: React.FC<{
             (isPrefilling ? (
               <StatusDot tone={VARIANT_BY_STATUS.running} label={sessionDotLabel} />
             ) : isLive ? (
-              <StatusDot state="active" label={sessionDotLabel} />
+              <StatusDot tone={PRESENCE_LEVEL.active} label={sessionDotLabel} />
             ) : (
               <StatusDot tone={VARIANT_BY_STATUS.unknown} label={sessionDotLabel} />
             ))}
@@ -557,7 +557,7 @@ const BannedUserCard: React.FC<{
   return (
     <div className="mgmt-row">
       <StatusDot
-        tone={ban.isActive ? 'error' : 'neutral'}
+        tone={BAN_LEVEL[ban.isActive ? 'active' : 'lifted']}
         label={
           ban.isActive
             ? t('management.prefillSessions.bannedUsers.active')

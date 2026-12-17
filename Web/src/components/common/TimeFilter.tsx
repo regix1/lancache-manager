@@ -323,7 +323,7 @@ const TimeFilter: React.FC<TimeFilterProps> = ({ iconOnly = false }) => {
             createPortal(
               <div
                 ref={dropdownRef}
-                className="ed-dropdown absolute w-64 themed-border-radius-sm border overflow-hidden bg-[var(--theme-bg-secondary)] border-[var(--theme-border-primary)] max-w-[calc(100vw-32px)] z-[85]"
+                className="ed-dropdown absolute w-64 themed-border-radius-sm border overflow-hidden max-w-[calc(100vw-32px)] z-[85]"
                 style={{
                   top: position.top,
                   left: position.left,
@@ -332,7 +332,7 @@ const TimeFilter: React.FC<TimeFilterProps> = ({ iconOnly = false }) => {
                 }}
               >
                 {/* Title */}
-                <div className="px-3 py-2 text-sm font-medium text-[var(--theme-text-secondary)] bg-[var(--theme-bg-secondary)]">
+                <div className="px-3 py-2 text-sm font-medium text-[var(--theme-text-secondary)]">
                   {t('common.timeFilter.title')}
                 </div>
 
